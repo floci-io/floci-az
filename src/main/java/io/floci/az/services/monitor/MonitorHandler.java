@@ -20,6 +20,7 @@ import io.floci.az.services.monitor.MonitorModels.BillingFeatures;
 import io.floci.az.services.monitor.MonitorModels.DeletedWorkspace;
 import io.floci.az.services.monitor.MonitorModels.MonitorResource;
 import io.floci.az.services.monitor.activitylog.ActivityLogEndpoint;
+import io.floci.az.services.monitor.activitylog.ActivityLogScope;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.configuration.MemorySize;
@@ -209,6 +210,14 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             return handleQuery(request);
         }
 
+        Optional<ActivityLogScope> activityLogScope = ActivityLogScope.outsideSubscriptions(path);
+        if (activityLogScope.isPresent()) {
+            if (!config.services().monitor().activityLog().enabled()) {
+                return Response.status(404).entity("Provider resource not found").build();
+            }
+            return activityLog.list(request, activityLogScope.get());
+        }
+
         // ARM-plane calls routed via AzureRoutingFilter with serviceType=monitor
         if (isDiagnosticSettingsPath(path)) {
             return handleDiagnosticSettingsArm(request, path, method.toUpperCase());
@@ -239,7 +248,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             if (!config.services().monitor().activityLog().enabled()) {
                 return Response.status(404).entity("Provider resource not found").build();
             }
-            return activityLog.list(req, sub);
+            return activityLog.list(req, ActivityLogScope.subscription(sub));
         }
         Matcher collection = COLLECTION_PATTERN.matcher(path);
         if (collection.matches()) {
