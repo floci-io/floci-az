@@ -7,8 +7,9 @@ Azure SDKs (`azure-resourcemanager-resources`, `armpolicy`, `azure-mgmt-resource
 definitions**, **policy set definitions** (initiatives), **policy assignments** and **policy
 exemptions** at every scope the real service accepts, and **evaluates the assigned rules** on every
 resource write: `deny` refuses the request with `RequestDisallowedByPolicy`, `append` amends it and
-`audit` is recorded. Every evaluation leaves a **compliance state** served through
-`Microsoft.PolicyInsights` (`policyStates` queries, summaries and on-demand evaluation).
+`audit` is recorded. A `denyAction` refuses the DELETE of a resource the same way. Every evaluation
+leaves a **compliance state** served through `Microsoft.PolicyInsights` (`policyStates` queries,
+summaries and on-demand evaluation).
 
 > **HTTP-only, no Docker.** Definitions, set definitions, assignments and exemptions are kept in the
 > `policy` store, which follows the global `storage.mode`, so they survive a restart in a persistent mode.
@@ -16,9 +17,9 @@ resource write: `deny` refuses the request with `RequestDisallowedByPolicy`, `ap
 > resource, which keeps the id and name casing of the PUT that created it.
 
 > **Request-time effects, on-demand scans.** `deny`, `append` and `audit` fire when a resource is
-> written, and `triggerEvaluation` re-evaluates what already exists; there is no periodic scan and no
-> remediation. A rule the engine cannot evaluate denies the request rather than standing aside, so a
-> broken rule fails loudly.
+> written, `denyAction` when it is deleted, and `triggerEvaluation` re-evaluates what already exists;
+> there is no periodic scan and no remediation. A rule the engine cannot evaluate denies the request
+> rather than standing aside, so a broken rule fails loudly.
 
 ---
 
@@ -54,6 +55,12 @@ resource write: `deny` refuses the request with `RequestDisallowedByPolicy`, `ap
   resource is checked against the assignments covering its scope, with `deny`, `append` and `audit`
   effects, overrides, exemptions, `notScopes`, `enforcementMode`, parameters, `Indexed` / `All` modes,
   array aliases, `count` expressions and the ARM template functions
+- **`denyAction` on deletes**: a DELETE of a resource is checked against the `denyAction` assignments
+  covering its scope whose `actionNames` include `delete`, with the same exemptions, `notScopes` and
+  `enforcementMode`. A match answers `403 RequestDisallowedByPolicy` with the message Azure writes
+  (`Deletion of resource '...' was disallowed by policy.`) and the `actionDetails` of the violation. As
+  in Azure, the delete of a resource that does not exist is refused too, since the rule is judged on
+  the resource the request names
 
 ---
 
@@ -228,7 +235,7 @@ and an `app` otherwise.
 ### Inspecting what fired
 
 Every effect that fired is kept in memory, newest last, with the fields the Activity Log carries for a
-`Microsoft.Authorization/policies/{deny|audit|append}/action` event:
+`Microsoft.Authorization/policies/{deny|denyAction|audit|append}/action` event:
 
 ```bash
 curl -s "http://localhost:4577/_admin/policy/evaluations" | jq .
@@ -324,13 +331,17 @@ floci-az:
 
 ## Intentional deviations
 
-- **Request-time evaluation only.** `deny`, `append` and `audit` fire on writes; `modify`,
-  `denyAction`, `auditIfNotExists`, `deployIfNotExists`, `manual`, `mutate` and the resource-provider
+- **Request-time evaluation only.** `deny`, `append` and `audit` fire on writes and `denyAction` on
+  deletes; `modify`, `auditIfNotExists`, `deployIfNotExists`, `manual`, `mutate` and the resource-provider
   modes (`Microsoft.Kubernetes.Data` and the like) evaluate to nothing. A PATCH of a resource that
   cannot be read back (none stored, or a handler that answers something other than 200) is evaluated
   on the body it carries, and the merge is generic: a provider that replaces a nested collection on
   PATCH (a Redis cache's `redisConfiguration`, say) stores less than the policy saw when the patch
   supplies only part of it.
+- **`denyAction` protects the resource, not its resource group.** Deleting a resource group that holds
+  a protected resource is not refused: `cascadeBehaviors` is stored and not applied. Azure accepts that
+  delete with `202` and fails the operation afterwards with `ResourceGroupDeletionBlocked`. A resource
+  a `denyAction` assignment covers is recorded with the verdict of the rule, not as `Protected`.
 - **Compliance is recorded at write time and on `triggerEvaluation`**, never on a schedule, and
   `queryResults` reflects it at once rather than after Azure's propagation delay. Only
   `policyStates/latest` is served (`default` answers the same records); there are no policy events,

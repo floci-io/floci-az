@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -44,6 +45,10 @@ class PolicyEvaluationTest {
                 {"field": "type", "equals": "Microsoft.Storage/storageAccounts"},
                 {"field": "Microsoft.Storage/storageAccounts/minimumTlsVersion", "notEquals": "TLS1_2"}]},
              "then": {"effect": "%s"}}""";
+
+    private static final String KEEP_RULE = """
+            {"if": {"field": "type", "equals": "Microsoft.Storage/storageAccounts"},
+             "then": {"effect": "denyAction", "details": {"actionNames": ["delete"]}}}""";
 
     @BeforeEach
     void reset() {
@@ -384,6 +389,128 @@ class PolicyEvaluationTest {
         given().when().get("/_admin/policy/evaluations").then().statusCode(200).body("", hasSize(0));
     }
 
+    // ── denyAction ──────────────────────────────────────────────────────────────
+
+    @Test
+    void denyActionRefusesTheDeleteInAzuresShape() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+
+        deleteStorageAccount("sa1")
+                .statusCode(403)
+                .body("error.code", equalTo("RequestDisallowedByPolicy"))
+                .body("error.target", equalTo("sa1"))
+                .body("error.message", startsWith("Deletion of resource 'sa1' was disallowed by policy. Policy identifiers: '[{\"policyAssignment\":{\"name\":\"keep-assign\""))
+                .body("error.additionalInfo[0].type", equalTo("PolicyViolation"))
+                .body("error.additionalInfo[0].info.policyDefinitionEffect", equalTo("denyAction"))
+                .body("error.additionalInfo[0].info.policyAssignmentId", equalTo(ASSIGNMENTS + "/keep-assign"))
+                .body("error.additionalInfo[0].info.evaluationDetails.actionDetails.actionNames", contains("delete"))
+                .body("error.additionalInfo[0].info.evaluationDetails.evaluatedExpressions[0].expressionValue", equalTo("Microsoft.Storage/storageAccounts"));
+        given().when().get(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/sa1" + STORAGE_API)
+                .then().statusCode(200);
+
+        given().when().get("/_admin/policy/evaluations")
+                .then().statusCode(200)
+                .body("", hasSize(1))
+                .body("[0].operationName", equalTo("Microsoft.Authorization/policies/denyAction/action"))
+                .body("[0].status", equalTo("Failed"))
+                .body("[0].resourceId", equalTo(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/sa1"))
+                .body("[0].httpMethod", equalTo("DELETE"));
+    }
+
+    @Test
+    void denyActionRefusesTheDeleteOfAResourceThatDoesNotExist() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+
+        deleteStorageAccount("samissing").statusCode(403)
+                .body("error.message", startsWith("Deletion of resource 'samissing' was disallowed by policy."));
+    }
+
+    @Test
+    void denyActionLeavesWritesAndOtherTypesAlone() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+
+        storageAccount("sa1", "TLS1_0").statusCode(admitted());
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+        nsg("nsg1", rules()).statusCode(admitted());
+        given().when().delete(RG_SCOPE + "/providers/Microsoft.Network/networkSecurityGroups/nsg1" + NETWORK_API)
+                .then().statusCode(deleted());
+    }
+
+    @Test
+    void denyDoesNotRefuseADelete() {
+        storageAccount("sa1", "TLS1_0").statusCode(admitted());
+        definition("tls", TLS_RULE.formatted("deny"), "Secure transfer");
+        assign("tls-assign", DEFINITIONS + "/tls", "{}");
+
+        deleteStorageAccount("sa1").statusCode(deleted());
+    }
+
+    @Test
+    void denyActionWithoutTheDeleteActionRefusesNothing() {
+        definition("keep", KEEP_RULE.replace("[\"delete\"]", "[]"), "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+
+        deleteStorageAccount("sa1").statusCode(deleted());
+    }
+
+    @Test
+    void denyActionSparesTheTypesAzureExempts() {
+        definition("keep-all", """
+                {"if": {"field": "type", "like": "Microsoft.*"},
+                 "then": {"effect": "denyAction", "details": {"actionNames": ["delete"]}}}""", "Keep everything");
+        assign("keep-all-assign", DEFINITIONS + "/keep-all", "{}");
+
+        given().when().delete(RG_SCOPE + "/providers/Microsoft.Network/networkSecurityGroups/nsg1" + NETWORK_API)
+                .then().statusCode(403);
+        given().when().delete(RG_SCOPE + AUTH + "/locks/lock1?api-version=2020-05-01")
+                .then().statusCode(not(403));
+    }
+
+    @Test
+    void denyActionSparesTheCallerAnIdentityExemptionNames() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+        putJson(EXEMPTIONS + "/callers", """
+                {"properties": {"policyAssignmentId": "%s", "exemptionCategory": "Waiver", "resourceSelectors": [
+                    {"name": "users", "selectors": [{"kind": "userPrincipalId", "in": ["user-1"]}]}]}}"""
+                .formatted(ASSIGNMENTS + "/keep-assign"), "?api-version=2022-07-01-preview").statusCode(201);
+
+        deleteStorageAccount("sa1").statusCode(403);
+        deleteStorageAccountAs("{\"oid\": \"user-2\"}", "sa1").statusCode(403);
+        deleteStorageAccountAs("{\"oid\": \"user-1\"}", "sa1").statusCode(deleted());
+    }
+
+    @Test
+    void denyActionFollowsExemptionsExcludedScopesAndEnforcementMode() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+        storageAccount("sa2", "TLS1_2").statusCode(admitted());
+        storageAccount("sa3", "TLS1_2").statusCode(admitted());
+
+        deleteStorageAccount("sa1").statusCode(403);
+        putJson(EXEMPTIONS + "/waived", """
+                {"properties": {"policyAssignmentId": "%s", "exemptionCategory": "Waiver"}}"""
+                .formatted(ASSIGNMENTS + "/keep-assign"), "?api-version=2022-07-01-preview").statusCode(201);
+        deleteStorageAccount("sa1").statusCode(deleted());
+
+        given().when().delete(ASSIGNMENTS + "/keep-assign" + POLICY_API).then().statusCode(200);
+        putJson(SUB_SCOPE + AUTH + "/policyAssignments/sub-wide", """
+                {"properties": {"policyDefinitionId": "%s", "notScopes": ["%s"]}}""".formatted(DEFINITIONS + "/keep", RG_SCOPE), POLICY_API)
+                .statusCode(201);
+        deleteStorageAccount("sa2").statusCode(deleted());
+
+        given().when().delete(SUB_SCOPE + AUTH + "/policyAssignments/sub-wide" + POLICY_API).then().statusCode(200);
+        assign("not-enforced", DEFINITIONS + "/keep", "\"enforcementMode\": \"DoNotEnforce\"");
+        deleteStorageAccount("sa3").statusCode(deleted());
+    }
+
     @Test
     void managementGroupAssignmentsApplyToEverySubscription() {
         putJson(MG_SCOPE + AUTH + "/policyDefinitions/tls", TLS_RULE_DEFINITION("deny"), POLICY_API).statusCode(201);
@@ -526,11 +653,14 @@ class PolicyEvaluationTest {
                 .statusCode(201);
     }
 
-    private static ValidatableResponse storageAccountAs(String claims, String name) {
+    private static String bearer(String claims) {
         Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
-        String token = encoder.encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8)) + "."
+        return "Bearer " + encoder.encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8)) + "."
                 + encoder.encodeToString(claims.getBytes(StandardCharsets.UTF_8)) + ".sig";
-        return given().header("Authorization", "Bearer " + token).contentType("application/json")
+    }
+
+    private static ValidatableResponse storageAccountAs(String claims, String name) {
+        return given().header("Authorization", bearer(claims)).contentType("application/json")
                 .body(storageBody("TLS1_0", "eastus"))
                 .when().put(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/" + name + STORAGE_API)
                 .then();
@@ -576,6 +706,19 @@ class PolicyEvaluationTest {
                 .formParam("scope", "https://management.azure.com/.default")
                 .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
                 .then().statusCode(200).extract().path("access_token");
+    }
+
+    private static ValidatableResponse deleteStorageAccount(String name) {
+        return given().when().delete(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/" + name + STORAGE_API).then();
+    }
+
+    private static ValidatableResponse deleteStorageAccountAs(String claims, String name) {
+        return given().header("Authorization", bearer(claims))
+                .when().delete(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/" + name + STORAGE_API).then();
+    }
+
+    private static Matcher<Integer> deleted() {
+        return Matchers.isOneOf(200, 202, 204);
     }
 
     /** A write the gate let through: 201 on create, 200 on update. */
