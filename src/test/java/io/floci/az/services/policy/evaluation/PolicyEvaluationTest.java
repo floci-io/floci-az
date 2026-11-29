@@ -459,6 +459,45 @@ class PolicyEvaluationTest {
     }
 
     @Test
+    void denyActionRefusesTheDeleteOfAResourceGroupItsRuleMatches() {
+        definition("keep-rg", """
+                {"if": {"field": "type", "equals": "Microsoft.Resources/subscriptions/resourceGroups"},
+                 "then": {"effect": "denyAction", "details": {"actionNames": ["delete"]}}}""", "Keep resource groups");
+        assign("keep-rg-assign", DEFINITIONS + "/keep-rg", "{}");
+
+        given().when().delete(RG_SCOPE + "?api-version=2021-04-01").then().statusCode(403)
+                .body("error.message", startsWith("Deletion of resource '" + RG + "' was disallowed by policy."));
+        given().when().get(RG_SCOPE + "?api-version=2021-04-01").then().statusCode(200);
+    }
+
+    @Test
+    void denyActionDoesNotCascadeToTheResourceGroup() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        assign("keep-assign", DEFINITIONS + "/keep", "{}");
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+
+        given().when().delete(RG_SCOPE + "?api-version=2021-04-01").then().statusCode(deleted());
+    }
+
+    @Test
+    void denyActionWithUnresolvableParametersRefusesTheDelete() {
+        definition("keep", KEEP_RULE, "Keep storage accounts");
+        definition("tls", TLS_RULE.formatted("deny"), "Secure transfer");
+        putJson(SET_DEFINITIONS + "/broken-set", """
+                {"properties": {"policyDefinitions": [
+                    {"policyDefinitionReferenceId": "keep", "policyDefinitionId": "%s",
+                     "parameters": {"unused": {"value": "[parameters('missing')]"}}},
+                    {"policyDefinitionReferenceId": "tls", "policyDefinitionId": "%s",
+                     "parameters": {"unused": {"value": "[parameters('missing')]"}}}]}}"""
+                .formatted(DEFINITIONS + "/keep", DEFINITIONS + "/tls"), POLICY_API).statusCode(201);
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+        assign("broken-set", SET_DEFINITIONS + "/broken-set", "{}");
+
+        deleteStorageAccount("sa1").statusCode(403)
+                .body("error.additionalInfo.info.policyDefinitionReferenceId", contains("keep"));
+    }
+
+    @Test
     void denyActionSparesTheTypesAzureExempts() {
         definition("keep-all", """
                 {"if": {"field": "type", "like": "Microsoft.*"},

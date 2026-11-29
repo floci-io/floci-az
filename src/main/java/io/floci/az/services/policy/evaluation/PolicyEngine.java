@@ -31,8 +31,8 @@ import java.util.Set;
  * ({@code properties} merged, {@code tags} replaced), or on its own body when the resource cannot be read;
  * a PATCH that changes only {@code tags} is evaluated against the definitions whose condition inspects tags;
  * {@code modify}, {@code auditIfNotExists}, {@code deployIfNotExists}, {@code manual} and the resource-provider
- * modes evaluate to nothing; {@code denyAction} refuses a DELETE of the resource itself, but not the delete of
- * the resource group that holds it.
+ * modes evaluate to nothing; {@code denyAction} refuses a DELETE of the resource or resource group its rule
+ * matches, but not the delete of the resource group that holds a matching resource.
  */
 @ApplicationScoped
 public class PolicyEngine {
@@ -120,11 +120,19 @@ public class PolicyEngine {
         return isResourceGroupPath(id);
     }
 
-    /** True for a delete the engine evaluates against {@code denyAction}: a DELETE of one provider resource. */
+    /**
+     * True for a delete the engine evaluates against {@code denyAction}: a DELETE of one provider resource or of
+     * a resource group.
+     */
     public static boolean evaluatesDelete(ArmCall call) {
         ArmResourceId id = call.id();
-        return id != null && "DELETE".equals(call.method()) && id.providerNamespace() != null && !id.isCollection()
-            && id.name() != null && !isPolicyResource(id)
+        if (id == null || !"DELETE".equals(call.method())) {
+            return false;
+        }
+        if (id.providerNamespace() == null) {
+            return isResourceGroupPath(id);
+        }
+        return !id.isCollection() && id.name() != null && !isPolicyResource(id)
             && !DENY_ACTION_EXEMPT_TYPES.contains(resourceType(id).toLowerCase(Locale.ROOT));
     }
 
@@ -272,13 +280,16 @@ public class PolicyEngine {
             candidate.effect(), candidate.parameters(), matched, exempt);
     }
 
-    /** A {@code denyAction} whose details name the delete action, the only action Azure supports. */
+    /**
+     * A {@code denyAction} whose details name the delete action, the only action Azure supports. A candidate whose
+     * parameters could not be resolved has lost its effect, so its details alone decide.
+     */
     private static boolean deniesDelete(Candidate candidate) {
         Object rule = properties(candidate.definition()).get("policyRule");
         Object then = rule instanceof Map<?, ?> r ? ResourceFields.get(r, "then") : null;
         Object details = then instanceof Map<?, ?> t ? ResourceFields.get(t, "details") : null;
         Object actionNames = details instanceof Map<?, ?> d ? ResourceFields.get(d, "actionNames") : null;
-        return "denyaction".equals(candidate.effect()) && actionNames instanceof List<?> names
+        return ("denyaction".equals(candidate.effect()) || candidate.error() != null) && actionNames instanceof List<?> names
             && names.stream().anyMatch(name -> "delete".equalsIgnoreCase(String.valueOf(name)));
     }
 

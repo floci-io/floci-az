@@ -93,12 +93,14 @@ public class PolicyEvaluationRule implements ArmRequestRule {
 
     @Override
     public ArmVerdict enter(ArmCall call) {
-        if (enabled && "DELETE".equals(call.method()) && call.id() != null && call.id().name() != null) {
+        if (enabled && "DELETE".equals(call.method()) && call.id() != null) {
             ArmVerdict refusal = denyAction(call);
             if (refusal != null) {
                 return refusal;
             }
-            deletions.add(call);
+            if (call.id().name() != null) {
+                deletions.add(call);
+            }
             return ArmVerdict.proceed();
         }
         if (!enabled || !PolicyEngine.evaluates(call)) {

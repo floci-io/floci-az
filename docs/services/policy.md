@@ -55,12 +55,12 @@ summaries and on-demand evaluation).
   resource is checked against the assignments covering its scope, with `deny`, `append` and `audit`
   effects, overrides, exemptions, `notScopes`, `enforcementMode`, parameters, `Indexed` / `All` modes,
   array aliases, `count` expressions and the ARM template functions
-- **`denyAction` on deletes**: a DELETE of a resource is checked against the `denyAction` assignments
-  covering its scope whose `actionNames` include `delete`, with the same exemptions, `notScopes` and
-  `enforcementMode`. A match answers `403 RequestDisallowedByPolicy` with the message Azure writes
-  (`Deletion of resource '...' was disallowed by policy.`) and the `actionDetails` of the violation. As
-  in Azure, the delete of a resource that does not exist is refused too, since the rule is judged on
-  the resource the request names
+- **`denyAction` on deletes**: a DELETE of a resource or of a resource group is checked against the
+  `denyAction` assignments covering its scope whose `actionNames` include `delete`, with the same
+  exemptions, `notScopes` and `enforcementMode`. A match answers `403 RequestDisallowedByPolicy` with
+  the message Azure writes (`Deletion of resource '...' was disallowed by policy.`) and the
+  `actionDetails` of the violation. As in Azure, the delete of a resource that does not exist is
+  refused too, since the rule is judged on the resource the request names
 
 ---
 
@@ -338,10 +338,11 @@ floci-az:
   on the body it carries, and the merge is generic: a provider that replaces a nested collection on
   PATCH (a Redis cache's `redisConfiguration`, say) stores less than the policy saw when the patch
   supplies only part of it.
-- **`denyAction` protects the resource, not its resource group.** Deleting a resource group that holds
-  a protected resource is not refused: `cascadeBehaviors` is stored and not applied. Azure accepts that
-  delete with `202` and fails the operation afterwards with `ResourceGroupDeletionBlocked`. A resource
-  a `denyAction` assignment covers is recorded with the verdict of the rule, not as `Protected`.
+- **`denyAction` does not cascade from a resource to its resource group.** Deleting a resource group
+  that holds a protected resource is not refused: `cascadeBehaviors` is stored and not applied. Azure
+  accepts that delete with `202` and fails the operation afterwards with `ResourceGroupDeletionBlocked`.
+  A rule that matches the resource group itself does refuse its delete. A resource a `denyAction`
+  assignment covers is recorded with the verdict of the rule, not as `Protected`.
 - **Compliance is recorded at write time and on `triggerEvaluation`**, never on a schedule, and
   `queryResults` reflects it at once rather than after Azure's propagation delay. Only
   `policyStates/latest` is served (`default` answers the same records); there are no policy events,
