@@ -225,6 +225,30 @@ resource "azurerm_redis_cache" "redis" {
   minimum_tls_version = "1.2"
 }
 
+# azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without
+# them crashes the provider. The non-default values check that each one is stored.
+resource "azurerm_mysql_flexible_server" "mysql" {
+  name                   = "floci-test-mysql"
+  resource_group_name    = azurerm_resource_group.rg.name
+  location               = azurerm_resource_group.rg.location
+  version                = "8.0.21"
+  administrator_login    = "mysqladmin"
+  administrator_password = "FlociAz_Strong123!"
+  sku_name               = "B_Standard_B1ms"
+  backup_retention_days  = 1
+
+  storage {
+    size_gb           = 32
+    auto_grow_enabled = false
+  }
+
+  maintenance_window {
+    day_of_week  = 3
+    start_hour   = 2
+    start_minute = 30
+  }
+}
+
 resource "azurerm_subnet" "pe_subnet" {
   name                 = "floci-test-pe-subnet"
   resource_group_name  = azurerm_resource_group.rg.name

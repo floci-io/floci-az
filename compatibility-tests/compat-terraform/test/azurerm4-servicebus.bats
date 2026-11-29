@@ -31,7 +31,7 @@ setup() {
     load 'test_helper/common-setup'
 }
 
-@test "azurerm 4.x: a plan after apply shows no Service Bus changes" {
+@test "azurerm 4.x: a plan after apply shows no changes" {
     cd "$TF_DIR/azurerm4"
     run terraform plan -detailed-exitcode -input=false -no-color
     echo "$output" | grep -E '^\s+[~+-]|must be replaced|will be updated' >&3 || true

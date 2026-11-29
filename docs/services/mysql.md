@@ -13,6 +13,9 @@ and any client that speaks the MySQL protocol.
 ## Features
 
 - **Flexible servers**: create, get, list, update (PATCH), delete; one Docker container per logical server
+- **Server properties**: storage options, backup, high availability, maintenance window and replication role are
+  stored and read back, with Azure's defaults for the ones not sent. They are metadata only: no backup is taken and
+  no standby is started
 - **Databases**: create, get, list, delete (metadata only, see note below)
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Configurations**: get, list, put (server parameters stored as metadata)

@@ -3,7 +3,8 @@
 # has them Optional+Computed. Kept apart from ../main.tf so the main suite stays on 3.x.
 #
 # App Service plans (Microsoft.Web/serverFarms) also run here, so the plan-after-apply check covers
-# azurerm_service_plan under the provider version most new configurations use.
+# azurerm_service_plan under the provider version most new configurations use. MySQL flexible server runs
+# here for the same reason.
 
 terraform {
   required_providers {
@@ -111,4 +112,28 @@ resource "azurerm_service_plan" "elastic" {
   os_type                      = "Linux"
   sku_name                     = "EP1"
   maximum_elastic_worker_count = 3
+}
+
+# azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without
+# them crashes the provider. The non-default values check that each one is stored.
+resource "azurerm_mysql_flexible_server" "mysql4" {
+  name                   = "floci-test-mysql4"
+  resource_group_name    = azurerm_resource_group.sb4.name
+  location               = azurerm_resource_group.sb4.location
+  version                = "8.0.21"
+  administrator_login    = "mysqladmin"
+  administrator_password = "FlociAz_Strong123!"
+  sku_name               = "B_Standard_B1ms"
+  backup_retention_days  = 1
+
+  storage {
+    size_gb           = 32
+    auto_grow_enabled = false
+  }
+
+  maintenance_window {
+    day_of_week  = 3
+    start_hour   = 2
+    start_minute = 30
+  }
 }

@@ -214,7 +214,7 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                     skuName, skuTier, storageGB,
                     null, 0, "localhost", tags,
                     new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(),
-                    Instant.now());
+                    Instant.now(), MySqlServerSettings.created(props));
                 // The gate reserved the name already for an ARM create (this finds it OWNED); a create outside the
                 // gate reserves it here, so an ARM create in flight and this one cannot both claim it.
                 GlobalNameRegistry.Reservation reservation = names.reserve(cloud(request), CloudSuffix.MYSQL,
@@ -275,7 +275,7 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                     skuName, skuTier, storageGB,
                     live.containerId(), live.hostPort(), live.host(), mergedTags,
                     live.databases(), live.firewallRules(), live.configurations(),
-                    live.createdAt());
+                    live.createdAt(), live.settings().updated(props));
                 // Delete does not take the start lock, so the server can go away while the
                 // rotation runs. Writing it back would resurrect a name another scope may claim.
                 if (!state.replaceServer(live, updated)) {
@@ -621,7 +621,11 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
         props.put("fullyQualifiedDomainName", s.fullyQualifiedDomainName());
         props.put("state", ready ? "Ready" : "Creating");
         props.put("provisioningState", ready ? "Succeeded" : "Creating");
-        props.put("storage", Map.of("storageSizeGB", s.storageSizeGB()));
+        props.put("storage", s.settings().storage().response(s.storageSizeGB()));
+        props.put("backup", s.settings().backup().response(s.createdAt()));
+        props.put("highAvailability", s.settings().highAvailability().response());
+        props.put("maintenanceWindow", s.settings().maintenanceWindow().response());
+        props.put("replicationRole", s.settings().replicationRole());
         props.put("network", Map.of("publicNetworkAccess", "Enabled"));
         if (s.hostPort() > 0) props.put("localPort", s.hostPort());
 
