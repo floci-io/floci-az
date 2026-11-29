@@ -841,7 +841,7 @@ public interface EmulatorConfig {
         @WithDefault("5674")
         int amqpTlsPort();
 
-        @WithDefault("apache/activemq-artemis:2.44.0")
+        @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
         @WithDefault("10")
@@ -882,7 +882,7 @@ public interface EmulatorConfig {
         @WithDefault("9093")
         int kafkaPort();
 
-        @WithDefault("apache/activemq-artemis:2.44.0")
+        @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
         @WithDefault("redpandadata/redpanda:latest")

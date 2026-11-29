@@ -49,7 +49,7 @@ These ports are resolved at runtime via the Docker daemon: you never configure t
 | Cosmos PostgreSQL | `postgres` | PostgreSQL | `GET /{account}-cosmospostgresql/connect` → `port` field |
 | Cosmos Cassandra | `cassandra` | CQL | `GET /{account}-cosmoscassandra/connect` → `port` field |
 | Cosmos Gremlin | _(embedded)_ | WebSocket | `GET /{account}-cosmosgremlin/connect` |
-| Event Hubs (AMQP) | `activemq-artemis` | AMQP 1.0 | Fixed at `5672` (host-bound by Artemis) |
+| Event Hubs (AMQP) | `artemis` | AMQP 1.0 | Fixed at `5672` (host-bound by Artemis) |
 | Event Hubs (Kafka) | `redpanda` | Kafka | Fixed at `9093` (host-bound by Redpanda) |
 
 > **Do NOT add sidecar ports to the `floci-az` service's `ports:` section** in Docker Compose.

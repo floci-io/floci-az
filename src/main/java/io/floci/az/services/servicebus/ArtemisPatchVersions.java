@@ -25,17 +25,17 @@ public final class ArtemisPatchVersions {
     /** Embedded resource holding the patched artemis-amqp-protocol jar. */
     public static final String ARTEMIS_AMQP_PATCH_RESOURCE =
             "/artemis/artemis-amqp-protocol-" + ARTEMIS_VERSION + "-floci-az-artemis-amqp-patch.jar";
-    /** Where the stock proton-j jar lives inside the {@code apache/activemq-artemis} image. */
+    /** Where the stock proton-j jar lives inside the {@code apache/artemis} image. */
     public static final String PROTON_J_CONTAINER_PATH =
-            "/opt/activemq-artemis/lib/proton-j-" + PROTON_J_VERSION + ".jar";
-    /** Where the stock artemis-amqp-protocol jar lives inside the {@code apache/activemq-artemis} image. */
+            "/opt/artemis/lib/proton-j-" + PROTON_J_VERSION + ".jar";
+    /** Where the stock artemis-amqp-protocol jar lives inside the {@code apache/artemis} image. */
     public static final String ARTEMIS_AMQP_CONTAINER_PATH =
-            "/opt/activemq-artemis/lib/artemis-amqp-protocol-" + ARTEMIS_VERSION + ".jar";
+            "/opt/artemis/lib/artemis-amqp-protocol-" + ARTEMIS_VERSION + ".jar";
 
     private ArtemisPatchVersions() {
     }
 
-    /** True when {@code imageRef} (e.g. {@code apache/activemq-artemis:2.44.0}) is tagged with the patched Artemis version. */
+    /** True when {@code imageRef} (e.g. {@code apache/artemis:2.57.0}) is tagged with the patched Artemis version. */
     public static boolean matchesImage(String imageRef) {
         int colon = imageRef.lastIndexOf(':');
         if (colon < 0 || imageRef.lastIndexOf('/') > colon) {
