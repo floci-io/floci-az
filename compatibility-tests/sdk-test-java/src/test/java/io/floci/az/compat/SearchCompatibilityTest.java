@@ -8,14 +8,19 @@ import com.azure.core.http.rest.RequestOptions;
 import com.azure.search.documents.SearchClient;
 import com.azure.search.documents.indexes.SearchIndexClient;
 import com.azure.search.documents.indexes.SearchIndexClientBuilder;
+import com.azure.search.documents.indexes.models.AnalyzeResult;
+import com.azure.search.documents.indexes.models.AnalyzeTextOptions;
 import com.azure.search.documents.indexes.models.CorsOptions;
 import com.azure.search.documents.indexes.models.GetIndexStatisticsResult;
 import com.azure.search.documents.indexes.models.HnswAlgorithmConfiguration;
+import com.azure.search.documents.indexes.models.LexicalAnalyzerName;
+import com.azure.search.documents.indexes.models.LexicalNormalizerName;
 import com.azure.search.documents.indexes.models.SearchField;
 import com.azure.search.documents.indexes.models.SearchFieldDataType;
 import com.azure.search.documents.indexes.models.SearchIndex;
 import com.azure.search.documents.indexes.models.SearchServiceStatistics;
 import com.azure.search.documents.indexes.models.SearchSuggester;
+import com.azure.search.documents.indexes.models.SynonymMap;
 import com.azure.search.documents.indexes.models.VectorSearch;
 import com.azure.search.documents.indexes.models.VectorSearchProfile;
 import com.azure.search.documents.models.FacetResult;
@@ -55,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Index management, documents and queries on the Azure AI Search data plane, through {@code SearchIndexClient}
+ * Index management, documents, queries, synonym maps and analysis on the Azure AI Search data plane, through {@code SearchIndexClient}
  * and {@code SearchClient}. The service is created through ARM first, and the client signs in with its admin key.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -326,6 +331,44 @@ class SearchCompatibilityTest {
     }
 
     /** An action of {@code type} on a document of the given names and values. */
+    @Test
+    @DisplayName("a synonym map expands searches, and analysis breaks a text into tokens")
+    void aSynonymMapExpandsSearchesAndAnalysisBreaksATextIntoTokens() {
+        SynonymMap created = client.createSynonymMap(new SynonymMap("amenities", "wifi, internet"));
+        assertNotNull(created.getETag());
+        assertTrue(client.listSynonymMapNames().stream().anyMatch("amenities"::equals));
+
+        client.createIndex(new SearchIndex("hotels-synonyms",
+                new SearchField("hotelId", SearchFieldDataType.STRING).setKey(true),
+                new SearchField("hotelName", SearchFieldDataType.STRING).setSearchable(true)
+                        .setSynonymMapNames("amenities")));
+        SearchClient docs = client.getSearchClient("hotels-synonyms");
+        docs.indexDocuments(new IndexDocumentsBatch(List.of(
+                action(IndexActionType.UPLOAD, "hotelId", "1", "hotelName", "Free wifi"),
+                action(IndexActionType.UPLOAD, "hotelId", "2", "hotelName", "Quiet inn"))));
+        assertEquals(List.of("1"), ids(docs.search(new SearchOptions().setSearchText("internet"))));
+
+        // An update applies to the next search.
+        client.createOrUpdateSynonymMap(new SynonymMap("amenities", "wifi, internet", "inn, lodge")
+                .setETag(created.getETag()));
+        assertEquals(List.of("2"), ids(docs.search(new SearchOptions().setSearchText("lodge"))));
+
+        AnalyzeResult analyzed = client.analyzeText("hotels-synonyms",
+                new AnalyzeTextOptions("One two").setAnalyzerName(LexicalAnalyzerName.WHITESPACE));
+        assertEquals(List.of("One 0 3 0", "two 4 7 1"), analyzed.getTokens().stream()
+                .map(t -> t.getToken() + " " + t.getStartOffset() + " " + t.getEndOffset() + " " + t.getPosition())
+                .toList());
+        AnalyzeResult normalized = client.analyzeText("hotels-synonyms",
+                new AnalyzeTextOptions("One two").setNormalizerName(LexicalNormalizerName.LOWERCASE));
+        assertEquals("one two", normalized.getTokens().get(0).getToken());
+
+        client.deleteIndex("hotels-synonyms");
+        client.deleteSynonymMap("amenities");
+        HttpResponseException missing = assertThrows(HttpResponseException.class,
+                () -> client.getSynonymMap("amenities"));
+        assertEquals(404, missing.getResponse().getStatusCode());
+    }
+
     private static IndexAction action(IndexActionType type, Object... namesAndValues) {
         Map<String, Object> document = new LinkedHashMap<>();
         for (int i = 0; i < namesAndValues.length; i += 2) {

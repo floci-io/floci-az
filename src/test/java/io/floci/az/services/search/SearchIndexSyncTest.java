@@ -18,6 +18,7 @@ import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -52,7 +53,8 @@ class SearchIndexSyncTest {
         when(manager.running()).thenReturn(Optional.of(engine));
         client = mock(SearchSolrClient.class);
         changes = new SearchChanges();
-        sync = new SearchIndexSync(manager, client, changes, mock(SearchDocuments.class));
+        sync = new SearchIndexSync(manager, client, changes, mock(SearchDocuments.class),
+                mock(SearchSynonymMaps.class));
     }
 
     private String query(String index) {
@@ -95,7 +97,8 @@ class SearchIndexSyncTest {
         verify(client, timeout(5000).times(3)).deleteCollection(BASE, dropped);
         query("b");
         verify(client, after(300).times(3)).deleteCollection(BASE, dropped);
-        verify(client, times(1)).createCollection(eq(BASE), eq(SearchSolrSchema.collection("c", "svc", "b")), any());
+        verify(client, times(1)).createCollection(eq(BASE), eq(SearchSolrSchema.collection("c", "svc", "b")), any(),
+                any());
     }
 
     @Test
@@ -124,7 +127,7 @@ class SearchIndexSyncTest {
         changes.indexesDropped(List.of(SearchChanges.indexId("c", "svc", "a")));
 
         assertThat(query("a"), equalTo(collection));
-        verify(client, times(2)).createCollection(eq(BASE), eq(collection), any());
+        verify(client, times(2)).createCollection(eq(BASE), eq(collection), any(), any());
     }
 
     @Test
@@ -148,4 +151,70 @@ class SearchIndexSyncTest {
             throw new IllegalStateException(e);
         }
     }
+
+    @Test
+    void aBuildSolrRefusedIsNotTriedAgainUntilTheIndexChanges() {
+        String collection = SearchSolrSchema.collection("c", "svc", "a");
+        doThrow(new SearchSolrClient.SolrError(400, "bad option")).doNothing()
+                .when(client).createCollection(eq(BASE), eq(collection), any(), any());
+
+        for (int i = 0; i < 3; i++) {
+            assertThat(unavailable(() -> query("a")), is(true));
+        }
+        // Built once; the next two queries answered at once, without deleting and reindexing the collection.
+        verify(client, times(1)).createCollection(eq(BASE), eq(collection), any(), any());
+
+        // Another definition is built again, and this time Solr takes it.
+        Map<String, Object> changed = Map.of("name", "idx", "description", "fixed",
+                "fields", List.of(Map.of("name", "id", "type", "Edm.String", "key", true, "searchable", false)));
+        assertThat(sync.locked("c", "svc", "a", () -> sync.current("c", "svc", "a", changed).collection()),
+                equalTo(collection));
+        verify(client, times(2)).createCollection(eq(BASE), eq(collection), any(), any());
+    }
+
+    @Test
+    void aBuildThatFailedForAnotherReasonIsTriedAgainByTheNextQuery() {
+        String collection = SearchSolrSchema.collection("c", "svc", "a");
+        doThrow(new SearchSolrClient.SolrError(500, "busy")).doNothing()
+                .when(client).createCollection(eq(BASE), eq(collection), any(), any());
+        assertThat(unavailable(() -> query("a")), is(true));
+        assertThat(query("a"), equalTo(collection));
+        verify(client, times(2)).createCollection(eq(BASE), eq(collection), any(), any());
+    }
+
+    @Test
+    void aSynonymMapUpdateReloadsTheCollectionWithoutSendingADocumentAgain() {
+        SearchSynonymMaps maps = mock(SearchSynonymMaps.class);
+        sync = new SearchIndexSync(manager, client, changes, mock(SearchDocuments.class), maps);
+        Map<String, Object> definition = Map.of("name", "idx", "fields", List.of(
+                Map.of("name", "id", "type", "Edm.String", "key", true, "searchable", false),
+                Map.of("name", "title", "type", "Edm.String", "searchable", true, "synonymMaps", List.of("m"))));
+        when(maps.etag("c", "svc", "m")).thenReturn(Optional.of("e1"), Optional.of("e2"), Optional.of("e3"));
+        when(maps.find("c", "svc", "m")).thenReturn(Optional.of(new SearchSynonymMaps.Rules("a, b", "e1")),
+                Optional.of(new SearchSynonymMaps.Rules("a, b, c", "e2")),
+                Optional.of(new SearchSynonymMaps.Rules("a, b, c", "e3")));
+        String collection = SearchSolrSchema.collection("c", "svc", "a");
+        sync.locked("c", "svc", "a", () -> sync.current("c", "svc", "a", definition).collection());
+        verify(client, times(1)).createCollection(eq(BASE), eq(collection), any(), any());
+        clearInvocations(client);
+        for (int i = 0; i < 2; i++) {
+            sync.locked("c", "svc", "a", () -> sync.current("c", "svc", "a", definition).collection());
+        }
+        // The new rules written over their file and reloaded; the same rules again change nothing.
+        verify(client, times(0)).createCollection(any(), any(), any(), any());
+        verify(client, times(1)).uploadFile(eq(BASE), eq(collection), any(), eq("a, b, c\n"));
+        verify(client, times(1)).reloadCollection(BASE, collection);
+        verify(client, times(0)).update(any(), any(), any(), any());
+        verify(client, times(0)).deleteCollection(BASE, collection);
+    }
+
+    private static boolean unavailable(Runnable query) {
+        try {
+            query.run();
+            return false;
+        } catch (SearchIndexSync.Unavailable e) {
+            return true;
+        }
+    }
 }
+

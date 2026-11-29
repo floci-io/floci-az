@@ -1,5 +1,7 @@
 package io.floci.az.services.search;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.XmlBuilder;
 
 import java.io.ByteArrayOutputStream;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.function.UnaryOperator;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -38,13 +41,15 @@ import java.util.zip.ZipOutputStream;
  * The document also holds the values of every element, for facets.
  *
  * <p>Azure's analyzers are Lucene's, so each maps to the same Lucene analyzer class or factory chain. A language
- * analyzer the Solr image lacks, a Microsoft one without a Lucene twin, and a custom analyzer (not served yet) fall
- * back to the standard analyzer.
+ * analyzer the Solr image lacks, and a Microsoft one without a Lucene twin, fall back to the standard analyzer. A
+ * custom analyzer of the index is written out as Solr factories ({@link SearchAnalysis}). A field with a synonym map
+ * gets a query analyzer with a synonym filter reading the map's rules, a file in the collection's configset; when its
+ * analyzer is a Lucene class with no written-out chain, its synonyms are not applied.
  */
 final class SearchSolrSchema {
 
     /** Raised when this mapping changes, so collections built by an older one are rebuilt. */
-    static final int MAPPING_VERSION = 2;
+    static final int MAPPING_VERSION = 3;
     /** The Solr field that holds the document key. */
     static final String KEY = "_key_";
     /** How deep a Solr document sits: 0 for an Azure document, 1 for an element of its complex collections. */
@@ -107,11 +112,28 @@ final class SearchSolrSchema {
      * @param multiValued    whether it holds several values: a collection, or a field under a complex collection
      * @param indexAnalyzer  the analyzer for indexing
      * @param searchAnalyzer the analyzer for queries
+     * @param synonymMap     the synonym map its queries expand with, or null; Azure allows one
      */
-    record TextField(String path, String solrName, boolean multiValued, String indexAnalyzer, String searchAnalyzer) {
+    record TextField(String path, String solrName, boolean multiValued, String indexAnalyzer, String searchAnalyzer,
+                     String synonymMap) {
+        /**
+         * The field type of the field's analysis, shared by the fields with the same: readable, and made unique by
+         * a hash of the exact names, as the readable part folds case and punctuation ({@code my-a} and
+         * {@code My_A} read the same).
+         */
         String typeName() {
-            return "t_" + typeToken(indexAnalyzer) + "__" + typeToken(searchAnalyzer);
+            String exact = indexAnalyzer + "\0" + searchAnalyzer + "\0" + (synonymMap == null ? "" : synonymMap);
+            return "t_" + typeToken(indexAnalyzer) + "__" + typeToken(searchAnalyzer)
+                    + (synonymMap == null ? "" : "__s_" + typeToken(synonymMap))
+                    + "_" + SearchAnalysis.hash(exact).substring(0, 8);
         }
+    }
+
+    /**
+     * What a new collection is given: the Schema API commands, and the files its configset needs (synonyms and word
+     * lists), by path.
+     */
+    record Schema(Map<String, Object> commands, Map<String, String> files) {
     }
 
     /**
@@ -160,11 +182,45 @@ final class SearchSolrSchema {
         }
     }
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int LAYOUTS_KEPT = 64;
+    /** Guarded by itself. In access order, so the least recently used goes first. */
+    private static final Map<String, Layout> LAYOUTS = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Layout> eldest) {
+            return size() > LAYOUTS_KEPT;
+        }
+    };
+
     private SearchSolrSchema() {
     }
 
-    /** The layout of an index definition. */
+    /**
+     * The layout of an index definition. Every query needs one, and building it builds the fields' normalizers
+     * (patterns, mapping tables), so the layouts of the last {@link #LAYOUTS_KEPT} definitions are kept, by their
+     * JSON: a definition read from storage is a new object each time, but the same text.
+     */
     static Layout layout(Map<String, Object> definition) {
+        String key;
+        try {
+            key = MAPPER.writeValueAsString(definition);
+        } catch (JsonProcessingException e) {
+            return buildLayout(definition);
+        }
+        synchronized (LAYOUTS) {
+            Layout kept = LAYOUTS.get(key);
+            if (kept != null) {
+                return kept;
+            }
+        }
+        Layout layout = buildLayout(definition);
+        synchronized (LAYOUTS) {
+            LAYOUTS.put(key, layout);
+        }
+        return layout;
+    }
+
+    private static Layout buildLayout(Map<String, Object> definition) {
         List<ValueField> values = new ArrayList<>();
         List<Scope> scopes = new ArrayList<>();
         collectValues(fields(definition), "", "", 0, definition, values, scopes);
@@ -267,8 +323,10 @@ final class SearchSolrSchema {
                     : field.get("indexAnalyzer") instanceof String name ? name : STANDARD;
             String searchAnalyzer = analyzer != null ? analyzer
                     : field.get("searchAnalyzer") instanceof String name ? name : indexAnalyzer;
+            String synonymMap = field.get("synonymMaps") instanceof List<?> maps && !maps.isEmpty()
+                    && maps.getFirst() instanceof String map ? map : null;
             found.add(new TextField(path, solrName(path), underCollection || type.startsWith("Collection("),
-                    indexAnalyzer, searchAnalyzer));
+                    indexAnalyzer, searchAnalyzer, synonymMap));
         }
     }
 
@@ -284,13 +342,25 @@ final class SearchSolrSchema {
 
     /** The Schema API commands that add an index's field types and fields to its new collection. */
     static Map<String, Object> schema(Map<String, Object> definition) {
+        return schema(definition, Map.of()).commands();
+    }
+
+    /**
+     * The Schema API commands and configset files of an index's new collection.
+     *
+     * @param synonyms the rules of each synonym map the service has that a field names, by map name; a map the
+     *                 service does not have expands nothing
+     */
+    static Schema schema(Map<String, Object> definition, Map<String, String> synonyms) {
         Layout layout = layout(definition);
         List<TextField> fields = layout.textFields();
         Map<String, Object> similarity = similarity(definition.get("similarity"));
+        SearchAnalysis.Files files = new SearchAnalysis.Files();
         Map<String, Map<String, Object>> types = new LinkedHashMap<>();
         List<Map<String, Object>> solrFields = new ArrayList<>();
         for (TextField field : fields) {
-            types.computeIfAbsent(field.typeName(), name -> fieldType(name, field, similarity));
+            types.computeIfAbsent(field.typeName(),
+                    name -> fieldType(name, field, similarity, definition, synonyms, files));
             Map<String, Object> solrField = new LinkedHashMap<>();
             solrField.put("name", field.solrName());
             solrField.put("type", field.typeName());
@@ -317,21 +387,62 @@ final class SearchSolrSchema {
         if (!solrFields.isEmpty()) {
             commands.put("add-field", solrFields);
         }
-        return commands;
+        return new Schema(commands, files.byPath());
     }
 
-    private static Map<String, Object> fieldType(String name, TextField field, Map<String, Object> similarity) {
+    private static Map<String, Object> fieldType(String name, TextField field, Map<String, Object> similarity,
+                                                 Map<String, Object> definition, Map<String, String> synonyms,
+                                                 SearchAnalysis.Files files) {
         Map<String, Object> type = new LinkedHashMap<>();
         type.put("name", name);
         type.put("class", "solr.TextField");
         type.put("similarity", similarity);
-        if (field.indexAnalyzer().equals(field.searchAnalyzer())) {
-            type.put("analyzer", analyzer(field.indexAnalyzer()));
+        String rules = field.synonymMap() == null ? null : synonyms.get(field.synonymMap());
+        if (rules != null) {
+            Optional<SearchAnalysis.Chain> index = SearchAnalysis.chain(field.indexAnalyzer(), definition, files);
+            Optional<SearchAnalysis.Chain> query = SearchAnalysis.chain(field.searchAnalyzer(), definition, files);
+            if (index.isPresent() && query.isPresent()) {
+                // Named by the map (and how its rules are read), so an update of the map rewrites this file in place.
+                boolean lettersOnly = query.get().lettersOnly();
+                UnaryOperator<String> charFilters = SearchNormalizers.charFilters(
+                        SearchAnalysis.charFilterNames(field.searchAnalyzer(), definition), definition);
+                String file = files.addNamed("synonyms", "map\0" + field.synonymMap() + "\0" + lettersOnly + "\0"
+                        + field.searchAnalyzer(), SearchSynonymMaps.solrLines(rules, lettersOnly, charFilters));
+                type.put("indexAnalyzer", index.get().json(true));
+                type.put("queryAnalyzer", query.get().withSynonyms(file).json(false));
+                return type;
+            }
+        }
+        Map<String, Object> index = analyzer(field.indexAnalyzer(), definition, files, true);
+        Map<String, Object> query = analyzer(field.searchAnalyzer(), definition, files, false);
+        if (index.equals(query)) {
+            type.put("analyzer", index);
         } else {
-            type.put("indexAnalyzer", analyzer(field.indexAnalyzer()));
-            type.put("queryAnalyzer", analyzer(field.searchAnalyzer()));
+            type.put("indexAnalyzer", index);
+            type.put("queryAnalyzer", query);
         }
         return type;
+    }
+
+    /**
+     * The Solr analyzer of an analyzer an index names: one the index defines, written out as factories, or a
+     * predefined one.
+     */
+    static Map<String, Object> analyzer(String name, Map<String, Object> definition, SearchAnalysis.Files files,
+                                        boolean forIndex) {
+        if (SearchAnalysis.component(definition, "analyzers", name).isPresent()) {
+            return SearchAnalysis.chain(name, definition, files).orElseThrow().json(forIndex);
+        }
+        return analyzer(name);
+    }
+
+    /** Whether {@code name} is one of Azure's predefined analyzers. */
+    static boolean predefinedAnalyzer(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return switch (lower) {
+            case STANDARD, "standardasciifolding.lucene", "keyword", "simple", "whitespace", "stop", "pattern" -> true;
+            default -> lower.endsWith(".lucene") || lower.endsWith(".microsoft");
+        };
     }
 
     /** The Solr analyzer of an Azure analyzer name. */
@@ -518,6 +629,14 @@ final class SearchSolrSchema {
      * added with the Schema API.
      */
     static byte[] baseConfigSet() {
+        return baseConfigSet(Map.of());
+    }
+
+    /**
+     * The base configset with more files: the stopword lists and contractions of Solr's {@code _default} configset,
+     * by their path in it ({@code lang/stopwords_fr.txt}), which the language chains and stopword filters read.
+     */
+    static byte[] baseConfigSet(Map<String, String> extra) {
         String solrconfig = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("config")
@@ -566,10 +685,36 @@ final class SearchSolrSchema {
             zip.putNextEntry(new ZipEntry("managed-schema.xml"));
             zip.write(schema.getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
+            for (Map.Entry<String, String> file : new TreeMap<>(extra).entrySet()) {
+                zip.putNextEntry(new ZipEntry(file.getKey()));
+                zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
         } catch (IOException e) {
             throw new UncheckedIOException("The Solr configset could not be zipped", e);
         }
         return bytes.toByteArray();
+    }
+
+    /**
+     * A word list of Solr's {@code _default} configset as one word a line. The Snowball lists hold several words a
+     * line and start comments with {@code |}; the others start them with {@code #}.
+     */
+    static String plainWordList(String content) {
+        StringBuilder words = new StringBuilder();
+        for (String line : content.split("\r?\n")) {
+            String text = line.startsWith("#") ? "" : line;
+            int bar = text.indexOf('|');
+            if (bar >= 0) {
+                text = text.substring(0, bar);
+            }
+            for (String word : text.trim().split("\\s+")) {
+                if (!word.isEmpty()) {
+                    words.append(word).append('\n');
+                }
+            }
+        }
+        return words.toString();
     }
 
     // ── Small helpers ────────────────────────────────────────────────────────

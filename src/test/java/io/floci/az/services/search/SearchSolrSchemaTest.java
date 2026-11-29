@@ -52,8 +52,9 @@ class SearchSolrSchemaTest {
         Map<String, Object> schema = SearchSolrSchema.schema(HOTELS);
 
         List<Map<String, Object>> types = list(schema.get("add-field-type"));
-        assertThat(types.stream().map(type -> type.get("name")).toList(), contains("t_standard_lucene__standard_lucene",
-                "t_en_lucene__en_lucene", "t_keyword__whitespace"));
+        assertThat(types.stream().map(type -> String.valueOf(type.get("name")).replaceAll("_[0-9a-f]{8}$", ""))
+                .toList(), contains("t_standard_lucene__standard_lucene", "t_en_lucene__en_lucene",
+                "t_keyword__whitespace"));
         assertThat(types.getFirst().get("analyzer"),
                 equalTo(Map.of("class", "org.apache.lucene.analysis.standard.StandardAnalyzer")));
         assertThat(types.get(1).get("analyzer"),
@@ -66,7 +67,7 @@ class SearchSolrSchemaTest {
                 equalTo(Map.of("class", "solr.BM25SimilarityFactory", "k1", "1.5", "b", "0.75")));
 
         List<Map<String, Object>> solrFields = list(schema.get("add-field"));
-        assertThat(solrFields.get(2), equalTo(Map.of("name", "tags", "type", "t_keyword__whitespace",
+        assertThat(solrFields.get(2), equalTo(Map.of("name", "tags", "type", types.get(2).get("name"),
                 "indexed", true, "stored", true, "multiValued", true)));
     }
 

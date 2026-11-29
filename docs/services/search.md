@@ -9,8 +9,8 @@ documents of each index, and full-text search over them. The other `az search` c
 served yet: see [Notes & limitations](#notes-limitations).
 
 > **Full-text search, filters, sorting and facets.** A search runs the simple or full Lucene syntax
-> with Azure's analyzers, BM25 scores, highlights, scoring profiles and paging, and takes `$filter`,
-> `$orderby` and facets. Suggestions, autocomplete, vector and semantic queries are not served yet.
+> with Azure's analyzers, an index's custom analyzers and synonym maps, BM25 scores, highlights,
+> scoring profiles and paging, and takes `$filter`, `$orderby` and facets. Suggestions, autocomplete, vector and semantic queries are not served yet.
 
 > **Queries run in a Solr sidecar.** The first search service pulls and starts one shared
 > `solr:10.1.0-slim` container, `floci-az-search-default`, and deleting the last one removes it.
@@ -37,8 +37,14 @@ served yet: see [Notes & limitations](#notes-limitations).
   `400 FailedIdentityOperation`. Ids a caller sends are read-only and are not echoed
 - **Indexes**: create (`POST` and `PUT`), update, get, list with `$select`, and delete, with
   `@odata.etag` and the `If-Match` / `If-None-Match` conditions. Field definitions are validated and
-  answered with Azure's attribute defaults; scoring profiles, analyzers, suggesters, and the semantic
-  and vector configuration are stored and answered as they were sent
+  answered with Azure's attribute defaults; custom analyzers, tokenizers, token filters, char filters
+  and normalizers apply (see [Analysis](#analysis)), and scoring profiles, suggesters, and the
+  semantic and vector configuration are stored and answered as they were sent
+- **Synonym maps**: create (`POST` and `PUT`), update, get, list with `$select`, and delete, with
+  `@odata.etag` and the `If-Match` / `If-None-Match` conditions. Rules are checked as Solr's parser
+  reads them, and searches of the fields that name a map expand it. See [Synonym maps](#synonym-maps)
+- **Analysis**: `search.analyze` with an analyzer, a tokenizer with token and char filters, or a
+  normalizer. See [Analysis](#analysis)
 - **Documents**: a batch of `upload`, `merge`, `mergeOrUpload` and `delete` actions, a lookup by key
   with `$select`, and `$count`. Values are checked against their fields and answered in Azure's shapes
 - **Statistics**: `search.stats` of an index and `servicestats` of the service, with real document
@@ -74,6 +80,14 @@ DELETE /{name}-search/indexes('{index}')             # If-Match, If-None-Match
 GET    /{name}-search/indexes('{index}')/search.stats
 GET    /{name}-search/servicestats
 
+POST   /{name}-search/synonymmaps
+GET    /{name}-search/synonymmaps                    # $select
+PUT    /{name}-search/synonymmaps('{map}')           # If-Match, If-None-Match
+GET    /{name}-search/synonymmaps('{map}')
+DELETE /{name}-search/synonymmaps('{map}')           # If-Match, If-None-Match
+
+POST   /{name}-search/indexes('{index}')/search.analyze
+
 POST   /{name}-search/indexes('{index}')/docs/search.index   # allowUnsafeKeys
 GET    /{name}-search/indexes('{index}')/docs('{key}')       # $select
 GET    /{name}-search/indexes('{index}')/docs/$count
@@ -82,7 +96,7 @@ POST   /{name}-search/indexes('{index}')/docs/search.post.search
 GET    /{name}-search/indexes('{index}')/docs        # search, $top, $skip, ... as query parameters
 ```
 
-`indexes/{index}` is accepted for `indexes('{index}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
+`indexes/{index}` is accepted for `indexes('{index}')`, `synonymmaps/{map}` for `synonymmaps('{map}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
 api-version is served the same way.
 
 The shapes below follow `2025-09-01`, but the SDKs send newer versions by default: Python
@@ -284,6 +298,149 @@ this property to null". Sending a different key rotates it.
 
 ---
 
+## Synonym maps
+
+A map is `{"name", "format": "solr", "synonyms", "encryptionKey"}`: `solr` is the only format, and
+`synonyms` holds the rules, one a line. The answers follow the SDK test recordings: `201` on create,
+`200` on an update, `204` on delete, `412` for a stale ETag, the map with `@odata.etag` and
+`encryptionKey` (`null` when none was sent), and the list in name order.
+
+```
+# equivalent terms: each finds the others
+wifi, internet, wireless
+# an explicit mapping: hotel and motel find inn
+hotel, motel => inn
+```
+
+A `#` starts a comment only at the start of a line.
+
+- **Rules are checked as Solr's parser reads them.** A rule with a second `=>` is `400
+  InvalidRequestParameter`, "Syntax error in line 1: 'a => b => c'. Only one explicit mapping (=>) can
+  be specified in a synonym rule.", as recorded. A term that is only blanks (`a, ,b`) is refused in
+  floci-az's words. As in Solr, a backslash escapes the next character, empty parts are skipped, so
+  `a,,b` is `a, b`, and a line ends at `\r\n`, `\n` or a lone `\r`
+- **A missing map** is `404` in Azure's two wordings: "No synonym map with the name 'x' was found in
+  service 'y'." on a get, "No synonymMap with the name 'x' was found in a service named 'y'." on a
+  delete. A `POST` of a name that is taken is `400 ResourceNameAlreadyInUse`, as for an index
+- **Names** follow the index naming rules, and floci-az's message refuses others
+- **Quotas are reported, not enforced**: `servicestats` counts the maps against the SKU's quota (see
+  [Notes & limitations](#notes-limitations)), and Azure's limit on rules per map is not checked
+
+### Synonyms at query time
+
+A searchable field that names a map in `synonymMaps` expands the terms of a search with its rules:
+`internet` finds a document with `wifi`, and `motel => inn` searches `inn` for `motel`. As on Azure,
+the rules apply to the query only, so a map update takes effect on the next search without
+reindexing. The rules run after the analyzer's lower-casing, so they match whatever the case.
+
+- **A map update applies at once, without reindexing.** The next search of an index writes the new
+  rules into its collection in the Solr sidecar and reloads it; no document is sent again, and an
+  update with the same rules changes nothing. A map created or deleted after the index named it
+  rebuilds the collection instead
+- **A deleted map fails the searches of its fields.** As Microsoft Learn documents, a search that
+  includes a field whose map is gone answers `404`: one over that field in `searchFields`, or over
+  all the searchable fields. A search of other fields, or a filter alone, still runs. A field naming
+  a map that was never created answers the same, as nothing records Azure telling the two apart; the
+  message is floci-az's. The index itself is accepted either way, and the searches work again once
+  the map exists
+- **The rules are analyzed as the field's text is**, with its tokenizer and that tokenizer's
+  options, after the analyzer's `mapping` and `pattern_replace` char filters (`e-mail` becomes
+  `e_mail` in a rule as in the text). Other char filters, and token filters before the synonyms
+  (`lowercase` aside), do not touch the rules
+- **Language analyzers** apply synonyms when floci-az writes out their chain: the `xx.lucene` and
+  `xx.microsoft` analyzers of English, French, German, Spanish, Italian, Portuguese (both), Catalan,
+  Turkish, Dutch, Swedish, Danish, Norwegian, Finnish, Russian, Hungarian, Romanian, Basque and
+  Armenian. A field with another language analyzer and a synonym map searches without the map
+- **Terms without a letter or a digit** (`&`, `-`) are left out of the rules a search uses, and so
+  are terms of digits alone on a field whose analyzer splits on letters (`simple`, `stop`, the
+  `letter` and `lowercase` tokenizers). A mapping left with an empty side goes with them. The
+  tokenizer would break such a term into no token, and Solr would then refuse the whole map. The map
+  itself keeps its rules as they were sent
+
+---
+
+## Analysis
+
+An index's `analyzers`, `tokenizers`, `tokenFilters`, `charFilters` and `normalizers` apply as Azure
+applies them. Each custom component runs the Lucene component it is named after, with its options,
+in the index's Solr collection: a `CustomAnalyzer` is its char filters, tokenizer and token filters
+in order, and the `PatternAnalyzer`, `StandardAnalyzer` and `StopAnalyzer` types take their options.
+Word lists (stopwords, keep words, protected words, mappings, stemmer overrides, synonyms) go into the
+collection as files. These run differently, as the Solr image has nothing that matches them:
+
+- `microsoft_language_tokenizer` and `microsoft_language_stemming_tokenizer` tokenize as
+  `standard_v2`
+- `tokenChars` of the n-gram tokenizers is not applied
+- a path hierarchy tokenizer drops a path longer than its `maxTokenLength`, as Learn documents, with
+  a length filter after it
+- the `haasePhonetik` encoder runs as `cologne`, and the Snowball `kp` and `lovins` stemmers, gone
+  from Lucene 10, run as `dutch` and `porter`
+- `unique` removes duplicates at the same position only, whatever `onlyOnSamePosition` says
+- the `sorani` stopword list is empty
+- a pattern capture filter with several patterns captures with their alternation
+- a component an analyzer names that is neither predefined nor defined in the index is left out
+
+An option Lucene would refuse is refused when the index is created or updated, with `400`, an empty
+`code` and floci-az's words, so that Solr can always build the index:
+
+- a value of the wrong type (a number for `flags`, a string for a word list), and a word list entry
+  that spans lines
+- a `pattern` (or a `patterns` entry) that is not a valid regular expression, a missing pattern of a
+  pattern replace filter, a replacement with a trailing backslash or a `$` that names no group, and a
+  pattern tokenizer's `group` that is not a group of its pattern
+- a number outside the 32-bit range the spec gives every option, a `minGram` under 1 or above `maxGram`, a `minShingleSize` under 2 or above `maxShingleSize`, a
+  length filter's `min` above its `max`, a `maxTokenCount` under 1, and a `maxTokenLength`, gram,
+  shingle, word or truncation size outside 1 to 300. 300 is Azure's limit everywhere the spec states
+  one; for shingles it is floci-az's
+- a path hierarchy `delimiter` or `replacement` that is not one character, and a negative `skip`
+- a dictionary decompounder without words, a mapping without `=>`, with nothing before it, or of a
+  key mapped twice, and a synonym filter rule Solr cannot parse
+
+If Solr still refuses to build an index, its searches answer `503` until the index or one of its
+synonym maps changes; floci-az does not try to build it again on every query.
+
+### Normalizers
+
+Normalizers run in floci-az itself, on the values of filterable, sortable and facetable strings and
+on the literals compared with them. The predefined `lowercase`, `uppercase`, `asciifolding`,
+`elision` and `standard` follow Lucene's filters. A custom normalizer runs its char filters (the
+index's `mapping` and `pattern_replace` ones), then its token filters: those five, the index's own
+`asciifolding` and `elision` filters with their options, and `arabic_normalization`, `cjk_width`,
+`german_normalization`, `persian_normalization`, `scandinavian_normalization` and
+`scandinavian_folding`. `hindi_normalization`, `indic_normalization` and `sorani_normalization` are
+not applied. A `pattern_replace` char filter's pattern may read up to 10 million characters of one
+value (a few tens of milliseconds); a value that needs more (a pattern that backtracks without end)
+is left as it is, with a warning in the log, so one slow pattern cannot hold up the index. The limit
+is a count, not a time, so the same value always comes out the same: a document's value and a
+filter's literal agree, and the other values are normalized as usual.
+
+### search.analyze
+
+```bash
+curl -X POST "$EP/indexes('hotels')/search.analyze?api-version=2025-09-01" -H "api-key: $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"text": "One two", "analyzer": "whitespace"}'
+# {"@odata.context": ".../$metadata#Microsoft.Azure.Search.V2025_09_01.AnalyzeResult",
+#  "tokens": [{"token": "One", "startOffset": 0, "endOffset": 3, "position": 0},
+#             {"token": "two", "startOffset": 4, "endOffset": 7, "position": 1}]}
+```
+
+A request names exactly one of `analyzer`, `tokenizer` (with `tokenFilters` and `charFilters` if it
+wants) or `normalizer`, each predefined or defined in the index. The tokens, offsets and positions
+are Lucene's, as the SDK test recordings show them. A normalizer answers the whole text as one token.
+
+- An analyzer or a tokenizer runs in the Solr sidecar and answers `503` without it, as a search does.
+  A normalizer needs no sidecar
+- Analysis runs in one Solr collection of its own, not the index's: it never waits for the index's
+  documents to be indexed, and works even when Solr could not build the index. Each analysis becomes
+  a field type of that collection, kept for the next request: up to 32 across all indexes, past
+  which the least recently used goes
+- A request without `text`, with none or more than one of the three, with filters but no
+  `tokenizer` (the spec allows them with a tokenizer only), or with a name the index does not know is `400` with an empty `code`, in floci-az's
+  words. An index that does not exist is `404`
+
+---
+
 ## Documents
 
 The operations follow the data-plane spec (`searchindex.json`, `2025-09-01`), and where it is silent the
@@ -399,8 +556,7 @@ these numbers and their messages are floci-az's.
   `2026-01-02T10:00:00Z` or with an offset, `INF`, `-INF`, `NaN` and `geography'POINT(lon lat)'`. The
   constant may stand on either side
 - **Strings** compare the whole value, letter for letter, after the field's `normalizer`
-  (`standard`, `lowercase`, `uppercase`, `asciifolding`, `elision`, or a custom one's token filters
-  of these names); `gt` and the others compare ordinally. A bare boolean field is a test of itself
+  (see [Normalizers](#normalizers)); `gt` and the others compare ordinally. A bare boolean field is a test of itself
 - **Null:** `eq null` matches a document without a value, and `ne` is true for one, so
   `rating ne 4` matches it. Only `eq` and `ne` take `null`. A `NaN` is a value, so `ne null` finds it,
   but it equals nothing and is neither less nor greater than anything
@@ -526,8 +682,8 @@ its data, but its resource group answers `404`.
 
 ## Notes & limitations
 
-- **Not served yet:** suggestions, autocomplete, synonym maps, indexers, data sources, skillsets, vector and semantic queries; and
-  `search.analyze`. Index aliases, a stable operation from api-version `2026-04-01`, are not served
+- **Not served yet:** suggestions, autocomplete, indexers, data sources, skillsets, vector and
+  semantic queries. Index aliases, a stable operation from api-version `2026-04-01`, are not served
   either.
 - **Searches need Docker.** They run in the Solr sidecar and answer `503` without it. The `503` and its
   message are floci-az's: Azure has no equivalent.
@@ -535,8 +691,9 @@ its data, but its resource group answers `404`.
   scores of several fields is not documented. floci-az adds them up, so the numbers may differ, and so
   may the order of near ties.
 - **Analyzers.** `xx.microsoft` analyzers run the Lucene analyzer of their language. Languages Lucene
-  has no analyzer for (`pl.lucene`, among others), and custom analyzers, run the standard analyzer.
-  Chinese runs Lucene's CJK bigram analyzer.
+  has no analyzer for (`pl.lucene`, among others) run the standard analyzer. Chinese runs Lucene's
+  CJK bigram analyzer. The custom components that run differently are listed under
+  [Analysis](#analysis).
 - **Scoring functions are approximate.** Learn gives no formula for how a function's boost and
   interpolation combine with the text score; the one under [Scoring functions](#scoring-functions) is
   floci-az's. The order they give follows Azure's intent, the numbers may differ.

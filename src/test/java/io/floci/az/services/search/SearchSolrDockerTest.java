@@ -13,6 +13,7 @@ import org.junit.jupiter.api.TestInstance;
 
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -20,6 +21,7 @@ import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -103,6 +105,7 @@ class SearchSolrDockerTest {
 
     private boolean loaded;
     private boolean inventoryLoaded;
+    private boolean analysisLoaded;
 
     /** A filesystem check only: Quarkus is not listening yet when this runs. */
     @BeforeAll
@@ -557,5 +560,349 @@ class SearchSolrDockerTest {
 
     private List<String> boosted(String body) {
         return inventorySearch(body).then().statusCode(200).extract().jsonPath().getList("value.id", String.class);
+    }
+
+    // ── Synonyms, custom analyzers and analysis (Phase 5a) ───────────────────
+
+    private static Response analyze(String index, String body) {
+        return given().contentType("application/json").body(body)
+            .when().post(BASE + "/indexes('" + index + "')/search.analyze" + API);
+    }
+
+    private static void synonymMap(String name, String rules) {
+        given().contentType("application/json").header("Prefer", "return=representation")
+            .body("{\"name\": \"" + name + "\", \"format\": \"solr\", \"synonyms\": \"" + rules + "\"}")
+            .when().put(BASE + "/synonymmaps('" + name + "')" + API).then().statusCode(anyOf(equalTo(200), equalTo(201)));
+    }
+
+    private static List<String> found(String index, String body) {
+        return search(index, body).then().statusCode(200).extract().jsonPath().getList("value.id", String.class);
+    }
+
+    @Test
+    void aSynonymMapExpandsTheQueriesOfTheFieldsThatNameItAndItsUpdatesApply() {
+        synonymMap("amenities", "wifi, internet\\nmotel => inn");
+        createIndex("""
+                {"name": "synonyms", "fields": [
+                  {"name": "id", "type": "Edm.String", "key": true},
+                  {"name": "title", "type": "Edm.String", "synonymMaps": ["amenities"]},
+                  {"name": "plain", "type": "Edm.String"},
+                  {"name": "story", "type": "Edm.String", "analyzer": "en.lucene", "synonymMaps": ["amenities"]},
+                  {"name": "missing", "type": "Edm.String", "synonymMaps": ["nosuchmap"]}]}""");
+        upload("synonyms", """
+                {"id": "1", "title": "Free wifi", "plain": "free wifi", "story": "Guests running to the beach"},
+                {"id": "2", "title": "The old inn", "plain": "the old inn"},
+                {"id": "3", "title": "Roadside motel", "plain": "roadside motel", "missing": "motel"}""");
+
+        // Equivalent terms find each other, on the fields that name the map only.
+        assertThat(found("synonyms", "{\"search\": \"internet\", \"searchFields\": \"title\"}"), contains("1"));
+        assertThat(found("synonyms", "{\"search\": \"internet\", \"searchFields\": \"plain\"}"), hasSize(0));
+        // An explicit mapping rewrites the query: motel finds inn, and no longer motel itself.
+        assertThat(found("synonyms", "{\"search\": \"motel\", \"searchFields\": \"title\"}"), contains("2"));
+        // Learn: a query that includes a field whose map is gone fails with a 404, here a map never created too,
+        // and so does one over all the searchable fields; a filter alone, or a search of other fields, still runs.
+        search("synonyms", "{\"search\": \"motel\", \"searchFields\": \"missing\"}").then().statusCode(404)
+            .body("error.message", containsString("'nosuchmap'"));
+        search("synonyms", "{\"search\": \"motel\"}").then().statusCode(404);
+        assertThat(found("synonyms", "{\"search\": \"*\", \"filter\": \"id eq '3'\"}"), contains("3"));
+
+        // A language analyzer keeps stemming its field with synonyms written into it.
+        synonymMap("amenities", "wifi, internet\\nmotel => inn\\nbeach, seaside");
+        assertThat(found("synonyms", "{\"search\": \"seaside\", \"searchFields\": \"story\"}"), contains("1"));
+        assertThat(found("synonyms", "{\"search\": \"run\", \"searchFields\": \"story\"}"), contains("1"));
+        // The update reloaded the collection without reindexing: the new rule applies to the other field too.
+        assertThat(found("synonyms", "{\"search\": \"seaside\", \"searchFields\": \"title\"}"), hasSize(0));
+        upload("synonyms", "{\"id\": \"4\", \"title\": \"Beach house\"}");
+        assertThat(found("synonyms", "{\"search\": \"seaside\", \"searchFields\": \"title\"}"), contains("4"));
+
+        // Deleting the map fails the searches of its fields until it is back.
+        given().when().delete(BASE + "/synonymmaps('amenities')" + API).then().statusCode(204);
+        search("synonyms", "{\"search\": \"internet\", \"searchFields\": \"title\"}").then().statusCode(404);
+        assertThat(found("synonyms", "{\"search\": \"inn\", \"searchFields\": \"plain\"}"), contains("2"));
+        synonymMap("amenities", "wifi, internet");
+        assertThat(found("synonyms", "{\"search\": \"internet\", \"searchFields\": \"title\"}"), contains("1"));
+    }
+
+    @Test
+    void synonymRulesPassThroughTheCharFiltersOfTheFieldsAnalyzer() {
+        // Learn: synonyms are subject to the same text analysis as the field. Its char filter makes e-mail one token,
+        // e_mail; so must the rule, or it would name tokens the field never has.
+        synonymMap("hyphenated", "e-mail, post");
+        createIndex("""
+                {"name": "hyphens", "fields": [
+                  {"name": "id", "type": "Edm.String", "key": true},
+                  {"name": "body", "type": "Edm.String", "analyzer": "joined", "synonymMaps": ["hyphenated"]}],
+                 "analyzers": [{"@odata.type": "#Microsoft.Azure.Search.CustomAnalyzer", "name": "joined",
+                   "tokenizer": "standard_v2", "tokenFilters": ["lowercase"], "charFilters": ["dashes"]}],
+                 "charFilters": [{"@odata.type": "#Microsoft.Azure.Search.MappingCharFilter", "name": "dashes",
+                   "mappings": ["-=>_"]}]}""");
+        upload("hyphens", "{\"id\": \"1\", \"body\": \"Send an e-mail\"}");
+        assertThat(found("hyphens", "{\"search\": \"post\"}"), contains("1"));
+    }
+
+    @Test
+    void aSynonymTermTheTokenizerDropsLeavesTheIndexSearchable() {
+        // Solr refuses a rules file whose term analyzes to no token; floci-az leaves such a term out.
+        synonymMap("symbols", "and, &\\nplus, +, extra\\n123, onetwothree");
+        // The simple analyzer's letter tokenizer also breaks digits alone into no token.
+        createIndex("""
+                {"name": "symbols", "fields": [
+                  {"name": "id", "type": "Edm.String", "key": true},
+                  {"name": "title", "type": "Edm.String", "synonymMaps": ["symbols"]},
+                  {"name": "letters", "type": "Edm.String", "analyzer": "simple", "synonymMaps": ["symbols"]}]}""");
+        upload("symbols", "{\"id\": \"1\", \"title\": \"Bed plus breakfast\", \"letters\": \"Bed plus\"}");
+        assertThat(found("symbols", "{\"search\": \"extra\", \"searchFields\": \"title\"}"), contains("1"));
+        assertThat(found("symbols", "{\"search\": \"extra\", \"searchFields\": \"letters\"}"), contains("1"));
+    }
+
+    @Test
+    void aCustomAnalyzerSearchesAsTheRecordingShows() {
+        // java CustomAnalyzerTests.canSearchWithCustomAnalyzer.
+        createIndex("""
+                {"name": "emails", "fields": [
+                  {"name": "id", "type": "Edm.String", "key": true},
+                  {"name": "message", "type": "Edm.String", "searchable": true, "analyzer": "my_email_analyzer"}],
+                 "analyzers": [{"@odata.type": "#Microsoft.Azure.Search.CustomAnalyzer", "name": "my_email_analyzer",
+                   "tokenizer": "standard_v2", "charFilters": ["my_email_filter"]}],
+                 "charFilters": [{"@odata.type": "#Microsoft.Azure.Search.PatternReplaceCharFilter",
+                   "name": "my_email_filter", "pattern": "@", "replacement": "_"}]}""");
+        upload("emails", """
+                {"id": "1", "message": "My email is someone@somewhere.something."},
+                {"id": "2", "message": "His email is someone@nowhere.nothing."}""");
+        assertThat(found("emails", "{\"search\": \"someone@somewhere.something\"}"), contains("1"));
+    }
+
+    /** Every kind of custom component, each in an analyzer of its own that a field uses, so Solr builds each. */
+    private static final List<String> TOKENIZERS = List.of(
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.ClassicTokenizer\", \"maxTokenLength\": 100}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.EdgeNGramTokenizer\", \"minGram\": 1, \"maxGram\": 3,"
+                    + " \"tokenChars\": [\"letter\"]}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.KeywordTokenizer\", \"bufferSize\": 100}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.KeywordTokenizerV2\", \"maxTokenLength\": 100}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.MicrosoftLanguageTokenizer\", \"language\": \"english\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.MicrosoftLanguageStemmingTokenizer\","
+                    + " \"language\": \"french\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.NGramTokenizer\", \"minGram\": 2, \"maxGram\": 3}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PathHierarchyTokenizerV2\", \"delimiter\": \"/\","
+                    + " \"replacement\": \"-\", \"reverse\": true, \"skip\": 1}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternTokenizer\", \"pattern\": \"\\\\s+\","
+                    + " \"flags\": \"CASE_INSENSITIVE|COMMENTS\", \"group\": -1}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.StandardTokenizer\", \"maxTokenLength\": 100}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.StandardTokenizerV2\", \"maxTokenLength\": 100}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.UaxUrlEmailTokenizer\", \"maxTokenLength\": 100}");
+
+    private static final List<String> TOKEN_FILTERS = List.of(
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.AsciiFoldingTokenFilter\", \"preserveOriginal\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.CjkBigramTokenFilter\", \"ignoreScripts\": [\"han\"],"
+                    + " \"outputUnigrams\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.CommonGramTokenFilter\", \"commonWords\": [\"the\"],"
+                    + " \"ignoreCase\": true, \"queryMode\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.DictionaryDecompounderTokenFilter\","
+                    + " \"wordList\": [\"dog\", \"house\"]}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.EdgeNGramTokenFilterV2\", \"minGram\": 1,"
+                    + " \"maxGram\": 3, \"side\": \"back\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.ElisionTokenFilter\", \"articles\": [\"l\"]}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.KeepTokenFilter\", \"keepWords\": [\"keep\"],"
+                    + " \"keepWordsCase\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.KeywordMarkerTokenFilter\", \"keywords\": [\"run\"]}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.LengthTokenFilter\", \"min\": 1, \"max\": 50}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.LimitTokenFilter\", \"maxTokenCount\": 100,"
+                    + " \"consumeAllTokens\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.NGramTokenFilterV2\", \"minGram\": 2, \"maxGram\": 3}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternCaptureTokenFilter\","
+                    + " \"patterns\": [\"(\\\\d+)\", \"([a-z]+)\"]}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternReplaceTokenFilter\", \"pattern\": \"a\","
+                    + " \"replacement\": \"b\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PhoneticTokenFilter\", \"encoder\": \"doubleMetaphone\","
+                    + " \"replace\": false}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PhoneticTokenFilter\", \"encoder\": \"beiderMorse\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.PhoneticTokenFilter\", \"encoder\": \"caverphone1\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.ShingleTokenFilter\", \"maxShingleSize\": 3,"
+                    + " \"outputUnigramsIfNoShingles\": true, \"tokenSeparator\": \"_\", \"filterToken\": \"x\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.SnowballTokenFilter\", \"language\": \"lovins\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.StemmerTokenFilter\", \"language\": \"lightNynorsk\"}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.StemmerOverrideTokenFilter\","
+                    + " \"rules\": [\"running, runs => run\"]}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.StopwordsTokenFilter\", \"stopwordsList\": \"french\","
+                    + " \"removeTrailing\": false}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.StopwordsTokenFilter\", \"stopwords\": [\"foo\"],"
+                    + " \"ignoreCase\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.SynonymTokenFilter\","
+                    + " \"synonyms\": [\"usa, united states\", \"car => auto\"], \"expand\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.TruncateTokenFilter\", \"length\": 10}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.UniqueTokenFilter\", \"onlyOnSamePosition\": true}",
+            "{\"@odata.type\": \"#Microsoft.Azure.Search.WordDelimiterTokenFilter\", \"catenateAll\": true,"
+                    + " \"protectedWords\": [\"wi-fi\"]}");
+
+    private static final List<String> TOKEN_FILTER_NAMES = List.of("arabic_normalization", "apostrophe",
+            "asciifolding", "cjk_bigram", "cjk_width", "classic", "common_grams", "edgeNGram_v2", "elision",
+            "german_normalization", "hindi_normalization", "indic_normalization", "keyword_repeat", "kstem", "length",
+            "limit", "lowercase", "nGram_v2", "persian_normalization", "phonetic", "porter_stem", "reverse",
+            "scandinavian_normalization", "scandinavian_folding", "shingle", "snowball", "sorani_normalization",
+            "stemmer", "stopwords", "trim", "truncate", "unique", "uppercase", "word_delimiter");
+
+    private static final List<String> TOKENIZER_NAMES = List.of("classic", "edgeNGram", "keyword_v2", "letter",
+            "lowercase", "microsoft_language_tokenizer", "microsoft_language_stemming_tokenizer", "nGram",
+            "path_hierarchy_v2", "pattern", "standard_v2", "uax_url_email", "whitespace");
+
+    private static String named(String component, String name) {
+        return component.replaceFirst("\\{", "{\"name\": \"" + name + "\", ");
+    }
+
+    private void analysisIndex() {
+        if (analysisLoaded) {
+            return;
+        }
+        analysisLoaded = true;
+        StringBuilder fields = new StringBuilder("{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}");
+        List<String> analyzers = new ArrayList<>();
+        for (int i = 0; i < TOKENIZERS.size(); i++) {
+            analyzers.add("{\"@odata.type\": \"#Microsoft.Azure.Search.CustomAnalyzer\", \"name\": \"tok" + i
+                    + "\", \"tokenizer\": \"t" + i + "\"}");
+        }
+        for (int i = 0; i < TOKEN_FILTERS.size(); i++) {
+            analyzers.add("{\"@odata.type\": \"#Microsoft.Azure.Search.CustomAnalyzer\", \"name\": \"filter" + i
+                    + "\", \"tokenizer\": \"whitespace\", \"tokenFilters\": [\"lowercase\", \"f" + i + "\"]}");
+        }
+        analyzers.add("""
+                {"@odata.type": "#Microsoft.Azure.Search.CustomAnalyzer", "name": "mapped", "tokenizer": "whitespace",
+                 "charFilters": ["html_strip", "phonemes", "dashes"], "tokenFilters": ["lowercase"]}""");
+        analyzers.add("""
+                {"@odata.type": "#Microsoft.Azure.Search.PatternAnalyzer", "name": "pipes", "lowercase": false,
+                 "pattern": "|", "flags": "LITERAL", "stopwords": ["and"]}""");
+        analyzers.add("""
+                {"@odata.type": "#Microsoft.Azure.Search.StandardAnalyzer", "name": "short", "maxTokenLength": 5,
+                 "stopwords": ["the"]}""");
+        analyzers.add("""
+                {"@odata.type": "#Microsoft.Azure.Search.StopAnalyzer", "name": "stopx", "stopwords": ["x"]}""");
+        int fieldCount = 0;
+        for (String analyzer : analyzers) {
+            String name = analyzer.replaceAll("(?s).*\"name\": \"([^\"]+)\".*", "$1");
+            fields.append(", {\"name\": \"f_").append(fieldCount++).append("\", \"type\": \"Edm.String\",")
+                .append(" \"analyzer\": \"").append(name).append("\"}");
+        }
+        List<String> tokenizers = new ArrayList<>();
+        for (int i = 0; i < TOKENIZERS.size(); i++) {
+            tokenizers.add(named(TOKENIZERS.get(i), "t" + i));
+        }
+        List<String> tokenFilters = new ArrayList<>();
+        for (int i = 0; i < TOKEN_FILTERS.size(); i++) {
+            tokenFilters.add(named(TOKEN_FILTERS.get(i), "f" + i));
+        }
+        createIndex("{\"name\": \"analysis\", \"fields\": [" + fields + "], \"analyzers\": ["
+                + String.join(", ", analyzers) + "], \"tokenizers\": [" + String.join(", ", tokenizers)
+                + "], \"tokenFilters\": [" + String.join(", ", tokenFilters) + "], \"charFilters\": ["
+                + "{\"@odata.type\": \"#Microsoft.Azure.Search.MappingCharFilter\", \"name\": \"phonemes\","
+                + " \"mappings\": [\"ph=>f\", \"qu=>k\"]},"
+                + " {\"@odata.type\": \"#Microsoft.Azure.Search.PatternReplaceCharFilter\", \"name\": \"dashes\","
+                + " \"pattern\": \"-+\", \"replacement\": \" \"}]}");
+        StringBuilder document = new StringBuilder("{\"id\": \"1\"");
+        for (int i = 0; i < fieldCount; i++) {
+            document.append(", \"f_").append(i).append("\": \"The quick-brown Fox runs to the USA 42 times\"");
+        }
+        upload("analysis", document.append("}").toString());
+    }
+
+
+    private List<String> tokens(String body) {
+        analysisIndex();
+        return analyze("analysis", body).then().statusCode(200).extract().jsonPath().getList("tokens.token",
+                String.class);
+    }
+
+    @Test
+    void anIndexUsingEveryKindOfAnalysisComponentBuildsAndSearches() {
+        analysisIndex();
+        // A factory Solr could not build would fail the collection, and the search would answer 503.
+        assertThat(found("analysis", "{\"search\": \"fox\"}"), contains("1"));
+
+        assertThat(tokens("{\"text\": \"running dogs\", \"analyzer\": \"filter19\"}"), contains("run", "dogs"));
+        assertThat(tokens("{\"text\": \"phone <b>quick</b>--fox\", \"analyzer\": \"mapped\"}"),
+                contains("fone", "kick", "fox"));
+        assertThat(tokens("{\"text\": \"a|and|B\", \"analyzer\": \"pipes\"}"), contains("a", "B"));
+        assertThat(tokens("{\"text\": \"the longword\", \"analyzer\": \"short\"}"), contains("longw", "ord"));
+        assertThat(tokens("{\"text\": \"x marks\", \"analyzer\": \"stopx\"}"), contains("marks"));
+        assertThat(tokens("{\"text\": \"the usa\", \"analyzer\": \"filter22\"}"),
+                containsInAnyOrder("the", "usa", "united", "states"));
+        // The back side of an edge n-gram filter: the ends of the token.
+        assertThat(tokens("{\"text\": \"fox\", \"analyzer\": \"filter4\"}"), contains("x", "ox", "fox"));
+        // An analysis can name the index's components by themselves.
+        assertThat(tokens("{\"text\": \"a/b/c\", \"tokenizer\": \"t7\"}"), hasSize(greaterThan(0)));
+        assertThat(tokens("{\"text\": \"Le Avion\", \"tokenizer\": \"whitespace\","
+                + " \"tokenFilters\": [\"lowercase\", \"f20\"]}"), contains("avion"));
+        // A filter whose words are a file: the analysis writes the file into the collection before using it.
+        assertThat(tokens("{\"text\": \"Foo Bar\", \"tokenizer\": \"whitespace\","
+                + " \"tokenFilters\": [\"f21\", \"uppercase\"]}"), contains("BAR"));
+    }
+
+    @Test
+    void everyPredefinedTokenizerAndTokenFilterAnalyzes() {
+        analysisIndex();
+        for (String tokenizer : TOKENIZER_NAMES) {
+            analyze("analysis", "{\"text\": \"One two\", \"tokenizer\": \"" + tokenizer + "\"}").then()
+                .statusCode(200);
+        }
+        for (String filter : TOKEN_FILTER_NAMES) {
+            analyze("analysis", "{\"text\": \"One two\", \"tokenizer\": \"whitespace\", \"tokenFilters\": [\""
+                    + filter + "\"], \"charFilters\": [\"html_strip\"]}").then().statusCode(200);
+        }
+    }
+
+    /**
+     * What the SDK test recordings show the predefined components answer (java {@code CustomAnalyzerTests}):
+     * {@code text}, the request, then each token as text, start, end and position.
+     */
+    private static final List<List<Object>> RECORDED = List.of(
+            List.of("One two", "\"analyzer\": \"whitespace\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"keyword\"", "One two,0,7,0"),
+            List.of("One two", "\"analyzer\": \"simple\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"stop\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"pattern\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"standard.lucene\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"standardasciifolding.lucene\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"en.lucene\"", "on,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"fr.lucene\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"de.lucene\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"analyzer\": \"es.lucene\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"classic\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"edgeNGram\"", "O,0,1,0", "On,0,2,1"),
+            List.of("One two", "\"tokenizer\": \"keyword_v2\"", "One two,0,7,0"),
+            List.of("One two", "\"tokenizer\": \"letter\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"lowercase\"", "one,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"microsoft_language_tokenizer\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"path_hierarchy_v2\"", "One two,0,7,0"),
+            List.of("One two", "\"tokenizer\": \"pattern\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"standard_v2\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"uax_url_email\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One two", "\"tokenizer\": \"whitespace\"", "One,0,3,0", "two,4,7,1"),
+            List.of("One's <two/>", "\"tokenizer\": \"whitespace\", \"tokenFilters\": [\"apostrophe\"],"
+                    + " \"charFilters\": [\"html_strip\"]", "One,0,5,0"));
+
+    @Test
+    void thePredefinedComponentsAnalyzeAsTheRecordingsShow() {
+        analysisIndex();
+        for (List<Object> recorded : RECORDED) {
+            List<Map<String, Object>> tokens = analyze("analysis", "{\"text\": \"" + recorded.get(0) + "\", "
+                    + recorded.get(1) + "}").then().statusCode(200)
+                .body("'@odata.context'", endsWith("$metadata#Microsoft.Azure.Search.V2025_09_01.AnalyzeResult"))
+                .extract().jsonPath().getList("tokens");
+            List<String> actual = tokens.stream().map(token -> token.get("token") + "," + token.get("startOffset")
+                    + "," + token.get("endOffset") + "," + token.get("position")).toList();
+            assertThat(String.valueOf(recorded.get(1)), actual,
+                    equalTo(recorded.subList(2, recorded.size()).stream().map(String::valueOf).toList()));
+        }
+        // An nGram tokenizer: every gram of one and two characters, whitespace included.
+        assertThat(tokens("{\"text\": \"One two\", \"tokenizer\": \"nGram\"}").subList(0, 6),
+                contains("O", "On", "n", "ne", "e", "e "));
+    }
+
+    @Test
+    void anAnalysisNamingSomethingTheIndexDoesNotHaveIsRefused() {
+        analysisIndex();
+        analyze("analysis", "{\"text\": \"x\", \"analyzer\": \"nosuch\"}").then().statusCode(400)
+            .body("error.message", containsString("'nosuch'"));
+        analyze("analysis", "{\"text\": \"x\", \"tokenizer\": \"whitespace\", \"tokenFilters\": [\"nosuch\"]}")
+            .then().statusCode(400);
+        analyze("nosuchindex", "{\"text\": \"x\", \"analyzer\": \"keyword\"}").then().statusCode(404);
     }
 }

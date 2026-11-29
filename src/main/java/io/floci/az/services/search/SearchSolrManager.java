@@ -14,6 +14,8 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -230,9 +232,28 @@ public class SearchSolrManager {
         }
         URI base = URI.create("http://" + HostLiterals.forUrl(endpoint.host()) + ":" + endpoint.port());
         awaitReady(base, name, engine.startTimeoutSeconds());
-        client.uploadConfigSet(base, SearchSolrSchema.BASE_CONFIG_SET, SearchSolrSchema.baseConfigSet());
+        client.uploadConfigSet(base, SearchSolrSchema.BASE_CONFIG_SET,
+                SearchSolrSchema.baseConfigSet(langFiles(base)));
         LOG.infov("Search: the Solr sidecar is ready at {0}", base);
         return new Engine(info.containerId(), base, generations.incrementAndGet());
+    }
+
+    /**
+     * The stopword lists and contractions of Solr's own {@code _default} configset, one word a line, for the base
+     * configset. A file the image lacks is left out; an analyzer that needs it then fails to load, and its index's
+     * queries answer {@code 503}.
+     */
+    private Map<String, String> langFiles(URI base) {
+        Map<String, String> files = new HashMap<>();
+        for (String file : SearchAnalysis.LANG_FILES) {
+            Optional<String> content = client.configSetFile(base, "_default/lang/" + file);
+            if (content.isPresent()) {
+                files.put("lang/" + file, SearchSolrSchema.plainWordList(content.get()));
+            } else {
+                LOG.warnv("Search: the Solr image has no {0} in its _default configset", file);
+            }
+        }
+        return files;
     }
 
     private void awaitReady(URI base, String name, int timeoutSeconds) {

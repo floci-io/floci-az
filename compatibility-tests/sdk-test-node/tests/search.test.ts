@@ -1,4 +1,4 @@
-// Azure AI Search compatibility test: index management, documents and queries.
+// Azure AI Search compatibility test: index management, documents, queries, synonyms and analysis.
 //
 // Creates a search service through the ARM management plane, reads its admin key,
 // manages indexes on the service's data plane with SearchIndexClient, and searches them
@@ -295,4 +295,45 @@ describe("queries", () => {
     expect(faceted.facets?.rating.map((b) => [b.from, b.to, b.count])).toEqual([[undefined, 3, 1], [3, undefined, 2]]);
     expect(faceted.facets?.opened.map((b) => b.count)).toEqual([1, 1, 1]);
   });
+});
+
+test("a synonym map expands searches, and analysis breaks a text into tokens", async () => {
+  const created = await client.createSynonymMap({ name: "amenities", synonyms: ["wifi, internet"] });
+  expect(created.etag).toBeTruthy();
+  expect(await client.listSynonymMapsNames()).toContain("amenities");
+
+  await client.createIndex({
+    name: "hotels-synonyms",
+    fields: [
+      { name: "hotelId", type: "Edm.String", key: true },
+      { name: "hotelName", type: "Edm.String", searchable: true, synonymMapNames: ["amenities"] },
+    ],
+  });
+  const docs = client.getSearchClient<{ hotelId: string; hotelName: string }>("hotels-synonyms");
+  await docs.uploadDocuments([
+    { hotelId: "1", hotelName: "Free wifi" },
+    { hotelId: "2", hotelName: "Quiet inn" },
+  ]);
+  const found = async (text: string): Promise<string[]> => {
+    const ids: string[] = [];
+    for await (const result of (await docs.search(text)).results) ids.push(result.document.hotelId);
+    return ids;
+  };
+  expect(await found("internet")).toEqual(["1"]);
+
+  // An update applies to the next search.
+  await client.createOrUpdateSynonymMap({ ...created, synonyms: ["wifi, internet", "inn, lodge"] });
+  expect(await found("lodge")).toEqual(["2"]);
+
+  const analyzed = await client.analyzeText("hotels-synonyms", { text: "One two", analyzerName: "whitespace" });
+  expect(analyzed.tokens.map((t) => [t.token, t.startOffset, t.endOffset, t.position])).toEqual([
+    ["One", 0, 3, 0],
+    ["two", 4, 7, 1],
+  ]);
+  const normalized = await client.analyzeText("hotels-synonyms", { text: "One two", normalizerName: "lowercase" });
+  expect(normalized.tokens.map((t) => t.token)).toEqual(["one two"]);
+
+  await client.deleteIndex("hotels-synonyms");
+  await client.deleteSynonymMap("amenities");
+  expect(await statusOf(client.getSynonymMap("amenities"))).toBe(404);
 });
