@@ -40,7 +40,10 @@ final class SearchNormalizers {
 
     private static final Logger LOG = Logger.getLogger(SearchNormalizers.class);
     private static final String TYPE_PREFIX = "#Microsoft.Azure.Search.";
-    /** How many characters a {@code pattern_replace} char filter's pattern may read of one value. */
+    /**
+     * How many characters an index's own pattern may read of one value: a {@code pattern_replace} char filter's,
+     * and a pattern tokenizer's splitting a synonym rule term.
+     */
     static final long PATTERN_READS = 10_000_000L;
     /** Lucene's {@code ElisionFilter} articles for French, its default. */
     private static final List<String> ARTICLES = List.of("l", "m", "t", "qu", "n", "s", "j", "d", "c", "jusqu",
@@ -206,7 +209,7 @@ final class SearchNormalizers {
     }
 
     /** Text that stops a regular expression reading it past a number of characters, its subsequences included. */
-    private static final class Bounded implements CharSequence {
+    static final class Bounded implements CharSequence {
 
         /** Thrown to the matcher's caller when the reads run out. */
         static final class TooCostly extends RuntimeException {

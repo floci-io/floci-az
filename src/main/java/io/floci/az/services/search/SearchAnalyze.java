@@ -214,11 +214,13 @@ public class SearchAnalyze {
         synchronized (analysisLock) {
             if (madeIn != engine.generation() || added >= TYPES_BEFORE_REMAKING && types.get(type) == null) {
                 // Perhaps left by an earlier run in the same container, or holding the word lists of many deleted
-                // types: made afresh, with no types.
-                client.deleteCollection(base, COLLECTION);
-                client.createCollection(base, COLLECTION, SearchSolrSchema.BASE_CONFIG_SET, Map.of());
+                // types: made afresh, with no types. Forgotten first, so a remake that fails half way is tried
+                // again by the next request rather than taken for done.
+                madeIn = -1;
                 types.clear();
                 added = 0;
+                client.deleteCollection(base, COLLECTION);
+                client.createCollection(base, COLLECTION, SearchSolrSchema.BASE_CONFIG_SET, Map.of());
                 madeIn = engine.generation();
             }
             if (types.get(type) == null) {

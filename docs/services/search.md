@@ -346,7 +346,8 @@ reindexing. The rules run after the analyzer's lower-casing, so they match whate
 - **The rules are analyzed as the field's text is**: with its tokenizer, after the analyzer's
   `mapping` and `pattern_replace` char filters (`e-mail` becomes `e_mail` in a rule as in the
   text). A pattern tokenizer's rules are split by its pattern in floci-az, as Solr cannot hand the
-  pattern to the rules' tokenizer. The rules of an n-gram or path tokenizer's field are read with
+  pattern to the rules' tokenizer; under the same limit as a normalizer's pattern, a term that
+  needs more is left out of the rules, with a warning in the log. The rules of an n-gram or path tokenizer's field are read with
   the standard tokenizer, and tokenizer options (`maxTokenLength`) are not applied to rules. Other
   char filters, and token filters before the synonyms (`lowercase` aside), do not touch the rules
 - **Language analyzers** apply synonyms when floci-az writes out their chain: the `xx.lucene` and

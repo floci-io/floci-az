@@ -23,8 +23,10 @@ import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -365,5 +367,35 @@ class SearchAnalysisTest {
         verify(client, times(1)).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
         analyze.analyzeIn(engine, "new", Map.of(), new SearchAnalysis.Files(), "text");
         verify(client, times(2)).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
+    }
+
+    @Test
+    void aPatternTokenizerThatBacktracksWithoutEndLeavesTheRuleTermOutInsteadOfHoldingTheIndex() {
+        // About a minute of backtracking without the bound, as for a normalizer's pattern.
+        Pattern evil = Pattern.compile("^((a+)\\2?)+$");
+        long start = System.nanoTime();
+        assertThat(SearchAnalysis.patternTokens(evil, -1, "a".repeat(30) + "!"), hasSize(0));
+        assertThat((System.nanoTime() - start) / 1_000_000, lessThan(2_000L));
+        assertThat(SearchAnalysis.patternTokens(evil, -1, "b-a"), contains("b-a"));
+    }
+
+    @Test
+    void anAnalysisCollectionWhoseMakingFailedIsMadeByTheNextRequest() {
+        SearchSolrClient client = mock(SearchSolrClient.class);
+        SearchAnalyze analyze = new SearchAnalyze(mock(SearchIndexes.class), mock(SearchIndexSync.class), client);
+        SearchSolrManager.Engine engine = new SearchSolrManager.Engine("c1", URI.create("http://localhost:1"), 1);
+        analyze.analyzeIn(engine, "kept", Map.of(), new SearchAnalysis.Files(), "text");
+        for (int i = 1; i < SearchAnalyze.TYPES_BEFORE_REMAKING; i++) {
+            analyze.analyzeIn(engine, "x_" + i, Map.of(), new SearchAnalysis.Files(), "text");
+        }
+        // The remake deletes the collection, then Solr fails to make it again.
+        doThrow(new SearchSolrClient.SolrError(500, "busy")).doNothing()
+                .when(client).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
+        assertThrows(SearchSolrClient.SolrError.class,
+                () -> analyze.analyzeIn(engine, "new", Map.of(), new SearchAnalysis.Files(), "text"));
+        // A type it knew before is no reason to skip making it: the collection is gone.
+        analyze.analyzeIn(engine, "x_5", Map.of(), new SearchAnalysis.Files(), "text");
+        verify(client, times(3)).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
+        verify(client, times(SearchAnalyze.TYPES_BEFORE_REMAKING + 1)).hasFieldType(any(), any(), any());
     }
 }

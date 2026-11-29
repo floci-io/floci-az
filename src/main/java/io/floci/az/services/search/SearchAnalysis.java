@@ -1,5 +1,7 @@
 package io.floci.az.services.search;
 
+import org.jboss.logging.Logger;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -38,6 +40,8 @@ import java.util.regex.PatternSyntaxException;
  * </ul>
  */
 final class SearchAnalysis {
+
+    private static final Logger LOG = Logger.getLogger(SearchAnalysis.class);
 
     private static final String TYPE_PREFIX = "#Microsoft.Azure.Search.";
     private static final String STANDARD = "standard.lucene";
@@ -440,11 +444,23 @@ final class SearchAnalysis {
 
     /**
      * The tokens Lucene's pattern tokenizer makes of {@code term}: with group -1 the non-empty pieces between
-     * matches, otherwise the non-empty matches of the group.
+     * matches, otherwise the non-empty matches of the group. The index's pattern runs under the index's lock, so it
+     * may read at most {@link SearchNormalizers#PATTERN_READS} characters; a term that needs more makes no token,
+     * which leaves it out of the rules, the same way every time.
      */
     static List<String> patternTokens(Pattern pattern, int group, String term) {
+        try {
+            return boundedPatternTokens(pattern, group, term);
+        } catch (SearchNormalizers.Bounded.TooCostly e) {
+            LOG.warnv("Search: the pattern tokenizer {0} read over {1} characters of a synonym term of {2}; the term"
+                    + " is left out of the rules", pattern.pattern(), SearchNormalizers.PATTERN_READS, term.length());
+            return List.of();
+        }
+    }
+
+    private static List<String> boundedPatternTokens(Pattern pattern, int group, String term) {
         List<String> tokens = new ArrayList<>();
-        Matcher matcher = pattern.matcher(term);
+        Matcher matcher = pattern.matcher(new SearchNormalizers.Bounded(term, SearchNormalizers.PATTERN_READS));
         int start = 0;
         while (matcher.find()) {
             if (group < 0) {
