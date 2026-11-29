@@ -403,11 +403,13 @@ final class SearchSolrSchema {
             Optional<SearchAnalysis.Chain> query = SearchAnalysis.chain(field.searchAnalyzer(), definition, files);
             if (index.isPresent() && query.isPresent()) {
                 // Named by the map (and how its rules are read), so an update of the map rewrites this file in place.
-                boolean lettersOnly = query.get().lettersOnly();
                 UnaryOperator<String> charFilters = SearchNormalizers.charFilters(
                         SearchAnalysis.charFilterNames(field.searchAnalyzer(), definition), definition);
-                String file = files.addNamed("synonyms", "map\0" + field.synonymMap() + "\0" + lettersOnly + "\0"
-                        + field.searchAnalyzer(), SearchSynonymMaps.solrLines(rules, lettersOnly, charFilters));
+                UnaryOperator<String> ruleTerms = query.get().ruleTerms();
+                UnaryOperator<String> terms = ruleTerms == UnaryOperator.<String>identity() ? charFilters
+                        : term -> ruleTerms.apply(charFilters.apply(term));
+                String file = files.addNamed("synonyms", "map\0" + field.synonymMap() + "\0" + field.searchAnalyzer(),
+                        SearchSynonymMaps.solrLines(rules, query.get().yieldsToken(), terms));
                 type.put("indexAnalyzer", index.get().json(true));
                 type.put("queryAnalyzer", query.get().withSynonyms(file).json(false));
                 return type;

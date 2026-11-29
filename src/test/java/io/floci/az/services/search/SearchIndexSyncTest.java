@@ -208,6 +208,17 @@ class SearchIndexSyncTest {
         verify(client, times(0)).deleteCollection(BASE, collection);
     }
 
+    @Test
+    void aDocumentSolrRefusesIsNotRememberedSoTheNextQueryBuildsAgain() {
+        String collection = SearchSolrSchema.collection("c", "svc", "a");
+        doThrow(new SearchSolrClient.SolrError(400, "immense term")).doNothing()
+                .when(client).update(eq(BASE), eq(collection), any(), any());
+        assertThat(unavailable(() -> query("a")), is(true));
+        // Unlike a refused schema: once the document is fixed or deleted, the index builds.
+        assertThat(query("a"), equalTo(collection));
+        verify(client, times(2)).createCollection(eq(BASE), eq(collection), any(), any());
+    }
+
     private static boolean unavailable(Runnable query) {
         try {
             query.run();

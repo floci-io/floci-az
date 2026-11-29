@@ -26,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -364,13 +365,19 @@ public class SearchSynonymMaps {
         return solrLines(synonyms, lettersOnly, UnaryOperator.identity());
     }
 
+    /** The same, with each term first passed through {@code charFilters} (see the next). */
+    static List<String> solrLines(String synonyms, boolean lettersOnly, UnaryOperator<String> charFilters) {
+        Pattern word = lettersOnly ? LETTER : WORD;
+        return solrLines(synonyms, term -> word.matcher(term).find(), charFilters);
+    }
+
     /**
-     * The same, with each term first passed through {@code charFilters}, the field's char filters: the field's text
+     * The same, keeping a term only when {@code yieldsToken}, the field's tokenizer leaves a token of it, and with
+     * each term first passed through {@code charFilters}, the field's char filters: the field's text
      * passes through them before its tokenizer, and so must the rules, or a rule would name tokens the field never
      * has. A term they change is written escaped, so a comma or an arrow they make stays inside it.
      */
-    static List<String> solrLines(String synonyms, boolean lettersOnly, UnaryOperator<String> charFilters) {
-        Pattern word = lettersOnly ? LETTER : WORD;
+    static List<String> solrLines(String synonyms, Predicate<String> yieldsToken, UnaryOperator<String> charFilters) {
         boolean filtering = charFilters != UnaryOperator.<String>identity();
         List<String> lines = new ArrayList<>();
         for (String line : LINE_END.split(synonyms)) {
@@ -391,7 +398,7 @@ public class SearchSynonymMaps {
                     String trimmed = term.trim();
                     String filtered = filtering ? escape(charFilters.apply(unescape(trimmed))) : trimmed;
                     changed |= !filtered.equals(trimmed);
-                    if (word.matcher(filtered).find()) {
+                    if (yieldsToken.test(unescape(filtered))) {
                         terms.add(filtered);
                     } else {
                         dropped = true;

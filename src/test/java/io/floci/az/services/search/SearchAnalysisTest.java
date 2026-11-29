@@ -18,6 +18,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
@@ -327,5 +328,42 @@ class SearchAnalysisTest {
         // A comma a char filter makes stays inside its term.
         UnaryOperator<String> commas = SearchNormalizers.mapping(List.of("+=>,"));
         assertThat(SearchSynonymMaps.solrLines("a+b, c", false, commas), contains("a\\,b, c"));
+    }
+
+    @Test
+    void aPatternTokenizerSplitsTheSynonymRulesAsItSplitsTheTextAndATermItLeavesNoTokenOfGoes() {
+        Map<String, Object> definition = json("""
+                {"fields": [{"name": "id", "type": "Edm.String", "key": true},
+                  {"name": "body", "type": "Edm.String", "searchable": true, "analyzer": "dashes",
+                   "synonymMaps": ["rules"]}],
+                 "analyzers": [{"@odata.type": "#Microsoft.Azure.Search.CustomAnalyzer", "name": "dashes",
+                  "tokenizer": "split"}],
+                 "tokenizers": [{"@odata.type": "#Microsoft.Azure.Search.PatternTokenizer", "name": "split",
+                   "pattern": "[-\\\\s]+"}]}""");
+        SearchSolrSchema.Schema schema = SearchSolrSchema.schema(definition, Map.of("rules", "e-mail, post\n--, dash"));
+        // Split in Java, read back by a whitespace tokenizer: Solr cannot hand the pattern to the rules' tokenizer.
+        assertThat(schema.commands().toString(), containsString("tokenizerFactory=solr.WhitespaceTokenizerFactory"));
+        assertThat(schema.files().values(), hasItem("e mail, post\ndash\n"));
+
+        Pattern quoted = Pattern.compile("'([^']*)'");
+        assertThat(SearchAnalysis.patternTokens(Pattern.compile("[-\\s]+"), -1, "-e-mail-"), contains("e", "mail"));
+        assertThat(SearchAnalysis.patternTokens(quoted, 1, "'a' '' 'b'"), contains("a", "b"));
+    }
+
+    @Test
+    void theAnalysisCollectionIsMadeAgainAfterSoManyTypesSoTheirWordListsGo() {
+        SearchSolrClient client = mock(SearchSolrClient.class);
+        SearchAnalyze analyze = new SearchAnalyze(mock(SearchIndexes.class), mock(SearchIndexSync.class), client);
+        SearchSolrManager.Engine engine = new SearchSolrManager.Engine("c1", URI.create("http://localhost:1"), 1);
+        for (int i = 0; i < SearchAnalyze.TYPES_BEFORE_REMAKING; i++) {
+            analyze.analyzeIn(engine, "x_" + i, Map.of(), new SearchAnalysis.Files(), "text");
+        }
+        verify(client, times(1)).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
+        // A type still kept needs no new collection; the next new one does.
+        analyze.analyzeIn(engine, "x_" + (SearchAnalyze.TYPES_BEFORE_REMAKING - 1), Map.of(),
+                new SearchAnalysis.Files(), "text");
+        verify(client, times(1)).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
+        analyze.analyzeIn(engine, "new", Map.of(), new SearchAnalysis.Files(), "text");
+        verify(client, times(2)).createCollection(any(), eq(SearchAnalyze.COLLECTION), any(), any());
     }
 }

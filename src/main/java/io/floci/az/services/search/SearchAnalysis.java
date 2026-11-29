@@ -12,6 +12,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -39,6 +42,7 @@ final class SearchAnalysis {
     private static final String TYPE_PREFIX = "#Microsoft.Azure.Search.";
     private static final String STANDARD = "standard.lucene";
     private static final String STANDARD_TOKENIZER = "solr.StandardTokenizerFactory";
+    private static final String PATTERN_TOKENIZER = "solr.PatternTokenizerFactory";
     private static final String LOWER_CASE = "solr.LowerCaseFilterFactory";
     private static final String STOP = "solr.StopFilterFactory";
     private static final String SYNONYM_GRAPH = "solr.SynonymGraphFilterFactory";
@@ -50,10 +54,19 @@ final class SearchAnalysis {
     /** Filters after which synonyms are matched, so a rule needs no case of its own. */
     private static final Set<String> LOWER_CASE_FILTERS = Set.of(LOWER_CASE, "solr.TurkishLowerCaseFilterFactory",
             "solr.GreekLowerCaseFilterFactory", "solr.IrishLowerCaseFilterFactory");
-    /** Tokenizers without options, which the synonym filter can read its rules with. */
-    private static final Set<String> PLAIN_TOKENIZERS = Set.of(STANDARD_TOKENIZER, "solr.ClassicTokenizerFactory",
+    /**
+     * Tokenizers the synonym filter reads its rules with as the field's text is read. Only tokenizers whose options
+     * are all optional: Lucene's synonym filter hands one map of options to each tokenizer it makes, which takes them
+     * out, so a tokenizer made again (a reload) gets none. A pattern tokenizer's rules are split in Java instead
+     * ({@link Chain#ruleTerms}); the other tokenizers (n-grams, paths) cut a rule into pieces no query term is, so
+     * their rules are read with the standard tokenizer.
+     */
+    private static final Set<String> RULE_TOKENIZERS = Set.of(STANDARD_TOKENIZER, "solr.ClassicTokenizerFactory",
             "solr.WhitespaceTokenizerFactory", "solr.UAX29URLEmailTokenizerFactory", "solr.LetterTokenizerFactory",
             "solr.KeywordTokenizerFactory");
+    /** Letters and digits: what a term needs to keep a token through most tokenizers. */
+    private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]");
+    private static final Pattern LETTER = Pattern.compile("\\p{L}");
 
     /**
      * The stopword file of each of Azure's stopword lists, copied from Solr's {@code _default} configset into the
@@ -135,8 +148,34 @@ final class SearchAnalysis {
         }
 
         /** Whether a letter tokenizer starts the chain, which reads the rules of a synonym filter in it too. */
-        boolean lettersOnly() {
-            return "solr.LetterTokenizerFactory".equals(tokenizer.get("class"));
+        /**
+         * Whether the tokenizer the rules are read with leaves a token of a rule term, after {@link #ruleTerms}:
+         * Solr refuses a whole rules file with a term that analyzes to none. A letter tokenizer needs a letter, a
+         * pattern tokenizer's split term a token, the others a letter or a digit.
+         */
+        Predicate<String> yieldsToken() {
+            Object tokenizerClass = tokenizer.get("class");
+            if ("solr.LetterTokenizerFactory".equals(tokenizerClass)) {
+                return term -> LETTER.matcher(term).find();
+            }
+            if (PATTERN_TOKENIZER.equals(tokenizerClass)) {
+                return term -> !term.isBlank();
+            }
+            return term -> WORD.matcher(term).find();
+        }
+
+        /**
+         * A rule term as the synonym filter's tokenizer should read it. With a pattern tokenizer, its tokens joined
+         * by spaces, for a whitespace tokenizer to read back (see {@link #RULE_TOKENIZERS}); a token with a space in
+         * it is then two. Any other term as it is.
+         */
+        UnaryOperator<String> ruleTerms() {
+            if (!PATTERN_TOKENIZER.equals(tokenizer.get("class"))) {
+                return UnaryOperator.identity();
+            }
+            Pattern pattern = Pattern.compile((String) tokenizer.get("pattern"));
+            int group = integer(tokenizer.get("group"), -1);
+            return term -> String.join(" ", patternTokens(pattern, group, term));
         }
 
         /**
@@ -151,14 +190,11 @@ final class SearchAnalysis {
             synonyms.put("ignoreCase", "true");
             synonyms.put("expand", "true");
             Object tokenizerClass = tokenizer.get("class");
-            if (PLAIN_TOKENIZERS.contains(tokenizerClass)) {
-                // The rules are tokenized as the field's text is, options included (Solr passes the prefixed ones on).
+            if (RULE_TOKENIZERS.contains(tokenizerClass)) {
                 synonyms.put("tokenizerFactory", tokenizerClass);
-                tokenizer.forEach((option, value) -> {
-                    if (!"class".equals(option)) {
-                        synonyms.put("tokenizerFactory." + option, value);
-                    }
-                });
+            } else if (PATTERN_TOKENIZER.equals(tokenizerClass)) {
+                // The rule terms come split already (ruleTerms).
+                synonyms.put("tokenizerFactory", "solr.WhitespaceTokenizerFactory");
             }
             List<Map<String, Object>> all = new ArrayList<>(filters);
             int at = all.size();
@@ -402,8 +438,32 @@ final class SearchAnalysis {
         };
     }
 
+    /**
+     * The tokens Lucene's pattern tokenizer makes of {@code term}: with group -1 the non-empty pieces between
+     * matches, otherwise the non-empty matches of the group.
+     */
+    static List<String> patternTokens(Pattern pattern, int group, String term) {
+        List<String> tokens = new ArrayList<>();
+        Matcher matcher = pattern.matcher(term);
+        int start = 0;
+        while (matcher.find()) {
+            if (group < 0) {
+                if (matcher.start() > start) {
+                    tokens.add(term.substring(start, matcher.start()));
+                }
+                start = matcher.end();
+            } else if (matcher.group(group) != null && !matcher.group(group).isEmpty()) {
+                tokens.add(matcher.group(group));
+            }
+        }
+        if (group < 0 && start < term.length()) {
+            tokens.add(term.substring(start));
+        }
+        return tokens;
+    }
+
     private static Map<String, Object> patternTokenizer(String pattern, String flags, int group) {
-        return tokenizer("solr.PatternTokenizerFactory", "pattern", withFlags(pattern, flags), "group", group);
+        return tokenizer(PATTERN_TOKENIZER, "pattern", withFlags(pattern, flags), "group", group);
     }
 
     /**

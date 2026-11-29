@@ -43,6 +43,12 @@ public class SearchAnalyze {
 
     /** How many field types analysis keeps; past it, the least recently used goes. */
     static final int TYPES_KEPT = 32;
+    /**
+     * How many field types the analysis collection takes before it is made again. A deleted type leaves its word
+     * lists (stopwords, mappings, synonyms) in the collection's configset, so making it afresh now and then is what
+     * bounds them.
+     */
+    static final int TYPES_BEFORE_REMAKING = 4 * TYPES_KEPT;
     /** The collection every analysis runs in, one in each Solr container. */
     static final String COLLECTION = "floci-az-analysis";
 
@@ -53,6 +59,8 @@ public class SearchAnalyze {
     private final Object analysisLock = new Object();
     /** The generation of the container the analysis collection was made in; guarded by the lock. */
     private long madeIn = -1;
+    /** The field types added since the collection was made; guarded by the lock. */
+    private int added;
     /** The field types analysis added to the collection, least recently used first; guarded by the lock. */
     private final LinkedHashMap<String, Boolean> types = new LinkedHashMap<>(16, 0.75f, true);
 
@@ -204,11 +212,13 @@ public class SearchAnalyze {
                        SearchAnalysis.Files files, String text) {
         URI base = engine.baseUrl();
         synchronized (analysisLock) {
-            if (madeIn != engine.generation()) {
-                // Perhaps left by an earlier run in the same container: made afresh, with no types.
+            if (madeIn != engine.generation() || added >= TYPES_BEFORE_REMAKING && types.get(type) == null) {
+                // Perhaps left by an earlier run in the same container, or holding the word lists of many deleted
+                // types: made afresh, with no types.
                 client.deleteCollection(base, COLLECTION);
                 client.createCollection(base, COLLECTION, SearchSolrSchema.BASE_CONFIG_SET, Map.of());
                 types.clear();
+                added = 0;
                 madeIn = engine.generation();
             }
             if (types.get(type) == null) {
@@ -221,6 +231,7 @@ public class SearchAnalyze {
                     fieldType.put("class", "solr.TextField");
                     fieldType.put("analyzer", analyzer);
                     client.schema(base, COLLECTION, Map.of("add-field-type", fieldType));
+                    added++;
                 }
                 types.put(type, Boolean.TRUE);
                 if (types.size() > TYPES_KEPT) {

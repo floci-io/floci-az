@@ -631,13 +631,21 @@ class SearchSolrDockerTest {
         createIndex("""
                 {"name": "hyphens", "fields": [
                   {"name": "id", "type": "Edm.String", "key": true},
-                  {"name": "body", "type": "Edm.String", "analyzer": "joined", "synonymMaps": ["hyphenated"]}],
+                  {"name": "body", "type": "Edm.String", "analyzer": "joined", "synonymMaps": ["hyphenated"]},
+                  {"name": "split", "type": "Edm.String", "analyzer": "split", "synonymMaps": ["hyphenated"]}],
                  "analyzers": [{"@odata.type": "#Microsoft.Azure.Search.CustomAnalyzer", "name": "joined",
-                   "tokenizer": "standard_v2", "tokenFilters": ["lowercase"], "charFilters": ["dashes"]}],
+                   "tokenizer": "standard_v2", "tokenFilters": ["lowercase"], "charFilters": ["dashes"]},
+                  {"@odata.type": "#Microsoft.Azure.Search.CustomAnalyzer", "name": "split",
+                   "tokenizer": "on_dashes", "tokenFilters": ["lowercase"]}],
+                 "tokenizers": [{"@odata.type": "#Microsoft.Azure.Search.PatternTokenizer", "name": "on_dashes",
+                   "pattern": "[-\\\\s]+"}],
                  "charFilters": [{"@odata.type": "#Microsoft.Azure.Search.MappingCharFilter", "name": "dashes",
                    "mappings": ["-=>_"]}]}""");
-        upload("hyphens", "{\"id\": \"1\", \"body\": \"Send an e-mail\"}");
-        assertThat(found("hyphens", "{\"search\": \"post\"}"), contains("1"));
+        upload("hyphens", "{\"id\": \"1\", \"body\": \"Send an e-mail\"},"
+                + "{\"id\": \"2\", \"split\": \"Send an e-mail\"}");
+        assertThat(found("hyphens", "{\"search\": \"post\", \"searchFields\": \"body\"}"), contains("1"));
+        // A pattern tokenizer splits the rule's e-mail as it splits the text, into e and mail.
+        assertThat(found("hyphens", "{\"search\": \"post\", \"searchFields\": \"split\"}"), contains("2"));
     }
 
     @Test

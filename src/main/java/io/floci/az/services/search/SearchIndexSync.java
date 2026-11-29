@@ -63,7 +63,7 @@ public class SearchIndexSync {
     }
 
     /**
-     * A build Solr refused (a {@code 400}): of this definition and these synonym maps, in this container. Until one
+     * A schema Solr refused (a {@code 400}): of this definition and these synonym maps, in this container. Until one
      * of them changes, a query answers {@code 503} at once instead of building the collection again, which would
      * delete it, reindex every document and fail the same way.
      */
@@ -151,7 +151,7 @@ public class SearchIndexSync {
                         && refusal.definition().equals(definition) && refusal.synonymEtags().equals(synonymEtags)) {
                     throw new Unavailable(refusal.message());
                 }
-                target = rebuild(engine, id, existing, cloud, service, index, definition, synonymEtags);
+                target = build(engine, id, existing, cloud, service, index, definition);
             } else {
                 catchUp(engine, existing, cloud, service, index, definition);
             }
@@ -298,31 +298,17 @@ public class SearchIndexSync {
         built.values().removeIf(entry -> entry.generation() < engine.generation());
     }
 
-    private Built rebuild(Engine engine, String id, Built existing, String cloud, String service, String index,
-                          Map<String, Object> definition, Map<String, String> synonymEtags) {
-        try {
-            return build(engine, id, existing, cloud, service, index, definition);
-        } catch (SearchSolrClient.SolrError e) {
-            if (e.status() == 400) {
-                String message = "The Solr sidecar refused to build index " + index + ": " + e.getMessage();
-                refused.put(id, new Refusal(engine.generation(), definition, synonymEtags, message));
-                LOG.warnv("Search: {0}; its queries answer 503 until the index or its synonym maps change", message);
-            }
-            throw e;
-        }
-    }
-
     /**
      * Writes the new rules of an index's synonym maps over their files and reloads the collection, which reads them
      * again: Azure updates a map "without disrupting query and indexing workloads". A map whose rules came out the
      * same (an update that sent the same rules) is not written, and with none written there is no reload. A map
-     * created or deleted since the build changes the schema, which {@link #rebuild} handles.
+     * created or deleted since the build changes the schema, which {@link #build} handles.
      */
     private Built refreshSynonyms(Engine engine, String id, Built existing, String cloud, String service,
                                   String index, Map<String, Object> definition) {
         Map<String, SearchSynonymMaps.Rules> synonyms = synonyms(cloud, service, definition);
         if (!synonyms.keySet().equals(existing.synonymEtags().keySet())) {
-            return rebuild(engine, id, existing, cloud, service, index, definition, etags(synonyms));
+            return build(engine, id, existing, cloud, service, index, definition);
         }
         Map<String, String> rules = new HashMap<>();
         synonyms.forEach((name, map) -> rules.put(name, map.synonyms()));
@@ -365,9 +351,20 @@ public class SearchIndexSync {
         Map<String, String> rules = new HashMap<>();
         synonyms.forEach((name, map) -> rules.put(name, map.synonyms()));
         SearchSolrSchema.Schema schema = SearchSolrSchema.schema(definition, rules);
-        client.createCollection(engine.baseUrl(), collection, SearchSolrSchema.BASE_CONFIG_SET, schema.files());
-        if (!schema.commands().isEmpty()) {
-            client.schema(engine.baseUrl(), collection, schema.commands());
+        try {
+            client.createCollection(engine.baseUrl(), collection, SearchSolrSchema.BASE_CONFIG_SET, schema.files());
+            if (!schema.commands().isEmpty()) {
+                client.schema(engine.baseUrl(), collection, schema.commands());
+            }
+        } catch (SearchSolrClient.SolrError e) {
+            if (e.status() == 400) {
+                // Solr refused the schema itself: building it again gives the same answer until the definition or
+                // a synonym map changes. A document Solr refuses is not remembered, so fixing it is enough.
+                String message = "The Solr sidecar refused to build index " + index + ": " + e.getMessage();
+                refused.put(id, new Refusal(engine.generation(), definition, etags(synonyms), message));
+                LOG.warnv("Search: {0}; its queries answer 503 until the index or its synonym maps change", message);
+            }
+            throw e;
         }
         SearchSolrSchema.Layout layout = SearchSolrSchema.layout(definition);
         List<Map<String, Object>> adds = new ArrayList<>();

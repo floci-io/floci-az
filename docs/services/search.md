@@ -343,10 +343,12 @@ reindexing. The rules run after the analyzer's lower-casing, so they match whate
   a map that was never created answers the same, as nothing records Azure telling the two apart; the
   message is floci-az's. The index itself is accepted either way, and the searches work again once
   the map exists
-- **The rules are analyzed as the field's text is**, with its tokenizer and that tokenizer's
-  options, after the analyzer's `mapping` and `pattern_replace` char filters (`e-mail` becomes
-  `e_mail` in a rule as in the text). Other char filters, and token filters before the synonyms
-  (`lowercase` aside), do not touch the rules
+- **The rules are analyzed as the field's text is**: with its tokenizer, after the analyzer's
+  `mapping` and `pattern_replace` char filters (`e-mail` becomes `e_mail` in a rule as in the
+  text). A pattern tokenizer's rules are split by its pattern in floci-az, as Solr cannot hand the
+  pattern to the rules' tokenizer. The rules of an n-gram or path tokenizer's field are read with
+  the standard tokenizer, and tokenizer options (`maxTokenLength`) are not applied to rules. Other
+  char filters, and token filters before the synonyms (`lowercase` aside), do not touch the rules
 - **Language analyzers** apply synonyms when floci-az writes out their chain: the `xx.lucene` and
   `xx.microsoft` analyzers of English, French, German, Spanish, Italian, Portuguese (both), Catalan,
   Turkish, Dutch, Swedish, Danish, Norwegian, Finnish, Russian, Hungarian, Romanian, Basque and
@@ -396,8 +398,10 @@ An option Lucene would refuse is refused when the index is created or updated, w
 - a dictionary decompounder without words, a mapping without `=>`, with nothing before it, or of a
   key mapped twice, and a synonym filter rule Solr cannot parse
 
-If Solr still refuses to build an index, its searches answer `503` until the index or one of its
-synonym maps changes; floci-az does not try to build it again on every query.
+If Solr still refuses an index's schema, its searches answer `503` until the index or one of its
+synonym maps changes; floci-az does not try to build it again on every query. A document Solr
+refuses (a term over Lucene's limit that a custom analyzer leaves whole) also answers `503`, but the
+next search builds the index again, so fixing or deleting the document is enough.
 
 ### Normalizers
 
@@ -434,7 +438,8 @@ are Lucene's, as the SDK test recordings show them. A normalizer answers the who
 - Analysis runs in one Solr collection of its own, not the index's: it never waits for the index's
   documents to be indexed, and works even when Solr could not build the index. Each analysis becomes
   a field type of that collection, kept for the next request: up to 32 across all indexes, past
-  which the least recently used goes
+  which the least recently used goes. After 128 types the collection is made again, which also
+  clears the word lists the deleted types left
 - A request without `text`, with none or more than one of the three, with filters but no
   `tokenizer` (the spec allows them with a tokenizer only), or with a name the index does not know is `400` with an empty `code`, in floci-az's
   words. An index that does not exist is `404`
