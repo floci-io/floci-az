@@ -495,6 +495,11 @@ class PolicyEvaluationTest {
 
         deleteStorageAccount("sa1").statusCode(403)
                 .body("error.additionalInfo.info.policyDefinitionReferenceId", contains("keep"));
+
+        assign("broken-set", SET_DEFINITIONS + "/broken-set", """
+                "overrides": [{"kind": "policyEffect", "value": "audit",
+                               "selectors": [{"kind": "policyDefinitionReferenceId", "in": ["keep"]}]}]""");
+        deleteStorageAccount("sa1").statusCode(deleted());
     }
 
     @Test

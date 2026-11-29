@@ -282,14 +282,19 @@ public class PolicyEngine {
 
     /**
      * A {@code denyAction} whose details name the delete action, the only action Azure supports. A candidate whose
-     * parameters could not be resolved has lost its effect, so its details alone decide.
+     * parameters could not be resolved has lost its effect, so an override decides, or else its details alone.
      */
     private static boolean deniesDelete(Candidate candidate) {
         Object rule = properties(candidate.definition()).get("policyRule");
         Object then = rule instanceof Map<?, ?> r ? ResourceFields.get(r, "then") : null;
         Object details = then instanceof Map<?, ?> t ? ResourceFields.get(t, "details") : null;
         Object actionNames = details instanceof Map<?, ?> d ? ResourceFields.get(d, "actionNames") : null;
-        return ("denyaction".equals(candidate.effect()) || candidate.error() != null) && actionNames instanceof List<?> names
+        String effect = candidate.effect();
+        if (candidate.error() != null) {
+            String overridden = overriddenEffect(candidate.assignment(), candidate.referenceId());
+            effect = overridden == null ? "denyaction" : overridden;
+        }
+        return "denyaction".equals(effect) && actionNames instanceof List<?> names
             && names.stream().anyMatch(name -> "delete".equalsIgnoreCase(String.valueOf(name)));
     }
 
@@ -587,13 +592,9 @@ public class PolicyEngine {
     private static String resolveEffect(Map<String, Object> assignment, Map<String, Object> definitionProperties,
                                         Map<String, Object> parameters, Map<String, Object> policy, String referenceId,
                                         EvaluationContext valueContext) {
-        if (properties(assignment).get("overrides") instanceof List<?> overrides) {
-            for (Object override : overrides) {
-                if (override instanceof Map<?, ?> o && "policyEffect".equalsIgnoreCase(String.valueOf(ResourceFields.get(o, "kind")))
-                        && overrideSelects(ResourceFields.get(o, "selectors"), referenceId)) {
-                    return String.valueOf(ResourceFields.get(o, "value")).toLowerCase(Locale.ROOT);
-                }
-            }
+        String overridden = overriddenEffect(assignment, referenceId);
+        if (overridden != null) {
+            return overridden;
         }
         Object rule = definitionProperties.get("policyRule");
         Object then = rule instanceof Map<?, ?> r ? ResourceFields.get(r, "then") : null;
@@ -609,6 +610,19 @@ public class PolicyEngine {
             }
         }
         return effect == null ? "disabled" : String.valueOf(effect).toLowerCase(Locale.ROOT);
+    }
+
+    /** The effect an override of the assignment picks for the reference, lowercase; null when none does. */
+    private static String overriddenEffect(Map<String, Object> assignment, String referenceId) {
+        if (properties(assignment).get("overrides") instanceof List<?> overrides) {
+            for (Object override : overrides) {
+                if (override instanceof Map<?, ?> o && "policyEffect".equalsIgnoreCase(String.valueOf(ResourceFields.get(o, "kind")))
+                        && overrideSelects(ResourceFields.get(o, "selectors"), referenceId)) {
+                    return String.valueOf(ResourceFields.get(o, "value")).toLowerCase(Locale.ROOT);
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean overrideSelects(Object selectors, String referenceId) {
