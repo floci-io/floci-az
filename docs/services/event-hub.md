@@ -4,7 +4,7 @@ Azure Event Hubs emulation backed by two lightweight sidecar containers managed 
 
 | Protocol | Sidecar | Port |
 |---|---|---|
-| AMQP 1.0 | Apache ActiveMQ Artemis | `5672` |
+| AMQP 1.0 | Apache Artemis | `5672` |
 | Kafka (optional) | Redpanda | `9093` |
 
 ## Connection String
