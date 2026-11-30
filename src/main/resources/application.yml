@@ -191,7 +191,7 @@ floci-az:
   # container on demand and redirects to it once it is ready.
   ui:
     enabled: true                     # FLOCI_AZ_UI_ENABLED
-    image: floci/floci-ui:0.7.0       # FLOCI_AZ_UI_IMAGE
+    image: floci/floci-ui:0.9.0       # FLOCI_AZ_UI_IMAGE
     port: 4500                        # FLOCI_AZ_UI_PORT: host port; floci-aws's console uses 4500 too, move one to run both
     internal-port: 4500               # FLOCI_AZ_UI_INTERNAL_PORT: the console's PORT inside its container
     # endpoint: http://floci-az:4577  # FLOCI_AZ_UI_ENDPOINT: how the console reaches floci-az (derived when unset)

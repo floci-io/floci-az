@@ -1336,7 +1336,7 @@ public interface EmulatorConfig {
         boolean enabled();
 
         /** The console image. A {@code floci/floci-ui} image gets the built-in profile for its pre-v2 releases. */
-        @WithDefault("floci/floci-ui:0.7.0")
+        @WithDefault("floci/floci-ui:0.9.0")
         String image();
 
         /** The host port the console is published on. floci-aws's console defaults to the same port. */
