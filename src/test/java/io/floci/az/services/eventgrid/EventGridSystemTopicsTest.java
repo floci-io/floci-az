@@ -177,13 +177,4 @@ class EventGridSystemTopicsTest {
         given().when().get(GROUP + "/st" + API).then().statusCode(404);
         given().when().delete(GROUP + "/st" + API).then().statusCode(204);
     }
-
-    @Test
-    void eventSubscriptionsOnASystemTopicAreNotServedYet() {
-        put("st", AZURERM_BODY, 201);
-
-        given().contentType(ContentType.JSON).body("{\"properties\":{}}")
-            .when().put(GROUP + "/st/eventSubscriptions/sub" + API)
-            .then().statusCode(404);
-    }
 }
