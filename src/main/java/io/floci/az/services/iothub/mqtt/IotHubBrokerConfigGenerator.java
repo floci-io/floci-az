@@ -27,6 +27,8 @@ public class IotHubBrokerConfigGenerator {
     static final int MAX_DELIVERY_ATTEMPTS = 30;
 
     static final String PLUGIN_CLASS = "io.floci.az.artemis.IotHubTelemetryPlugin";
+    /** Stops a subscription that would read a queue the device did not make; the plugin checks the rest. */
+    static final String SUBSCRIBE_INTERCEPTOR_CLASS = "io.floci.az.artemis.IotHubSubscribeInterceptor";
     static final String TELEMETRY_TOPICS = "devices.*.messages.events.#";
 
     /**
@@ -77,6 +79,9 @@ public class IotHubBrokerConfigGenerator {
                     .selfClose("property", "key", "secret", "value", secret)
                   .end("broker-plugin")
                 .end("broker-plugins")
+                .start("remoting-incoming-interceptors")
+                  .elem("class-name", SUBSCRIBE_INTERCEPTOR_CLASS)
+                .end("remoting-incoming-interceptors")
                 .start("address-settings")
                   // The most specific match wins: a device's own cloud-to-device subscription gets its address.
                   .startAttr("address-setting", "match", "devices.*.messages.devicebound.#")

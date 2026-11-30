@@ -425,8 +425,7 @@ public class IotHubMqttFrontDoor implements ServiceHealth {
                 vertx.executeBlocking(() -> devices.get(
                         new IotHubDevices.Registry(hub.cloud(), hub.name(), hub.incarnation()),
                         session.deviceId()), false)
-                        .onSuccess(now -> sessions.deviceChanged(hub.name(), hub.incarnation(),
-                                session.deviceId(), now));
+                        .onSuccess(now -> sessions.recheck(session, now));
                 device.pipeTo(broker);
                 broker.pipeTo(device);
                 LOG.infov("IoT hub {0}: device {1} connected over MQTT", verdict.hub().name(),

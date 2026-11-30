@@ -1,12 +1,21 @@
 package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.services.servicebus.ServiceBusNamespaceManager;
+import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
 import org.apache.activemq.artemis.api.core.ActiveMQSecurityException;
 import org.apache.activemq.artemis.api.core.Message;
 import org.apache.activemq.artemis.api.core.QueueConfiguration;
+import org.apache.activemq.artemis.api.core.RoutingType;
+import org.apache.activemq.artemis.api.core.SimpleString;
 import org.apache.activemq.artemis.core.config.WildcardConfiguration;
 import org.apache.activemq.artemis.core.message.impl.CoreMessage;
+import org.apache.activemq.artemis.core.protocol.mqtt.MQTTInterceptor;
+import org.apache.activemq.artemis.core.server.ActiveMQServer;
+import org.apache.activemq.artemis.core.server.Queue;
 import org.apache.activemq.artemis.core.server.ServerSession;
+import org.apache.activemq.artemis.core.server.impl.AddressInfo;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.spi.core.protocol.RemotingConnection;
 import org.junit.jupiter.api.AfterAll;
@@ -18,13 +27,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -41,6 +55,10 @@ class IotHubTelemetryPluginTest {
 
     private static URLClassLoader loader;
     private static ActiveMQServerPlugin plugin;
+    private static MQTTInterceptor interceptor;
+    /** The broker's queues by name, and their addresses' routing; the interceptor looks subscriptions up here. */
+    private static final Map<String, String> QUEUES = new HashMap<>();
+    private static final Map<String, RoutingType> ADDRESSES = new HashMap<>();
 
     @BeforeAll
     static void loadPlugin() throws Exception {
@@ -50,6 +68,40 @@ class IotHubTelemetryPluginTest {
         plugin = (ActiveMQServerPlugin) Class.forName(IotHubBrokerConfigGenerator.PLUGIN_CLASS, true, loader)
                 .getDeclaredConstructor().newInstance();
         plugin.init(Map.of("secret", SECRET));
+        interceptor = (MQTTInterceptor) Class.forName(IotHubBrokerConfigGenerator.SUBSCRIBE_INTERCEPTOR_CLASS, true,
+                loader).getDeclaredConstructor().newInstance();
+        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        when(server.getConfiguration().getWildcardConfiguration()).thenReturn(new WildcardConfiguration());
+        when(server.locateQueue(any(SimpleString.class))).thenAnswer(call -> {
+            String address = QUEUES.get(call.getArgument(0).toString());
+            if (address == null) {
+                return null;
+            }
+            Queue queue = mock(Queue.class);
+            when(queue.getAddress()).thenReturn(SimpleString.of(address));
+            return queue;
+        });
+        when(server.getAddressInfo(any(SimpleString.class))).thenAnswer(call -> {
+            RoutingType routing = ADDRESSES.get(call.getArgument(0).toString());
+            return routing == null ? null : new AddressInfo(call.getArgument(0), routing);
+        });
+        plugin.registered(server);
+        // As a hub's broker has them: floci-az's telemetry queue, and the MQTT session store.
+        QUEUES.put("iothub.telemetry", "iothub.telemetry");
+        ADDRESSES.put("iothub.telemetry", RoutingType.ANYCAST);
+        QUEUES.put("$sys.mqtt.sessions", "$sys.mqtt.sessions");
+        ADDRESSES.put("$sys.mqtt.sessions", RoutingType.ANYCAST);
+        // A device's durable cloud-to-device subscription, kept for its next connection.
+        QUEUES.put("d1.devices.d1.messages.devicebound.#", "devices.d1.messages.devicebound.#");
+        ADDRESSES.put("devices.d1.messages.devicebound.#", RoutingType.MULTICAST);
+    }
+
+    private static boolean subscribe(String clientId, String topicFilter) throws Exception {
+        MqttSubscribeMessage subscribe = MqttMessageBuilders.subscribe().messageId(1)
+                .addSubscription(MqttQoS.AT_LEAST_ONCE, topicFilter).build();
+        RemotingConnection connection = mock(RemotingConnection.class);
+        when(connection.getClientID()).thenReturn(clientId);
+        return interceptor.intercept(subscribe, connection);
     }
 
     @AfterAll
@@ -188,6 +240,33 @@ class IotHubTelemetryPluginTest {
                 .of("d1.devices.d1.messages.events.#").setAddress("devices.d1.messages.events.#")));
         assertThrows(ActiveMQSecurityException.class,
                 () -> plugin.beforeCreateQueue(QueueConfiguration.of("d1.#").setAddress("#")));
+    }
+
+    @Test
+    void aDeviceIdShapedLikeABrokerQueueGetsNoExemption() {
+        assertThrows(ActiveMQSecurityException.class, () -> plugin.beforeCreateQueue(QueueConfiguration
+                .of("activemq.attacker.devices.victim.messages.devicebound.#")
+                .setAddress("devices.victim.messages.devicebound.#")));
+        assertThrows(ActiveMQSecurityException.class, () -> plugin.beforeCreateQueue(QueueConfiguration
+                .of("$sys.devices.victim.messages.devicebound.#").setAddress("devices.victim.messages.devicebound.#")));
+    }
+
+    @Test
+    void aSubscriptionThatWouldReadAQueueTheDeviceDidNotMakeIsStoppedBeforeArtemisFindsIt() throws Exception {
+        assertFalse(subscribe("iothub", "telemetry"), "names the telemetry queue as {clientId}.{topic}");
+        assertFalse(subscribe("d1", "iothub/telemetry"), "binds the telemetry address's own queue");
+        assertFalse(subscribe("d1", "$sys/mqtt/sessions"), "binds the MQTT session store");
+        assertFalse(subscribe("d2", "$share/d1/devices/d1/messages/devicebound/#"), "its group names the queue");
+        assertFalse(subscribe("d1.devices.d1.messages", "devicebound/#"), "names another device's queue");
+    }
+
+    @Test
+    void aSubscriptionArtemisMakesAQueueForIsLeftToThePlugin() throws Exception {
+        assertTrue(subscribe("d1", "devices/d1/messages/devicebound/#"), "its own durable subscription again");
+        assertTrue(subscribe("d2", "devices/d2/messages/devicebound/#"));
+        // The plugin refuses this one with SUBACK 0x80 when Artemis creates its queue.
+        assertTrue(subscribe("d2", "devices/d1/messages/devicebound/#"));
+        assertTrue(subscribe("d1", "$iothub/twin/res/#"));
     }
 
     @Test

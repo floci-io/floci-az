@@ -71,6 +71,8 @@ class IotHubBrokerConfigGeneratorTest {
         assertEquals(IotHubBrokerConfigGenerator.PLUGIN_CLASS,
                 ((Element) doc.getElementsByTagName("broker-plugin").item(0)).getAttribute("class-name"));
         assertTrue(text(doc, "acceptors").contains("protocols=MQTT"));
+        assertEquals(IotHubBrokerConfigGenerator.SUBSCRIBE_INTERCEPTOR_CLASS,
+                text(doc, "remoting-incoming-interceptors"));
     }
 
     @Test

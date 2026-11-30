@@ -56,7 +56,6 @@ public class IotHubBrokerManager implements ServiceHealth {
     private static final int READINESS_TIMEOUT_SECONDS = 90;
     private static final String INSTANCE = "/var/lib/artemis-instance";
     private static final String EXTENSION_PATH = INSTANCE + "/lib/floci-az-artemis-extension.jar";
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     /**
      * A hub's running broker.
@@ -83,12 +82,16 @@ public class IotHubBrokerManager implements ServiceHealth {
     private final CurrentContainerNetworkResolver currentContainerResolver;
     private final IotHubBrokerConfigGenerator configGenerator;
     private final IotHubIngress ingress;
+    private final SecureRandom random = new SecureRandom();
 
     /** Running brokers by hub name: hub names are unique across the clouds. */
     private final Map<String, Running> brokers = new ConcurrentHashMap<>();
     private final Map<String, String> startFailures = new ConcurrentHashMap<>();
-    /** Hubs with a start asked for and not yet run, so repeated asks queue one start. */
-    private final Set<String> pendingStarts = ConcurrentHashMap.newKeySet();
+    /**
+     * Hub incarnations with a start asked for and not yet run, so repeated asks queue one start. Deleting a hub
+     * withdraws its queued starts, so a hub recreated before they run queues its own.
+     */
+    private final Set<IotHubRef> pendingStarts = ConcurrentHashMap.newKeySet();
     /**
      * The container of the broker being started, until it is recorded or removed; shutdown removes it. A start whose
      * cleanup failed leaves it set, so shutdown tries again.
@@ -123,12 +126,13 @@ public class IotHubBrokerManager implements ServiceHealth {
      * start: an update retries a broker that failed to start.
      */
     public Future<?> hubWritten(IotHubRef hub) {
-        if (!enabled() || !pendingStarts.add(hub.name())) {
+        if (!enabled() || !pendingStarts.add(hub)) {
             return CompletableFuture.completedFuture(null);
         }
         return lifecycle.submit(() -> {
-            pendingStarts.remove(hub.name());
-            start(hub);
+            if (pendingStarts.remove(hub)) {
+                start(hub);
+            }
         });
     }
 
@@ -147,11 +151,13 @@ public class IotHubBrokerManager implements ServiceHealth {
             }
             return;
         }
-        if (!pendingStarts.add(hub.name())) {
+        if (!pendingStarts.add(hub)) {
             return;
         }
         lifecycle.submit(() -> {
-            pendingStarts.remove(hub.name());
+            if (!pendingStarts.remove(hub)) {
+                return;
+            }
             Running current = brokers.get(hub.name());
             if (current == null || !current.broker().hub().equals(hub)
                     || lifecycleManager.isContainerRunning(current.broker().containerId())) {
@@ -168,6 +174,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         if (!enabled()) {
             return CompletableFuture.completedFuture(null);
         }
+        pendingStarts.removeIf(hub -> hub.name().equalsIgnoreCase(hubName));
         return lifecycle.submit(() -> stop(hubName));
     }
 
@@ -176,6 +183,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         if (!enabled()) {
             return CompletableFuture.completedFuture(null);
         }
+        pendingStarts.clear();
         return lifecycle.submit(this::stopAll);
     }
 
@@ -279,9 +287,9 @@ public class IotHubBrokerManager implements ServiceHealth {
     }
 
     /** A broker's secret: 32 random bytes, so a client that reaches its ports cannot guess it. */
-    private static String newSecret() {
+    private String newSecret() {
         byte[] bytes = new byte[32];
-        RANDOM.nextBytes(bytes);
+        random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 

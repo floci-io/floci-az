@@ -8,6 +8,7 @@ import org.apache.activemq.artemis.api.core.QueueConfiguration;
 import org.apache.activemq.artemis.api.core.RoutingType;
 import org.apache.activemq.artemis.api.core.SimpleString;
 import org.apache.activemq.artemis.core.persistence.OperationContext;
+import org.apache.activemq.artemis.core.server.ActiveMQServer;
 import org.apache.activemq.artemis.core.server.ServerSession;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.core.transaction.Transaction;
@@ -55,7 +56,19 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
     /** IoT Hub's limit on a device-to-cloud message, body and properties together: 256 KB. */
     public static final int MAX_MESSAGE_BYTES = 256 * 1024;
 
+    private static volatile ActiveMQServer server;
+
     private volatile String secret;
+
+    /** The broker this plugin is registered with, which IotHubSubscribeInterceptor looks queues up in. */
+    static ActiveMQServer server() {
+        return server;
+    }
+
+    @Override
+    public void registered(ActiveMQServer registeredWith) {
+        server = registeredWith;
+    }
 
     @Override
     public void init(Map<String, String> properties) {
@@ -135,24 +148,33 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
     @Override
     public void beforeCreateQueue(QueueConfiguration queueConfiguration) throws ActiveMQException {
         String name = queueConfiguration.getName() == null ? "" : queueConfiguration.getName().toString();
-        if (internal(name)) {
+        String address = queueConfiguration.getAddress() == null ? "" : queueConfiguration.getAddress().toString();
+        if (internal(name, address)) {
             return;
         }
-        String address = queueConfiguration.getAddress() == null ? "" : queueConfiguration.getAddress().toString();
-        List<String> words = words(address);
-        boolean own = words.size() >= 5
-                && words.get(0).equals("devices")
-                && words.get(2).equals("messages")
-                && words.get(3).equals("devicebound")
-                && name.equals(words.get(1) + "." + address);
-        if (!own) {
+        if (!ownSubscription(name, address)) {
             throw new ActiveMQSecurityException("A device may subscribe only to its own cloud-to-device topic");
         }
     }
 
-    /** The broker's own queues and floci-az's telemetry queue, which no device creates. */
-    private static boolean internal(String name) {
-        return name.equals(TELEMETRY_QUEUE) || name.startsWith("$sys.") || name.startsWith("activemq.");
+    /**
+     * The broker's own queues and floci-az's telemetry queue, each named as its address. No device makes such a
+     * queue: an MQTT subscription's queue is named {@code {clientId}.{address}}, and IotHubSubscribeInterceptor
+     * disconnects a subscription to an existing anycast address, the one kind of address MQTT names a queue after.
+     */
+    private static boolean internal(String name, String address) {
+        return name.equals(address)
+                && (name.equals(TELEMETRY_QUEUE) || name.startsWith("$sys.") || name.startsWith("activemq."));
+    }
+
+    /** Whether {@code name} is the queue of a device's subscription under its own {@code devicebound} topic. */
+    static boolean ownSubscription(String name, String address) {
+        List<String> words = words(address);
+        return words.size() >= 5
+                && words.get(0).equals("devices")
+                && words.get(2).equals("messages")
+                && words.get(3).equals("devicebound")
+                && name.equals(words.get(1) + "." + address);
     }
 
     /** The device ID of an MQTT user name {@code {host}/{deviceId}/?api-version=...}, or null. */

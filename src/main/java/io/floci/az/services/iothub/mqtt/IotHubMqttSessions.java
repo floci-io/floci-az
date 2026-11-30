@@ -82,11 +82,22 @@ public class IotHubMqttSessions {
      * @param device the device after the change; empty when it was deleted
      */
     public void deviceChanged(String hubName, int incarnation, String deviceId, Optional<Device> device) {
-        Key key = new Key(hubName.toLowerCase(Locale.ROOT), incarnation, deviceId);
-        Session session = sessions.get(key);
-        if (session != null && (device.isEmpty() || !session.authorizedBy(device.get()))
-                && sessions.remove(key, session)) {
-            LOG.infov("IoT hub {0}: device {1} {2}; its MQTT session ends", hubName, deviceId,
+        Session session = sessions.get(new Key(hubName.toLowerCase(Locale.ROOT), incarnation, deviceId));
+        if (session != null) {
+            recheck(session, device);
+        }
+    }
+
+    /**
+     * Ends {@code session} unless {@code device}, as the registry now holds it, still authorizes it. Only that
+     * session: one that replaced it is checked against its own registry read, which may have seen a newer key.
+     *
+     * @param device the device as read after the session opened; empty when it was deleted
+     */
+    public void recheck(Session session, Optional<Device> device) {
+        if ((device.isEmpty() || !session.authorizedBy(device.get()))
+                && sessions.remove(Key.of(session.hub(), session.deviceId()), session)) {
+            LOG.infov("IoT hub {0}: device {1} {2}; its MQTT session ends", session.hub().name(), session.deviceId(),
                     device.isEmpty() ? "was deleted" : "no longer authorizes its connection");
             session.close().run();
         }

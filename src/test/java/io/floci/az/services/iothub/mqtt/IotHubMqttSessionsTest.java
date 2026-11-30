@@ -71,6 +71,27 @@ class IotHubMqttSessionsTest {
     }
 
     @Test
+    void aLateRecheckOfAnEarlierSessionLeavesItsReplacementAlone() {
+        IotHubMqttSessions.Session first = open(true, "P");
+        // The key is renewed, ending the first session; the device connects again with the new key.
+        change(Optional.of(device("g1", "enabled", "P2", "S")));
+        IotHubMqttSessions.Session second = open(true, "P2");
+        // The first session's recheck read the device before the renewal, and lands now.
+        sessions.recheck(first, Optional.of(device("g1", "enabled", "P", "S")));
+        sessions.recheck(first, Optional.empty());
+        assertEquals(1, closed.get());
+        assertEquals(List.of(second), sessions.list());
+    }
+
+    @Test
+    void aRecheckEndsItsOwnSessionWhenTheDeviceChangedBeforeItOpened() {
+        IotHubMqttSessions.Session session = open(true, "P");
+        sessions.recheck(session, Optional.of(device("g1", "enabled", "P2", "S")));
+        assertEquals(1, closed.get());
+        assertTrue(sessions.list().isEmpty());
+    }
+
+    @Test
     void connectingAgainEndsTheEarlierSession() {
         IotHubMqttSessions.Session first = open(true, "P");
         open(true, "P");

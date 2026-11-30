@@ -147,7 +147,7 @@ class IotHubMqttDockerTest {
         given().post("/_admin/reset").then().statusCode(204);
         createHub(HUB1);
         createHub(HUB2);
-        for (String device : List.of("d1", "d2", "lab.sensor-1", "victim")) {
+        for (String device : List.of("d1", "d2", "lab.sensor-1", "victim", "iothub", "activemq.d3")) {
             register(HUB1, device);
         }
         register(HUB2, "d1");
@@ -314,13 +314,26 @@ class IotHubMqttDockerTest {
 
     @Test
     @Order(4)
-    @DisplayName("a device may subscribe to its own cloud-to-device topic and no other")
+    @DisplayName("a device may subscribe to its own cloud-to-device topic and no other, nor reach the telemetry queue")
     void subscriptions() throws Exception {
         MqttClient device = connect(HUB1, "d1");
         assertEquals(1, granted(device, "devices/d1/messages/devicebound/#"));
         assertEquals(128, granted(device, "devices/d2/messages/devicebound/#"));
         assertEquals(128, granted(device, "#"));
         assertTrue(device.isConnected());
+        // A device ID that starts like the broker's own queues is no exception.
+        assertEquals(128, granted(connect(HUB1, "activemq.d3"), "devices/victim/messages/devicebound/#"));
+
+        // Each would read the hub's telemetry queue, which exists already: the connection ends instead.
+        MqttClient named = connect(HUB1, "iothub");
+        granted(named, "telemetry");
+        awaitDisconnect(named, Duration.ofSeconds(5));
+        MqttClient anycast = connect(HUB1, "d1");
+        granted(anycast, "iothub/telemetry");
+        awaitDisconnect(anycast, Duration.ofSeconds(5));
+
+        connect(HUB1, "d1").publish(events("d1"), bytes("still delivered"), 1, false);
+        assertArrayEquals(bytes("still delivered"), ingress.next().body(), "the telemetry queue is intact");
     }
 
     private static int granted(MqttClient client, String filter) {
