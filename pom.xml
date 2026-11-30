@@ -18,8 +18,8 @@
              artemis-amqp-protocol and proton-j jars built below replace the same-version jars inside
              that image, so these two only move together with the image tag. Guarded by
              ArtemisPatchVersionsTest; excluded from the dependabot group in .github/dependabot.yml. -->
-        <artemis.version>2.44.0</artemis.version>
-        <proton-j.version>0.34.1</proton-j.version>
+        <artemis.version>2.57.0</artemis.version>
+        <proton-j.version>0.35.0</proton-j.version>
         <skipITs>true</skipITs>
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <!-- What checkstyle:check reads; tools/checkstyle/test-rules.sh points it at the rule fixtures. -->
@@ -154,7 +154,7 @@
             <version>${proton-j.version}</version>
         </dependency>
         <dependency>
-            <groupId>org.apache.activemq</groupId>
+            <groupId>org.apache.artemis</groupId>
             <artifactId>artemis-amqp-protocol</artifactId>
             <version>${artemis.version}</version>
             <scope>provided</scope>
@@ -224,7 +224,7 @@
                         <configuration>
                             <artifactItems>
                                 <artifactItem>
-                                    <groupId>org.apache.activemq</groupId>
+                                    <groupId>org.apache.artemis</groupId>
                                     <artifactId>artemis-amqp-protocol</artifactId>
                                     <version>${artemis.version}</version>
                                     <outputDirectory>${project.build.directory}/artemis-amqp-classes</outputDirectory>
@@ -242,7 +242,7 @@
                             <overWriteReleases>true</overWriteReleases>
                             <artifactItems>
                                 <artifactItem>
-                                    <groupId>org.apache.activemq</groupId>
+                                    <groupId>org.apache.artemis</groupId>
                                     <artifactId>artemis-amqp-protocol</artifactId>
                                     <version>${artemis.version}</version>
                                     <classifier>sources</classifier>

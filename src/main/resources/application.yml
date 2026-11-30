@@ -253,7 +253,7 @@ floci-az:
       amqp-tls-port: 5671
       kafka-enabled: false
       kafka-port: 9093
-      artemis-image: "apache/activemq-artemis:2.44.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
+      artemis-image: "apache/artemis:2.57.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
       redpanda-image: "redpandadata/redpanda:latest"
       consumer-groups: "$Default,my-consumer-group"
     sql:
@@ -296,7 +296,7 @@ floci-az:
       # topology-file: /path/to/Config.json
       amqp-port: 5673
       amqp-tls-port: 5674
-      artemis-image: "apache/activemq-artemis:2.44.0"
+      artemis-image: "apache/artemis:2.57.0"
       max-delivery-count: 10
       lock-duration-seconds: 60
     monitor:

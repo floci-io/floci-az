@@ -409,7 +409,7 @@ Floci AZ uses real Docker containers when in-process emulation would reduce fide
 | Service | Default image | What is real |
 |---|---|---|
 | Azure Functions | `mcr.microsoft.com/azure-functions/<runtime>` | Real Azure Functions runtime, warm container pool |
-| Event Hubs AMQP | `apache/activemq-artemis` | Full AMQP 1.0 broker |
+| Event Hubs AMQP | `apache/artemis` | Full AMQP 1.0 broker |
 | Event Hubs Kafka | `redpandadata/redpanda` | Kafka-compatible broker (opt-in) |
 | Cosmos DB MongoDB | `mongo:7` | MongoDB Community Server, full wire protocol |
 | Cosmos DB PostgreSQL | `citusdata/citus` | Citus: the exact engine Azure runs |
