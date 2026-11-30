@@ -8,10 +8,14 @@ import io.floci.az.core.docker.CurrentContainerNetworkResolver;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.channels.ClosedByInterruptException;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -23,24 +27,32 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Broker starts queued behind a busy lifecycle thread. */
-@DisplayName("IoT Hub: queued broker starts")
-class IotHubBrokerManagerQueueTest {
+/** Broker starts on the lifecycle thread: queued behind a busy one, and under way at shutdown. No Docker. */
+@DisplayName("IoT Hub: the broker lifecycle")
+class IotHubBrokerManagerTest {
 
-    @Test
-    void aHubRecreatedBeforeItsQueuedStartRunsGetsItsOwnStart() throws Exception {
+    private final ContainerSpec spec = new ContainerSpec("artemis");
+    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+
+    /** A manager whose every container is {@code container-id}; each test stubs how its start goes. */
+    private IotHubBrokerManager manager() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iothub().enabled()).thenReturn(true);
         when(config.services().iothub().mqtt().enabled()).thenReturn(true);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerSpec spec = new ContainerSpec("artemis");
         when(containerBuilder.newContainer(any())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
-
-        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        when(lifecycle.removeIfExistsAndConfirm(anyString())).thenReturn(true);
         when(lifecycle.create(spec)).thenReturn("container-id");
+        IotHubBrokerConfigGenerator generator = mock(IotHubBrokerConfigGenerator.class);
+        when(generator.generate(anyString(), any(Long.class), anyString())).thenReturn("<configuration/>");
+        return new IotHubBrokerManager(config, containerBuilder, lifecycle,
+                mock(CurrentContainerNetworkResolver.class), generator, telemetry -> { });
+    }
+
+    @Test
+    void aHubRecreatedBeforeItsQueuedStartRunsGetsItsOwnStart() throws Exception {
+        when(lifecycle.removeIfExistsAndConfirm(anyString())).thenReturn(true);
         // The first start holds the lifecycle thread until released; every start then fails, as no broker answers.
         CountDownLatch busy = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -49,11 +61,7 @@ class IotHubBrokerManagerQueueTest {
             release.await(10, TimeUnit.SECONDS);
             throw new IllegalStateException("no broker in this test");
         });
-        IotHubBrokerConfigGenerator generator = mock(IotHubBrokerConfigGenerator.class);
-        when(generator.generate(anyString(), any(Long.class), anyString())).thenReturn("<configuration/>");
-
-        IotHubBrokerManager manager = new IotHubBrokerManager(config, containerBuilder, lifecycle,
-                mock(CurrentContainerNetworkResolver.class), generator, telemetry -> { });
+        IotHubBrokerManager manager = manager();
         try {
             manager.hubWritten(new IotHubRef("AzureCloud", "busy-hub", 1));
             assertTrue(busy.await(10, TimeUnit.SECONDS), "the first start did not begin");
@@ -70,5 +78,38 @@ class IotHubBrokerManagerQueueTest {
         } finally {
             manager.shutdown();
         }
+    }
+
+    @Test
+    void aBrokerStartingAtShutdownLeavesNoContainer() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        when(lifecycle.startCreated("container-id", spec)).thenAnswer(call -> {
+            starting.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                // As Docker's client fails when shutdown interrupts it: the interrupt stays set.
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(new ClosedByInterruptException());
+            }
+            return null;
+        });
+        // Docker cannot be reached from an interrupted thread: the removal fails there and works elsewhere.
+        List<String> removed = new CopyOnWriteArrayList<>();
+        when(lifecycle.removeIfExistsAndConfirm(anyString())).thenAnswer(call -> {
+            if (Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            removed.add(call.getArgument(0));
+            return true;
+        });
+        IotHubBrokerManager manager = manager();
+        manager.hubWritten(new IotHubRef("AzureCloud", "hub1", 1));
+        assertTrue(starting.await(10, TimeUnit.SECONDS), "the start did not reach the container's start");
+        removed.clear();
+
+        manager.shutdown();
+
+        assertEquals(List.of("container-id"), removed);
     }
 }
