@@ -49,7 +49,7 @@ All keys live under `floci-az.ui.*`, so `FLOCI_AZ_UI_*` as environment variables
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_AZ_UI_ENABLED` | `true` | Allow `/_floci/ui` to start the console |
-| `FLOCI_AZ_UI_IMAGE` | `floci/floci-ui:0.7.0` | Console image to run |
+| `FLOCI_AZ_UI_IMAGE` | `floci/floci-ui:0.9.0` | Console image to run |
 | `FLOCI_AZ_UI_PORT` | `4500` | Host port the console is published on |
 | `FLOCI_AZ_UI_INTERNAL_PORT` | `4500` | Port the console listens on inside its container, passed to it as `PORT` |
 | `FLOCI_AZ_UI_ENDPOINT` | _(derived)_ | URL the console uses to reach floci-az, instead of deriving it |
