@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -809,7 +810,7 @@ class SearchIndexesTest {
     void whatIsNotServedYetAnswersNotFound() {
         post(minimal("later")).then().statusCode(201);
 
-        given().when().get(BASE + "/synonymmaps" + API).then().statusCode(404)
+        given().when().get(BASE + "/indexers" + API).then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
         // Suggestions come in a later phase.
         given().contentType("application/json").body("{}")
@@ -819,4 +820,67 @@ class SearchIndexesTest {
         given().when().get(BASE + "/servicestats('x')" + API).then().statusCode(404);
         given().when().post(BASE + "/servicestats" + API).then().statusCode(405);
     }
+
+    private static String withComponent(String section, String component) {
+        return "{\"name\": \"opts\", \"fields\": [{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}],"
+                + " \"" + section + "\": [" + component + "]}";
+    }
+
+    @Test
+    void aComponentOptionLuceneWouldRefuseIsRefusedWhenTheIndexIsDefined() {
+        // Solr refusing one would leave the index unsearchable, so the definition is refused instead.
+        post(withComponent("tokenizers", "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternTokenizer\","
+                + " \"name\": \"bad\", \"pattern\": \"([a-z\"}")).then().statusCode(400)
+            .body("error.code", equalTo(""))
+            .body("error.message", containsString("The PatternTokenizer 'bad' is invalid: the pattern '([a-z'"));
+        post(withComponent("tokenFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.NGramTokenFilterV2\","
+                + " \"name\": \"grams\", \"minGram\": 3, \"maxGram\": 2}")).then().statusCode(400)
+            .body("error.message", containsString("'minGram' (3) cannot be greater than 'maxGram' (2)"));
+        post(withComponent("tokenFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.ShingleTokenFilter\","
+                + " \"name\": \"sh\", \"minShingleSize\": 1}")).then().statusCode(400);
+        // A normalizer's char filter is checked the same way.
+        post(withComponent("charFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternReplaceCharFilter\","
+                + " \"name\": \"pr\", \"pattern\": \"(\", \"replacement\": \"\"}")).then().statusCode(400);
+        post(withComponent("tokenFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.NGramTokenFilterV2\","
+                + " \"name\": \"grams\", \"minGram\": 2, \"maxGram\": 3}")).then().statusCode(201);
+    }
+
+    /** A component Solr would refuse, and what the refusal says. */
+    private static final List<List<String>> REFUSED_COMPONENTS = List.of(
+            List.of("tokenizers", "PatternTokenizer", "\"flags\": 3", "'flags' must be a string"),
+            List.of("tokenizers", "PatternTokenizer", "\"pattern\": \"(a)\", \"group\": 2",
+                    "'group' must be -1 or a group of the pattern (0 to 1)"),
+            List.of("tokenizers", "NGramTokenizer", "\"minGram\": 1, \"maxGram\": 100000",
+                    "'maxGram' must be from 1 to 300"),
+            List.of("tokenizers", "StandardTokenizerV2", "\"maxTokenLength\": 0", "'maxTokenLength' must be from 1"),
+            List.of("tokenizers", "PathHierarchyTokenizerV2", "\"delimiter\": \"ab\"",
+                    "'delimiter' must be one character"),
+            List.of("tokenizers", "PathHierarchyTokenizerV2", "\"skip\": -1", "'skip' cannot be negative"),
+            List.of("tokenFilters", "ShingleTokenFilter", "\"maxShingleSize\": 1000", "'maxShingleSize' must be"),
+            List.of("tokenFilters", "PatternReplaceTokenFilter", "\"pattern\": \"a\", \"replacement\": \"$9\"",
+                    "names group 9, and the pattern has 0"),
+            List.of("tokenFilters", "PatternReplaceTokenFilter", "\"pattern\": \"a\", \"replacement\": \"b\\\\\"",
+                    "ends with a backslash"),
+            List.of("tokenFilters", "PatternReplaceTokenFilter", "\"replacement\": \"b\"", "'pattern' is required"),
+            List.of("tokenFilters", "DictionaryDecompounderTokenFilter", "\"wordList\": []", "'wordList' needs"),
+            List.of("tokenFilters", "SynonymTokenFilter", "\"synonyms\": [\"a => b => c\"]",
+                    "Only one explicit mapping"),
+            List.of("tokenFilters", "StopwordsTokenFilter", "\"stopwords\": [\"a\\nb\"]", "cannot span lines"),
+            List.of("tokenFilters", "KeepTokenFilter", "\"keepWords\": \"a\"", "'keepWords' must be a list"),
+            List.of("charFilters", "MappingCharFilter", "\"mappings\": [\"=>x\"]", "maps nothing"),
+            List.of("charFilters", "MappingCharFilter", "\"mappings\": [\"a=>b\", \"a=>c\"]", "'a' is mapped twice"));
+
+    @Test
+    void everyOptionSolrWouldRefuseIsRefusedWithItsReason() {
+        for (List<String> refused : REFUSED_COMPONENTS) {
+            post(withComponent(refused.get(0), "{\"@odata.type\": \"#Microsoft.Azure.Search." + refused.get(1)
+                    + "\", \"name\": \"bad\", " + refused.get(2) + "}")).then().statusCode(400)
+                .body("error.message", containsString(refused.get(3)));
+        }
+        // Their valid counterparts are taken.
+        post(withComponent("tokenFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternReplaceTokenFilter\","
+                + " \"name\": \"ok\", \"pattern\": \"(a)(?<rest>b)\", \"replacement\": \"$1${rest}\\\\$\"}"))
+            .then().statusCode(201);
+    }
 }
+

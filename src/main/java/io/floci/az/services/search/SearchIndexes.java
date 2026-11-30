@@ -127,6 +127,7 @@ public class SearchIndexes {
     private static final Map<String, Object> EXHAUSTIVE_KNN_DEFAULTS = orderedMap("metric", "cosine");
 
     private static final String ETAG = "@odata.etag";
+    private static final AtomicLong ETAG_SEQUENCE = new AtomicLong();
     private static final String CONTEXT = "@odata.context";
 
     /**
@@ -158,7 +159,6 @@ public class SearchIndexes {
     private final SearchChanges changes;
     /** Guards a read of an index followed by its write, so the ETag conditions and the write are one step. */
     private final Object writeLock = new Object();
-    private final AtomicLong etagSequence = new AtomicLong();
 
     @Inject
     public SearchIndexes(StorageFactory storageFactory, SearchChanges changes) {
@@ -250,7 +250,7 @@ public class SearchIndexes {
         Map<String, Object> definition = normalise(body);
         synchronized (writeLock) {
             Optional<Entry> existing = read(service, name);
-            if (conditionsFail(req, existing)) {
+            if (conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
             if (existing.isPresent()) {
@@ -281,7 +281,7 @@ public class SearchIndexes {
                 return SearchErrors.error(404, SearchErrors.OPERATION_NOT_ALLOWED, message, "IndexNotFoundInService",
                         message);
             }
-            if (conditionsFail(req, existing)) {
+            if (conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
             String documents = SearchDocuments.indexPrefix(service.cloud(), service.name(), name);
@@ -392,6 +392,12 @@ public class SearchIndexes {
 
     // ── Validation ───────────────────────────────────────────────────────────
 
+    /** Whether {@code name} follows the naming rules of an index, which floci-az applies to synonym maps too. */
+    static boolean validName(String name) {
+        return name.length() >= MIN_NAME_LENGTH && name.length() <= MAX_NAME_LENGTH
+                && INDEX_NAME.matcher(name).matches();
+    }
+
     /**
      * The definition as it is stored and answered: checked, with the field attributes and the top-level sections
      * filled in. The JSON type of a value is checked before anything is defaulted, so a wrong type is refused
@@ -407,8 +413,7 @@ public class SearchIndexes {
         if (body.get("fields") != null && !(body.get("fields") instanceof List<?>)) {
             throw refuseType("'fields' must be a list of field definitions.");
         }
-        if (!(body.get("name") instanceof String name) || name.length() < MIN_NAME_LENGTH
-                || name.length() > MAX_NAME_LENGTH || !INDEX_NAME.matcher(name).matches()) {
+        if (!(body.get("name") instanceof String name) || !validName(name)) {
             throw refuse("Index name must be " + MIN_NAME_LENGTH + " to " + MAX_NAME_LENGTH + " lowercase letters,"
                     + " digits, dashes or underscores, start with a letter or digit, and have no consecutive dashes"
                     + " or underscores.");
@@ -441,6 +446,9 @@ public class SearchIndexes {
         definition.put("tokenizers", listOrEmpty(body, "tokenizers"));
         definition.put("tokenFilters", listOrEmpty(body, "tokenFilters"));
         definition.put("charFilters", listOrEmpty(body, "charFilters"));
+        SearchAnalysis.invalidOption(definition).ifPresent(problem -> {
+            throw refuseType(problem);
+        });
         definition.put("encryptionKey", body.get("encryptionKey"));
         definition.put("similarity", body.get("similarity") == null ? defaultSimilarity() : body.get("similarity"));
         definition.put("semantic", body.get("semantic"));
@@ -915,14 +923,17 @@ public class SearchIndexes {
 
     // ── Conditions ───────────────────────────────────────────────────────────
 
-    /** Whether {@code If-Match} or {@code If-None-Match} rules the request out for the index as it is stored. */
-    private static boolean conditionsFail(AzureRequest req, Optional<Entry> existing) {
+    /**
+     * Whether {@code If-Match} or {@code If-None-Match} rules the request out for a resource with {@code etag}, or for
+     * one that does not exist when it is empty. Synonym maps take the same conditions.
+     */
+    static boolean conditionsFail(AzureRequest req, Optional<String> etag) {
         String ifMatch = req.headers().getHeaderString("If-Match");
-        if (ifMatch != null && existing.filter(entry -> matches(ifMatch, entry.etag())).isEmpty()) {
+        if (ifMatch != null && etag.filter(tag -> matches(ifMatch, tag)).isEmpty()) {
             return true;
         }
         String ifNoneMatch = req.headers().getHeaderString("If-None-Match");
-        return ifNoneMatch != null && existing.filter(entry -> matches(ifNoneMatch, entry.etag())).isPresent();
+        return ifNoneMatch != null && etag.filter(tag -> matches(ifNoneMatch, tag)).isPresent();
     }
 
     /** Whether a condition header names {@code etag}: {@code *}, or the tag itself, quoted, weak or bare. */
@@ -987,9 +998,12 @@ public class SearchIndexes {
         }
     }
 
-    /** An ETag in the shape of Azure's, {@code 0x} and hex digits, that is new on every write. */
-    private String newEtag() {
-        long stamp = (Instant.now().toEpochMilli() << 16) | (etagSequence.incrementAndGet() & 0xFFFF);
+    /**
+     * An ETag in the shape of Azure's, {@code 0x} and hex digits, that is new on every write of an index or a
+     * synonym map.
+     */
+    static String newEtag() {
+        long stamp = (Instant.now().toEpochMilli() << 16) | (ETAG_SEQUENCE.incrementAndGet() & 0xFFFF);
         return "0x" + Long.toHexString(stamp).toUpperCase(Locale.ROOT);
     }
 
@@ -1069,7 +1083,7 @@ public class SearchIndexes {
     // ── Small helpers ────────────────────────────────────────────────────────
 
     /** The {@code $select} of a listing: empty for every property, else the property names it lists. */
-    private static Optional<List<String>> select(String select) {
+    static Optional<List<String>> select(String select) {
         if (select == null || select.isBlank() || "*".equals(select.trim())) {
             return Optional.empty();
         }

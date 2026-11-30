@@ -136,15 +136,17 @@ public class SearchQueries {
     private final SearchIndexes indexes;
     private final SearchDocuments documents;
     private final SearchIndexSync sync;
+    private final SearchSynonymMaps synonymMaps;
     private final SearchSolrClient client;
 
     @Inject
     public SearchQueries(SearchIndexes indexes, SearchDocuments documents, SearchIndexSync sync,
-                         SearchSolrClient client) {
+                         SearchSolrClient client, SearchSynonymMaps synonymMaps) {
         this.indexes = indexes;
         this.documents = documents;
         this.sync = sync;
         this.client = client;
+        this.synonymMaps = synonymMaps;
     }
 
     /** Whether the path after the index is a search: {@code docs} alone, or {@code docs/search.post.search}. */
@@ -178,6 +180,9 @@ public class SearchQueries {
     private Response search(AzureRequest req, Map<String, Object> request, Map<String, Object> definition,
                             String cloud, String service, String index, boolean post, String serviceUrl) {
         Plan plan = plan(request, definition);
+        if (!matchesAll(request)) {
+            refuseMissingSynonymMaps(plan.fields(), cloud, service);
+        }
         Optional<Map<String, Object>> selection = SearchDocuments.selection((String) request.get("select"),
                 SearchDocuments.fields(definition));
 
@@ -344,6 +349,21 @@ public class SearchQueries {
      * The Solr parameters of a search, and what the answer needs to read it back. The user's text is passed by
      * reference ({@code v=$azq}), so it is never read as Solr local parameters.
      */
+    /**
+     * Learn: "if you then delete a synonym map, any query that includes the fields in question fails with a 404
+     * error." So does a search of a field whose map was never created, as nothing records Azure telling the two
+     * apart. The words are floci-az's.
+     */
+    private void refuseMissingSynonymMaps(List<TextField> fields, String cloud, String service) {
+        for (TextField field : fields) {
+            if (field.synonymMap() != null && synonymMaps.etag(cloud, service, field.synonymMap()).isEmpty()) {
+                throw new Refused(SearchErrors.error(404, SearchErrors.NO_CODE, "The synonym map '"
+                        + field.synonymMap() + "' of field '" + field.path() + "' was not found in service '"
+                        + service + "'."));
+            }
+        }
+    }
+
     static Plan plan(Map<String, Object> request, Map<String, Object> definition) {
         refuseUnserved(request);
         Layout layout = SearchSolrSchema.layout(definition);

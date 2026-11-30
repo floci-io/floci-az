@@ -11,7 +11,7 @@ using Azure.Search.Documents.Models;
 namespace FlociAz.Compatibility;
 
 /// <summary>
-/// Index management, documents and queries on the Azure AI Search data plane, through SearchIndexClient and
+/// Index management, documents, queries, synonym maps and analysis on the Azure AI Search data plane, through SearchIndexClient and
 /// SearchClient. Each test creates its own search service through ARM and signs in with that service's admin key.
 /// </summary>
 public sealed class SearchCompatibilityTests
@@ -296,6 +296,57 @@ public sealed class SearchCompatibilityTests
             cancellationToken);
         await Assert.That(string.Join(",", faceted.Facets["rating"].Select(bucket => bucket.Count))).IsEqualTo("1,2");
         await Assert.That(faceted.Facets["opened"].Count).IsEqualTo(3);
+    }
+
+    [Test]
+    [Timeout(60_000)]
+    public async Task ExpandsSearchesWithASynonymMapAndAnalyzesText(CancellationToken cancellationToken)
+    {
+        await using var service = await SearchService.CreateAsync(cancellationToken);
+        var client = service.Client;
+
+        SynonymMap created = await client.CreateSynonymMapAsync(new SynonymMap("amenities", "wifi, internet"),
+            cancellationToken);
+        await Assert.That(created.ETag.HasValue).IsTrue();
+        IReadOnlyList<string> names = (await client.GetSynonymMapNamesAsync(cancellationToken)).Value;
+        await Assert.That(names.Contains("amenities")).IsTrue();
+
+        var index = new SearchIndex("hotels-synonyms")
+        {
+            Fields =
+            {
+                new SimpleField("hotelId", SearchFieldDataType.String) { IsKey = true },
+                new SearchableField("hotelName") { SynonymMapNames = { "amenities" } },
+            },
+        };
+        await client.CreateIndexAsync(index, cancellationToken);
+        SearchClient docs = client.GetSearchClient("hotels-synonyms");
+        await docs.UploadDocumentsAsync(new[]
+        {
+            new SearchDocument { ["hotelId"] = "1", ["hotelName"] = "Free wifi" },
+            new SearchDocument { ["hotelId"] = "2", ["hotelName"] = "Quiet inn" },
+        }, cancellationToken: cancellationToken);
+        await Assert.That(await Ids(docs, "internet", new SearchOptions(), cancellationToken)).IsEquivalentTo(["1"]);
+
+        // An update applies to the next search.
+        created.Synonyms = "wifi, internet\ninn, lodge";
+        await client.CreateOrUpdateSynonymMapAsync(created, cancellationToken: cancellationToken);
+        await Assert.That(await Ids(docs, "lodge", new SearchOptions(), cancellationToken)).IsEquivalentTo(["2"]);
+
+        IReadOnlyList<AnalyzedTokenInfo> analyzed = (await client.AnalyzeTextAsync("hotels-synonyms",
+            new AnalyzeTextOptions("One two", LexicalAnalyzerName.Whitespace), cancellationToken)).Value;
+        await Assert.That(string.Join(";", analyzed.Select(token =>
+                $"{token.Token} {token.StartOffset} {token.EndOffset} {token.Position}")))
+            .IsEqualTo("One 0 3 0;two 4 7 1");
+        IReadOnlyList<AnalyzedTokenInfo> normalized = (await client.AnalyzeTextAsync("hotels-synonyms",
+            new AnalyzeTextOptions("One two") { NormalizerName = LexicalNormalizerName.Lowercase },
+            cancellationToken)).Value;
+        await Assert.That(normalized[0].Token).IsEqualTo("one two");
+
+        await client.DeleteIndexAsync("hotels-synonyms", cancellationToken);
+        await client.DeleteSynonymMapAsync("amenities", cancellationToken);
+        await Assert.That(await StatusOf(() => client.GetSynonymMapAsync("amenities", cancellationToken)))
+            .IsEqualTo(404);
     }
 
     private static async Task<List<string>> Ids(SearchClient docs, string text, SearchOptions options,

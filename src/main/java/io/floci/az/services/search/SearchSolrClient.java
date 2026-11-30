@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The HTTP calls floci-az makes to its Solr sidecar: the Configsets, Collections, Schema, update and select APIs. It
@@ -85,10 +86,71 @@ public class SearchSolrClient {
 
     /** Creates a collection of one shard and one replica, with a configset of its own copied from {@code base}. */
     public void createCollection(URI base, String name, String baseConfigSet) {
+        createCollection(base, name, baseConfigSet, Map.of());
+    }
+
+    /**
+     * Creates a collection of one shard and one replica, with a configset of its own copied from {@code base} and
+     * given {@code files} (by path), which its analyzers read when the collection loads.
+     */
+    public void createCollection(URI base, String name, String baseConfigSet, Map<String, String> files) {
         get(base, "/solr/admin/configs?action=CREATE&wt=json&name=" + encode(name) + "&baseConfigSet="
                 + encode(baseConfigSet));
+        for (Map.Entry<String, String> file : files.entrySet()) {
+            uploadFile(base, name, file.getKey(), file.getValue());
+        }
         get(base, "/solr/admin/collections?action=CREATE&wt=json&numShards=1&replicationFactor=1"
                 + "&waitForFinalState=true&name=" + encode(name) + "&collection.configName=" + encode(name));
+    }
+
+    /** Reloads a collection, so it reads the files of its configset again. */
+    public void reloadCollection(URI base, String name) {
+        get(base, "/solr/admin/collections?action=RELOAD&wt=json&name=" + encode(name));
+    }
+
+    /** Writes one file into a configset, replacing one at the same path. */
+    public void uploadFile(URI base, String configSet, String path, String content) {
+        send(HttpRequest.newBuilder(base.resolve("/solr/admin/configs?action=UPLOAD&overwrite=true&wt=json&name="
+                        + encode(configSet) + "&filePath=" + encode(path)))
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofString(content, StandardCharsets.UTF_8)));
+    }
+
+    /** A file of a configset in ZooKeeper, {@code _default/lang/stopwords_fr.txt}, or empty when there is none. */
+    public Optional<String> configSetFile(URI base, String path) {
+        HttpRequest request = HttpRequest.newBuilder(base.resolve("/api/cluster/zookeeper/data/configs/" + path))
+                .timeout(REQUEST_TIMEOUT).GET().build();
+        try {
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            return response.statusCode() == 200
+                    ? Optional.of(new String(response.body(), StandardCharsets.UTF_8)) : Optional.empty();
+        } catch (IOException e) {
+            throw new SolrUnreachable("Solr did not answer GET " + request.uri().getPath(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SolrUnreachable("Interrupted while waiting for Solr", e);
+        }
+    }
+
+    /** Whether a collection's schema has a field type of that name. */
+    public boolean hasFieldType(URI base, String collection, String type) {
+        try {
+            get(base, "/solr/" + encode(collection) + "/schema/fieldtypes/" + encode(type) + "?wt=json");
+            return true;
+        } catch (SolrError e) {
+            if (e.status() == 404) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /** The analysis of {@code text} by a field type of a collection, as Solr's field analysis handler answers it. */
+    public JsonNode analyze(URI base, String collection, String type, String text) {
+        return send(HttpRequest.newBuilder(base.resolve("/solr/" + encode(collection) + "/analysis/field"))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("wt=json&analysis.fieldtype=" + encode(type)
+                        + "&analysis.fieldvalue=" + encode(text), StandardCharsets.UTF_8)));
     }
 
     /** Deletes a collection and its configset; one that does not exist is no error. */

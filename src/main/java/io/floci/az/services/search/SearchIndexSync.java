@@ -26,9 +26,10 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li>A collection that does not exist yet in the running container, or was built from another definition of the
- *       index (or an older {@link SearchSolrSchema#MAPPING_VERSION}), is built from scratch: created, given its
- *       schema, and filled with every stored document. So an index update, which may change analyzers or
- *       similarity, rebuilds its collection, and so does a new container.</li>
+ *       index (or an older {@link SearchSolrSchema#MAPPING_VERSION}), or from other versions of the synonym maps
+ *       its fields name, is built from scratch: created, given its schema and synonym files, and filled with every
+ *       stored document. So an index update, which may change analyzers or similarity, rebuilds its collection, and
+ *       so do a synonym map update and a new container.</li>
  *   <li>Otherwise only the documents {@link SearchChanges} recorded since the last query are sent again, as they are
  *       now in storage: added, or deleted when storage no longer has them.</li>
  *   <li>The collections of deleted indexes are deleted on a background thread, started by the delete itself and
@@ -53,8 +54,21 @@ public class SearchIndexSync {
         }
     }
 
-    /** A collection as it was built: in which container, from which definition, under which mapping. */
-    private record Built(long generation, String collection, Map<String, Object> definition, int mapping) {
+    /**
+     * A collection as it was built: in which container, from which definition and versions of its synonym maps (an
+     * ETag by map name, absent for a map the service did not have), under which mapping, with which configset files.
+     */
+    private record Built(long generation, String collection, Map<String, Object> definition,
+                         Map<String, String> synonymEtags, int mapping, Map<String, String> files) {
+    }
+
+    /**
+     * A schema Solr refused (a {@code 400}): of this definition and these synonym maps, in this container. Until one
+     * of them changes, a query answers {@code 503} at once instead of building the collection again, which would
+     * delete it, reindex every document and fail the same way.
+     */
+    private record Refusal(long generation, Map<String, Object> definition, Map<String, String> synonymEtags,
+                           String message) {
     }
 
     /** The collection of a deleted index, still to be deleted from the container it was built in. */
@@ -65,8 +79,11 @@ public class SearchIndexSync {
     private final SearchSolrClient client;
     private final SearchChanges changes;
     private final SearchDocuments documents;
+    private final SearchSynonymMaps synonymMaps;
     /** By index id; an entry changes only under its index's lock. */
     private final Map<String, Built> built = new ConcurrentHashMap<>();
+    /** By index id; an entry changes only under its index's lock. */
+    private final Map<String, Refusal> refused = new ConcurrentHashMap<>();
     /** The lock of each index id. */
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     private final ExecutorService retirer = Executors.newSingleThreadExecutor(runnable -> {
@@ -82,11 +99,12 @@ public class SearchIndexSync {
 
     @Inject
     public SearchIndexSync(SearchSolrManager manager, SearchSolrClient client, SearchChanges changes,
-                           SearchDocuments documents) {
+                           SearchDocuments documents, SearchSynonymMaps synonymMaps) {
         this.manager = manager;
         this.client = client;
         this.changes = changes;
         this.documents = documents;
+        this.synonymMaps = synonymMaps;
     }
 
     /**
@@ -114,13 +132,26 @@ public class SearchIndexSync {
             if (changes.takeDropped(id)) {
                 // Deleted and created again since its collection was built: what that holds is not this index's.
                 built.remove(id);
+                refused.remove(id);
             }
             Built existing = built.get(id);
             Built target = existing;
-            if (existing == null || existing.generation() != engine.generation()
-                    || !existing.definition().equals(definition)
-                    || existing.mapping() != SearchSolrSchema.MAPPING_VERSION) {
-                target = rebuild(engine, id, existing, cloud, service, index, definition);
+            Map<String, String> synonymEtags = synonymEtags(cloud, service, definition);
+            boolean sameBuild = existing != null && existing.generation() == engine.generation()
+                    && existing.definition().equals(definition)
+                    && existing.mapping() == SearchSolrSchema.MAPPING_VERSION;
+            if (sameBuild && !existing.synonymEtags().equals(synonymEtags)
+                    && existing.synonymEtags().keySet().equals(synonymEtags.keySet())) {
+                // Only the rules of its maps changed: they apply to queries alone, so no document is sent again.
+                target = refreshSynonyms(engine, id, existing, cloud, service, index, definition);
+                catchUp(engine, target, cloud, service, index, definition);
+            } else if (!sameBuild || !existing.synonymEtags().equals(synonymEtags)) {
+                Refusal refusal = refused.get(id);
+                if (refusal != null && refusal.generation() == engine.generation()
+                        && refusal.definition().equals(definition) && refusal.synonymEtags().equals(synonymEtags)) {
+                    throw new Unavailable(refusal.message());
+                }
+                target = build(engine, id, existing, cloud, service, index, definition);
             } else {
                 catchUp(engine, existing, cloud, service, index, definition);
             }
@@ -130,7 +161,7 @@ public class SearchIndexSync {
             lost(engine);
             throw new Unavailable("The Solr sidecar stopped answering: " + e.getMessage());
         } catch (SearchSolrClient.SolrError e) {
-            // A collection left half built is built again by the next query.
+            // A collection left half built is built again by the next query, unless Solr refused it (Refusal).
             built.remove(id);
             throw new Unavailable("The Solr sidecar refused to index " + index + ": " + e.getMessage());
         }
@@ -224,6 +255,7 @@ public class SearchIndexSync {
                     // A query of the index created again took it, and rebuilt the collection.
                     continue;
                 }
+                refused.remove(id);
                 Built gone = built.remove(id);
                 if (gone != null) {
                     synchronized (orphans) {
@@ -266,8 +298,41 @@ public class SearchIndexSync {
         built.values().removeIf(entry -> entry.generation() < engine.generation());
     }
 
-    private Built rebuild(Engine engine, String id, Built existing, String cloud, String service, String index,
-                          Map<String, Object> definition) {
+    /**
+     * Writes the new rules of an index's synonym maps over their files and reloads the collection, which reads them
+     * again: Azure updates a map "without disrupting query and indexing workloads". A map whose rules came out the
+     * same (an update that sent the same rules) is not written, and with none written there is no reload. A map
+     * created or deleted since the build changes the schema, which {@link #build} handles.
+     */
+    private Built refreshSynonyms(Engine engine, String id, Built existing, String cloud, String service,
+                                  String index, Map<String, Object> definition) {
+        Map<String, SearchSynonymMaps.Rules> synonyms = synonyms(cloud, service, definition);
+        if (!synonyms.keySet().equals(existing.synonymEtags().keySet())) {
+            return build(engine, id, existing, cloud, service, index, definition);
+        }
+        Map<String, String> rules = new HashMap<>();
+        synonyms.forEach((name, map) -> rules.put(name, map.synonyms()));
+        Map<String, String> files = SearchSolrSchema.schema(definition, rules).files();
+        int written = 0;
+        for (Map.Entry<String, String> file : files.entrySet()) {
+            if (!file.getValue().equals(existing.files().get(file.getKey()))) {
+                client.uploadFile(engine.baseUrl(), existing.collection(), file.getKey(), file.getValue());
+                written++;
+            }
+        }
+        if (written > 0) {
+            client.reloadCollection(engine.baseUrl(), existing.collection());
+            LOG.infov("Search: reloaded the Solr collection of index {0} in service {1} with new synonym rules",
+                    index, service);
+        }
+        Built done = new Built(existing.generation(), existing.collection(), definition, etags(synonyms),
+                existing.mapping(), files);
+        built.put(id, done);
+        return done;
+    }
+
+    private Built build(Engine engine, String id, Built existing, String cloud, String service, String index,
+                        Map<String, Object> definition) {
         built.remove(id);
         String collection = SearchSolrSchema.collection(cloud, service, index);
         if (existing != null && !existing.collection().equals(collection)) {
@@ -281,10 +346,25 @@ public class SearchIndexSync {
         }
         // Taken before storage is read: a document written after this is recorded again and sent by the next query.
         changes.takeDocuments(id);
-        client.createCollection(engine.baseUrl(), collection, SearchSolrSchema.BASE_CONFIG_SET);
-        Map<String, Object> schema = SearchSolrSchema.schema(definition);
-        if (!schema.isEmpty()) {
-            client.schema(engine.baseUrl(), collection, schema);
+        // The rules as they are now, with their ETags, so what is recorded is what was built.
+        Map<String, SearchSynonymMaps.Rules> synonyms = synonyms(cloud, service, definition);
+        Map<String, String> rules = new HashMap<>();
+        synonyms.forEach((name, map) -> rules.put(name, map.synonyms()));
+        SearchSolrSchema.Schema schema = SearchSolrSchema.schema(definition, rules);
+        try {
+            client.createCollection(engine.baseUrl(), collection, SearchSolrSchema.BASE_CONFIG_SET, schema.files());
+            if (!schema.commands().isEmpty()) {
+                client.schema(engine.baseUrl(), collection, schema.commands());
+            }
+        } catch (SearchSolrClient.SolrError e) {
+            if (e.status() == 400) {
+                // Solr refused the schema itself: building it again gives the same answer until the definition or
+                // a synonym map changes. A document Solr refuses is not remembered, so fixing it is enough.
+                String message = "The Solr sidecar refused to build index " + index + ": " + e.getMessage();
+                refused.put(id, new Refusal(engine.generation(), definition, etags(synonyms), message));
+                LOG.warnv("Search: {0}; its queries answer 503 until the index or its synonym maps change", message);
+            }
+            throw e;
         }
         SearchSolrSchema.Layout layout = SearchSolrSchema.layout(definition);
         List<Map<String, Object>> adds = new ArrayList<>();
@@ -293,11 +373,44 @@ public class SearchIndexSync {
         }
         int count = adds.size();
         client.update(engine.baseUrl(), collection, adds, List.of());
-        Built done = new Built(engine.generation(), collection, definition, SearchSolrSchema.MAPPING_VERSION);
+        Built done = new Built(engine.generation(), collection, definition, etags(synonyms),
+                SearchSolrSchema.MAPPING_VERSION, schema.files());
         built.put(id, done);
+        refused.remove(id);
         LOG.infov("Search: built the Solr collection of index {0} in service {1} ({2} documents)", index, service,
                 count);
         return done;
+    }
+
+    /** The synonym maps the fields of an index name, as the service holds them now; a missing map is left out. */
+    private Map<String, SearchSynonymMaps.Rules> synonyms(String cloud, String service,
+                                                          Map<String, Object> definition) {
+        Map<String, SearchSynonymMaps.Rules> found = new HashMap<>();
+        for (SearchSolrSchema.TextField field : SearchSolrSchema.textFields(definition)) {
+            if (field.synonymMap() != null && !found.containsKey(field.synonymMap())) {
+                synonymMaps.find(cloud, service, field.synonymMap())
+                        .ifPresent(rules -> found.put(field.synonymMap(), rules));
+            }
+        }
+        return found;
+    }
+
+    /** The ETags of the synonym maps the fields of an index name, read without their rules. */
+    private Map<String, String> synonymEtags(String cloud, String service, Map<String, Object> definition) {
+        Map<String, String> found = new HashMap<>();
+        for (SearchSolrSchema.TextField field : SearchSolrSchema.textFields(definition)) {
+            String map = field.synonymMap();
+            if (map != null && !found.containsKey(map)) {
+                synonymMaps.etag(cloud, service, map).ifPresent(etag -> found.put(map, etag));
+            }
+        }
+        return found;
+    }
+
+    private static Map<String, String> etags(Map<String, SearchSynonymMaps.Rules> synonyms) {
+        Map<String, String> etags = new HashMap<>();
+        synonyms.forEach((name, rules) -> etags.put(name, rules.etag()));
+        return etags;
     }
 
     private void catchUp(Engine engine, Built existing, String cloud, String service, String index,

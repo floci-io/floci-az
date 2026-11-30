@@ -135,17 +135,20 @@ public class SearchArmService {
     private final CloudDefaults defaults;
     private final ManagedIdentityStore identities;
     private final SearchIndexes indexes;
+    private final SearchSynonymMaps synonymMaps;
     private final SearchSolrManager engine;
 
     @Inject
     public SearchArmService(StorageFactory storageFactory, GlobalNameRegistry names, CloudDefaults defaults,
-                            ManagedIdentityStore identities, SearchIndexes indexes, SearchSolrManager engine) {
+                            ManagedIdentityStore identities, SearchIndexes indexes, SearchSynonymMaps synonymMaps,
+                            SearchSolrManager engine) {
         this.services = ArmResourceStore.create(storageFactory, STORE, SearchModels.SEARCH_SERVICES,
                 SearchServiceResource.class, SearchServiceResource::id, key -> false);
         this.names = names;
         this.defaults = defaults;
         this.identities = identities;
         this.indexes = indexes;
+        this.synonymMaps = synonymMaps;
         this.engine = engine;
     }
 
@@ -310,7 +313,7 @@ public class SearchArmService {
 
     /**
      * {@code Services_Delete}: {@code 200} for a service that existed, {@code 204} for one that did not. The
-     * indexes of the service go with it.
+     * indexes and synonym maps of the service go with it.
      */
     private Response delete(AzureRequest req, ArmResourceId id) {
         Optional<ArmResourceStore.Stored<SearchServiceResource>> removed = services.delete(id);
@@ -318,6 +321,7 @@ public class SearchArmService {
             return Response.noContent().build();
         }
         indexes.deleteAll(cloud(req).name(), removed.get().value().name());
+        synonymMaps.deleteAll(cloud(req).name(), removed.get().value().name());
         LOG.infov("ARM: deleted search service {0}", removed.get().value().id());
         // A service used on the data plane only, without an ARM resource, still needs Solr for its indexes.
         if (!hasServices() && !indexes.any()) {

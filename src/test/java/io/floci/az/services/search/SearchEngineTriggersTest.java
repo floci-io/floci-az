@@ -13,7 +13,7 @@ import static org.mockito.Mockito.verify;
 
 /**
  * What asks for the Solr sidecar and what lets it go, with the sidecar mocked: the first search service starts it,
- * a write to a service's data plane asks for it too, and the delete of the last service removes it unless an
+ * a write to a service's indexes or documents asks for it too, and the delete of the last service removes it unless an
  * undeclared service still has an index, whose delete then removes it.
  */
 @QuarkusTest
@@ -85,5 +85,15 @@ class SearchEngineTriggersTest {
         // Until that index goes too.
         given().when().delete("/undeclared-search/indexes('idx')" + API).then().statusCode(204);
         verify(engine).stop();
+    }
+
+    @Test
+    void aSynonymMapWriteNeitherStartsNorStopsTheSidecar() {
+        given().contentType("application/json")
+            .body("{\"name\": \"rules\", \"format\": \"solr\", \"synonyms\": \"a, b\"}")
+            .when().post("/undeclared-search/synonymmaps" + API).then().statusCode(201);
+        given().when().delete("/undeclared-search/synonymmaps('rules')" + API).then().statusCode(204);
+        verify(engine, never()).prepare();
+        verify(engine, never()).stop();
     }
 }

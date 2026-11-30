@@ -1,4 +1,4 @@
-"""Azure AI Search compatibility test: index management, documents and queries.
+"""Azure AI Search compatibility test: index management, documents, queries, synonyms and analysis.
 
 Creates a search service through the ARM management plane, reads its admin key, manages
 indexes on the service's data plane with ``SearchIndexClient``, and searches them with
@@ -18,6 +18,7 @@ from azure.core.exceptions import (
 from azure.search.documents import SearchIndexingBufferedSender
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
+    AnalyzeTextOptions,
     ComplexField,
     CorsOptions,
     HnswAlgorithmConfiguration,
@@ -28,6 +29,7 @@ from azure.search.documents.indexes.models import (
     SearchIndex,
     SearchSuggester,
     SimpleField,
+    SynonymMap,
     TextWeights,
     VectorSearch,
     VectorSearchProfile,
@@ -324,3 +326,35 @@ def test_search_filters_sorts_and_facets(query_client):
     facets = faceted.get_facets()
     assert [(b.get("from"), b.get("to"), b["count"]) for b in facets["rating"]] == [(None, 3, 1), (3, None, 2)]
     assert [b["count"] for b in facets["opened"]] == [1, 1, 1]
+
+
+def test_synonym_maps_expand_searches_and_analyze_breaks_text_into_tokens(index_client):
+    created = index_client.create_synonym_map(SynonymMap(name="amenities", synonyms=["wifi, internet"]))
+    assert created.name == "amenities" and created.e_tag
+    assert "amenities" in index_client.get_synonym_map_names()
+
+    index = SearchIndex(name="hotels-synonyms", fields=[
+        SimpleField(name="hotelId", type=SearchFieldDataType.STRING, key=True),
+        SearchableField(name="hotelName", type=SearchFieldDataType.STRING, synonym_map_names=["amenities"]),
+    ])
+    index_client.create_index(index)
+    client = index_client.get_search_client("hotels-synonyms")
+    client.upload_documents([{"hotelId": "1", "hotelName": "Free wifi"}, {"hotelId": "2", "hotelName": "Quiet inn"}])
+    assert [hit["hotelId"] for hit in client.search("internet")] == ["1"]
+
+    # An update applies to the next search.
+    created.synonyms = ["wifi, internet", "inn, lodge"]
+    index_client.create_or_update_synonym_map(created)
+    assert [hit["hotelId"] for hit in client.search("lodge")] == ["2"]
+
+    result = index_client.analyze_text("hotels-synonyms", AnalyzeTextOptions(text="One two", analyzer_name="whitespace"))
+    assert [(t.token, t.start_offset, t.end_offset, t.position) for t in result.tokens] == [
+        ("One", 0, 3, 0), ("two", 4, 7, 1)]
+    normalized = index_client.analyze_text("hotels-synonyms", AnalyzeTextOptions(text="One two",
+                                                                                 normalizer_name="lowercase"))
+    assert [t.token for t in normalized.tokens] == ["one two"]
+
+    index_client.delete_index("hotels-synonyms")
+    index_client.delete_synonym_map("amenities")
+    with pytest.raises(ResourceNotFoundError):
+        index_client.get_synonym_map("amenities")
