@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.Mount;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Immutable specification for a Docker container to be created.
@@ -35,6 +36,8 @@ import java.util.Map;
  *        user-defined network (the daemon refuses aliases on a built-in one, so none are sent there)
  * @param init Whether Docker runs its init process as PID 1 (Docker {@code --init}), so the container's
  *        command gets the signals a stop sends instead of ignoring them as PID 1
+ * @param loopbackPorts Container ports of {@code portBindings} published on the host's loopback interface only,
+ *        when the Docker daemon is local: ports only floci-az itself should reach
  */
 public record ContainerSpec(
         String image,
@@ -58,8 +61,25 @@ public record ContainerSpec(
         String user,
         List<String> groupAdd,
         List<String> networkAliases,
-        boolean init
+        boolean init,
+        Set<Integer> loopbackPorts
 ) {
+    public ContainerSpec {
+        loopbackPorts = loopbackPorts == null ? Set.of() : Set.copyOf(loopbackPorts);
+    }
+
+    /** A spec that publishes every port on all interfaces, for callers that predate loopback ports. */
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint,
+                         Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> exposedPorts,
+                         String networkMode, List<Mount> mounts, List<Bind> binds, List<String> extraHosts,
+                         Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode,
+                         List<String> dnsServers, String workingDir, String user, List<String> groupAdd,
+                         List<String> networkAliases, boolean init) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, exposedPorts, networkMode, mounts, binds,
+                extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd,
+                networkAliases, init, Set.of());
+    }
+
     /** A spec without Docker's init process, for callers that predate it. */
     public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint,
                          Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> exposedPorts,

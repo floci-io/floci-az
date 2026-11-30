@@ -13,9 +13,11 @@ import jakarta.inject.Inject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Fluent builder for constructing {@link ContainerSpec} instances.
@@ -116,6 +118,7 @@ public class ContainerBuilder {
         private String workingDir;
         private Long memoryBytes;
         private final Map<Integer, Integer> portBindings = new HashMap<>();
+        private final Set<Integer> loopbackPorts = new HashSet<>();
         private final List<Integer> exposedPorts = new ArrayList<>();
         private String networkMode;
         private final List<Mount> mounts = new ArrayList<>();
@@ -227,6 +230,16 @@ public class ContainerBuilder {
          * Use this when you don't care which host port is used.
          */
         public Builder withDynamicPort(int containerPort) {
+            return withPortBinding(containerPort, 0);
+        }
+
+        /**
+         * Adds a dynamic port binding that the host publishes on its loopback interface only, when the Docker
+         * daemon is local, so only floci-az on the same machine reaches it. A remote daemon's loopback is not
+         * reachable from floci-az, so there the port is published like {@link #withDynamicPort}.
+         */
+        public Builder withLoopbackDynamicPort(int containerPort) {
+            this.loopbackPorts.add(containerPort);
             return withPortBinding(containerPort, 0);
         }
 
@@ -463,7 +476,8 @@ public class ContainerBuilder {
                     user,
                     List.copyOf(groupAdd),
                     List.copyOf(networkAliases),
-                    init
+                    init,
+                    Set.copyOf(loopbackPorts)
             );
         }
     }

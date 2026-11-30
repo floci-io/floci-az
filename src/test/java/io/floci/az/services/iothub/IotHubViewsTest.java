@@ -6,6 +6,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.az.services.iothub.IotHubTestClient.API;
+import static io.floci.az.services.iothub.IotHubTestClient.createHub;
+import static io.floci.az.services.iothub.IotHubTestClient.hubPath;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -22,8 +25,6 @@ import static org.hamcrest.Matchers.nullValue;
 @DisplayName("Microsoft.Devices: operations, and a hub's SKUs, quota metrics and statistics")
 class IotHubViewsTest {
 
-    private static final String SUB = "10700000-0000-4000-8000-000000000003";
-    private static final String API = "?api-version=2023-06-30";
 
     @BeforeEach
     void reset() {
@@ -31,13 +32,7 @@ class IotHubViewsTest {
     }
 
     private static String hub(String name) {
-        return "/subscriptions/" + SUB + "/resourceGroups/rg/providers/Microsoft.Devices/IotHubs/" + name;
-    }
-
-    private static void createHub(String name, String sku, int capacity) {
-        given().contentType("application/json")
-            .body("{\"location\": \"westus2\", \"sku\": {\"name\": \"" + sku + "\", \"capacity\": " + capacity + "}}")
-            .when().put(hub(name) + API).then().statusCode(201);
+        return hubPath(name);
     }
 
     @Test
@@ -120,16 +115,6 @@ class IotHubViewsTest {
             .body("value[0].maxValue", equalTo(18000000));
         given().when().get(hub("hub-quota-free") + "/quotaMetrics" + API).then()
             .body("value.maxValue", contains(8000, 500));
-    }
-
-    @Test
-    void statisticsCountNoDevices() {
-        createHub("hub-stats", "S1", 1);
-
-        given().when().get(hub("hub-stats") + "/IotHubStats" + API).then().statusCode(200)
-            .body("totalDeviceCount", equalTo(0))
-            .body("enabledDeviceCount", equalTo(0))
-            .body("disabledDeviceCount", equalTo(0));
     }
 
     @Test

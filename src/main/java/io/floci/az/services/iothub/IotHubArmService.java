@@ -21,6 +21,8 @@ import io.floci.az.services.entra.TokenIssuer;
 import io.floci.az.services.iothub.IotHubModels.AccessPolicy;
 import io.floci.az.services.iothub.IotHubModels.ConsumerGroup;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
+import io.floci.az.services.iothub.mqtt.IotHubBrokerManager;
+import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import io.floci.az.services.managedidentity.ManagedIdentityStore;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -114,6 +116,7 @@ public class IotHubArmService {
     private static final Set<String> READ_ONLY_EVENT_HUB = Set.of("partitionIds", "path", "endpoint");
 
     private static final String EVENTS_ENDPOINT = IotHubModels.EVENTS_ENDPOINT;
+    private static final String COSMOS_ENDPOINTS = "cosmosDBSqlContainers";
     private static final int MIN_PARTITIONS = 2;
     /**
      * "The maximum limit of device-to-cloud partitions for basic tier and standard tier IoT hubs is 32" (Learn, IoT
@@ -153,10 +156,12 @@ public class IotHubArmService {
     private final ManagedIdentityStore identities;
     private final IotHubDevices devices;
     private final AzureDirectory directory;
+    private final IotHubBrokerManager brokers;
 
     @Inject
     public IotHubArmService(StorageFactory storageFactory, GlobalNameRegistry names, CloudDefaults defaults,
-                            ManagedIdentityStore identities, IotHubDevices devices, AzureDirectory directory) {
+                            ManagedIdentityStore identities, IotHubDevices devices, AzureDirectory directory,
+                            IotHubBrokerManager brokers) {
         this.hubs = ArmResourceStore.create(storageFactory, STORE, IotHubModels.IOT_HUBS, IotHubResource.class,
                 IotHubResource::id, key -> false);
         this.names = names;
@@ -164,6 +169,7 @@ public class IotHubArmService {
         this.identities = identities;
         this.devices = devices;
         this.directory = directory;
+        this.brokers = brokers;
     }
 
     /** Serves one request under {@code /providers/Microsoft.Devices/}. */
@@ -315,6 +321,12 @@ public class IotHubArmService {
      */
     private Response createOrUpdate(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
+        Optional<Response> badShape = malformedSection(body, "properties")
+                .or(() -> malformedSection(body, "sku"))
+                .or(() -> malformedTags(body));
+        if (badShape.isPresent()) {
+            return badShape.get();
+        }
         Map<String, Object> sent = ArmJson.cast(body.get("properties"));
         Optional<String> sku = skuName(body);
         if (sku.isEmpty()) {
@@ -379,6 +391,7 @@ public class IotHubArmService {
                 }
                 Map<String, Object> properties = properties(restored, sku.get());
                 existing.ifPresent(hub -> keepPartitionCount(hub, sent, properties));
+                cosmosEndpointIds(properties, existing.map(IotHubResource::properties).orElse(Map.of()));
                 return new IotHubResource(stored.id(), stored.name(), location, tags(body.get("tags")), sku.get(),
                         capacity.get(),
                         identity(body.get("identity"), existing.map(IotHubResource::identity).orElse(null), req),
@@ -398,12 +411,19 @@ public class IotHubArmService {
             return refusal.response();
         }
         LOG.infov("ARM: {0} IoT hub {1}", written.created() ? "created" : "updated", written.stored().value().id());
+        // Every write: an update starts a broker that failed to start, and leaves a running one alone.
+        IotHubResource stored = written.stored().value();
+        brokers.hubWritten(new IotHubRef(cloudName(req), stored.name(), stored.incarnation()));
         return Response.status(201).entity(toArm(req, written.stored().value())).type("application/json").build();
     }
 
     /** {@code IotHubResource_Update}: the tags the body carries replace the hub's; nothing else changes. */
     private Response updateTags(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
+        Optional<Response> badTags = malformedTags(body);
+        if (badTags.isPresent()) {
+            return badTags.get();
+        }
         String ifMatch = ifMatch(req);
         try {
             return hubs.update(id, hub -> {
@@ -442,6 +462,7 @@ public class IotHubArmService {
             }
             devices.deleteAll(cloudName(req), removed.get().value().name());
         }
+        brokers.hubDeleted(removed.get().value().name());
         LOG.infov("ARM: deleted IoT hub {0}", removed.get().value().id());
         return Response.ok().build();
     }
@@ -688,6 +709,16 @@ public class IotHubArmService {
     public void clear() {
         hubs.clear();
         devices.clear();
+        brokers.allHubsDeleted();
+    }
+
+    /** Every stored hub, with the cloud of its subscription: what a restart in persistent mode finds. */
+    public List<IotHubRef> storedHubs() {
+        return hubs.all().stream()
+                .map(stored -> new IotHubRef(
+                        directory.cloudOfTenant(directory.tenantOfSubscription(stored.id().subscriptionId())).name(),
+                        stored.value().name(), stored.value().incarnation()))
+                .toList();
     }
 
     /**
@@ -702,6 +733,33 @@ public class IotHubArmService {
                         .name().equalsIgnoreCase(cloud.name()))
                 .flatMap(hubs::get)
                 .map(ArmResourceStore.Stored::value);
+    }
+
+    /**
+     * The hub whose host name is {@code host}, such as {@code my-hub.azure-devices.net}, in the cloud that suffix
+     * belongs to: how a device's connection, which carries only a host name, finds its hub.
+     */
+    public Optional<IotHubRef> findByHost(String host) {
+        if (host == null) {
+            return Optional.empty();
+        }
+        String lower = host.toLowerCase(Locale.ROOT);
+        for (CloudProfile cloud : CloudCatalog.all()) {
+            Optional<String> suffix = cloud.suffix(CloudSuffix.IOTHUB);
+            if (suffix.isEmpty() || !lower.endsWith("." + suffix.get().toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            String name = lower.substring(0, lower.length() - suffix.get().length() - 1);
+            if (name.isEmpty() || name.contains(".")) {
+                return Optional.empty();
+            }
+            return names.owner(cloud, CloudSuffix.IOTHUB, name)
+                    .filter(owner -> directory.cloudOfTenant(directory.tenantOfSubscription(owner.subscriptionId()))
+                            .name().equalsIgnoreCase(cloud.name()))
+                    .flatMap(hubs::get)
+                    .map(stored -> new IotHubRef(cloud.name(), stored.value().name(), stored.value().incarnation()));
+        }
+        return Optional.empty();
     }
 
     /** The device registry of {@code hub}, in the cloud the request addresses. */
@@ -820,6 +878,53 @@ public class IotHubArmService {
         return properties;
     }
 
+    /**
+     * Gives each Cosmos DB routing endpoint the {@code id} the spec marks read-only: the one the endpoint of that
+     * name already had, or a new one. An {@code id} the request sends is ignored. Azure's format for it is
+     * unrecorded; a UUID is floci-az's choice.
+     */
+    private static void cosmosEndpointIds(Map<String, Object> properties, Map<String, Object> before) {
+        if (!(properties.get("routing") instanceof Map<?, ?> routingValue)) {
+            return;
+        }
+        Map<String, Object> routing = new LinkedHashMap<>(ArmJson.cast(routingValue));
+        if (!(routing.get("endpoints") instanceof Map<?, ?> endpointsValue)) {
+            return;
+        }
+        Map<String, Object> endpoints = new LinkedHashMap<>(ArmJson.cast(endpointsValue));
+        if (!(endpoints.get(COSMOS_ENDPOINTS) instanceof List<?> sent)) {
+            return;
+        }
+        Map<Object, Object> kept = new LinkedHashMap<>();
+        for (Map<String, Object> endpoint : cosmosEndpoints(before)) {
+            kept.putIfAbsent(endpoint.get("name"), endpoint.get("id"));
+        }
+        List<Object> withIds = new ArrayList<>();
+        for (Object entry : sent) {
+            if (!(entry instanceof Map<?, ?> endpointValue)) {
+                withIds.add(entry);
+                continue;
+            }
+            Map<String, Object> endpoint = new LinkedHashMap<>(ArmJson.cast(endpointValue));
+            Object id = kept.get(endpoint.get("name"));
+            endpoint.put("id", id != null ? id : UUID.randomUUID().toString());
+            withIds.add(endpoint);
+        }
+        endpoints.put(COSMOS_ENDPOINTS, withIds);
+        routing.put("endpoints", endpoints);
+        properties.put("routing", routing);
+    }
+
+    /** The Cosmos DB routing endpoints of stored {@code properties}, or none. */
+    private static List<Map<String, Object>> cosmosEndpoints(Map<String, Object> properties) {
+        if (properties.get("routing") instanceof Map<?, ?> routing
+                && ArmJson.cast(routing).get("endpoints") instanceof Map<?, ?> endpoints
+                && ArmJson.cast(endpoints).get(COSMOS_ENDPOINTS) instanceof List<?> list) {
+            return list.stream().filter(Map.class::isInstance).map(ArmJson::cast).toList();
+        }
+        return List.of();
+    }
+
     /** The sent endpoints without their read-only fields, each with the defaults it leaves out. */
     private static Map<String, Object> writableEventHubEndpoints(Map<String, Object> sent, String sku) {
         Map<String, Object> endpoints = new LinkedHashMap<>();
@@ -850,7 +955,7 @@ public class IotHubArmService {
         endpoints.put("serviceBusTopics", List.of());
         endpoints.put("eventHubs", List.of());
         endpoints.put("storageContainers", List.of());
-        endpoints.put("cosmosDBSqlContainers", List.of());
+        endpoints.put(COSMOS_ENDPOINTS, List.of());
         Map<String, Object> fallback = new LinkedHashMap<>();
         fallback.put("name", "$fallback");
         fallback.put("source", "DeviceMessages");
@@ -870,7 +975,7 @@ public class IotHubArmService {
      */
     private static Optional<Response> validateProperties(Map<String, Object> sent, String sku) {
         Object tls = sent.get("minTlsVersion");
-        if (tls != null && !TLS_VERSIONS.contains(String.valueOf(tls))) {
+        if (tls != null && !(tls instanceof String version && TLS_VERSIONS.contains(version))) {
             return Optional.of(iotError(400, 400089, tls + " is not a valid MinTlsVersion value."));
         }
         Map<String, Object> events = ArmJson.cast(ArmJson.cast(sent.get("eventHubEndpoints")).get(EVENTS_ENDPOINT));
@@ -988,6 +1093,15 @@ public class IotHubArmService {
             }
             if (!seen.add(keyName.toLowerCase(Locale.ROOT))) {
                 return Optional.of(invalid("The shared access policy '" + keyName + "' is listed twice."));
+            }
+            for (String field : List.of("primaryKey", "secondaryKey")) {
+                Object key = policy.get(field);
+                boolean leftOut = key == null || (key instanceof String text && text.isBlank());
+                if (!leftOut && !(key instanceof String text && IotHubKeys.valid(text))) {
+                    return Optional.of(invalid("The " + field + " of shared access policy '" + keyName + "' must be"
+                            + " base64 of " + IotHubKeys.MIN_KEY_BYTES + " to " + IotHubKeys.MAX_KEY_BYTES
+                            + " bytes."));
+                }
             }
             if (accessRights(policy.get("rights")).isEmpty()) {
                 return Optional.of(invalid("The rights '" + policy.get("rights") + "' of shared access policy '"
@@ -1154,6 +1268,22 @@ public class IotHubArmService {
         return IDENTITY_TYPES.stream().filter(known -> known.replace(" ", "").equalsIgnoreCase(compact)).findFirst();
     }
 
+    /** Refuses a body whose {@code section} is there but not a JSON object, rather than reading it as empty. */
+    private static Optional<Response> malformedSection(Map<String, Object> body, String section) {
+        Object sent = body.get(section);
+        return sent == null || sent instanceof Map<?, ?> ? Optional.empty()
+                : Optional.of(invalid("The '" + section + "' of an IoT hub must be an object."));
+    }
+
+    /** Refuses {@code tags} that are not an object of string values, rather than wiping or storing them. */
+    private static Optional<Response> malformedTags(Map<String, Object> body) {
+        Object sent = body.get("tags");
+        if (sent == null || (sent instanceof Map<?, ?> map && map.values().stream().allMatch(String.class::isInstance))) {
+            return Optional.empty();
+        }
+        return Optional.of(invalid("The 'tags' of an IoT hub must be an object whose values are strings."));
+    }
+
     private static Map<String, Object> tags(Object sent) {
         return new LinkedHashMap<>(ArmJson.cast(sent));
     }
@@ -1217,18 +1347,15 @@ public class IotHubArmService {
         }
     }
 
+    /** {@code If-Match} without its quotes or weak marker, {@code *}, or null; read as the service API reads it. */
     private static String ifMatch(AzureRequest req) {
-        return req.headers() == null ? null : req.headers().getHeaderString("If-Match");
+        return IotHubKeys.ifMatch(req.headers() == null ? null : req.headers().getHeaderString("If-Match"));
     }
 
     /** Refuses a write whose {@code If-Match} names another version of the hub than the stored one. */
-    private static void refuseStaleEtag(IotHubResource hub, String ifMatch) {
-        if (ifMatch == null || ifMatch.isBlank() || "*".equals(ifMatch.trim())) {
+    private static void refuseStaleEtag(IotHubResource hub, String sent) {
+        if (sent == null || "*".equals(sent)) {
             return;
-        }
-        String sent = ifMatch.trim();
-        if (sent.length() > 1 && sent.startsWith("\"") && sent.endsWith("\"")) {
-            sent = sent.substring(1, sent.length() - 1);
         }
         if (!sent.equals(hub.etag())) {
             throw new Refused(ArmErrors.error(412, "PreconditionFailed", "The IoT hub '" + hub.name()
@@ -1242,11 +1369,11 @@ public class IotHubArmService {
      * with new keys. {@code *} and no {@code If-Match} still create, as the az CLI and Terraform create without one.
      */
     private static void refuseETagOfMissingHub(ArmResourceId id, String ifMatch) {
-        if (ifMatch == null || ifMatch.isBlank() || "*".equals(ifMatch.trim())) {
+        if (ifMatch == null || "*".equals(ifMatch)) {
             return;
         }
         throw new Refused(ArmErrors.error(412, "PreconditionFailed", "The IoT hub '" + id.name()
-                + "' does not exist, so it cannot match ETag '" + ifMatch.trim() + "'."));
+                + "' does not exist, so it cannot match ETag '" + ifMatch + "'."));
     }
 
     /** Refuses a PUT that moves an existing hub: ARM fixes a resource's location at creation. */

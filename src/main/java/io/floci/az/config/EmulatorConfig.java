@@ -355,6 +355,39 @@ public interface EmulatorConfig {
     interface IotHubServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** Device telemetry over MQTT: an Artemis broker per hub. */
+        IotHubMqttConfig mqtt();
+    }
+
+    /**
+     * MQTT telemetry ingress. Off by default: each hub then runs its own Artemis container, which needs Docker and
+     * about 300 MB.
+     */
+    interface IotHubMqttConfig {
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The TLS port devices connect to, as they connect to {@code {hub}.azure-devices.net:8883}. Needs
+         * {@code floci-az.tls.enabled}, whose CA devices trust. 0 picks a free port.
+         */
+        @WithDefault("8883")
+        int port();
+
+        /**
+         * The broker image. IoT Hub uses only Artemis's plugin API, not the patched AMQP jars the Event Hubs and
+         * Service Bus brokers depend on, so another Artemis version with the same layout works too.
+         */
+        @WithDefault("apache/artemis:2.57.0")
+        String artemisImage();
+
+        /**
+         * How many bytes of telemetry a hub's broker holds before floci-az has taken them. A device that publishes
+         * at QoS 1 into a full backlog is disconnected without a PUBACK, and so publishes again.
+         */
+        @WithDefault("10485760")
+        long maxPendingBytes();
     }
 
     /** Azure AI Search: Microsoft.Search/searchServices on ARM, and its data plane. */
