@@ -6,6 +6,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -38,6 +39,30 @@ class ArtemisPatchVersionsTest {
                 "missing " + ArtemisPatchVersions.PROTON_PATCH_RESOURCE);
         assertTrue(ArtemisPatchVersions.class.getResource(ArtemisPatchVersions.ARTEMIS_AMQP_PATCH_RESOURCE) != null,
                 "missing " + ArtemisPatchVersions.ARTEMIS_AMQP_PATCH_RESOURCE);
+    }
+
+    @Test
+    void noStartupWarningForTheDefaultImages() {
+        assertTrue(ArtemisPatchVersions.imageMismatchWarning("sb", config.services().serviceBus().artemisImage())
+                .isEmpty());
+        assertTrue(ArtemisPatchVersions.imageMismatchWarning("eh", config.services().eventHub().artemisImage())
+                .isEmpty());
+    }
+
+    @Test
+    void startupWarningNamesTheSettingAndTheExpectedImageForAnOldPin() {
+        String warning = ArtemisPatchVersions.imageMismatchWarning(
+                "floci-az.services.service-bus.artemis-image", "apache/activemq-artemis:2.44.0").orElseThrow();
+        assertTrue(warning.contains("floci-az.services.service-bus.artemis-image"), warning);
+        assertTrue(warning.contains("apache/activemq-artemis:2.44.0"), warning);
+        assertTrue(warning.contains("apache/artemis:" + ArtemisPatchVersions.ARTEMIS_VERSION), warning);
+    }
+
+    @Test
+    void startupWarningForAnUntaggedOrDigestPinnedImage() {
+        assertFalse(ArtemisPatchVersions.imageMismatchWarning("k", "apache/artemis").isEmpty());
+        assertFalse(ArtemisPatchVersions.imageMismatchWarning("k", "apache/artemis@sha256:" + "0".repeat(64))
+                .isEmpty());
     }
 
     private static String mismatch(String service, String image) {

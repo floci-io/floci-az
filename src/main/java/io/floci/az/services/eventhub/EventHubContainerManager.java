@@ -1,6 +1,7 @@
 package io.floci.az.services.eventhub;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.services.servicebus.ArtemisPatchVersions;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -40,6 +41,7 @@ public class EventHubContainerManager {
         if (eh.mocked()) {
             LOG.info("Event Hubs service mocked — skipping container startup");
         } else {
+            warnOnImageMismatch(eh.artemisImage());
             LOG.info("Event Hubs service enabled — namespaces start on-demand via PUT /{account}-eventhub/namespaces/{ns}");
         }
     }
@@ -61,5 +63,10 @@ public class EventHubContainerManager {
         } catch (Exception e) {
             LOG.warnf(e, "Error stopping Event Hubs namespace containers");
         }
+    }
+
+    private static void warnOnImageMismatch(String image) {
+        ArtemisPatchVersions.imageMismatchWarning("floci-az.services.event-hub.artemis-image", image)
+                .ifPresent(LOG::warn);
     }
 }

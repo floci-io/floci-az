@@ -1,13 +1,13 @@
 # Service Bus
 
 Azure Service Bus emulation with a **management plane** for entity topology (queues, topics,
-subscriptions) over HTTP, and an **AMQP 1.0 data plane** backed by an Apache ActiveMQ Artemis sidecar
+subscriptions) over HTTP, and an **AMQP 1.0 data plane** backed by an Apache Artemis sidecar
 managed automatically by floci-az.
 
 | Plane | Protocol | Transport | Port |
 |---|---|---|---|
 | Management | HTTP | `/{account}-servicebus/` on `:4577` | `4577` |
-| Data | AMQP 1.0 | Apache ActiveMQ Artemis sidecar | `5673` (AMQP) / `5674` (AMQPS) |
+| Data | AMQP 1.0 | Apache Artemis sidecar | `5673` (AMQP) / `5674` (AMQPS) |
 
 Entity topology is created dynamically through the management API (or auto-created on first use by
 the SDK), and can additionally be **pre-provisioned declaratively** from a `Config.json` file in the
