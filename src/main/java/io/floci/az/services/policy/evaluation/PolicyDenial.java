@@ -19,6 +19,7 @@ import java.util.Map;
 final class PolicyDenial {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String DENY_ACTION = "denyaction";
 
     private PolicyDenial() {
     }
@@ -40,12 +41,14 @@ final class PolicyDenial {
                 reasons.add(denial.nonComplianceMessage());
             }
         }
+        String subject = denials.stream().anyMatch(denial -> DENY_ACTION.equals(denial.effect()))
+            ? "Deletion of resource '" : "Resource '";
         String message;
         if (!reasons.isEmpty()) {
-            message = "Resource '" + resourceName + "' was disallowed by policy. Reasons: '"
+            message = subject + resourceName + "' was disallowed by policy. Reasons: '"
                 + String.join("', '", reasons) + "'. See error details for policy resource IDs.";
         } else {
-            message = "Resource '" + resourceName + "' was disallowed by policy. Policy identifiers: '"
+            message = subject + resourceName + "' was disallowed by policy. Policy identifiers: '"
                 + json(identifiers) + "'.";
         }
         Map<String, Object> error = new LinkedHashMap<>();
@@ -76,13 +79,17 @@ final class PolicyDenial {
         if (denial.nonComplianceMessage() != null) {
             details.put("reason", denial.nonComplianceMessage());
         }
+        boolean denyAction = DENY_ACTION.equals(denial.effect());
+        if (denyAction) {
+            details.put("actionDetails", Map.of("actionNames", List.of("delete")));
+        }
         Map<String, Object> info = new LinkedHashMap<>();
         info.put("evaluationDetails", details);
         info.put("policyDefinitionId", denial.definition().get("id"));
         info.put("policyDefinitionName", denial.definition().get("name"));
         info.put("policyDefinitionDisplayName", definitionProperties.get("displayName"));
         info.put("policyDefinitionVersion", definitionProperties.get("version"));
-        info.put("policyDefinitionEffect", denial.effect());
+        info.put("policyDefinitionEffect", denyAction ? "denyAction" : denial.effect());
         info.put("policyAssignmentId", denial.assignment().get("id"));
         info.put("policyAssignmentName", denial.assignment().get("name"));
         info.put("policyAssignmentDisplayName", assignmentProperties.get("displayName"));
