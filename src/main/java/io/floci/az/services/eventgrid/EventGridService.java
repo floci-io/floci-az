@@ -287,11 +287,19 @@ public class EventGridService {
                     .<Response>map(t -> Response.ok(t.value()).build())
                     .orElseGet(() -> notFound("systemTopics/" + name));
             case "PATCH" -> updateSystemTopic(req, id);
-            case "DELETE" -> systemTopics.delete(id).isPresent()
-                    ? Response.ok().build()
-                    : Response.noContent().build();
+            case "DELETE" -> deleteSystemTopic(id);
             default -> Response.status(405).build();
         };
+    }
+
+    /**
+     * Takes the lock a PUT holds, so a delete cannot fall between a PUT's check that the topic exists (which lets an
+     * update omit {@code source} and {@code topicType}) and its write, which would then create a topic without them.
+     */
+    private Response deleteSystemTopic(ArmResourceId id) {
+        synchronized (systemTopicWrites) {
+            return systemTopics.delete(id).isPresent() ? Response.ok().build() : Response.noContent().build();
+        }
     }
 
     /**

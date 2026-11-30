@@ -166,7 +166,8 @@ floci-az:
   Event Hub, Storage Queue, Azure Function, Hybrid Connection, Monitor Alert, or Namespace Topic) answers
   `400 InvalidRequest` naming the type. Real Event Grid accepts these types; floci-az refuses them
   rather than report a subscription it cannot deliver to.
-- **Out of scope.** Domains, Partner/System Topics, and the Event Grid Namespace (MQTT/pull) surface.
+- **Out of scope.** Domains, Partner Topics, events raised by the emulated resources (so a system topic delivers
+  nothing), event subscriptions on a system topic, and the Event Grid Namespace (MQTT/pull) surface.
 - **Dead-lettering.** When delivery exhausts `retryPolicy.maxDeliveryAttempts` and the subscription
   has a `StorageBlob` dead-letter destination, the event is written to that container of the storage
   account named by `resourceId` (the account name is the blob account, for example
