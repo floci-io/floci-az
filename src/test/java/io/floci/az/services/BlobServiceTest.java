@@ -3647,6 +3647,31 @@ public class BlobServiceTest {
             .header("Content-MD5", equalTo("XrY7u+Ae7tCTyyK7j1rNww=="));
     }
 
+    @Test
+    void committedBlockBlobWithoutContentTypeIsOctetStream() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String blockId = Base64.getEncoder()
+            .encodeToString("block-1".getBytes(StandardCharsets.UTF_8));
+
+        given()
+            .body("chunk")
+            .when().put("/{account}/{container}/{blob}?comp=block&blockid={id}",
+                    ACCOUNT, CONTAINER, BLOB, blockId)
+            .then().statusCode(201);
+
+        given()
+            .contentType("application/xml")
+            .body("<BlockList><Latest>" + blockId + "</Latest></BlockList>")
+            .when().put("/{account}/{container}/{blob}?comp=blocklist", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201);
+
+        given()
+            .when().head("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
+            .then()
+            .statusCode(200)
+            .header("Content-Type", startsWith("application/octet-stream"));
+    }
+
     // HEAD carries no body (RFC 9110 9.3.2), so an error response must not advertise a content type
     // either: the Azure SDK for C++ parses the body whenever content-type contains "xml", and an empty
     // buffer throws std::runtime_error out of the RequestFailedException constructor -> terminate().
