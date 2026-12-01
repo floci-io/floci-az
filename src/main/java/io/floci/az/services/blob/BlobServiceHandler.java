@@ -1340,6 +1340,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (customerProvidedKeySha256 != null) {
                 metadata.put(CUSTOMER_PROVIDED_KEY_SHA256, customerProvidedKeySha256);
             }
+            if (isHierarchicalNamespaceEnabled(request.accountName())) {
+                createMissingDataLakeParents(request.accountName(), filesystem, path);
+            }
             String etag = etags.next();
             Instant now = Instant.now();
             store.put(key, new StoredObject(path, new byte[0], metadata, now, etag));
@@ -1353,6 +1356,26 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .header(HttpHeaders.CONTENT_LENGTH, 0)
                     .build();
         });
+    }
+
+    /**
+     * Stores each missing parent of {@code path} as a real directory, as a hierarchical namespace
+     * holds them. This is inferred, not checked against a real account: Hadoop ABFS's
+     * {@code create()} must create missing parents and sends only Create Path, so it relies on the
+     * service doing so. Existing parents are left as they are.
+     */
+    private void createMissingDataLakeParents(String account, String filesystem, String path) {
+        for (int slash = path.indexOf('/'); slash > 0; slash = path.indexOf('/', slash + 1)) {
+            String parent = path.substring(0, slash);
+            String parentKey = objKey(account, filesystem, parent);
+            if (store.get(parentKey).isEmpty()) {
+                Instant now = Instant.now();
+                Map<String, String> metadata = defaultDataLakeMetadata(parent, true, null);
+                metadata.put(CREATION_TIME_KEY, now.toString());
+                metadata.put("BlobType", "BlockBlob");
+                store.put(parentKey, new StoredObject(parent, new byte[0], metadata, now, etags.next()));
+            }
+        }
     }
 
     private Response setDataLakePathProperties(AzureRequest request, String filesystem, String path) {

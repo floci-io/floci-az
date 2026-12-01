@@ -392,7 +392,7 @@ class DataLakeCompatibilityTest {
 
             List<PathItem> recursive = pathItems(fileSystem.listPaths(
                     new ListPathsOptions().setRecursive(true), null));
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt", "root.txt"), names(recursive));
+            assertEquals(List.of("dir", "dir/file.txt", "dir/sub", "dir/sub/leaf.txt", "root.txt"), names(recursive));
 
             List<PathItem> directory = pathItems(fileSystem.listPaths(
                     new ListPathsOptions().setPath("dir").setRecursive(false), null));
@@ -406,7 +406,7 @@ class DataLakeCompatibilityTest {
                 continuation = page.getContinuationToken();
                 break;
             }
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt"), firstPage);
+            assertEquals(List.of("dir", "dir/file.txt"), firstPage);
             assertNotNull(continuation);
         } finally {
             client.deleteFileSystem(name);
@@ -469,7 +469,7 @@ class DataLakeCompatibilityTest {
                             new FileSystemSasPermission().setListPermission(true)).setStartTime(start),
                     key, EmulatorConfig.ACCOUNT, Context.NONE);
             DataLakeFileSystemClient sasFileSystem = sasClient(filesystemSas).getFileSystemClient(name);
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt", "root.txt"), names(pathItems(
+            assertEquals(List.of("dir", "dir/file.txt", "dir/sub", "dir/sub/leaf.txt", "root.txt"), names(pathItems(
                     sasFileSystem.listPaths(new ListPathsOptions().setRecursive(true), null))));
 
             String readOnlySas = fileSystem.generateUserDelegationSas(
@@ -487,7 +487,7 @@ class DataLakeCompatibilityTest {
                             new PathSasPermission().setListPermission(true)).setStartTime(start),
                     key, EmulatorConfig.ACCOUNT, Context.NONE);
             DataLakeFileSystemClient directorySasFileSystem = sasClient(directorySas).getFileSystemClient(name);
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt"), names(pathItems(
+            assertEquals(List.of("dir/file.txt", "dir/sub", "dir/sub/leaf.txt"), names(pathItems(
                     directorySasFileSystem.listPaths(
                             new ListPathsOptions().setPath("dir").setRecursive(true), null))));
             DataLakeStorageException outsideScope = assertThrows(DataLakeStorageException.class,
@@ -533,7 +533,7 @@ class DataLakeCompatibilityTest {
             vendedFileSystem.createFile("vended/file.txt");
 
             assertTrue(vendedFileSystem.getFileClient("vended/file.txt").exists());
-            assertEquals(List.of("vended/file.txt"), names(pathItems(
+            assertEquals(List.of("vended", "vended/file.txt"), names(pathItems(
                     vendedFileSystem.listPaths(new ListPathsOptions().setRecursive(true), null))));
         } finally {
             client.deleteFileSystem(name);
