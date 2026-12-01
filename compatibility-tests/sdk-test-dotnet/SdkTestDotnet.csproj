@@ -21,6 +21,6 @@
     <PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
     <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.64.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="TUnit" Version="1.90.0" />
+    <PackageReference Include="TUnit" Version="1.90.1" />
   </ItemGroup>
 </Project>
