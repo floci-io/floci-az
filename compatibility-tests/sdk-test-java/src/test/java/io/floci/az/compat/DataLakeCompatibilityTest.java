@@ -33,6 +33,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -408,6 +409,34 @@ class DataLakeCompatibilityTest {
             }
             assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt"), firstPage);
             assertNotNull(continuation);
+        } finally {
+            client.deleteFileSystem(name);
+        }
+    }
+
+    @Test
+    @DisplayName("listPaths: creation time parses to the path's creation time")
+    void listPathsReportsCreationTime() {
+        String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        DataLakeFileSystemClient fileSystem = client.createFileSystem(name);
+        try {
+            fileSystem.createDirectory("dir");
+            fileSystem.createFile("dir/file.txt");
+            BlobContainerClient container = new BlobContainerClientBuilder()
+                    .endpoint(EmulatorConfig.httpBase() + "/" + EmulatorConfig.ACCOUNT)
+                    .credential(new StorageSharedKeyCredential(EmulatorConfig.ACCOUNT, EmulatorConfig.DEV_KEY))
+                    .containerName(name)
+                    .buildClient();
+
+            List<PathItem> paths = pathItems(fileSystem.listPaths(new ListPathsOptions().setRecursive(true), null));
+
+            assertEquals(List.of("dir", "dir/file.txt"), names(paths));
+            for (PathItem path : paths) {
+                assertNotNull(path.getCreationTime(), path.getName());
+                // x-ms-creation-time is an RFC 1123 date, so it carries whole seconds only
+                assertEquals(container.getBlobClient(path.getName()).getProperties().getCreationTime(),
+                        path.getCreationTime().truncatedTo(ChronoUnit.SECONDS), path.getName());
+            }
         } finally {
             client.deleteFileSystem(name);
         }
