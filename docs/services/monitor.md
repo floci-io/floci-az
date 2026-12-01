@@ -208,7 +208,8 @@ with a destination and no `logs` or `metrics` is accepted, as Azure accepts it, 
   Log's export): the id is `/subscriptions/{id}/providers/microsoft.insights/diagnosticSettings/{name}`, `location`
   is `global`, and only the properties that were sent are written. A read lists every Activity Log category,
   `Security`, `Administrative`, `ServiceHealth`, `Alert`, `Recommendation`, `Policy`, `Autoscale` and
-  `ResourceHealth`, those not sent as `"enabled": false`.
+  `ResourceHealth`, those not sent as `"enabled": false`. `metrics` are not part of a subscription setting: sent
+  ones are accepted and not kept, so they are neither answered nor counted as a use of a data sink.
 - **A missing setting** answers `404` with `{"code": "ResourceNotFound", "message": "The diagnostic setting
   '{name}' doesn't exist."}`. This text is taken from Azure CLI output of 2021; no later capture was found.
 - **Categories**: `diagnosticSettingsCategories` on a subscription answers `400 ResourceTypeNotSupported`
@@ -227,9 +228,9 @@ refuses it, with the flat `{"code": ..., "message": ...}` body:
 
 Not refused, in any mode, because no Azure answer could be found for them: a setting with no destination, a sixth
 setting on one resource (Azure allows five), a destination that does not exist, a log entry with both `category`
-and `categoryGroup` or a setting mixing category groups with categories, `metrics` on a subscription setting, and
-the read of a setting saved without categories (Azure may answer it `404`). A resource's category or category group
-is not checked against its type.
+and `categoryGroup` or a setting mixing category groups with categories, `metrics` on a subscription setting (not
+kept, see above), and the read of a setting saved without categories (Azure may answer it `404`). A resource's
+category or category group is not checked against its type.
 
 ## Supported KQL subset
 

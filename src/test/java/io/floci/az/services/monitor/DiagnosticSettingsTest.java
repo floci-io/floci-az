@@ -85,7 +85,8 @@ class DiagnosticSettingsTest {
     @Test
     void aSubscriptionSettingListsEveryActivityLogCategoryOnRead() {
         JsonPath created = put(SUB + SETTINGS + "activity", """
-                {"properties": {"workspaceId": "%s", "logs": [{"category": "Recommendation", "enabled": true}]}}"""
+                {"properties": {"workspaceId": "%s", "logs": [{"category": "Recommendation", "enabled": true}],
+                  "metrics": [{"category": "AllMetrics", "enabled": true}]}}"""
                 .formatted(WORKSPACE), 200);
         assertEquals(SUB + "/providers/microsoft.insights/diagnosticSettings/activity", created.getString("id"));
         assertEquals("Microsoft.Insights/diagnosticSettings", created.getString("type"));

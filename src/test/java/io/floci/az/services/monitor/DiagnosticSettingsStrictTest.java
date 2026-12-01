@@ -56,6 +56,16 @@ class DiagnosticSettingsStrictTest {
     }
 
     @Test
+    void metricsSentOnASubscriptionSettingAreNotKeptSoTheyHoldNoDataSink() {
+        put(SUB + SETTINGS + "first", """
+                {"properties": {"workspaceId": "%s", "logs": [{"category": "Administrative", "enabled": true}],
+                  "metrics": [{"category": "AllMetrics", "enabled": true}]}}""".formatted(WORKSPACE), 200);
+        put(SUB + SETTINGS + "second", """
+                {"properties": {"workspaceId": "%s", "metrics": [{"category": "AllMetrics", "enabled": true}]}}"""
+                .formatted(WORKSPACE), 200);
+    }
+
+    @Test
     void retentionIsRefusedForANewSetting() {
         refused(VAULT + SETTINGS + "retained", """
                 {"properties": {"workspaceId": "%s",

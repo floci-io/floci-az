@@ -107,7 +107,8 @@ final class DiagnosticSettings {
         if (rawProps != null && !(rawProps instanceof Map<?, ?>)) {
             return Response.status(400).entity("'properties' must be an object").build();
         }
-        Map<String, Object> properties = normalize(rawProps instanceof Map<?, ?> props ? cast(props) : Map.of());
+        Map<String, Object> properties = normalize(rawProps instanceof Map<?, ?> props ? cast(props) : Map.of(),
+            subscription);
         if (strict) {
             Optional<Response> refusal = refusal(id, target, subscription, properties);
             if (refusal.isPresent()) {
@@ -120,8 +121,12 @@ final class DiagnosticSettings {
         return json(200, render(setting, subscription, false));
     }
 
-    /** The properties as sent, with {@code logs} and {@code metrics} lists of entries. */
-    private static Map<String, Object> normalize(Map<String, Object> sent) {
+    /**
+     * The properties as sent, with {@code logs} and {@code metrics} lists of entries. A subscription's setting has no
+     * {@code metrics} in its schema, so sent ones are not kept: a read answers what was saved, and a read sent back as
+     * a write changes nothing.
+     */
+    private static Map<String, Object> normalize(Map<String, Object> sent, boolean subscription) {
         Map<String, Object> out = new LinkedHashMap<>();
         sent.forEach((key, value) -> {
             if (!"logs".equals(key) && !"metrics".equals(key)) {
@@ -131,7 +136,7 @@ final class DiagnosticSettings {
         if (sent.containsKey("logs")) {
             out.put("logs", entries(sent.get("logs")));
         }
-        if (sent.containsKey("metrics")) {
+        if (sent.containsKey("metrics") && !subscription) {
             out.put("metrics", entries(sent.get("metrics")));
         }
         return out;
