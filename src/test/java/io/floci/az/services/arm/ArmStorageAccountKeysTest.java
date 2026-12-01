@@ -1,21 +1,32 @@
 package io.floci.az.services.arm;
 
+import io.floci.az.core.AzureRequest;
+import io.floci.az.core.cloud.CloudCatalog;
+import io.floci.az.core.cloud.ScopeContext;
+import io.floci.az.services.storageaccounts.StorageAccountArmService;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -38,6 +49,9 @@ class ArmStorageAccountKeysTest {
     private static final String ARM = "/subscriptions/sub-list-keys/resourceGroups/rg-list-keys"
             + "/providers/Microsoft.Storage/storageAccounts/";
     private static final String API = "?api-version=2025-08-01";
+
+    @Inject
+    StorageAccountArmService service;
 
     public static class ConfiguredKey implements QuarkusTestProfile {
         @Override
@@ -119,6 +133,58 @@ class ArmStorageAccountKeysTest {
             .when().post(ARM + "nosuchkeyacct/regenerateKey" + API)
             .then()
             .statusCode(404);
+    }
+
+    @Test
+    void aDeleteDuringARotationLeavesNoKeysBehind() throws Exception {
+        String account = "rotatedeletedacct";
+        createAccount(account);
+        String path = ARM.substring(1) + account + "/regenerateKey" + API;
+        // The rotation's body read is where it pauses: the account delete runs from there, and the read goes on
+        // once the delete has answered or, when the delete waits for the rotation, after a second.
+        CompletableFuture<Integer> deleted = new CompletableFuture<>();
+        InputStream body = new ByteArrayInputStream("{\"keyName\":\"key1\"}".getBytes(StandardCharsets.UTF_8)) {
+            private boolean paused;
+
+            @Override
+            public synchronized int read(byte[] buffer, int offset, int length) {
+                pause();
+                return super.read(buffer, offset, length);
+            }
+
+            @Override
+            public synchronized byte[] readAllBytes() {
+                pause();
+                return super.readAllBytes();
+            }
+
+            private void pause() {
+                if (paused) {
+                    return;
+                }
+                paused = true;
+                CompletableFuture.runAsync(() -> deleted.complete(
+                        given().when().delete(ARM + account + API).statusCode()));
+                try {
+                    deleted.get(1, TimeUnit.SECONDS);
+                } catch (TimeoutException e) {
+                    // The delete waits for the rotation: the order the lock gives.
+                } catch (InterruptedException | ExecutionException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        };
+        AzureRequest rotation = new AzureRequest("POST", null, null, path, null, body, Map.of(), Map.of(), null,
+                false, null, null, path, null, null,
+                new ScopeContext(CloudCatalog.forNameOrPublic(null), null, "sub-list-keys", "rg-list-keys", null,
+                        null),
+                null);
+
+        service.handleArm(rotation, path, "POST", "sub-list-keys");
+        assertEquals(200, deleted.get(5, TimeUnit.SECONDS));
+
+        createAccount(account);
+        assertEquals(DEFAULT_KEY, listKeys(account).getString("keys[0].value"));
     }
 
     @Test

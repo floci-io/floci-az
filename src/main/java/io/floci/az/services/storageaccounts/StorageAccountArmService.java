@@ -619,9 +619,10 @@ public class StorageAccountArmService
 
     /**
      * StorageAccounts_RegenerateKey: a new value for the {@code keyName} the body names, the other key untouched,
-     * answered with both keys as {@code listKeys} answers them.
+     * answered with both keys as {@code listKeys} answers them. Synchronized with {@link #delete}, so a delete
+     * cannot land between the account check and the new key, which would leave keys for a deleted account.
      */
-    private Response regenerateKey(AzureRequest req, ArmResourceId accountId, String account) {
+    private synchronized Response regenerateKey(AzureRequest req, ArmResourceId accountId, String account) {
         if (!"POST".equals(req.method())) {
             return Response.status(405).build();
         }
