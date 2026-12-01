@@ -45,6 +45,7 @@ public class ServiceBusContainerManager {
         if (mocked) {
             LOG.info("Service Bus service mocked — skipping container startup");
         } else {
+            warnOnImageMismatch(sb.artemisImage());
             try {
                 int reaped = namespaceManager.reapOrphanedContainers();
                 if (reaped > 0) {
@@ -99,5 +100,10 @@ public class ServiceBusContainerManager {
         } catch (Exception e) {
             LOG.warnf(e, "Error stopping Service Bus namespace containers");
         }
+    }
+
+    private static void warnOnImageMismatch(String image) {
+        ArtemisPatchVersions.imageMismatchWarning("floci-az.services.service-bus.artemis-image", image)
+                .ifPresent(LOG::warn);
     }
 }

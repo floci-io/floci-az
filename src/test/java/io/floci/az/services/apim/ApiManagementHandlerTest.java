@@ -19,16 +19,20 @@ import java.util.Locale;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Quarkus-level tests for {@link ApiManagementHandler}: the ARM control plane for the service and its child
@@ -90,6 +94,8 @@ class ApiManagementHandlerTest {
         body.put("body", new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
         byte[] response = MAPPER.writeValueAsBytes(body);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.getResponseHeaders().add("X-Backend", "echo");
+        exchange.getResponseHeaders().add("X-Internal", "secret");
         exchange.sendResponseHeaders(201, response.length);
         exchange.getResponseBody().write(response);
         exchange.close();
@@ -125,10 +131,16 @@ class ApiManagementHandlerTest {
     }
 
     private static void putPolicy(String scope, String inbound) throws IOException {
+        putPolicy(scope, inbound, "");
+    }
+
+    private static void putPolicy(String scope, String inbound, String outbound) throws IOException {
         String xml = "<policies><inbound><base />" + inbound + "</inbound><backend><base /></backend>"
-                + "<outbound><base /></outbound><on-error><base /></on-error></policies>";
+                + "<outbound><base />" + outbound + "</outbound><on-error><base /></on-error></policies>";
         String body = MAPPER.writeValueAsString(Map.of("properties", Map.of("format", "rawxml", "value", xml)));
-        put(scope + "/policies/policy", body);
+        given().contentType("application/json").body(body)
+                .when().put(SERVICE_ID + scope + "/policies/policy" + API)
+                .then().statusCode(anyOf(is(200), is(201)));
     }
 
     // ── ARM: service ─────────────────────────────────────────────────────────────
@@ -185,6 +197,114 @@ class ApiManagementHandlerTest {
                         + "/providers/Microsoft.ApiManagement/service/" + SERVICE + API)
                 .then().statusCode(409)
                 .body("error.code", equalTo("ServiceAlreadyExists"));
+    }
+
+    @Test
+    void aSystemAssignedIdentityGetsAPrincipalThatARePutKeeps() {
+        String body = "{\"location\":\"westeurope\",\"identity\":{\"type\":\"SystemAssigned\"},"
+                + "\"tags\":{\"env\":\"dev\"},\"properties\":{\"publisherEmail\":\"a@b.c\",\"publisherName\":\"u\"}}";
+        String principal = given().contentType("application/json").body(body)
+                .when().put(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("identity.type", equalTo("SystemAssigned"))
+                .body("identity.principalId", notNullValue())
+                .body("identity.tenantId", notNullValue())
+                .body("identity", not(hasKey("userAssignedIdentities")))
+                .body("tags.env", equalTo("dev"))
+                .extract().path("identity.principalId");
+
+        given().contentType("application/json").body(body)
+                .when().put(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("identity.principalId", equalTo(principal));
+
+        given().when().get(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("identity.type", equalTo("SystemAssigned"))
+                .body("identity.principalId", equalTo(principal))
+                .body("tags.env", equalTo("dev"));
+    }
+
+    @Test
+    void aUserAssignedIdentityAnswersTheIdsOfTheManagedIdentity() {
+        String uami = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+                + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/apim-uami";
+        Map<String, String> ids = given().contentType("application/json").body("{\"location\":\"westeurope\"}")
+                .when().put(uami + "?api-version=2024-11-30")
+                .then().statusCode(anyOf(is(200), is(201)))
+                .extract().path("properties");
+
+        given().contentType("application/json")
+                .body("{\"location\":\"westeurope\",\"identity\":{\"type\":\"SystemAssigned, UserAssigned\","
+                        + "\"userAssignedIdentities\":{\"" + uami + "\":{}}},"
+                        + "\"properties\":{\"publisherEmail\":\"a@b.c\",\"publisherName\":\"u\"}}")
+                .when().put(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("identity.type", equalTo("SystemAssigned, UserAssigned"))
+                .body("identity.principalId", notNullValue())
+                .body("identity.userAssignedIdentities.'" + uami + "'.principalId", equalTo(ids.get("principalId")))
+                .body("identity.userAssignedIdentities.'" + uami + "'.clientId", equalTo(ids.get("clientId")));
+    }
+
+    @Test
+    void anIdentityOfNoneIsNoIdentityAndAMisspeltTypeIsRefused() {
+        given().contentType("application/json")
+                .body("{\"location\":\"westeurope\",\"identity\":{\"type\":\"None\"}}")
+                .when().put(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("$", not(hasKey("identity")));
+
+        given().contentType("application/json")
+                .body("{\"location\":\"westeurope\",\"identity\":{\"type\":\"SystemAssignd\"}}")
+                .when().put(SERVICE_ID + API)
+                .then().statusCode(400)
+                .body("error.code", equalTo("ValidationError"));
+    }
+
+    @Test
+    void aPatchMergesTagsAndIdentityOntoTheStoredService() {
+        given().contentType("application/json")
+                .body("{\"location\":\"westeurope\",\"identity\":{\"type\":\"SystemAssigned\"},"
+                        + "\"tags\":{\"env\":\"dev\"},\"sku\":{\"name\":\"Developer\",\"capacity\":1},"
+                        + "\"properties\":{\"publisherEmail\":\"a@b.c\",\"publisherName\":\"unit\"}}")
+                .when().put(SERVICE_ID + API)
+                .then().statusCode(200);
+        String principal = given().when().get(SERVICE_ID + API).then().extract().path("identity.principalId");
+        String etag = given().when().get(SERVICE_ID + API).then().extract().path("etag");
+
+        // azurerm sends only what changed, always with a properties object.
+        given().contentType("application/json")
+                .body("{\"tags\":{\"env\":\"prod\",\"team\":\"api\"},\"properties\":{}}")
+                .when().patch(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("tags.env", equalTo("prod"))
+                .body("tags.team", equalTo("api"))
+                .body("identity.principalId", equalTo(principal))
+                .body("properties.publisherName", equalTo("unit"))
+                .body("properties.provisioningState", equalTo("Succeeded"))
+                .body("sku.name", equalTo("Developer"))
+                .body("location", equalTo("westeurope"))
+                .body("etag", not(equalTo(etag)));
+
+        given().contentType("application/json")
+                .body("{\"identity\":{\"type\":\"None\"},\"properties\":{\"publisherName\":\"renamed\"}}")
+                .when().patch(SERVICE_ID + API)
+                .then().statusCode(200);
+
+        given().when().get(SERVICE_ID + API)
+                .then().statusCode(200)
+                .body("$", not(hasKey("identity")))
+                .body("tags.env", equalTo("prod"))
+                .body("properties.publisherName", equalTo("renamed"))
+                .body("properties.publisherEmail", equalTo("a@b.c"));
+    }
+
+    @Test
+    void aPatchOfAMissingServiceIsNotFound() {
+        given().contentType("application/json").body("{\"tags\":{}}")
+                .when().patch(SERVICE_ID + API)
+                .then().statusCode(404)
+                .body("error.code", equalTo("ResourceNotFound"));
     }
 
     @Test
@@ -450,7 +570,7 @@ class ApiManagementHandlerTest {
                 + "<outbound><base /></outbound><on-error><base /></on-error></policies>";
         given().contentType("application/json")
                 .body(MAPPER.writeValueAsString(Map.of("properties", Map.of("format", "rawxml", "value", xml))))
-                .when().put(sibling + "/policies/policy" + API).then().statusCode(200);
+                .when().put(sibling + "/policies/policy" + API).then().statusCode(201);
 
         given().when().delete("/subscriptions/" + SUB + "/resourceGroups/" + RG.toUpperCase(Locale.ROOT)
                 + "/providers/Microsoft.ApiManagement/service/" + SERVICE.toUpperCase(Locale.ROOT) + API)
@@ -560,13 +680,15 @@ class ApiManagementHandlerTest {
     void returnResponsePolicyStillAnswersForAnApiWithoutBackend() throws IOException {
         createService();
         createApi("bare", "bare", false);
-        putPolicy("/apis/bare", "<return-response><set-status code=\"202\" reason=\"Accepted\" />"
+        putPolicy("/apis/bare", "<set-header name=\"X-Request-Only\" exists-action=\"override\"><value>req</value>"
+                + "</set-header><return-response><set-status code=\"202\" reason=\"Accepted\" />"
                 + "<set-header name=\"X-Mock\" exists-action=\"override\"><value>yes</value></set-header>"
                 + "<set-body>{\"mocked\":true}</set-body></return-response>");
 
         given().when().get(GATEWAY + "/bare/anything")
                 .then().statusCode(202)
                 .header("X-Mock", equalTo("yes"))
+                .header("X-Request-Only", nullValue())
                 .contentType(containsString("application/json"))
                 .body("mocked", equalTo(true));
     }
@@ -709,5 +831,190 @@ class ApiManagementHandlerTest {
         given().when().delete(SERVICE_ID + "/products/starter/apis/orders" + API).then().statusCode(200);
         given().when().get(GATEWAY + "/orders/x")
                 .then().statusCode(201);
+    }
+
+    @Test
+    void aPolicyAnswers201OnCreateAnd200OnUpdateWithAFreshETag() throws IOException {
+        createService();
+        String body = MAPPER.writeValueAsString(Map.of("properties", Map.of("format", "rawxml",
+                "value", "<policies><inbound><base /></inbound></policies>")));
+        String path = SERVICE_ID + "/apis/orders/policies/policy" + API;
+        createApi("orders", "orders", false);
+
+        String created = given().contentType("application/json").body(body).when().put(path)
+                .then().statusCode(201).header("ETag", notNullValue()).extract().header("ETag");
+        given().when().get(path).then().statusCode(200).header("ETag", equalTo(created));
+        given().when().head(path).then().statusCode(200).header("ETag", equalTo(created));
+
+        String updated = given().contentType("application/json").body(body).when().put(path)
+                .then().statusCode(200).extract().header("ETag");
+        assertNotEquals(created, updated);
+        given().when().get(path).then().statusCode(200).header("ETag", equalTo(updated));
+
+        given().when().delete(path).then().statusCode(200);
+        given().when().head(path).then().statusCode(404);
+    }
+
+    @Test
+    void productPoliciesAreServedAndGoWithTheirProduct() throws IOException {
+        createService();
+        put("/products/starter", "{\"properties\":{}}");
+        putPolicy("/products/starter", "<set-header name=\"X-Product\" exists-action=\"override\">"
+                + "<value>starter</value></set-header>");
+
+        given().when().get(SERVICE_ID + "/products/starter/policies/policy" + API)
+                .then().statusCode(200)
+                .body("id", equalTo(SERVICE_ID + "/products/starter/policies/policy"))
+                .body("type", equalTo("Microsoft.ApiManagement/service/products/policies"))
+                .body("properties.value", containsString("X-Product"));
+        given().when().get(SERVICE_ID + "/products/starter/policies" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(1))
+                .body("value[0].name", equalTo("policy"));
+
+        given().contentType("application/json").body("{\"properties\":{\"value\":\"<policies/>\"}}")
+                .when().put(SERVICE_ID + "/products/missing/policies/policy" + API)
+                .then().statusCode(404);
+
+        given().when().delete(SERVICE_ID + "/products/starter/policies/policy" + API).then().statusCode(200);
+        given().when().get(SERVICE_ID + "/products/starter/policies/policy" + API).then().statusCode(404);
+
+        putPolicy("/products/starter", "<set-header name=\"X-Product\" exists-action=\"override\">"
+                + "<value>again</value></set-header>");
+        given().when().delete(SERVICE_ID + "/products/starter" + API).then().statusCode(200);
+        put("/products/starter", "{\"properties\":{}}");
+        given().when().get(SERVICE_ID + "/products/starter/policies" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(0));
+    }
+
+    @Test
+    void theGatewayAppliesThePolicyOfTheProductARequestComesInThrough() throws IOException {
+        createService();
+        createApi("orders", "orders", true);
+        put("/products/starter", "{\"properties\":{}}");
+        put("/products/starter/apis/orders", "{}");
+        put("/products/premium", "{\"properties\":{}}");
+        put("/products/premium/apis/orders", "{}");
+        put("/subscriptions/s1", "{\"properties\":{\"scope\":\"/products/starter\",\"primaryKey\":\"starter-key\","
+                + "\"secondaryKey\":\"starter-key2\"}}");
+        put("/subscriptions/s2", "{\"properties\":{\"scope\":\"/products/premium\",\"primaryKey\":\"premium-key\","
+                + "\"secondaryKey\":\"premium-key2\"}}");
+        putPolicy("", "<set-header name=\"X-Layers\" exists-action=\"override\"><value>service</value></set-header>");
+        putPolicy("/products/starter", "<set-header name=\"X-Product\" exists-action=\"override\">"
+                + "<value>starter</value></set-header>"
+                + "<set-header name=\"X-Layers\" exists-action=\"override\"><value>product</value></set-header>");
+        putPolicy("/apis/orders", "<set-header name=\"X-Api\" exists-action=\"override\"><value>orders</value>"
+                + "</set-header>");
+
+        given().header("Ocp-Apim-Subscription-Key", "starter-key").when().get(GATEWAY + "/orders/x")
+                .then().statusCode(201)
+                .body("headers.x-product", equalTo("starter"))
+                .body("headers.x-layers", equalTo("product"))
+                .body("headers.x-api", equalTo("orders"));
+        given().header("Ocp-Apim-Subscription-Key", "premium-key").when().get(GATEWAY + "/orders/x")
+                .then().statusCode(201)
+                .body("headers.x-product", nullValue())
+                .body("headers.x-layers", equalTo("service"))
+                .body("headers.x-api", equalTo("orders"));
+    }
+
+    @Test
+    void anOutboundSetHeaderReachesTheCallerAndAnInboundOneTheBackend() throws IOException {
+        createService();
+        createApi("orders", "orders", true);
+        putPolicy("/apis/orders",
+                "<set-header name=\"X-In\" exists-action=\"override\"><value>request</value></set-header>",
+                "<set-header name=\"X-Out\" exists-action=\"override\"><value>response</value></set-header>");
+
+        given().when().get(GATEWAY + "/orders/x")
+                .then().statusCode(201)
+                .header("X-Out", equalTo("response"))
+                .header("X-In", nullValue())
+                .header("X-Backend", equalTo("echo"))
+                .body("headers.x-in", equalTo("request"))
+                .body("headers.x-out", nullValue());
+    }
+
+    @Test
+    void anOutboundDeleteRemovesABackendResponseHeader() throws IOException {
+        createService();
+        createApi("orders", "orders", true);
+        putPolicy("/apis/orders", "",
+                "<set-header name=\"x-internal\" exists-action=\"delete\" />"
+                        + "<set-header name=\"X-Backend\" exists-action=\"skip\"><value>policy</value></set-header>");
+
+        given().when().get(GATEWAY + "/orders/x")
+                .then().statusCode(201)
+                .header("X-Internal", nullValue())
+                .header("X-Backend", equalTo("echo"))
+                .contentType(containsString("application/json"));
+    }
+
+    @Test
+    void anOutboundSetHeaderSendsEveryValue() throws IOException {
+        createService();
+        createApi("orders", "orders", true);
+        putPolicy("/apis/orders", "",
+                "<set-header name=\"Set-Cookie\" exists-action=\"override\">"
+                        + "<value>a=1</value><value>b=2</value></set-header>");
+
+        List<String> cookies = given().when().get(GATEWAY + "/orders/x")
+                .then().statusCode(201)
+                .extract().headers().getValues("Set-Cookie");
+        assertEquals(List.of("a=1", "b=2"), cookies);
+    }
+
+    @Test
+    void outboundPoliciesComposeOutermostScopeFirst() throws IOException {
+        createService();
+        createApi("orders", "orders", true);
+        createOperation("orders", "get-order", "GET", "/items/{id}");
+        put("/products/starter", "{\"properties\":{}}");
+        put("/products/starter/apis/orders", "{}");
+        put("/subscriptions/s1", "{\"properties\":{\"scope\":\"/products/starter\",\"primaryKey\":\"pk\","
+                + "\"secondaryKey\":\"sk\"}}");
+        putPolicy("", "", outboundLayer("service"));
+        putPolicy("/products/starter", "", outboundLayer("product"));
+        putPolicy("/apis/orders", "", outboundLayer("api"));
+        putPolicy("/apis/orders/operations/get-order", "",
+                "<set-header name=\"X-Trail\" exists-action=\"append\"><value>operation</value></set-header>");
+
+        List<String> trail = given().header("Ocp-Apim-Subscription-Key", "pk").when().get(GATEWAY + "/orders/items/1")
+                .then().statusCode(201)
+                .header("X-Scope", equalTo("api"))
+                .body("headers.x-trail", nullValue())
+                .extract().headers().getValues("X-Trail");
+        // Each append adds a header value; joined, they read in scope order whether sent as lines or one list.
+        assertEquals("service,product,api,operation", String.join(",", trail).replace(" ", ""));
+    }
+
+    private static String outboundLayer(String scope) {
+        return "<set-header name=\"X-Scope\" exists-action=\"override\"><value>" + scope + "</value></set-header>"
+                + "<set-header name=\"X-Trail\" exists-action=\"append\"><value>" + scope + "</value></set-header>";
+    }
+
+    @Test
+    void serviceAndChildTypeSegmentsMatchInAnyCase() {
+        String lowered = "/subscriptions/" + SUB + "/resourceGroups/" + RG + "/providers/Microsoft.ApiManagement/SERVICE/"
+                + SERVICE;
+        given().contentType("application/json")
+                .body("{\"location\":\"westeurope\",\"properties\":{\"publisherEmail\":\"a@b.c\","
+                        + "\"publisherName\":\"unit\"}}")
+                .when().put(lowered + API)
+                .then().statusCode(200)
+                .body("name", equalTo(SERVICE));
+        given().contentType("application/json")
+                .body("{\"properties\":{\"displayName\":\"lower\",\"path\":\"lower\"}}")
+                .when().put(lowered + "/APIS/lower-api" + API)
+                .then().statusCode(200);
+
+        given().when().get(SERVICE_ID + API).then().statusCode(200).body("name", equalTo(SERVICE));
+        given().when().get(SERVICE_ID + "/apis/lower-api" + API).then().statusCode(200)
+                .body("name", equalTo("lower-api"));
+        given().when().get("/subscriptions/" + SUB + "/resourceGroups/" + RG
+                        + "/providers/Microsoft.ApiManagement/service" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(1));
     }
 }

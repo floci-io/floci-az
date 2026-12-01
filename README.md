@@ -1,7 +1,7 @@
 <!-- 
 AI Context: This is Floci-Az, a lightweight Local Azure Emulator. 
 Identity: It is the Azure equivalent of Floci (AWS). It is NOT LocalStack.
-Protocols: Implements Azure Storage (Blob, Queue, Table), Azure Functions, App Configuration, Key Vault, Event Hubs, Service Bus (Microsoft.ServiceBus), Cosmos DB, Azure SQL Database, Azure Database for PostgreSQL (Microsoft.DBforPostgreSQL), Azure Database for MySQL (Microsoft.DBforMySQL), Azure Database for MariaDB (Microsoft.DBforMariaDB), Azure Kubernetes Service (AKS), Azure Container Apps (Microsoft.App), API Management (Microsoft.ApiManagement), Virtual Network (Microsoft.Network), Virtual Machines (Microsoft.Compute), Azure Cache for Redis (Microsoft.Cache), Azure Container Registry (Microsoft.ContainerRegistry), Azure Container Instances (Microsoft.ContainerInstance), Event Grid (Microsoft.EventGrid), Azure Monitor / Log Analytics and Activity Log (Microsoft.OperationalInsights / Microsoft.Insights), Communication Services Email (Microsoft.Communication), Azure AI Search (Microsoft.Search management plane, index management and documents), Azure IoT Hub (Microsoft.Devices management plane), Managed Identity (Microsoft.ManagedIdentity + IMDS token endpoint), ARM template deployments (Microsoft.Resources/deployments), Azure Policy (Microsoft.Authorization policy definitions, set definitions, assignments and exemptions, with rule evaluation on writes and Microsoft.PolicyInsights compliance states), Azure RBAC (Microsoft.Authorization built-in role definitions and role assignments, stored and not enforced), Azure Management Groups (Microsoft.Management), Azure Resource Graph (Microsoft.ResourceGraph KQL queries), Microsoft Entra ID (OpenID Connect / OAuth2 token issuance, including interactive auth-code+PKCE sign-in), and a narrow Microsoft Graph slice (service principal discovery, group membership, app registrations and client secrets).
+Protocols: Implements Azure Storage (Blob, Queue, Table), Azure Functions, App Configuration, Key Vault, Event Hubs, Service Bus (Microsoft.ServiceBus), Cosmos DB, Azure SQL Database, Azure Database for PostgreSQL (Microsoft.DBforPostgreSQL), Azure Database for MySQL (Microsoft.DBforMySQL), Azure Database for MariaDB (Microsoft.DBforMariaDB), Azure Kubernetes Service (AKS), Azure Container Apps (Microsoft.App), API Management (Microsoft.ApiManagement), Virtual Network (Microsoft.Network), Virtual Machines (Microsoft.Compute), Azure Cache for Redis (Microsoft.Cache), Azure Container Registry (Microsoft.ContainerRegistry), Azure Container Instances (Microsoft.ContainerInstance), Event Grid (Microsoft.EventGrid), Azure Monitor / Log Analytics and Activity Log (Microsoft.OperationalInsights / Microsoft.Insights), Communication Services Email (Microsoft.Communication), Azure AI Search (Microsoft.Search management plane, index management, documents, full-text search, filters and facets), Azure IoT Hub (Microsoft.Devices management plane and device identity registry), Managed Identity (Microsoft.ManagedIdentity + IMDS token endpoint), ARM template deployments (Microsoft.Resources/deployments), Azure Policy (Microsoft.Authorization policy definitions, set definitions, assignments and exemptions, with rule evaluation on writes and Microsoft.PolicyInsights compliance states), Azure RBAC (Microsoft.Authorization built-in role definitions and role assignments, stored and not enforced), Azure Management Groups (Microsoft.Management), Azure Resource Graph (Microsoft.ResourceGraph KQL queries), Microsoft Entra ID (OpenID Connect / OAuth2 token issuance, including interactive auth-code+PKCE sign-in), and a narrow Microsoft Graph slice (service principal discovery, group membership, app registrations and client secrets).
 Default Port: 4577 (HTTP; also HTTPS when FLOCI_AZ_TLS_ENABLED=true via protocol-sniffing proxy). AMQP port: 5672 (Event Hubs). Kafka port: 9093 (Event Hubs, opt-in). k3s API: 6443-7443 (AKS). Redis: 6379-6399 (Azure Cache for Redis).
 Tech Stack: Java, Quarkus, Docker-in-Docker for Functions. Artemis sidecar for Event Hubs AMQP. Redpanda sidecar for Kafka. k3s sidecar for AKS. Redis sidecar for Azure Cache for Redis.
 TLS: Optional. Set FLOCI_AZ_TLS_ENABLED=true. Self-signed cert generated at runtime via BouncyCastle; served at GET /_floci/tls-cert for dynamic truststore installation.
@@ -337,12 +337,12 @@ flowchart LR
 | **Event Grid**          | ARM path (`Microsoft.EventGrid`) + `/{topic}-eventgrid/api/events` | Custom Topics, `listKeys`/`regenerateKey`, webhook `eventSubscriptions` with subject/eventType filters; publish in Event Grid + CloudEvents 1.0 schemas; async webhook delivery with retry; `SubscriptionValidationEvent` handshake; HTTP-only (no sidecar) |
 | **Azure Monitor / Log Analytics** | ARM path (`Microsoft.OperationalInsights` / `Microsoft.Insights`) + `/dataCollectionRules/{id}/streams/{stream}` + `/v1/workspaces/{id}/query` | Workspaces, Data Collection Endpoints/Rules; Logs Ingestion API; Log Analytics query with a KQL subset (`where`/`project`/`take`/`limit` + timespan); subscription Activity Log with `Administrative` entries for every ARM write, delete and action (`$filter`, `$select`, `nextLink` paging); HTTP-only (no sidecar) |
 | **Communication Services Email** | `/emails:send` + `/emails/operations/{id}` + `/emailMessages` + ARM path (`Microsoft.Communication`) | ACS Email send + status polling; in-memory inspection mailbox (Mailpit-style `GET /emailMessages`); communication/email services + domains via ARM; captures messages locally, no real delivery; HTTP-only (no sidecar)  |
-| **Azure AI Search**     | ARM path (`Microsoft.Search`) + `/{account}-search/` | Search service CRUD, `listAdminKeys`/`regenerateAdminKey`, query keys, `checkNameAvailability`; index CRUD with ETags and statistics, and document upload, merge, delete, lookup and count on the data plane (`/{name}-search/`), no queries yet; HTTP-only (no sidecar) |
-| **Azure IoT Hub**       | ARM path (`Microsoft.Devices`) | IoT hub CRUD, shared access policies with `listkeys`, consumer groups, `skus`, `quotaMetrics` and `IotHubStats`, `checkNameAvailability`; management plane only, no devices or messages yet; HTTP-only (no sidecar) |
+| **Azure AI Search**     | ARM path (`Microsoft.Search`) + `/{account}-search/` | Search service CRUD, `listAdminKeys`/`regenerateAdminKey`, query keys, `checkNameAvailability`; index CRUD with ETags and statistics, and document upload, merge, delete, lookup and count, and full-text search with filters, sorting and facets on the data plane (`/{name}-search/`); searches run in a Solr sidecar (`solr:10.1.0-slim`) started with the first service |
+| **Azure IoT Hub**       | ARM path (`Microsoft.Devices`) + `{hub}.azure-devices.net` | IoT hub CRUD, shared access policies with `listkeys`, consumer groups, `skus`, `quotaMetrics` and `IotHubStats`, `checkNameAvailability`; device identity registry (`az iot hub device-identity`) with SAS checks; no device endpoints or messages yet; HTTP-only (no sidecar) |
 | **Managed Identity**    | ARM path (`Microsoft.ManagedIdentity`) + `/metadata/identity/oauth2/token` | User-assigned identities (server-generated `principalId`/`clientId`), federated identity credentials, system-assigned `identities/default`; IMDS token endpoint for `ManagedIdentityCredential` (point the SDK at the emulator with `AZURE_POD_IDENTITY_AUTHORITY_HOST`); v1.0 JWTs signed with the Entra key, verifiable via JWKS; HTTP-only (no sidecar) |
 | **Microsoft Entra ID**  | `/{tenant}/oauth2/...` + `/.well-known/openid-configuration` | OpenID Connect provider: RS256-signed v1.0 and v2.0 tokens, discovery, JWKS; `client_credentials`, `password` (ROPC) and authorization code + PKCE grants; scoped OIDC UserInfo (`/oidc/userinfo`); Azure-shaped `AADSTS` errors; client secrets accepted as sent by default, checked against the directory with `validate-client-credentials: true`; HTTP-only (no sidecar) |
 | **Microsoft Graph**     | `/v1.0/...`                  | Narrow slice sharing the Entra directory: service principal discovery (azurerm bootstrap), groups with `$filter` and `$expand=members`, group membership (`getMemberGroups`, `members/$ref`), app registrations with client secrets (`applications`, `addPassword` / `removePassword`); full Graph CRUD out of scope; HTTP-only (no sidecar) |
-| **Azure Resource Manager** | `/subscriptions/...` + `/providers/...` | Tenants and subscriptions (`GET /tenants`, `GET /subscriptions`, registered on first use or refused under `parity: strict`), locations, resource groups (CRUD, `HEAD`, tags, `managedBy`), resource listing and `checkNameAvailability`, resource providers with `register` / `unregister`; ARM shells for storage accounts, key vaults and managed HSMs, and `Microsoft.Web/sites`; management-plane fallthrough for the other `Microsoft.*` providers; HTTP-only (no sidecar) |
+| **Azure Resource Manager** | `/subscriptions/...` + `/providers/...` | Tenants and subscriptions (`GET /tenants`, `GET /subscriptions`, registered on first use or refused under `parity: strict`), locations, resource groups (CRUD, `HEAD`, tags, `managedBy`), resource listing and `checkNameAvailability`, resource providers with `register` / `unregister`; ARM shells for storage accounts, key vaults and managed HSMs, `Microsoft.Web/sites` and App Service plans (`Microsoft.Web/serverFarms`); management-plane fallthrough for the other `Microsoft.*` providers; HTTP-only (no sidecar) |
 | **ARM Template Deployments** | ARM path (`Microsoft.Resources/deployments`) | `az deployment group create` and `azurerm_resource_group_template_deployment` at resource-group scope, and `az deployment sub create`: each resource created through the real ARM handlers, `dependsOn` and implicit `reference()` ordering, outputs read live, `validate`, `exportTemplate`, `cancel`; asynchronous with Azure's `operationStatuses` polling; `copy` loops; nested deployments (Bicep modules); linked templates (`templateLink`, `parametersLink`, `relativePath`); HTTP-only (no sidecar) |
 | **Azure Policy**        | ARM path (`Microsoft.Authorization/policy*`) | Policy definitions, set definitions (initiatives), assignments and exemptions at management-group, subscription, resource-group and resource scope; `$filter` scope forms (`atScope()`, `atExactScope()`, `atScopeAndBelow()`); server-side `scope`, `instanceId`, `definitionVersion`, audit metadata and assignment identities; referential integrity on delete. Assigned rules are evaluated on every resource write: `deny` answers `RequestDisallowedByPolicy`, `append` amends the request, `audit` is recorded (`/_admin/policy/evaluations`); compliance states, summaries and on-demand `triggerEvaluation` scans through `Microsoft.PolicyInsights`; no built-ins seeded; HTTP-only (no sidecar) |
 | **Azure RBAC**          | ARM path (`Microsoft.Authorization/role*`) | Built-in role definitions (Azure's own list, `roleName eq` lookup ignoring case) and role assignments at tenant, management-group, subscription, resource-group and resource scope; `atScope()`, `principalId eq` and `assignedTo()` list filters; `RoleAssignmentExists` and `RoleAssignmentUpdateNotPermitted` refusals; assignments go with a deleted resource group; stored, not enforced; no custom roles; HTTP-only (no sidecar) |
@@ -409,7 +409,7 @@ Floci AZ uses real Docker containers when in-process emulation would reduce fide
 | Service | Default image | What is real |
 |---|---|---|
 | Azure Functions | `mcr.microsoft.com/azure-functions/<runtime>` | Real Azure Functions runtime, warm container pool |
-| Event Hubs AMQP | `apache/activemq-artemis` | Full AMQP 1.0 broker |
+| Event Hubs AMQP | `apache/artemis` | Full AMQP 1.0 broker |
 | Event Hubs Kafka | `redpandadata/redpanda` | Kafka-compatible broker (opt-in) |
 | Cosmos DB MongoDB | `mongo:7` | MongoDB Community Server, full wire protocol |
 | Cosmos DB PostgreSQL | `citusdata/citus` | Citus: the exact engine Azure runs |
@@ -457,10 +457,10 @@ Floci AZ uses path-style routing:
 
 | Service           | Endpoint                                              | Notes |
 |-------------------|-------------------------------------------------------|-------|
-| Blob              | `http://localhost:4577/{accountName}`                 | |
-| Data Lake Storage Gen2 | `http://localhost:4577/{accountName}`            | Use the `{accountName}.dfs.core.windows.net` Host header; maps to the Blob backend and supports Hadoop ABFS 3.3.4 filesystem/path flows, including HNS detection, conditional create/overwrite, properties/XAttrs, ACL metadata, leases, append/flush, listing, status, rename, and delete |
-| Queue             | `http://localhost:4577/{accountName}-queue`           | |
-| Table             | `http://localhost:4577/{accountName}-table`           | |
+| Blob              | `http://127.0.0.1:4577/{accountName}`                 | |
+| Data Lake Storage Gen2 | `http://127.0.0.1:4577/{accountName}`            | Use the `{accountName}.dfs.core.windows.net` Host header; maps to the Blob backend and supports Hadoop ABFS 3.3.4 filesystem/path flows, including HNS detection, conditional create/overwrite, properties/XAttrs, ACL metadata, leases, append/flush, listing, status, rename, and delete |
+| Queue             | `http://127.0.0.1:4577/{accountName}-queue`           | |
+| Table             | `http://127.0.0.1:4577/{accountName}-table`           | |
 | Functions         | `http://localhost:4577/{accountName}-functions`       | |
 | App Configuration | `http://localhost:4577/{accountName}-appconfig`       | Some SDKs require an `https://` URL: use a `ForceHttp` transport policy to rewrite to HTTP |
 | Cosmos DB         | `http://localhost:4577/{accountName}-cosmos`          | Python / Node SDKs. **Java SDK:** enable TLS (`FLOCI_AZ_TLS_ENABLED=true`) and use `https://localhost:4577`: the SDK enforces TLS; cert auto-generated at runtime, fetch from `GET /_floci/tls-cert` |
@@ -470,8 +470,10 @@ Floci AZ uses path-style routing:
 The standard development storage connection string works out of the box:
 
 ```text
-DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://localhost:4577/devstoreaccount1;QueueEndpoint=http://localhost:4577/devstoreaccount1-queue;TableEndpoint=http://localhost:4577/devstoreaccount1-table;
+DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;QueueEndpoint=http://127.0.0.1:4577/devstoreaccount1-queue;TableEndpoint=http://127.0.0.1:4577/devstoreaccount1-table;
 ```
+
+Use `127.0.0.1` rather than `localhost` in Storage endpoints. The .NET Storage SDK reads the account name from the path only when the host is an IP address or an Azurite port ([`IsHostIPEndPointStyle`](https://github.com/Azure/azure-sdk-for-net/blob/b665dd21a120cbb120357112b44e2b70fc50553b/sdk/storage/Azure.Storage.Common/src/Shared/UriExtensions.cs#L139)). With `localhost:4577` it takes the account as the container name, and requests fail with `501 NotImplemented`.
 
 <details>
 <summary><strong>Python</strong></summary>
@@ -483,7 +485,7 @@ from azure.storage.blob import BlobServiceClient
 conn_str = (
     "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
     "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
-    "BlobEndpoint=http://localhost:4577/devstoreaccount1;"
+    "BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;"
 )
 
 client = BlobServiceClient.from_connection_string(conn_str)
@@ -501,7 +503,7 @@ from azure.storage.queue import QueueServiceClient
 conn_str = (
     "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
     "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
-    "QueueEndpoint=http://localhost:4577/devstoreaccount1-queue;"
+    "QueueEndpoint=http://127.0.0.1:4577/devstoreaccount1-queue;"
 )
 
 client = QueueServiceClient.from_connection_string(conn_str)
@@ -517,7 +519,7 @@ from azure.data.tables import TableServiceClient
 conn_str = (
     "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
     "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
-    "TableEndpoint=http://localhost:4577/devstoreaccount1-table;"
+    "TableEndpoint=http://127.0.0.1:4577/devstoreaccount1-table;"
 )
 
 service = TableServiceClient.from_connection_string(conn_str)
@@ -536,7 +538,7 @@ BlobServiceClient client = new BlobServiceClientBuilder()
     .connectionString(
         "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
         "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-        "BlobEndpoint=http://localhost:4577/devstoreaccount1;")
+        "BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;")
     .buildClient();
 
 client.createBlobContainer("my-container");
@@ -556,7 +558,7 @@ import { BlobServiceClient } from "@azure/storage-blob";
 const CONN =
   "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
   "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
-  "BlobEndpoint=http://localhost:4577/devstoreaccount1;";
+  "BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;";
 
 const client = BlobServiceClient.fromConnectionString(CONN);
 const { containerClient } = await client.createContainer("my-container");
@@ -666,10 +668,10 @@ The [`compatibility-tests`](./compatibility-tests/) directory validates Floci AZ
 
 | Module              | Language / Tool | Coverage |
 |---------------------|-----------------|----------|
-| `sdk-test-python`   | Python 3        | Blob, Queue, Table, Cosmos, App Configuration, Key Vault, ACR, Redis, VM, Managed Identity, AI Search (indexes, documents) |
-| `sdk-test-java`     | Java 21         | Storage, Cosmos (+ Mongo/PostgreSQL/Cassandra/Gremlin/Table/NoSQL engines), App Config, Key Vault, Event Hubs, Service Bus, Functions, Container Apps, API Management, SQL, PostgreSQL (Flexible Server), Managed Identity, Policy, AI Search (indexes, documents) |
-| `sdk-test-node`     | Node.js         | App Configuration, Blob, Cosmos, Event Hubs, Key Vault, Queue, Table, Service Bus, Entra ID, Managed Identity, AI Search (indexes, documents) |
-| `sdk-test-dotnet`   | .NET            | Blob service SAS, Cosmos (+ bracket properties, point partition, transactional batch), Key Vault (+ certificates, timestamps), Service Bus (+ lock renewal, metadata, peek-lock), AI Search (indexes, documents), SignalR. The only suite covering SignalR |
+| `sdk-test-python`   | Python 3        | Blob, Queue, Table, Cosmos, App Configuration, Key Vault, ACR, Redis, VM, Managed Identity, AI Search (indexes, documents, queries) |
+| `sdk-test-java`     | Java 21         | Storage, Cosmos (+ Mongo/PostgreSQL/Cassandra/Gremlin/Table/NoSQL engines), App Config, Key Vault, Event Hubs, Service Bus, Functions, Container Apps, API Management, SQL, PostgreSQL (Flexible Server), Managed Identity, Policy, AI Search (indexes, documents, queries) |
+| `sdk-test-node`     | Node.js         | App Configuration, Blob, Cosmos, Event Hubs, Key Vault, Queue, Table, Service Bus, Entra ID, Managed Identity, AI Search (indexes, documents, queries) |
+| `sdk-test-dotnet`   | .NET            | Blob service SAS, Cosmos (+ bracket properties, point partition, transactional batch), Key Vault (+ certificates, timestamps), Service Bus (+ lock renewal, metadata, peek-lock), AI Search (indexes, documents, queries), SignalR. The only suite covering SignalR |
 | `sdk-test-cpp` †    | C++ 17          | Blob, Queue: Lifecycle plus the bodyless-error path no other SDK reproduces |
 | `compat-terraform`  | Terraform       | `azurerm` provider apply/destroy (resource group, storage, key vault, VNet, VM, Redis, ACR) |
 | `compat-opentofu`   | OpenTofu        | Same `azurerm` suite via `tofu`, plus PostgreSQL Flexible Server (server + database) |
@@ -701,7 +703,7 @@ Azurite users can point their existing connection strings at Floci AZ with a sin
 DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02...;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;TableEndpoint=http://127.0.0.1:10002/devstoreaccount1;
 
 # After (Floci AZ, single port)
-DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02...;BlobEndpoint=http://localhost:4577/devstoreaccount1;QueueEndpoint=http://localhost:4577/devstoreaccount1-queue;TableEndpoint=http://localhost:4577/devstoreaccount1-table;
+DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02...;BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;QueueEndpoint=http://127.0.0.1:4577/devstoreaccount1-queue;TableEndpoint=http://127.0.0.1:4577/devstoreaccount1-table;
 ```
 
 The account name and key are the same. Floci AZ consolidates all services onto port `4577`: no more separate ports per service.
@@ -927,7 +929,7 @@ To prevent configuration errors, note what Floci AZ **does not** do:
 
 ## Community
 
-Join the Floci community on [Slack](https://join.slack.com/t/floci/shared_invite/zt-3tjn02s3q-A00kEjJ1cZxsg_imTfy6Cw) or [GitHub Discussions](https://github.com/orgs/floci-io/discussions). Feature ideas, compatibility questions, design tradeoffs, and rough proposals are welcome.
+Join the Floci community on [Slack](https://floci.io/slack) or [GitHub Discussions](https://github.com/orgs/floci-io/discussions). Feature ideas, compatibility questions, design tradeoffs, and rough proposals are welcome.
 
 ## Sponsors
 

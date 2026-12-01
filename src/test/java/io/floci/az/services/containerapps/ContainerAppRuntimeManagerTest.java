@@ -79,12 +79,26 @@ class ContainerAppRuntimeManagerTest {
                   {"name": "pinned", "keyVaultUrl": "https://kv-repro.vault.azure.net:4577/secrets/token/0123abcd"},
                   {"name": "db", "keyVaultUrl": "http://localhost:4577/localvault-keyvault/secrets/db"},
                   {"name": "gov", "keyVaultUrl": "https://govvault.vault.usgovcloudapi.net/secrets/token"},
-                  {"name": "nullvalue", "value": null, "keyVaultUrl": "https://kv-repro.vault.azure.net/secrets/token"}
+                  {"name": "nullvalue", "value": null, "keyVaultUrl": "https://kv-repro.vault.azure.net/secrets/token"},
+                  {"name": "emptyvalue", "value": "", "keyVaultUrl": "https://kv-repro.vault.azure.net/secrets/token"}
                 ]}
                 """));
 
         assertEquals(Map.of("plain", "inline", "token", "hello", "pinned", "pinned", "db", "local", "gov", "gov",
-                "nullvalue", "hello"), secrets);
+                "nullvalue", "hello", "emptyvalue", "hello"), secrets);
+    }
+
+    @Test
+    void anEmptyValueWithoutAKeyVaultReferenceStaysEmpty() throws Exception {
+        Map<String, String> secrets = runtimeManager.secrets(MAPPER.readTree("""
+                {"secrets": [
+                  {"name": "empty", "value": ""},
+                  {"name": "nullurl", "value": "", "keyVaultUrl": null},
+                  {"name": "emptyurl", "value": "", "keyVaultUrl": ""}
+                ]}
+                """));
+
+        assertEquals(Map.of("empty", "", "nullurl", "", "emptyurl", ""), secrets);
     }
 
     @Test
@@ -94,6 +108,7 @@ class ContainerAppRuntimeManagerTest {
         Map<String, String> secrets = runtimeManager.secrets(MAPPER.readTree("""
                 {"secrets": [
                   {"name": "missing", "keyVaultUrl": "https://kv.vault.azure.net/secrets/absent"},
+                  {"name": "emptyvalue", "value": "", "keyVaultUrl": "https://kv.vault.azure.net/secrets/absent"},
                   {"name": "notavault", "keyVaultUrl": "https://example.com/secrets/absent"},
                   {"name": "notasecret", "keyVaultUrl": "https://kv.vault.azure.net/keys/absent"},
                   {"name": "nestedhost", "keyVaultUrl": "https://a.kv.vault.azure.net/secrets/absent"}

@@ -11,7 +11,7 @@ Compatible with the `azure-mgmt-containerservice` SDK, the `az aks` CLI, Terrafo
 
 - **Clusters**: CreateOrUpdate, Get, Delete, List (by subscription and by resource group), UpdateTags
 - **Agent pools**: List, Get, CreateOrUpdate, Delete
-- **Credentials**: `listClusterAdminCredential`, `listClusterUserCredential` return a base64-encoded kubeconfig
+- **Credentials**: `listClusterAdminCredential` and `listClusterUserCredential` return a base64-encoded kubeconfig, named `clusterAdmin` and `clusterUser` as in Azure (azurerm reads `kube_config` from the `clusterUser` entry)
 - **Real k3s mode**: a privileged k3s container starts per cluster; kubeconfig with real CA is extracted and returned
 - **Mocked mode**: clusters transition immediately to `Succeeded` with a synthetic kubeconfig; no Docker required
 - **instanceId-based naming**: each cluster gets an 8-char UUID prefix, preventing container name collisions across resource groups
@@ -92,6 +92,18 @@ kubectl --kubeconfig ~/.kube/my-cluster.yaml get nodes
 ```
 
 In real mode the kubeconfig points to the live k3s API server. In mocked mode it points to `https://localhost:6443` with `insecure-skip-tls-verify: true`.
+
+Where that API server is depends on how floci-az runs, as for every sidecar (see `FLOCI_AZ_DOCKER_ENDPOINT_MODE` in the [Docker Compose configuration](../configuration/docker-compose.md)):
+
+| floci-az runs | Endpoint mode | Kubeconfig `server` | Works from |
+|---|---|---|---|
+| on the host | `auto` (default) | `https://localhost:<published port>` | the host |
+| in a container | `auto` (default) | `https://<k3s container name>:6443` | containers on the same user-defined Docker network |
+| in a container | `published` | `https://<Docker daemon host>:<published port>`, `localhost` with a local socket | the host |
+
+`properties.fqdn` names the same address without the `https://` scheme, as `host:port`.
+
+So when floci-az runs in Docker and `kubectl`, Terraform's `kubernetes` or `helm` provider, or any other client runs on the host, start floci-az with `-e FLOCI_AZ_DOCKER_ENDPOINT_MODE=published`. floci-az still reaches k3s over the container network, so the cluster becomes ready as usual.
 
 In real mode the credential operations answer `409 OperationNotAllowed` until the cluster reaches `Succeeded` and its kubeconfig has been extracted from k3s (for example while it is `Creating`, or after it `Failed`), rather than returning a kubeconfig that cannot reach a server.
 

@@ -1,14 +1,10 @@
 package io.floci.az.services.vm;
 
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
-import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -18,17 +14,9 @@ import static org.hamcrest.Matchers.*;
  * ARM surface in mocked mode (no Docker).
  */
 @QuarkusTest
-@TestProfile(VmHandlerTest.MockedProfile.class)
 @DisplayName("VmHandler — lifecycle and power state (mocked mode)")
 @SuppressWarnings("unused")
 class VmHandlerTest {
-
-    public static class MockedProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.services.vm.mocked", "true");
-        }
-    }
 
     private static final String SUB  = "test-sub-vm";
     private static final String RG   = "test-rg-vm";
@@ -211,5 +199,28 @@ class VmHandlerTest {
         given().when().get("/subscriptions/" + SUB + "/resources?api-version=2021-04-01")
                 .then().statusCode(200)
                 .body("value.find { it.name == 'vm-idx' }.type", equalTo("Microsoft.Compute/virtualMachines"));
+    }
+
+    @Test
+    @DisplayName("Type and resourceGroups segments match in any case")
+    void typeAndResourceGroupSegmentsMatchInAnyCase() {
+        String lowered = "/subscriptions/" + SUB + "/resourcegroups/" + RG + "/providers/Microsoft.Compute";
+        given().contentType("application/json").body(CREATE_BODY)
+                .when().put(lowered + "/virtualmachines/vm-lower" + API)
+                .then().statusCode(201)
+                .body("name", equalTo("vm-lower"))
+                .body("type", equalTo("Microsoft.Compute/virtualMachines"));
+        given().contentType("application/json").body(CREATE_BODY)
+                .when().put("/subscriptions/" + SUB + "/resourceGroups/other-rg/providers/Microsoft.Compute"
+                        + "/virtualMachines/vm-other" + API)
+                .then().statusCode(201);
+
+        given().when().get(BASE + "/virtualMachines/vm-lower" + API)
+                .then().statusCode(200)
+                .body("name", equalTo("vm-lower"));
+        given().when().get(lowered + "/virtualmachines" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(1))
+                .body("value[0].name", equalTo("vm-lower"));
     }
 }

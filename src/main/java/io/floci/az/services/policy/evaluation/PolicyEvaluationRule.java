@@ -32,7 +32,8 @@ import java.util.UUID;
  * The gate rule that evaluates Azure Policy on every PUT and PATCH of a resource, before its handler runs:
  * a matching {@code deny} answers {@code 403 RequestDisallowedByPolicy} in the handler's place, a matching
  * {@code append} amends the body the handler then reads, and a matching {@code audit} is recorded once the
- * handler has answered. Every effect that fires is kept in the {@link PolicyEvaluationLog}.
+ * handler has answered. A DELETE is evaluated against {@code denyAction} alone, and a match answers the same
+ * 403. Every effect that fires is kept in the {@link PolicyEvaluationLog}.
  *
  * <p>Off under {@code floci-az.services.policy.enforcement=false}, and when the policy service is disabled.
  */
@@ -45,7 +46,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
     private static final Logger LOG = Logger.getLogger(PolicyEvaluationRule.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<String> KEPT_CLAIMS = Set.of("oid", "appid", "azp", "idtyp", "tid", "upn", "name",
-        "preferred_username", "sub", "acrs");
+        "preferred_username", "sub", "acrs", "groups");
 
     private final PolicyEngine engine;
     private final PolicyEvaluationLog log;
@@ -92,8 +93,14 @@ public class PolicyEvaluationRule implements ArmRequestRule {
 
     @Override
     public ArmVerdict enter(ArmCall call) {
-        if (enabled && "DELETE".equals(call.method()) && call.id() != null && call.id().name() != null) {
-            deletions.add(call);
+        if (enabled && "DELETE".equals(call.method()) && call.id() != null) {
+            ArmVerdict refusal = denyAction(call);
+            if (refusal != null) {
+                return refusal;
+            }
+            if (call.id().name() != null) {
+                deletions.add(call);
+            }
             return ArmVerdict.proceed();
         }
         if (!enabled || !PolicyEngine.evaluates(call)) {
@@ -131,13 +138,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
                 "The assigned policies could not be evaluated for this request: " + e.getMessage()));
         }
         if (outcome.denied()) {
-            for (Match denial : outcome.denials()) {
-                log.record(event(evaluation, denial, "deny", "Error", "Failed", caller, correlationId));
-            }
-            String name = PolicyEngine.resourceName(call.id());
-            LOG.infof("Policy: %s %s disallowed by %d policy definition(s)", call.method(), call.id().id(),
-                outcome.denials().size());
-            return ArmVerdict.respond(PolicyDenial.response(name, outcome.denials()));
+            return refuse(evaluation, outcome, "deny", caller, correlationId);
         }
         if (outcome.contentChanged()) {
             // An append on a PATCH amends the caller's patch, so the handler still receives a PATCH.
@@ -153,6 +154,42 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         }
         pending.put(call, new Pending(evaluation, audits, caller, correlationId, outcome.evaluations()));
         return ArmVerdict.proceed();
+    }
+
+    /** The 403 a matching {@code denyAction} answers a DELETE with, or null when the delete may proceed. */
+    private ArmVerdict denyAction(ArmCall call) {
+        List<Map<String, Object>> assignments = engine.assignments();
+        if (!PolicyEngine.evaluatesDelete(call) || !engine.anyAssignmentCovers(call.id(), assignments)) {
+            return null;
+        }
+        // Azure judges a delete by the resource the request names: one that does not exist is refused too.
+        Map<String, Object> stored = storedResource(call);
+        AzureRequest request = call.request();
+        BearerClaims claims = BearerClaims.of(request);
+        PolicyEngine.Request evaluation = new PolicyEngine.Request(call,
+            stored == null ? new LinkedHashMap<>() : PatchMerge.copy(stored),
+            request == null ? null : request.queryParams().get("api-version"), identity(claims), false);
+        Outcome outcome;
+        try {
+            outcome = engine.evaluate(evaluation, assignments);
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Policy evaluation failed for %s %s", call.method(), call.id().id());
+            return ArmVerdict.respond(ArmErrors.error(500, "PolicyEvaluationFailed",
+                "The assigned policies could not be evaluated for this request: " + e.getMessage()));
+        }
+        return outcome.denied()
+            ? refuse(evaluation, outcome, "denyAction", caller(claims), header(request, "x-ms-correlation-request-id")) : null;
+    }
+
+    private ArmVerdict refuse(PolicyEngine.Request evaluation, Outcome outcome, String operation, String caller,
+                              String correlationId) {
+        ArmCall call = evaluation.call();
+        for (Match denial : outcome.denials()) {
+            log.record(event(evaluation, denial, operation, "Error", "Failed", caller, correlationId));
+        }
+        LOG.infof("Policy: %s %s disallowed by %d policy definition(s)", call.method(), call.id().id(),
+            outcome.denials().size());
+        return ArmVerdict.respond(PolicyDenial.response(PolicyEngine.resourceName(call.id()), outcome.denials()));
     }
 
     @Override
@@ -198,7 +235,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         return !patch.isEmpty() && patch.keySet().stream().allMatch(key -> key.equalsIgnoreCase("tags"));
     }
 
-    /** The resource a PATCH updates, as its own GET answers it; null when there is none or it cannot be read. */
+    /** The resource the request names, as its own GET answers it; null when there is none or it cannot be read. */
     @SuppressWarnings("unchecked")
     private Map<String, Object> storedResource(ArmCall call) {
         AzureRequest request = call.request();
@@ -225,7 +262,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
             }
             return entity == null ? null : MAPPER.convertValue(entity, Map.class);
         } catch (RuntimeException | IOException e) {
-            LOG.debugf(e, "Policy: the stored resource %s could not be read; the PATCH is evaluated on its body", call.id().id());
+            LOG.debugf(e, "Policy: the stored resource %s could not be read; the request is evaluated without it", call.id().id());
             return null;
         }
     }

@@ -7,13 +7,13 @@ import java.util.Map;
 
 /**
  * One policy effect that fired for one request: what Azure writes to the Activity Log as a
- * {@code Microsoft.Authorization/policies/{deny|audit|append}/action} event.
+ * {@code Microsoft.Authorization/policies/{deny|denyAction|audit|append}/action} event.
  *
  * @param eventDataId          unique id of the event
  * @param eventTimestamp       when the effect fired
  * @param operationName        the Activity Log operation, such as {@code Microsoft.Authorization/policies/deny/action}
- * @param level                {@code Error} for deny, {@code Warning} for audit, {@code Informational} for append
- * @param status               {@code Failed} for deny, {@code Succeeded} otherwise
+ * @param level                {@code Error} for deny and denyAction, {@code Warning} for audit, {@code Informational} for append
+ * @param status               {@code Failed} for deny and denyAction, {@code Succeeded} otherwise
  * @param httpMethod           the method of the evaluated request
  * @param apiVersion           the api-version of the evaluated request
  * @param resourceId           the ARM id of the evaluated resource

@@ -19,8 +19,8 @@ import java.util.regex.Pattern;
 
 /**
  * The data plane of a search service, as {@code https://{service}.search.windows.net} serves it: index management,
- * documents (upload, merge, delete, lookup, count) and the service statistics so far. Queries, synonym maps and
- * indexers are not served yet and answer {@code 404}.
+ * documents (upload, merge, delete, lookup, count), searches, analysis, synonym maps and the service statistics so
+ * far. Suggestions and indexers are not served yet and answer {@code 404}.
  */
 @ApplicationScoped
 public class SearchDataPlane {
@@ -31,6 +31,7 @@ public class SearchDataPlane {
     private static final String ACCOUNT_SUFFIX_HEADER = "x-floci-account-suffix";
     private static final String SERVICE_STATS = "servicestats";
     private static final String INDEXES = "indexes";
+    private static final String SYNONYM_MAPS = "synonymmaps";
 
     /** The limits Azure documents for every tier; they are reported, not enforced. */
     private static final int MAX_FIELDS_PER_INDEX = 1000;
@@ -77,16 +78,25 @@ public class SearchDataPlane {
     private final SearchArmService arm;
     private final SearchAuth auth;
     private final SearchIndexes indexes;
+    private final SearchSynonymMaps synonymMaps;
     private final SearchDocuments documents;
+    private final SearchQueries queries;
+    private final SearchAnalyze analyze;
+    private final SearchSolrManager engine;
 
     @Inject
     public SearchDataPlane(EmulatorConfig config, SearchArmService arm, SearchAuth auth, SearchIndexes indexes,
-                           SearchDocuments documents) {
+                           SearchSynonymMaps synonymMaps, SearchDocuments documents, SearchQueries queries,
+                           SearchAnalyze analyze, SearchSolrManager engine) {
         this.config = config;
         this.arm = arm;
         this.auth = auth;
         this.indexes = indexes;
+        this.synonymMaps = synonymMaps;
         this.documents = documents;
+        this.queries = queries;
+        this.analyze = analyze;
+        this.engine = engine;
     }
 
     /** Serves one request addressed to a search service. */
@@ -134,13 +144,37 @@ public class SearchDataPlane {
             return "GET".equalsIgnoreCase(req.method())
                     ? serviceStatistics(req, cloud, service, declared) : SearchErrors.methodNotAllowed();
         }
-        if (onDocuments) {
-            return documents.handle(req, cloud, service, name.get(), rest, serviceUrl(req, service));
+        Response response;
+        if (onDocuments && SearchQueries.addresses(rest)) {
+            // A search starts Solr itself when it needs it.
+            return queries.handle(req, cloud, service, name.get(), rest, serviceUrl(req, service));
+        } else if (INDEXES.equals(operation) && name.isPresent() && SearchAnalyze.addresses(rest)) {
+            // Analysis runs in Solr too, and changes nothing.
+            return analyze.handle(req, cloud, service, name.get(), serviceUrl(req, service));
+        } else if (onDocuments) {
+            response = documents.handle(req, cloud, service, name.get(), rest, serviceUrl(req, service));
+        } else if (INDEXES.equals(operation)) {
+            response = indexes.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+        } else if (SYNONYM_MAPS.equals(operation)) {
+            response = synonymMaps.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+        } else {
+            return SearchErrors.notFound("This Azure AI Search operation is not served yet: " + collection);
         }
-        return switch (operation) {
-            case INDEXES -> indexes.handle(req, cloud, service, name, rest, serviceUrl(req, service));
-            default -> SearchErrors.notFound("This Azure AI Search operation is not served yet: " + collection);
-        };
+        // Only indexes and their documents use Solr: a synonym map is read when an index that names it is built.
+        if (!SYNONYM_MAPS.equals(operation) && !"GET".equalsIgnoreCase(req.method())
+                && response.getStatus() / 100 == 2) {
+            if (!onDocuments && "DELETE".equalsIgnoreCase(req.method())) {
+                // The last index of an undeclared service may be gone, and with it the last use of Solr.
+                if (!arm.hasServices() && !indexes.any()) {
+                    engine.stop();
+                }
+            } else {
+                // A write that succeeded means the service is in use, declared on ARM or not: its queries will
+                // need Solr.
+                engine.prepare();
+            }
+        }
+        return response;
     }
 
     /**
@@ -162,7 +196,7 @@ public class SearchDataPlane {
         counters.put("indexersCount", counter(0, quotas.objects()));
         counters.put("dataSourcesCount", counter(0, quotas.objects()));
         counters.put("storageSize", counter(usage.storageBytes(), quotas.storage()));
-        counters.put("synonymMaps", counter(0, quotas.synonymMaps()));
+        counters.put("synonymMaps", counter(synonymMaps.count(cloud, service), quotas.synonymMaps()));
         counters.put("skillsetCount", counter(0, quotas.objects()));
         counters.put("vectorIndexSize", counter(usage.vectorBytes(), quotas.vectorStorage()));
         if (hasKnowledgeCounters(apiVersion)) {

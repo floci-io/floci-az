@@ -26,7 +26,7 @@ import org.apache.qpid.proton.amqp.transport.Flow;
 import org.apache.qpid.proton.engine.Event;
 
 /**
- * Proton-J 0.34.1 transport link with Azure Service Bus compatibility.
+ * Proton-J 0.35.0 transport link with Azure Service Bus compatibility.
  *
  * Azure's pre-settled CBS sender omits the AMQP initial-delivery-count field.
  * The stock class leaves the value null and crashes after the first transfer.

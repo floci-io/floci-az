@@ -1,13 +1,13 @@
 # Service Bus
 
 Azure Service Bus emulation with a **management plane** for entity topology (queues, topics,
-subscriptions) over HTTP, and an **AMQP 1.0 data plane** backed by an Apache ActiveMQ Artemis sidecar
+subscriptions) over HTTP, and an **AMQP 1.0 data plane** backed by an Apache Artemis sidecar
 managed automatically by floci-az.
 
 | Plane | Protocol | Transport | Port |
 |---|---|---|---|
 | Management | HTTP | `/{account}-servicebus/` on `:4577` | `4577` |
-| Data | AMQP 1.0 | Apache ActiveMQ Artemis sidecar | `5673` (AMQP) / `5674` (AMQPS) |
+| Data | AMQP 1.0 | Apache Artemis sidecar | `5673` (AMQP) / `5674` (AMQPS) |
 
 Entity topology is created dynamically through the management API (or auto-created on first use by
 the SDK), and can additionally be **pre-provisioned declaratively** from a `Config.json` file in the
@@ -31,6 +31,16 @@ the dead-letter queue. Explicitly closing a session without settling its message
 increment the count. Completed messages remain removed. This follows Azure's
 [session delivery-count contract](https://learn.microsoft.com/azure/service-bus-messaging/message-sessions#impact-of-delivery-count).
 
+## Entity names and case
+
+As in Azure, the data plane compares entity paths ignoring case. A queue created as `orders`
+accepts senders and receivers on `ORDERS` or `Orders`, and the same holds for topics,
+subscriptions (`Events/subscriptions/WORKER`), dead-letter queues and entity management nodes.
+The broker keeps the spelling the entity was created with. The Atom management API and the ARM plane
+match names the same way: a `GET`, update or delete of `ORDERS` reaches `orders`, a create of `ORDERS`
+answers `409` instead of adding a second queue, and responses carry the created spelling. Rule names
+follow the same rule.
+
 ## Management plane
 
 Entity CRUD is served over HTTP at `/{account}-servicebus/`:
@@ -45,6 +55,11 @@ Entity CRUD is served over HTTP at `/{account}-servicebus/`:
 | `PUT` / `GET` / `DELETE` | `/{account}-servicebus/{topic}/subscriptions/{sub}` | Manage a subscription |
 | `GET` | `/{account}-servicebus/{topic}/subscriptions/{sub}/rules` | List subscription rules |
 | `PUT` / `GET` / `DELETE` | `/{account}-servicebus/{topic}/subscriptions/{sub}/rules/{rule}` | Manage a subscription rule |
+
+A queue, topic or subscription `PUT` without `If-Match` is a create: on an entity that already exists it
+answers `409` and leaves the entity unchanged, as Azure does, so the administration clients raise their
+"already exists" error (`MessagingEntityAlreadyExists` in .NET, `ResourceExistsException` in Java). A `PUT`
+with `If-Match: *` is the SDKs' update call and applies the new settings.
 
 ## ARM management plane (Microsoft.ServiceBus)
 
@@ -91,11 +106,12 @@ How it departs from Azure:
   with `;EntityPath={entity}` for a queue or topic rule. The host and port are the AMQP endpoint
   `GET /{account}-servicebus/namespaces` reports for that namespace, because nothing serves
   `{ns}.servicebus.windows.net`. The keys are real random values, but floci-az does not check them.
-- **Entities are not updated in place through ARM yet.** An ARM `PUT` of a queue, topic or subscription
-  that exists answers it unchanged (the Atom API's `If-Match` update, which the SDK administration
-  clients send, does apply new settings); the ARM-only properties it sends (`status`,
-  `enablePartitioning`, `enableExpress`, `forwardTo` and similar) are stored and echoed, but the broker
-  settings stay as they were created. Rules, authorization rules and namespaces are updated.
+- **Entity updates go through the Atom update path.** An ARM `PUT` of a queue, topic or subscription
+  that exists applies the new settings to the stored entity and the broker, as the Atom API's `If-Match`
+  update does, so an azurerm change to `max_delivery_count` or `lock_duration` reads back. A subscription
+  keeps its rules. `requiresSession` and `requiresDuplicateDetection` are fixed at creation: a `PUT` that
+  changes one answers `400`, and one that omits it keeps the stored value. azurerm marks both `ForceNew`,
+  so it replaces the entity instead.
 - **The network rule set is stored, not enforced**, and is answered with Azure's defaults
   (`defaultAction: Allow`) until one is written.
 - **Message counts** come from the broker for queues; subscriptions report `0`.
@@ -341,7 +357,7 @@ services:
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_TOPOLOGY_FILE` | *(unset)* | Path to a declarative topology `Config.json`; when unset, `/ServiceBus_Emulator/ConfigFiles/Config.json` is probed |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_AMQP_PORT` | `5673` | Host port for AMQP (Artemis) |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_AMQP_TLS_PORT` | `5674` | Host port for AMQPS |
-| `FLOCI_AZ_SERVICES_SERVICE_BUS_ARTEMIS_IMAGE` | `apache/activemq-artemis:2.44.0` | Artemis image; must match bundled protocol patches |
+| `FLOCI_AZ_SERVICES_SERVICE_BUS_ARTEMIS_IMAGE` | `apache/artemis:2.57.0` | Artemis image; must match bundled protocol patches |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_MAX_DELIVERY_COUNT` | `10` | Default max delivery attempts before dead-lettering, for entities that do not set `MaxDeliveryCount` |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_LOCK_DURATION_SECONDS` | `60` | Default peek-lock duration, for entities that do not set `LockDuration` |
 
@@ -356,7 +372,7 @@ floci-az:
       start-on-boot: false      # true = default namespace starts when no topology file is discovered
       amqp-port: 5673
       amqp-tls-port: 5674
-      artemis-image: "apache/activemq-artemis:2.44.0"
+      artemis-image: "apache/artemis:2.57.0"
       max-delivery-count: 10      # default when the entity omits MaxDeliveryCount
       lock-duration-seconds: 60   # default when the entity omits LockDuration
 ```

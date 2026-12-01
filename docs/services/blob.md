@@ -17,6 +17,12 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
 - **Block blobs**: staged block upload (`?comp=block`) followed by commit (`?comp=blocklist`) for
   large payloads, in addition to single-request `Put Blob`
+- **Block blob access tiers**: Put Blob, Put Blob From URL, Copy Blob and Put Block List accept
+  `Hot`, `Cool` and `Cold` via `x-ms-access-tier`; Set Blob Tier (`?comp=tier`) updates the tier
+  without changing the content, ETag or last-modified time. Explicit tiers appear in List Blobs and
+  Get Blob properties. When no tier was set, listings and Get Blob properties report the effective
+  account tier as inferred. The default is `Hot`; an ARM storage account's `properties.accessTier`
+  overrides it
 - **Data Lake Storage Gen2 endpoint alias**: the `{account}.dfs.core.windows.net` host maps to the
   Blob backend so ADLS SDK path clients can create, read, write, and delete paths through the same
   local data store
@@ -89,6 +95,23 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   sets its own property either way, request metadata replaces the source's, and tags are the request's or,
   with `x-ms-copy-source-tag-option: COPY`, the source's (`400` when both are sent). Both answer `201`
   with the copied bytes' `Content-MD5`
+- **Blob Batch**: `POST /{container}?restype=container&comp=batch` over one container, or
+  `POST /?restype=service&comp=batch` over the account, deletes a set of blobs in one request. The batch
+  answers `202` with a `multipart/mixed` body in which every sub-request part echoes its `Content-ID`
+  and carries that object's own status, headers (`x-ms-request-id`, `x-ms-version`, `Date`) and error body, so
+  a missing blob is that part's `404 BlobNotFound` and fails nothing else. Batch-level validation errors, except a missing
+  `Content-Type`, also use a single error part without a `Content-ID`; a missing `Content-Type` is a direct
+  `400`. A sub-request's own headers and query are the operation's: `If-Match`, `x-ms-if-tags`,
+  `x-ms-delete-snapshots` (a blob with snapshots needs it, as a plain delete does) and `?snapshot=`.
+  The batch's SAS authorizes each delete, so a container SAS without `d` fails
+  every part with `403 AuthorizationPermissionMismatch` while the batch itself stays `202`. Delete Blob is the
+  only sub-request operation: batched Set Blob Tier and Set Blob Expiry are not implemented, so a batch of them carries
+  a single `501 NotImplemented` error part instead of per-object successes that change nothing. At most 256 sub-requests,
+  each addressed inside the batch's container (or account) in the endpoint's own form: the target names the
+  account (`/{account}/{container}/{blob}`) on the path-addressed endpoint and drops it (`/{container}/{blob}`)
+  on the host-addressed one, which is what the SDKs derive from each blob URL. An invalid boundary, a
+  sub-request addressed elsewhere, and an over-long batch are rejected whole with a Storage error part:
+  `InvalidHeaderValue`, `InvalidInput` or `ExceedsMaxBatchRequestCount`
 - **ARM containers and queues**: `.../blobServices/default/containers/{name}` and
   `.../queueServices/default/queues/{name}` answer from the data plane's own containers and queues, so a
   container or queue made on either plane is read on the other, and an ARM delete removes it with its blobs or
@@ -107,9 +130,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 ## Endpoint
 
 ```
-http://localhost:4577/{account}/{container}                  # container operations
-http://localhost:4577/{account}/{container}/{blob}           # blob operations
-http://localhost:4577/{account}/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths
+http://127.0.0.1:4577/{account}/{container}                  # container operations
+http://127.0.0.1:4577/{account}/{container}/{blob}           # blob operations
+http://127.0.0.1:4577/{account}/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths
 ```
 
 The account also answers at the host-style address `{account}.blob.core.windows.net` (and the Data
@@ -135,7 +158,7 @@ ownership.
 
     conn = ("DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
             "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
-            "BlobEndpoint=http://localhost:4577/devstoreaccount1;")
+            "BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;")
     svc = BlobServiceClient.from_connection_string(conn)
     container = svc.create_container("my-container")
     container.upload_blob("hello.txt", b"hello world")
@@ -146,7 +169,7 @@ ownership.
 
     ```bash
     az storage container create --name my-container \
-      --connection-string "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=...;BlobEndpoint=http://localhost:4577/devstoreaccount1;"
+      --connection-string "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=...;BlobEndpoint=http://127.0.0.1:4577/devstoreaccount1;"
     ```
 
 The well-known Azurite development key (`Eby8vdM0…`) is accepted; any account name works.
@@ -202,6 +225,9 @@ as for the Azure storage emulators. Queue and Table service SAS are not verified
 
 ## Intentional deviations
 
+- **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and
+  setting a tier on a blob version are not implemented. An upload requesting Archive now returns
+  `501` instead of accepting and ignoring the tier. Tier behavior is not gated by `x-ms-version`.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**: by
   default any well-formed `Authorization` header is honored, and floci-az only records which
   account key signed it. See [Account keys](#account-keys).
@@ -238,8 +264,8 @@ as for the Azure storage emulators. Queue and Table service SAS are not verified
 - **Blob snapshots are modeled.** They capture immutable blob state and support creation, reads,
   and deletion. Listing snapshots with `include=snapshots` on List Blobs is not modeled. Deleting a
   base blob with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
-  deletion directed at a snapshot return `SnapshotsPresent`. Blob versioning and tiering are not
-  modeled.
+  deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
+  versioning is not modeled.
 - **Blob leases and ADLS Path leases** share the emulator's in-memory lease state and support
   acquire/renew/change/release/break. Lease state is intentionally process-local and is lost when
   the emulator restarts.

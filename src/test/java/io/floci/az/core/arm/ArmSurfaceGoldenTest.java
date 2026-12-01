@@ -29,6 +29,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.ApiManagement/service/policies                                       RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.ApiManagement/service/products                                       RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.ApiManagement/service/products/apis                                  RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
+        Microsoft.ApiManagement/service/products/policies                              RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.ApiManagement/service/subscriptions                                  RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.App/containerApps                                                    RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.App/containerApps/revisions                                          RESOURCE_GROUP  OPTIONAL  FILTER
@@ -67,6 +68,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerGroups                     RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.EventGrid/eventSubscriptions                                         EXTENSION       OPTIONAL  PROVIDER_SERVICE
         Microsoft.EventGrid/topics                                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.Insights/components                                                  RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/dataCollectionEndpoints                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/dataCollectionRules                                         RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/diagnosticSettings                                          EXTENSION       OPTIONAL  PROVIDER_SERVICE
@@ -144,7 +146,9 @@ class ArmSurfaceGoldenTest {
         Microsoft.Storage/storageAccounts/managementPolicies                           RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/queueServices                                RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/queueServices/queues                         RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
+        Microsoft.Web/serverFarms                                                      RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Web/sites                                                            RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.Web/sites/basicPublishingCredentialsPolicies                         RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Web/sites/config                                                     RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         """;
 

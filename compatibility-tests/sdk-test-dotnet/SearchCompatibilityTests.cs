@@ -11,8 +11,8 @@ using Azure.Search.Documents.Models;
 namespace FlociAz.Compatibility;
 
 /// <summary>
-/// Index management on the Azure AI Search data plane, through SearchIndexClient. Each test creates its own
-/// search service through ARM and signs in with that service's admin key.
+/// Index management, documents, queries, synonym maps and analysis on the Azure AI Search data plane, through SearchIndexClient and
+/// SearchClient. Each test creates its own search service through ARM and signs in with that service's admin key.
 /// </summary>
 public sealed class SearchCompatibilityTests
 {
@@ -69,7 +69,7 @@ public sealed class SearchCompatibilityTests
 
     [Test]
     [Timeout(60_000)]
-    public async Task AnswersBadRequestForATakenNameAndNotFoundForAMissingIndex(CancellationToken cancellationToken)
+    public async Task AnswersBadRequestForATakenNameAndAnIndexWithoutAKey(CancellationToken cancellationToken)
     {
         await using var service = await SearchService.CreateAsync(cancellationToken);
         var client = service.Client;
@@ -78,8 +78,6 @@ public sealed class SearchCompatibilityTests
         // Azure answers 400 ResourceNameAlreadyInUse here, not 409.
         await Assert.That(await StatusOf(() => client.CreateIndexAsync(Hotels("hotels-twice"), cancellationToken)))
             .IsEqualTo(400);
-        await Assert.That(await StatusOf(() => client.GetIndexAsync("hotels-missing", cancellationToken)))
-            .IsEqualTo(404);
 
         var withoutKey = new SearchIndex("hotels-no-key")
         {
@@ -213,6 +211,155 @@ public sealed class SearchCompatibilityTests
 
         await docs.DeleteDocumentsAsync("hotelId", new[] { "1", "never" }, cancellationToken: cancellationToken);
         await Assert.That((long)await docs.GetDocumentCountAsync(cancellationToken)).IsEqualTo(1L);
+    }
+
+    [Test]
+    [Timeout(180_000)]
+    public async Task SearchesRankCountSelectHighlightAndPage(CancellationToken cancellationToken)
+    {
+        await using var service = await SearchService.CreateAsync(cancellationToken);
+        SearchIndex index = Hotels("hotels-query");
+        index.Fields.Add(new SimpleField("opened", SearchFieldDataType.DateTimeOffset)
+        {
+            IsFilterable = true, IsSortable = true, IsFacetable = true
+        });
+        index.Fields.Add(new SimpleField("location", SearchFieldDataType.GeographyPoint)
+        {
+            IsFilterable = true, IsSortable = true
+        });
+        await service.Client.CreateIndexAsync(index, cancellationToken);
+        SearchClient docs = service.Client.GetSearchClient("hotels-query");
+        var documents = new List<SearchDocument>
+        {
+            new()
+            {
+                ["hotelId"] = "1", ["hotelName"] = "Fancy seaside hotel", ["rating"] = 4.5,
+                ["tags"] = new[] { "pool", "wifi" }, ["opened"] = DateTimeOffset.Parse("2020-05-01T00:00:00Z"),
+                ["location"] = new Dictionary<string, object> { ["type"] = "Point", ["coordinates"] = new[] { 24.94, 60.17 } }
+            },
+            new()
+            {
+                ["hotelId"] = "2", ["hotelName"] = "Plain hotel", ["rating"] = 2.0, ["tags"] = new[] { "wifi" },
+                ["opened"] = DateTimeOffset.Parse("2021-06-01T00:00:00Z")
+            },
+            new()
+            {
+                ["hotelId"] = "3", ["hotelName"] = "Fancy resort", ["rating"] = 5.0, ["tags"] = new[] { "spa" },
+                ["opened"] = DateTimeOffset.Parse("2022-07-01T00:00:00Z"),
+                ["location"] = new Dictionary<string, object> { ["type"] = "Point", ["coordinates"] = new[] { 2.35, 48.85 } }
+            }
+        };
+        documents.AddRange(Enumerable.Range(0, 60)
+            .Select(i => new SearchDocument { ["hotelId"] = $"p{i}", ["hotelName"] = "Paged inn" }));
+        await docs.UploadDocumentsAsync(documents, cancellationToken: cancellationToken);
+
+        // The first query waits for the Solr sidecar, which the service create started.
+        var options = new SearchOptions { IncludeTotalCount = true, Select = { "hotelId", "hotelName" } };
+        SearchResults<SearchDocument> fancy = await docs.SearchAsync<SearchDocument>("fancy", options,
+            cancellationToken);
+        var hits = new List<SearchResult<SearchDocument>>();
+        await foreach (var hit in fancy.GetResultsAsync())
+        {
+            hits.Add(hit);
+        }
+        await Assert.That(fancy.TotalCount).IsEqualTo(2L);
+        await Assert.That(hits.Select(hit => hit.Document.GetString("hotelId")).ToList()).IsEquivalentTo(["1", "3"]);
+        await Assert.That(hits.All(hit => hit.Score > 0)).IsTrue();
+        await Assert.That(hits[0].Document.ContainsKey("rating")).IsFalse();
+
+        var all = new SearchOptions { SearchMode = SearchMode.All };
+        await Assert.That(await Ids(docs, "fancy hotel", all, cancellationToken)).IsEquivalentTo(["1"]);
+        var full = new SearchOptions { QueryType = SearchQueryType.Full };
+        await Assert.That(await Ids(docs, "hotelName:fanci~1", full, cancellationToken))
+            .IsEquivalentTo(["1", "3"]);
+
+        var highlight = new SearchOptions { HighlightFields = { "hotelName" } };
+        SearchResults<SearchDocument> marked = await docs.SearchAsync<SearchDocument>("seaside", highlight,
+            cancellationToken);
+        await foreach (var hit in marked.GetResultsAsync())
+        {
+            await Assert.That(hit.Highlights["hotelName"].ToList()).IsEquivalentTo(["Fancy <em>seaside</em> hotel"]);
+        }
+
+        // Sixty results take two pages: the SDK follows the next page parameters.
+        var paged = new SearchOptions { IncludeTotalCount = true };
+        await Assert.That((await Ids(docs, "paged", paged, cancellationToken)).Count).IsEqualTo(60);
+
+        var pool = new SearchOptions { Filter = "rating ge 4 and tags/any(t: t eq 'pool')" };
+        await Assert.That(await Ids(docs, "*", pool, cancellationToken)).IsEquivalentTo(["1"]);
+        var ordered = new SearchOptions { Filter = "opened ne null", OrderBy = { "opened desc" } };
+        await Assert.That(string.Join(",", await Ids(docs, "*", ordered, cancellationToken))).IsEqualTo("3,2,1");
+        var near = new SearchOptions { Filter = "geo.distance(location, geography'POINT(24.9 60.2)') lt 10" };
+        await Assert.That(await Ids(docs, "*", near, cancellationToken)).IsEquivalentTo(["1"]);
+        var faceting = new SearchOptions { Size = 0, Facets = { "rating,values:3", "opened,interval:year" } };
+        SearchResults<SearchDocument> faceted = await docs.SearchAsync<SearchDocument>("*", faceting,
+            cancellationToken);
+        await Assert.That(string.Join(",", faceted.Facets["rating"].Select(bucket => bucket.Count))).IsEqualTo("1,2");
+        await Assert.That(faceted.Facets["opened"].Count).IsEqualTo(3);
+    }
+
+    [Test]
+    [Timeout(60_000)]
+    public async Task ExpandsSearchesWithASynonymMapAndAnalyzesText(CancellationToken cancellationToken)
+    {
+        await using var service = await SearchService.CreateAsync(cancellationToken);
+        var client = service.Client;
+
+        SynonymMap created = await client.CreateSynonymMapAsync(new SynonymMap("amenities", "wifi, internet"),
+            cancellationToken);
+        await Assert.That(created.ETag.HasValue).IsTrue();
+        IReadOnlyList<string> names = (await client.GetSynonymMapNamesAsync(cancellationToken)).Value;
+        await Assert.That(names.Contains("amenities")).IsTrue();
+
+        var index = new SearchIndex("hotels-synonyms")
+        {
+            Fields =
+            {
+                new SimpleField("hotelId", SearchFieldDataType.String) { IsKey = true },
+                new SearchableField("hotelName") { SynonymMapNames = { "amenities" } },
+            },
+        };
+        await client.CreateIndexAsync(index, cancellationToken);
+        SearchClient docs = client.GetSearchClient("hotels-synonyms");
+        await docs.UploadDocumentsAsync(new[]
+        {
+            new SearchDocument { ["hotelId"] = "1", ["hotelName"] = "Free wifi" },
+            new SearchDocument { ["hotelId"] = "2", ["hotelName"] = "Quiet inn" },
+        }, cancellationToken: cancellationToken);
+        await Assert.That(await Ids(docs, "internet", new SearchOptions(), cancellationToken)).IsEquivalentTo(["1"]);
+
+        // An update applies to the next search.
+        created.Synonyms = "wifi, internet\ninn, lodge";
+        await client.CreateOrUpdateSynonymMapAsync(created, cancellationToken: cancellationToken);
+        await Assert.That(await Ids(docs, "lodge", new SearchOptions(), cancellationToken)).IsEquivalentTo(["2"]);
+
+        IReadOnlyList<AnalyzedTokenInfo> analyzed = (await client.AnalyzeTextAsync("hotels-synonyms",
+            new AnalyzeTextOptions("One two", LexicalAnalyzerName.Whitespace), cancellationToken)).Value;
+        await Assert.That(string.Join(";", analyzed.Select(token =>
+                $"{token.Token} {token.StartOffset} {token.EndOffset} {token.Position}")))
+            .IsEqualTo("One 0 3 0;two 4 7 1");
+        IReadOnlyList<AnalyzedTokenInfo> normalized = (await client.AnalyzeTextAsync("hotels-synonyms",
+            new AnalyzeTextOptions("One two") { NormalizerName = LexicalNormalizerName.Lowercase },
+            cancellationToken)).Value;
+        await Assert.That(normalized[0].Token).IsEqualTo("one two");
+
+        await client.DeleteIndexAsync("hotels-synonyms", cancellationToken);
+        await client.DeleteSynonymMapAsync("amenities", cancellationToken);
+        await Assert.That(await StatusOf(() => client.GetSynonymMapAsync("amenities", cancellationToken)))
+            .IsEqualTo(404);
+    }
+
+    private static async Task<List<string>> Ids(SearchClient docs, string text, SearchOptions options,
+        CancellationToken cancellationToken)
+    {
+        SearchResults<SearchDocument> results = await docs.SearchAsync<SearchDocument>(text, options,
+            cancellationToken);
+        var ids = new List<string>();
+        await foreach (var hit in results.GetResultsAsync())
+        {
+            ids.Add(hit.Document.GetString("hotelId"));
+        }
+        return ids;
     }
 
     private static SearchIndex Hotels(string name) => new(name)

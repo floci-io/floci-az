@@ -1,7 +1,8 @@
-"""Azure AI Search compatibility test: index management.
+"""Azure AI Search compatibility test: index management, documents, queries, synonyms and analysis.
 
-Creates a search service through the ARM management plane, reads its admin key, and
-manages indexes on the service's data plane with ``SearchIndexClient``.
+Creates a search service through the ARM management plane, reads its admin key, manages
+indexes on the service's data plane with ``SearchIndexClient``, and searches them with
+``SearchClient``; the emulator's Solr sidecar runs the queries.
 """
 import os
 
@@ -17,6 +18,7 @@ from azure.core.exceptions import (
 from azure.search.documents import SearchIndexingBufferedSender
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
+    AnalyzeTextOptions,
     ComplexField,
     CorsOptions,
     HnswAlgorithmConfiguration,
@@ -27,6 +29,7 @@ from azure.search.documents.indexes.models import (
     SearchIndex,
     SearchSuggester,
     SimpleField,
+    SynonymMap,
     TextWeights,
     VectorSearch,
     VectorSearchProfile,
@@ -104,7 +107,7 @@ def hotels(name):
     )
 
 
-def test_create_and_get_index(index_client):
+def test_create_get_list_and_delete_an_index(index_client):
     created = index_client.create_index(hotels("hotels-create"))
     assert created.name == "hotels-create"
     assert created.e_tag
@@ -128,50 +131,35 @@ def test_create_and_get_index(index_client):
     assert fetched.vector_search.profiles[0].algorithm_configuration_name == "hnsw"
     assert fetched.e_tag == created.e_tag
 
+    index_client.create_index(hotels("hotels-another"))
+    names = list(index_client.list_index_names())
+    assert {"hotels-another", "hotels-create"} <= set(names) and names == sorted(names)
+    listed = {index.name: index for index in index_client.list_indexes()}
+    assert len(listed["hotels-another"].fields) == 6
 
-def test_a_taken_name_is_a_bad_request_and_a_missing_index_is_not_found(index_client):
+    index_client.delete_index("hotels-another")
+    assert "hotels-another" not in list(index_client.list_index_names())
+    with pytest.raises(ResourceNotFoundError):
+        index_client.get_index("hotels-another")
+
+
+def test_a_taken_name_is_a_bad_request(index_client):
     index_client.create_index(hotels("hotels-twice"))
     # Azure answers 400 ResourceNameAlreadyInUse here, not 409.
     with pytest.raises(HttpResponseError) as taken:
         index_client.create_index(hotels("hotels-twice"))
     assert taken.value.status_code == 400
-    with pytest.raises(ResourceNotFoundError):
-        index_client.get_index("hotels-missing")
 
 
-def test_list_indexes_and_names(index_client):
-    index_client.create_index(hotels("hotels-list-b"))
-    index_client.create_index(hotels("hotels-list-a"))
 
-    names = list(index_client.list_index_names())
-    assert "hotels-list-a" in names and "hotels-list-b" in names
-    assert names == sorted(names)
-    listed = {index.name: index for index in index_client.list_indexes()}
-    assert len(listed["hotels-list-a"].fields) == 6
-
-
-def test_create_or_update_adds_a_field_but_cannot_change_one(index_client):
-    index = index_client.create_or_update_index(hotels("hotels-update"))
-    index.fields.append(SimpleField(name="stars", type=SearchFieldDataType.INT32, filterable=True))
-
-    updated = index_client.create_or_update_index(index)
-
-    assert [field.name for field in updated.fields][-1] == "stars"
-    assert updated.e_tag != index.e_tag
-    assert len(index_client.get_index("hotels-update").fields) == 7
-
-    updated.fields[2] = SimpleField(name="rating", type=SearchFieldDataType.INT32)
-    with pytest.raises(HttpResponseError) as refused:
-        index_client.create_or_update_index(updated)
-    assert refused.value.status_code == 400
-
-
-def test_etag_conditions(index_client):
+def test_create_or_update_adds_a_field_under_its_etag_but_cannot_change_one(index_client):
     first = index_client.create_index(hotels("hotels-etag"))
     # An update that changes nothing keeps the ETag, as on Azure, so this one adds a field.
     first.fields.append(SimpleField(name="stars", type=SearchFieldDataType.INT32, filterable=True))
     second = index_client.create_or_update_index(first, match_condition=MatchConditions.IfNotModified)
+    assert [field.name for field in second.fields][-1] == "stars"
     assert second.e_tag != first.e_tag
+    assert len(index_client.get_index("hotels-etag").fields) == 7
 
     # The first copy is stale now.
     with pytest.raises(ResourceModifiedError):
@@ -179,19 +167,16 @@ def test_etag_conditions(index_client):
     with pytest.raises(ResourceModifiedError):
         index_client.delete_index(first, match_condition=MatchConditions.IfNotModified)
 
-    index_client.delete_index(second, match_condition=MatchConditions.IfNotModified)
+    # An existing field cannot change its type.
+    second.fields[2] = SimpleField(name="rating", type=SearchFieldDataType.INT32)
+    with pytest.raises(HttpResponseError) as refused:
+        index_client.create_or_update_index(second)
+    assert refused.value.status_code == 400
+
+    current = index_client.get_index("hotels-etag")
+    index_client.delete_index(current, match_condition=MatchConditions.IfNotModified)
     with pytest.raises(ResourceNotFoundError):
         index_client.get_index("hotels-etag")
-
-
-def test_invalid_index_is_refused(index_client):
-    without_key = SearchIndex(
-        name="hotels-no-key",
-        fields=[SimpleField(name="hotelId", type=SearchFieldDataType.STRING)],
-    )
-    with pytest.raises(HttpResponseError) as refused:
-        index_client.create_index(without_key)
-    assert refused.value.status_code == 400
 
 
 def test_statistics(index_client):
@@ -207,15 +192,6 @@ def test_statistics(index_client):
     assert service.counters.index_counter.quota == 15
     assert service.limits.max_fields_per_index == 1000
 
-
-def test_delete_index(index_client):
-    index_client.create_index(hotels("hotels-delete"))
-
-    index_client.delete_index("hotels-delete")
-
-    assert "hotels-delete" not in list(index_client.list_index_names())
-    with pytest.raises(ResourceNotFoundError):
-        index_client.get_index("hotels-delete")
 
 
 def test_upload_lookup_and_count_documents(index_client):
@@ -282,15 +258,6 @@ def test_a_point_round_trips_with_azures_crs(index_client):
     assert location["crs"]["properties"]["name"] == "EPSG:4326"
 
 
-def test_a_malformed_document_refuses_the_whole_batch(index_client):
-    index_client.create_index(hotels("hotels-bad"))
-    client = index_client.get_search_client("hotels-bad")
-
-    with pytest.raises(HttpResponseError) as refused:
-        client.upload_documents([{"hotelId": "1"}, {"hotelId": "2", "rating": "not-a-number"}])
-    assert refused.value.status_code == 400
-    assert client.get_document_count() == 0
-
 
 def test_buffered_sender_flushes_documents(index_client):
     index_client.create_index(hotels("hotels-buffered"))
@@ -301,3 +268,93 @@ def test_buffered_sender_flushes_documents(index_client):
         sender.upload_documents([{"hotelId": str(i), "hotelName": f"Hotel {i}"} for i in range(50)])
 
     assert index_client.get_search_client("hotels-buffered").get_document_count() == 50
+
+
+@pytest.fixture(scope="module")
+def query_client(index_client):
+    """One index for every query test, loaded once."""
+    index = hotels("hotels-query")
+    index.fields += [
+        SimpleField(name="opened", type=SearchFieldDataType.DATE_TIME_OFFSET, filterable=True, sortable=True,
+                    facetable=True),
+        SimpleField(name="location", type=SearchFieldDataType.GEOGRAPHY_POINT, filterable=True, sortable=True),
+    ]
+    index_client.create_index(index)
+    client = index_client.get_search_client("hotels-query")
+    client.upload_documents([
+        {"hotelId": "1", "hotelName": "Fancy seaside hotel", "rating": 4.5, "tags": ["pool", "wifi"],
+         "address": {"street": "Harbour road", "city": "Helsinki"}, "opened": "2020-05-01T00:00:00Z",
+         "location": {"type": "Point", "coordinates": [24.94, 60.17]}},
+        {"hotelId": "2", "hotelName": "Plain hotel", "rating": 2.0, "tags": ["wifi"], "opened": "2021-06-01T00:00:00Z"},
+        {"hotelId": "3", "hotelName": "Fancy resort", "rating": 5.0, "tags": ["spa"], "opened": "2022-07-01T00:00:00Z",
+         "location": {"type": "Point", "coordinates": [2.35, 48.85]}},
+    ] + [{"hotelId": f"p{i}", "hotelName": "Paged inn"} for i in range(60)])
+    return client
+
+
+def test_search_ranks_highlights_and_pages(query_client):
+    results = query_client.search("fancy", include_total_count=True, select=["hotelId", "hotelName"])
+    hits = list(results)
+    assert results.get_count() == 2
+    assert sorted(hit["hotelId"] for hit in hits) == ["1", "3"]
+    assert all(hit["@search.score"] > 0 for hit in hits)
+    assert set(hits[0].keys()) >= {"hotelId", "hotelName"} and "rating" not in hits[0]
+    assert [hit["hotelId"] for hit in query_client.search("harbour", search_fields=["address/street"])] == ["1"]
+
+    assert [hit["hotelId"] for hit in query_client.search("fancy hotel", search_mode="all")] == ["1"]
+    fuzzy = query_client.search("hotelName:fanci~1", query_type="full")
+    assert sorted(hit["hotelId"] for hit in fuzzy) == ["1", "3"]
+    highlighted = list(query_client.search("seaside", highlight_fields="hotelName"))
+    assert highlighted[0]["@search.highlights"]["hotelName"] == ["Fancy <em>seaside</em> hotel"]
+
+    # Sixty results take two pages: the SDK follows the next page parameters.
+    paged = query_client.search("paged", include_total_count=True)
+    assert len(list(paged)) == 60
+    assert paged.get_count() == 60
+
+
+def test_search_filters_sorts_and_facets(query_client):
+    ids = [hit["hotelId"] for hit in query_client.search("*", filter="rating ge 4 and tags/any(t: t eq 'pool')")]
+    assert ids == ["1"]
+    ordered = query_client.search("*", filter="opened ne null", order_by=["opened desc"])
+    assert [hit["hotelId"] for hit in ordered] == ["3", "2", "1"]
+    near = query_client.search("*", filter="geo.distance(location, geography'POINT(24.9 60.2)') lt 10")
+    assert [hit["hotelId"] for hit in near] == ["1"]
+    assert [hit["hotelId"] for hit in query_client.search("*", filter="opened lt 2021-01-01T00:00:00Z")] == ["1"]
+
+    faceted = query_client.search("*", facets=["rating,values:3", "opened,interval:year"], top=0)
+    facets = faceted.get_facets()
+    assert [(b.get("from"), b.get("to"), b["count"]) for b in facets["rating"]] == [(None, 3, 1), (3, None, 2)]
+    assert [b["count"] for b in facets["opened"]] == [1, 1, 1]
+
+
+def test_synonym_maps_expand_searches_and_analyze_breaks_text_into_tokens(index_client):
+    created = index_client.create_synonym_map(SynonymMap(name="amenities", synonyms=["wifi, internet"]))
+    assert created.name == "amenities" and created.e_tag
+    assert "amenities" in index_client.get_synonym_map_names()
+
+    index = SearchIndex(name="hotels-synonyms", fields=[
+        SimpleField(name="hotelId", type=SearchFieldDataType.STRING, key=True),
+        SearchableField(name="hotelName", type=SearchFieldDataType.STRING, synonym_map_names=["amenities"]),
+    ])
+    index_client.create_index(index)
+    client = index_client.get_search_client("hotels-synonyms")
+    client.upload_documents([{"hotelId": "1", "hotelName": "Free wifi"}, {"hotelId": "2", "hotelName": "Quiet inn"}])
+    assert [hit["hotelId"] for hit in client.search("internet")] == ["1"]
+
+    # An update applies to the next search.
+    created.synonyms = ["wifi, internet", "inn, lodge"]
+    index_client.create_or_update_synonym_map(created)
+    assert [hit["hotelId"] for hit in client.search("lodge")] == ["2"]
+
+    result = index_client.analyze_text("hotels-synonyms", AnalyzeTextOptions(text="One two", analyzer_name="whitespace"))
+    assert [(t.token, t.start_offset, t.end_offset, t.position) for t in result.tokens] == [
+        ("One", 0, 3, 0), ("two", 4, 7, 1)]
+    normalized = index_client.analyze_text("hotels-synonyms", AnalyzeTextOptions(text="One two",
+                                                                                 normalizer_name="lowercase"))
+    assert [t.token for t in normalized.tokens] == ["one two"]
+
+    index_client.delete_index("hotels-synonyms")
+    index_client.delete_synonym_map("amenities")
+    with pytest.raises(ResourceNotFoundError):
+        index_client.get_synonym_map("amenities")

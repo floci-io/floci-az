@@ -25,7 +25,7 @@ import org.apache.qpid.proton.engine.EndpointState;
 import org.apache.qpid.proton.engine.Sender;
 
 /**
- * Proton-J 0.34.1 sender with Azure Service Bus compatibility.
+ * Proton-J 0.35.0 sender with Azure Service Bus compatibility.
  *
  * Azure's SDKs complete a drain only when the sender's flow frame arrives. The stock class
  * writes that frame only when it takes credit back, so a drain that finds the credit already

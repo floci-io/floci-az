@@ -1,14 +1,13 @@
 package io.floci.az.services.redis;
 
+import io.floci.az.testing.NoDockerProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -20,17 +19,10 @@ import static org.hamcrest.Matchers.*;
  * Covers ARM path routing, CRUD, and the listKeys / regenerateKey actions.</p>
  */
 @QuarkusTest
-@TestProfile(RedisHandlerTest.MockedProfile.class)
+@TestProfile(NoDockerProfile.class)
 @DisplayName("RedisHandler — routing and CRUD (mocked mode)")
 @SuppressWarnings("unused")
 class RedisHandlerTest {
-
-    public static class MockedProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.services.redis.mocked", "true");
-        }
-    }
 
     private static final String SUB  = "test-sub-redis";
     private static final String RG   = "test-rg-redis";
@@ -259,5 +251,21 @@ class RedisHandlerTest {
         given().when().get(id + API).then().statusCode(200).body("name", equalTo("idcache"));
         given().when().delete(id + API).then().statusCode(anyOf(is(200), is(202), is(204)));
         given().when().get(BASE + "/redis/idcache" + API).then().statusCode(404);
+    }
+
+    @Test
+    @DisplayName("A lowercased resourceGroups segment lists the resource group, not the subscription")
+    void aLowercasedResourceGroupsSegmentListsTheResourceGroup() {
+        given().contentType("application/json").body(CREATE_BODY)
+            .put(BASE + "/redis/rg-cache" + API).then().statusCode(201);
+        given().contentType("application/json").body(CREATE_BODY)
+            .put("/subscriptions/" + SUB + "/resourceGroups/other-rg/providers/Microsoft.Cache/redis/other-cache" + API)
+            .then().statusCode(201);
+
+        given()
+            .when().get("/subscriptions/" + SUB + "/resourcegroups/" + RG + "/providers/Microsoft.Cache/redis" + API)
+            .then().statusCode(200)
+            .body("value", hasSize(1))
+            .body("value[0].name", equalTo("rg-cache"));
     }
 }

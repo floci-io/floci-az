@@ -41,6 +41,11 @@ Managed Identity, and the other `Microsoft.*` providers).
   under the global storage mode
 - **Sites**: an ARM shell for `Microsoft.Web/sites` and its `config/web` that provisions a
   [Functions](functions.md) app from `linuxFxVersion`, kept in the `arm-web` store under the global storage mode
+- **Site config**: a site's other `config/{name}` documents (`appsettings`, `azurestorageaccounts`, `logs` and the
+  rest the API defines), with their `POST .../list` actions, stored in the same `arm-web` store with no runtime behind
+  them
+- **App Service plans**: `Microsoft.Web/serverFarms` documents with no runtime behind them, kept in the same
+  `arm-web` store, so `azurerm_service_plan` applies and the sites that reference it can follow
 - **Resource listing**: `GET /subscriptions/{sub}/resources` and
   `POST .../{namespace}/checkNameAvailability`
 - **Resource providers**: every namespace floci-az serves, with its resource types and Azure's
@@ -79,7 +84,10 @@ PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.KeyVault/vau
 
 `azurerm_storage_account` and `azurerm_key_vault` resolve to those two provider paths; the storage
 account's `key1` is the well-known development key and the vault's `vaultUri` points at the live
-[Key Vault](key-vault.md) data plane.
+[Key Vault](key-vault.md) data plane. A storage account `PATCH` (`az storage account update`) merges
+what it names onto the account: `tags`, `sku`, `kind` and the properties `StorageAccounts_Update` lets
+a client change, such as `minimumTlsVersion`, `networkAcls` or `encryption`. The rest of the account is
+kept. `identity`, `zones` and `placement` are not modelled, on a `PUT` or a `PATCH`.
 
 ## Quickstart
 
