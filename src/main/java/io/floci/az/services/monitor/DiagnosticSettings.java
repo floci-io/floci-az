@@ -39,8 +39,8 @@ final class DiagnosticSettings {
         Pattern.CASE_INSENSITIVE);
     private static final Pattern SUBSCRIPTION = Pattern.compile("(?i)^/?subscriptions/([^/]+)$");
 
-    /** The Activity Log categories a subscription setting exports, in the order Azure lists them. */
-    static final List<String> ACTIVITY_LOG_CATEGORIES = List.of("Security", "Administrative", "ServiceHealth", "Alert",
+    /** The Activity Log categories a subscription setting exports, in the order the event categories list them. */
+    static final List<String> ACTIVITY_LOG_CATEGORIES = List.of("Administrative", "Security", "ServiceHealth", "Alert",
         "Recommendation", "Policy", "Autoscale", "ResourceHealth");
 
     /** The destination properties of a resource's setting, in the order Azure writes them. */
@@ -288,17 +288,14 @@ final class DiagnosticSettings {
         return out;
     }
 
-    /** Every Activity Log category in Azure's order, as sent or disabled, then anything else that was sent. */
+    /** The sent entries in the order sent, then every Activity Log category not sent, disabled. */
     private static List<Map<String, Object>> everyActivityLogCategory(List<Map<String, Object>> sent) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        List<Map<String, Object>> rest = new ArrayList<>(sent);
+        List<Map<String, Object>> out = new ArrayList<>(sent);
         for (String category : ACTIVITY_LOG_CATEGORIES) {
-            Optional<Map<String, Object>> match = rest.stream()
-                .filter(entry -> category.equalsIgnoreCase(text(entry.get("category")))).findFirst();
-            match.ifPresent(rest::remove);
-            out.add(match.orElseGet(() -> subscriptionLog(category, false, null)));
+            if (sent.stream().noneMatch(entry -> category.equalsIgnoreCase(text(entry.get("category"))))) {
+                out.add(subscriptionLog(category, false, null));
+            }
         }
-        out.addAll(rest);
         return out;
     }
 

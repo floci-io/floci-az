@@ -206,9 +206,10 @@ with a destination and no `logs` or `metrics` is accepted, as Azure accepts it, 
   and `retentionPolicy`, and `location`, `kind`, `tags` and `identity` are `null`.
 - **On a subscription** (`/subscriptions/{id}/providers/Microsoft.Insights/diagnosticSettings/{name}`, the Activity
   Log's export): the id is `/subscriptions/{id}/providers/microsoft.insights/diagnosticSettings/{name}`, `location`
-  is `global`, and only the properties that were sent are written. A read lists every Activity Log category,
-  `Security`, `Administrative`, `ServiceHealth`, `Alert`, `Recommendation`, `Policy`, `Autoscale` and
-  `ResourceHealth`, those not sent as `"enabled": false`. `metrics` are not part of a subscription setting: sent
+  is `global`, and only the properties that were sent are written. A read lists every Activity Log category: the
+  sent entries first, in the order sent, then those not sent, as `"enabled": false`, in the order
+  `/providers/Microsoft.Insights/eventcategories` lists them (`Administrative`, `Security`, `ServiceHealth`,
+  `Alert`, `Recommendation`, `Policy`, `Autoscale`, `ResourceHealth`). `metrics` are not part of a subscription setting: sent
   ones are accepted and not kept, so they are neither answered nor counted as a use of a data sink.
 - **A missing setting** answers `404` with `{"code": "ResourceNotFound", "message": "The diagnostic setting
   '{name}' doesn't exist."}`. This text is taken from Azure CLI output of 2021; no later capture was found.

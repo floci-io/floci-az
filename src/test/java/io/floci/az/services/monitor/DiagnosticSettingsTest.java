@@ -26,7 +26,7 @@ class DiagnosticSettingsTest {
     static final String STORAGE = SUB + "/resourceGroups/rg-diag/providers/Microsoft.Storage/storageAccounts/sadiag";
     static final String WORKSPACE = SUB + "/resourceGroups/rg-diag/providers/Microsoft.OperationalInsights/workspaces/ws-diag";
     static final String SETTINGS = "/providers/Microsoft.Insights/diagnosticSettings/";
-    static final List<String> ACTIVITY_LOG_CATEGORIES = List.of("Security", "Administrative", "ServiceHealth", "Alert",
+    static final List<String> CLI_ORDER = List.of("Security", "Administrative", "ServiceHealth", "Alert",
             "Recommendation", "Policy", "Autoscale", "ResourceHealth");
 
     @BeforeEach
@@ -97,14 +97,26 @@ class DiagnosticSettingsTest {
                 created.getList("properties.logs").stream().map(e -> withoutNulls((Map<String, Object>) e)).toList());
 
         JsonPath read = given().when().get(SUB + SETTINGS + "activity" + API).then().statusCode(200).extract().jsonPath();
-        assertEquals(ACTIVITY_LOG_CATEGORIES, read.getList("properties.logs.category"));
-        assertEquals(List.of(false, false, false, false, true, false, false, false), read.getList("properties.logs.enabled"));
+        assertEquals(List.of("Recommendation", "Administrative", "Security", "ServiceHealth", "Alert", "Policy",
+                "Autoscale", "ResourceHealth"), read.getList("properties.logs.category"),
+                "the sent category first, then the others in the event categories' order");
+        assertEquals(List.of(true, false, false, false, false, false, false, false), read.getList("properties.logs.enabled"));
         assertFalse(read.getMap("properties").containsKey("metrics"));
 
         given().when().get(SUB + "/providers/Microsoft.Insights/diagnosticSettings" + API).then().statusCode(200)
                 .body("value.size()", equalTo(1))
                 .body("value[0].name", equalTo("activity"))
                 .body("value[0].properties.logs.size()", equalTo(8));
+    }
+
+    @Test
+    void aSubscriptionSettingSentWithEveryCategoryIsReadInTheOrderSent() {
+        String logs = String.join(", ", CLI_ORDER.stream()
+                .map(category -> "{\"category\": \"" + category + "\", \"enabled\": true}").toList());
+        put(SUB + SETTINGS + "every", "{\"properties\": {\"storageAccountId\": \"" + STORAGE + "\", \"logs\": [" + logs + "]}}",
+                200);
+        JsonPath read = given().when().get(SUB + SETTINGS + "every" + API).then().statusCode(200).extract().jsonPath();
+        assertEquals(CLI_ORDER, read.getList("properties.logs.category"));
     }
 
     @Test
