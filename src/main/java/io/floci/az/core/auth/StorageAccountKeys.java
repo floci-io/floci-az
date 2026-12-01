@@ -16,6 +16,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,9 +27,11 @@ import java.util.Optional;
  * {@code regenerateKey} read and change them, and every Shared Key, Shared Key Lite and key-signed SAS check asks
  * {@link #signer} which of them signed a request.
  *
- * <p>An account's keys are created the first time anything asks for them. {@code key1} is the account's entry under
+ * <p>An account's keys are created the first time {@code listKeys} or {@code regenerateKey} asks for them, which the
+ * management plane does only for an account that exists. {@code key1} is the account's entry under
  * {@code floci-az.auth.storage-account-keys}, or the development key, so clients that sign with either keep working;
- * {@code key2} is 512 random bits, as Azure generates its keys. Regenerating a key replaces it with 512 random bits
+ * {@code key2} is 512 random bits, as Azure generates its keys. Until then a signature is checked against that
+ * {@code key1} alone, and nothing is stored. Regenerating a key replaces it with 512 random bits
  * and leaves the other one as it is. Keys live in the {@value #STORE} backend, so they follow the global storage
  * mode and a regenerated key survives a restart.
  */
@@ -67,7 +70,7 @@ public class StorageAccountKeys implements Resettable {
         }
     }
 
-    /** The account's keys, {@code key1} first, created on first use. */
+    /** The account's keys, {@code key1} first, created on first use: call it only for an account that exists. */
     public synchronized List<AccountKey> keys(String account) {
         Map<String, String> stored = stored(account);
         return KEY_NAMES.stream()
@@ -77,7 +80,7 @@ public class StorageAccountKeys implements Resettable {
 
     /**
      * Replaces {@code keyName} with a new random key and returns both keys; empty when {@code keyName} is neither
-     * {@code key1} nor {@code key2}.
+     * {@code key1} nor {@code key2}. Call it only for an account that exists.
      */
     public synchronized Optional<List<AccountKey>> regenerate(String account, String keyName) {
         if (!KEY_NAMES.contains(keyName)) {
@@ -101,19 +104,26 @@ public class StorageAccountKeys implements Resettable {
             return Optional.empty();
         }
         byte[] presented = signature.getBytes(StandardCharsets.UTF_8);
-        for (AccountKey key : keys(account)) {
-            byte[] expected = hmac(key.value(), stringToSign).getBytes(StandardCharsets.UTF_8);
+        for (Map.Entry<String, String> key : signingKeys(account).entrySet()) {
+            byte[] expected = hmac(key.getValue(), stringToSign).getBytes(StandardCharsets.UTF_8);
             if (MessageDigest.isEqual(expected, presented)) {
-                return Optional.of(key.keyName());
+                return Optional.of(key.getKey());
             }
         }
         return Optional.empty();
     }
 
-    /** The value of one of the account's keys. */
-    public String value(String account, String keyName) {
-        return keys(account).stream().filter(key -> key.keyName().equals(keyName))
-                .findFirst().orElseThrow().value();
+    /** The stored keys by name, or the {@code key1} they would start from, without storing anything. */
+    private synchronized Map<String, String> signingKeys(String account) {
+        Optional<StoredObject> stored = store.get(id(account));
+        if (stored.isEmpty()) {
+            return Map.of("key1", configuredKeys.getOrDefault(account, DEVELOPMENT_KEY));
+        }
+        Map<String, String> keys = new LinkedHashMap<>();
+        for (String name : KEY_NAMES) {
+            keys.put(name, stored.get().metadata().get(name));
+        }
+        return keys;
     }
 
     @Override

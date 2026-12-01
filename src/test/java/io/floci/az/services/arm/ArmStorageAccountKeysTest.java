@@ -35,6 +35,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 @QuarkusTest
@@ -123,6 +124,35 @@ class ArmStorageAccountKeysTest {
             .when().post(ARM + "regenbadacct/regenerateKey" + API)
             .then()
             .statusCode(400);
+    }
+
+    @Test
+    void listKeysOfAMissingAccountIsNotFoundAndCreatesNoKeys() {
+        given()
+            .when().post(ARM + "nosuchlistacct/listKeys" + API)
+            .then()
+            .statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+        Instant beforeCreate = Instant.now();
+
+        createAccount("nosuchlistacct");
+
+        JsonPath keys = listKeys("nosuchlistacct");
+        assertFalse(Instant.parse(keys.getString("keys[0].creationTime")).isBefore(beforeCreate));
+        assertFalse(Instant.parse(keys.getString("keys[1].creationTime")).isBefore(beforeCreate));
+    }
+
+    @Test
+    void listKeysOfADeletedAccountIsNotFound() {
+        createAccount("deletedlistacct");
+        listKeys("deletedlistacct");
+        given().when().delete(ARM + "deletedlistacct" + API).then().statusCode(200);
+
+        given()
+            .when().post(ARM + "deletedlistacct/listKeys" + API)
+            .then()
+            .statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
     }
 
     @Test

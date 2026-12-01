@@ -202,7 +202,11 @@ Each storage account has two keys, as in Azure, shared by its Blob, Queue and Ta
 
 - `key1` is the account's entry under `floci-az.auth.storage-account-keys`, or the well-known development
   storage key when it has none, so clients that sign with either keep working.
-- `key2` is 512 random bits, created the first time anything asks for the account's keys.
+- `key2` is 512 random bits.
+- Both are created and stored the first time ARM `listKeys` or `regenerateKey` asks for them, which
+  happens only for an account that exists: on a missing or deleted account both answer
+  `404 ResourceNotFound`. Until then, a request to the account is checked against `key1` alone, and
+  nothing is stored.
 - ARM `listKeys` returns both, each with its `creationTime`. `regenerateKey` (`{"keyName":"key1"}` or
   `"key2"`) replaces the named key with 512 random bits, leaves the other one as it is, and answers with
   both. Deleting the account drops its keys.

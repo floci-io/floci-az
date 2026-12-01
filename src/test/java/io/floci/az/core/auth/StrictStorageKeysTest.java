@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -94,6 +95,20 @@ class StrictStorageKeysTest {
                 + "to sign: 'PUT\n\n\n\n\n\n\n\n\n\n\n\nx-ms-date:"), refused.body());
         assertTrue(refused.body().contains("x-ms-version:" + VERSION + "\n/" + account + "/" + account
                 + "/refused\nrestype:container'.</AuthenticationErrorDetail>"), refused.body());
+    }
+
+    @Test
+    void anAccountWithoutStoredKeysIsVerifiedWithItsKey1AndGetsNoKeysStored() throws Exception {
+        String account = "strictnokeysacct";
+        assertEquals(201, blob(account, "PUT", "/unstored?restype=container", null,
+                StorageAccountKeys.DEVELOPMENT_KEY, false).status());
+        assertEquals(403, blob(account, "GET", "/unstored?restype=container", null, WRONG_KEY, false).status());
+        Instant beforeCreate = Instant.now();
+
+        JsonPath keys = createAccount(account);
+
+        assertEquals(StorageAccountKeys.DEVELOPMENT_KEY, key1(keys));
+        assertFalse(Instant.parse(keys.getString("keys[0].creationTime")).isBefore(beforeCreate));
     }
 
     @Test

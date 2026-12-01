@@ -249,7 +249,7 @@ public class StorageAccountArmService
             return armNotFound("storageAccounts/" + account);
         }
         return switch (child) {
-            case LIST_KEYS -> listKeys(account);
+            case LIST_KEYS -> listKeys(accountId(sub, rg, account), account);
             case REGENERATE_KEY -> regenerateKey(req, accountId(sub, rg, account), account);
             case MANAGEMENT_POLICY -> handleManagementPolicy(req, path, method, accountId(sub, rg, account));
             case BLOB_CONTAINER -> handleBlobContainer(req, path, method);
@@ -612,8 +612,15 @@ public class StorageAccountArmService
         return Response.ok().build();
     }
 
-    /** StorageAccounts_ListKeys: the two keys the data plane verifies this account's requests with. */
-    private Response listKeys(String account) {
+    /**
+     * StorageAccounts_ListKeys: the two keys the data plane verifies this account's requests with. An account that
+     * does not exist has no keys. Synchronized with {@link #delete}, so a delete cannot land between the account check
+     * and the keys' creation, which would leave keys for a deleted account.
+     */
+    private synchronized Response listKeys(ArmResourceId accountId, String account) {
+        if (accounts.get(accountId).isEmpty()) {
+            return armNotFound("storageAccounts/" + account);
+        }
         return keysResult(keys.keys(account));
     }
 
