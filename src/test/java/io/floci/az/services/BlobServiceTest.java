@@ -1569,6 +1569,42 @@ public class BlobServiceTest {
     }
 
     @Test
+    void dataLakeOperationsAnswerOnTheEmulatorDfsHost() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.localhost.floci.io:4577";
+
+        given()
+            .header("Host", dfsHost)
+            .when().put("/{container}/dir/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        given()
+            .header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.name", hasItem("dir/file.txt"));
+
+        given()
+            .header("Host", dfsHost)
+            .when().head("/{container}/dir/file.txt", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("x-ms-resource-type", "file");
+    }
+
+    @Test
+    void blobHostIsNotTreatedAsDataLake() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+
+        given()
+            .header("Host", ACCOUNT + ".blob.localhost.floci.io")
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(501);
+    }
+
+    @Test
     void dataLakeNonRecursiveDeleteRejectsNonEmptyDirectory() {
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
         given()
