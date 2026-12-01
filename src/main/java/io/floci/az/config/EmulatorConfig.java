@@ -198,7 +198,8 @@ public interface EmulatorConfig {
 
     /**
      * Whether the Blob, Queue and Table data planes refuse a Shared Key, Shared Key Lite or account SAS request that
-     * none of the account's current keys signed, or a Shared Key request dated more than 15 minutes ago. On from
+     * none of the account's current keys signed, or a Shared Key request dated more than 15 minutes ago, and whether
+     * the Queue and Table data planes refuse a SAS outside its start and expiry time. On from
      * {@code parity: strict}; {@code parity-overrides.strict-storage-keys} overrides it either way. The Blob service
      * checks every SAS it serves either way.
      */

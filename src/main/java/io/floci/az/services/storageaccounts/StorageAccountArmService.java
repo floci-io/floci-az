@@ -540,11 +540,13 @@ public class StorageAccountArmService
 
     /** {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it. */
     private synchronized Response delete(ArmResourceId id) {
-        accounts.delete(id).ifPresent(stored ->
-                blobHandler.removeHierarchicalNamespaceOverride(String.valueOf(stored.value().get("name"))));
+        // Keys are held by account name, so only a delete that found the account in this scope drops them.
+        accounts.delete(id).ifPresent(stored -> {
+            blobHandler.removeHierarchicalNamespaceOverride(String.valueOf(stored.value().get("name")));
+            keys.forget(id.name());
+        });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
-        keys.forget(id.name());
         return Response.ok().build();
     }
 

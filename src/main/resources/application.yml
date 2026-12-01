@@ -134,7 +134,8 @@ floci-az:
     #                               # api-key must be one of the service's admin keys
     # strict-storage-keys: true     # FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS; default on from strict.
     #                               # Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS
-    #                               # request no current account key signed (403 AuthenticationFailed)
+    #                               # request no current account key signed (403 AuthenticationFailed);
+    #                               # Queue and Table also refuse a SAS outside its start and expiry time
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound

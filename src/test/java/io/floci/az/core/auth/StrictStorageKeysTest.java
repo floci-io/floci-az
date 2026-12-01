@@ -179,6 +179,29 @@ class StrictStorageKeysTest {
         assertTrue(refused.body().contains("Signature did not match. String to sign used was " + account), refused.body());
     }
 
+    @Test
+    void aQueueOrTableSasOutsideItsTimeWindowIsRefused() throws Exception {
+        String account = "strictwindowacct";
+        createAccount(account);
+        String hourAgo = Instant.now().minusSeconds(3600).toString();
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        for (String path : new String[] {"/" + account + "-queue?comp=list", "/" + account + "-table/Tables"}) {
+            HttpResponse<String> expired = get(path + (path.contains("?") ? "&" : "?")
+                    + "sv=2022-11-02&sp=r&se=" + hourAgo + "&sig=c2lnbmF0dXJl");
+            assertEquals(403, expired.statusCode(), path);
+            assertEquals("AuthenticationFailed", expired.headers().firstValue("x-ms-error-code").orElse(null), path);
+            HttpResponse<String> notYetValid = get(path + (path.contains("?") ? "&" : "?")
+                    + "sv=2022-11-02&sp=r&st=" + inAnHour + "&se=" + inAnHour + "&sig=c2lnbmF0dXJl");
+            assertEquals(403, notYetValid.statusCode(), path);
+        }
+    }
+
+    private HttpResponse<String> get(String pathAndQuery) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(base() + pathAndQuery)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     private HttpResponse<String> sas(String account, String path, String fields, String expiry, String key)
             throws Exception {
         Map<String, String> query = new LinkedHashMap<>();

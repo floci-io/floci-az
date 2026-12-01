@@ -133,6 +133,18 @@ class ArmStorageAccountKeysTest {
     }
 
     @Test
+    void aDeleteUnderAnotherResourceGroupKeepsTheAccountsKeys() {
+        createAccount("otherrgkeyacct");
+        String key2 = listKeys("otherrgkeyacct").getString("keys[1].value");
+
+        given().when().delete("/subscriptions/sub-list-keys/resourceGroups/rg-other-keys"
+                + "/providers/Microsoft.Storage/storageAccounts/otherrgkeyacct" + API)
+            .then().statusCode(200);
+
+        assertEquals(key2, listKeys("otherrgkeyacct").getString("keys[1].value"));
+    }
+
+    @Test
     void serviceSasSignedWithEitherListedKeyReadsTheBlob() throws Exception {
         createAccount(CONFIGURED_ACCOUNT);
         JsonPath keys = listKeys(CONFIGURED_ACCOUNT);

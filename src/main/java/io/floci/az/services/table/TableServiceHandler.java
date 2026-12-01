@@ -102,7 +102,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
         LOGGER.infof("TableService handling: %s %s", method, path);
 
-        if (request.authContext() != null && !request.authContext().isValid()) {
+        // Behind the switch: without it, floci-az has always served a SAS outside its time window here.
+        if (config.strictStorageKeys() && request.authContext() != null && !request.authContext().isValid()) {
             return Response.fromResponse(AuthenticationFailed.odata())
                     .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
                     .header("DataServiceVersion", "3.0;")

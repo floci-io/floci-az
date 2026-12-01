@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -715,6 +716,23 @@ public class TableServiceTest {
             + method + " http://localhost/" + ACCOUNT + "/" + path + " HTTP/1.1\r\n"
             + "Content-Type: application/json\r\n\r\n"
             + entityJson + "\r\n";
+    }
+
+    @Test
+    void aSasOutsideItsTimeWindowIsStillServedByDefault() {
+        String hourAgo = Instant.now().minusSeconds(3600).toString();
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        given()
+            .queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("se", hourAgo).queryParam("sig", "c2lnbmF0dXJl")
+            .when().get("/{account}/Tables", ACCOUNT)
+            .then().statusCode(200);
+        given()
+            .queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("st", inAnHour).queryParam("se", inAnHour).queryParam("sig", "c2lnbmF0dXJl")
+            .when().get("/{account}/Tables", ACCOUNT)
+            .then().statusCode(200);
     }
 
     private static Response submitBatch(String... operations) {

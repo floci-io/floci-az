@@ -90,5 +90,6 @@ floci-az:
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
   account SAS signatures; see [Account keys](blob.md#account-keys).
 - **No SAS permission enforcement**: a SAS's permissions are not checked, and a service SAS's
-  signature is not verified.
+  signature is not verified. Its start and expiry time are checked only with
+  `parity-overrides.strict-storage-keys`.
 - **Message dequeue count** is tracked but `maxDequeueCount` poison-message handling is not modeled.

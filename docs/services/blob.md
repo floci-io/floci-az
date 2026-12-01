@@ -192,6 +192,7 @@ Requests signed with an account key are checked against the current keys:
 | Blob service SAS, Blob account SAS | Verified | Verified |
 | Shared Key and Shared Key Lite (Blob, Queue, Table) | Accepted; the key that signed is recorded | Verified; the request date must also be at most 15 minutes old |
 | Queue and Table account SAS | Accepted; the key that signed is recorded | Verified |
+| Queue and Table SAS start and expiry (`st`, `se`) | Not checked | A SAS outside them is refused |
 
 A request that fails is answered `403 AuthenticationFailed`, with the request id and time in the
 message, and (Blob and Queue) an `AuthenticationErrorDetail` that names the string the emulator signed.

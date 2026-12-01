@@ -876,6 +876,23 @@ public class QueueServiceTest {
             .extract().response();
     }
 
+    @Test
+    void aSasOutsideItsTimeWindowIsStillServedByDefault() {
+        String hourAgo = Instant.now().minusSeconds(3600).toString();
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        given()
+            .queryParam("comp", "list").queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("se", hourAgo).queryParam("sig", "c2lnbmF0dXJl")
+            .when().get("/{account}", ACCOUNT)
+            .then().statusCode(200);
+        given()
+            .queryParam("comp", "list").queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("st", inAnHour).queryParam("se", inAnHour).queryParam("sig", "c2lnbmF0dXJl")
+            .when().get("/{account}", ACCOUNT)
+            .then().statusCode(200);
+    }
+
     /** Releases every call at the same moment and returns their results in the order of the calls. */
     private static <T> List<T> runAtOnce(ExecutorService pool, List<Callable<T>> calls) throws Exception {
         CountDownLatch start = new CountDownLatch(1);

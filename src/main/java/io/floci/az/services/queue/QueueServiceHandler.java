@@ -117,7 +117,8 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         LOGGER.infof("QueueService handling: %s %s", method, path);
 
         Response response;
-        if (request.authContext() != null && !request.authContext().isValid()) {
+        // Behind the switch: without it, floci-az has always served a SAS outside its time window here.
+        if (config.strictStorageKeys() && request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {

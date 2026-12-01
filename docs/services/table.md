@@ -89,4 +89,5 @@ floci-az:
   boolean composition are supported; full OData functions (`substringof`, `startswith`, datetime
   arithmetic) are not.
 - **No SAS permission enforcement**: a SAS's permissions are not checked, and a service SAS's
-  signature is not verified.
+  signature is not verified. Its start and expiry time are checked only with
+  `parity-overrides.strict-storage-keys`.
