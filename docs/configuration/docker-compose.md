@@ -303,7 +303,7 @@ All variables are optional; the default applies when unset.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_AZ_UI_ENABLED` | `true` | Allow `/_floci/ui` to start the [web console](../ui/index.md) |
-| `FLOCI_AZ_UI_IMAGE` | `floci/floci-ui:0.7.0` | Console image |
+| `FLOCI_AZ_UI_IMAGE` | `floci/floci-ui:0.9.0` | Console image |
 | `FLOCI_AZ_UI_PORT` | `4500` | Host port the console is published on. No `ports:` entry needed |
 | `FLOCI_AZ_UI_ENDPOINT` | _(derived)_ | URL the console uses to reach floci-az |
 

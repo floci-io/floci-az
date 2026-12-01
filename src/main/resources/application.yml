@@ -195,7 +195,7 @@ floci-az:
   # container on demand and redirects to it once it is ready.
   ui:
     enabled: true                     # FLOCI_AZ_UI_ENABLED
-    image: floci/floci-ui:0.7.0       # FLOCI_AZ_UI_IMAGE
+    image: floci/floci-ui:0.9.0       # FLOCI_AZ_UI_IMAGE
     port: 4500                        # FLOCI_AZ_UI_PORT: host port; floci-aws's console uses 4500 too, move one to run both
     internal-port: 4500               # FLOCI_AZ_UI_INTERNAL_PORT: the console's PORT inside its container
     # endpoint: http://floci-az:4577  # FLOCI_AZ_UI_ENDPOINT: how the console reaches floci-az (derived when unset)
@@ -257,7 +257,7 @@ floci-az:
       amqp-tls-port: 5671
       kafka-enabled: false
       kafka-port: 9093
-      artemis-image: "apache/activemq-artemis:2.44.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
+      artemis-image: "apache/artemis:2.57.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
       redpanda-image: "redpandadata/redpanda:latest"
       consumer-groups: "$Default,my-consumer-group"
     sql:
@@ -300,7 +300,7 @@ floci-az:
       # topology-file: /path/to/Config.json
       amqp-port: 5673
       amqp-tls-port: 5674
-      artemis-image: "apache/activemq-artemis:2.44.0"
+      artemis-image: "apache/artemis:2.57.0"
       max-delivery-count: 10
       lock-duration-seconds: 60
     monitor:
@@ -362,7 +362,12 @@ floci-az:
     email:
       enabled: true
     search:
-      enabled: true       # Microsoft.Search: Azure AI Search services, admin and query keys (management plane)
+      enabled: true       # Microsoft.Search: Azure AI Search services, their indexes, documents and queries
+      engine:             # the Solr sidecar behind queries; pulled and started only once a search service exists
+        enabled: true     # false = never pull or start Solr; queries answer 503, everything else still works
+        image: "solr:10.1.0-slim"
+        heap: "256m"      # SOLR_HEAP of the container
+        start-timeout-seconds: 120   # how long a query waits for the pull and start before answering 503
     iothub:
       enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
     arm:
@@ -403,3 +408,11 @@ floci-az:
     mode: dev
     storage-account-keys:
       devstoreaccount1: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+
+# Unit tests never pull or start the Solr sidecar; the class that needs a real one turns it on in its test profile.
+"%test":
+  floci-az:
+    services:
+      search:
+        engine:
+          enabled: false

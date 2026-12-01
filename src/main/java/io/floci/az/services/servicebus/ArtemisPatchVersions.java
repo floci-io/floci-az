@@ -2,6 +2,7 @@ package io.floci.az.services.servicebus;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Optional;
 import java.util.Properties;
 
 /**
@@ -25,17 +26,17 @@ public final class ArtemisPatchVersions {
     /** Embedded resource holding the patched artemis-amqp-protocol jar. */
     public static final String ARTEMIS_AMQP_PATCH_RESOURCE =
             "/artemis/artemis-amqp-protocol-" + ARTEMIS_VERSION + "-floci-az-artemis-amqp-patch.jar";
-    /** Where the stock proton-j jar lives inside the {@code apache/activemq-artemis} image. */
+    /** Where the stock proton-j jar lives inside the {@code apache/artemis} image. */
     public static final String PROTON_J_CONTAINER_PATH =
-            "/opt/activemq-artemis/lib/proton-j-" + PROTON_J_VERSION + ".jar";
-    /** Where the stock artemis-amqp-protocol jar lives inside the {@code apache/activemq-artemis} image. */
+            "/opt/artemis/lib/proton-j-" + PROTON_J_VERSION + ".jar";
+    /** Where the stock artemis-amqp-protocol jar lives inside the {@code apache/artemis} image. */
     public static final String ARTEMIS_AMQP_CONTAINER_PATH =
-            "/opt/activemq-artemis/lib/artemis-amqp-protocol-" + ARTEMIS_VERSION + ".jar";
+            "/opt/artemis/lib/artemis-amqp-protocol-" + ARTEMIS_VERSION + ".jar";
 
     private ArtemisPatchVersions() {
     }
 
-    /** True when {@code imageRef} (e.g. {@code apache/activemq-artemis:2.44.0}) is tagged with the patched Artemis version. */
+    /** True when {@code imageRef} (e.g. {@code apache/artemis:2.57.0}) is tagged with the patched Artemis version. */
     public static boolean matchesImage(String imageRef) {
         int colon = imageRef.lastIndexOf(':');
         if (colon < 0 || imageRef.lastIndexOf('/') > colon) {
@@ -43,6 +44,24 @@ public final class ArtemisPatchVersions {
         }
         String tag = imageRef.substring(colon + 1);
         return tag.equals(ARTEMIS_VERSION) || tag.startsWith(ARTEMIS_VERSION + "-");
+    }
+
+    /**
+     * The startup warning for an {@code artemis-image} the patches were not built for, or empty when the tag
+     * matches. The patched jars are copied to fixed paths inside the image, so an image of another version (or
+     * the old {@code apache/activemq-artemis} image, which installs under {@code /opt/activemq-artemis}) keeps
+     * its stock jars and the SDK data plane fails without saying why.
+     *
+     * @param configKey the property that set the image, e.g. {@code floci-az.services.service-bus.artemis-image}
+     */
+    public static Optional<String> imageMismatchWarning(String configKey, String imageRef) {
+        if (matchesImage(imageRef)) {
+            return Optional.empty();
+        }
+        return Optional.of(configKey + " is '" + imageRef + "', but floci-az patches Artemis " + ARTEMIS_VERSION
+                + " (proton-j " + PROTON_J_VERSION + ") and copies the patched jars to " + ARTEMIS_AMQP_CONTAINER_PATH
+                + " and " + PROTON_J_CONTAINER_PATH + ". An image of another version or layout keeps its stock jars,"
+                + " and SDK clients can fail. Use apache/artemis:" + ARTEMIS_VERSION + ".");
     }
 
     private static Properties load() {

@@ -227,7 +227,8 @@ public class ContainerAppRuntimeManager {
      * The app's secrets by name. A secret given as a Key Vault reference ({@code keyVaultUrl}, with an
      * {@code identity} that is accepted and not checked, as no data-plane request checks identities) is read from
      * floci-az's own vault when the revision starts, as Azure resolves it then. One that does not resolve is left
-     * out, so an env var naming it fails the revision.
+     * out, so an env var naming it fails the revision. An empty {@code value} beside a reference does not hide it:
+     * azurerm sends {@code "value": ""} with every {@code keyVaultUrl}.
      */
     Map<String, String> secrets(JsonNode configuration) {
         Map<String, String> result = new HashMap<>();
@@ -236,14 +237,15 @@ public class ContainerAppRuntimeManager {
                 continue;
             }
             String name = secret.path("name").asText();
-            if (secret.hasNonNull("value")) {
-                result.put(name, secret.path("value").asText());
-            } else if (secret.hasNonNull("keyVaultUrl")) {
-                String url = secret.path("keyVaultUrl").asText();
-                Optional<String> value = KeyVaultSecretReference.parse(url)
+            String value = secret.hasNonNull("value") ? secret.path("value").asText() : null;
+            String url = secret.hasNonNull("keyVaultUrl") ? secret.path("keyVaultUrl").asText() : "";
+            if (value != null && (!value.isEmpty() || url.isBlank())) {
+                result.put(name, value);
+            } else if (!url.isBlank()) {
+                Optional<String> vaultValue = KeyVaultSecretReference.parse(url)
                         .flatMap(ref -> keyVault.secretValue(ref.vault(), ref.name(), ref.version()));
-                if (value.isPresent()) {
-                    result.put(name, value.get());
+                if (vaultValue.isPresent()) {
+                    result.put(name, vaultValue.get());
                 } else {
                     LOG.warnv("Container App secret {0} references {1}, which names no enabled Key Vault secret",
                             name, url);

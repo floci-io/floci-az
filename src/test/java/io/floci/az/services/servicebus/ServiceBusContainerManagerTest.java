@@ -28,6 +28,7 @@ class ServiceBusContainerManagerTest {
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.enabled()).thenReturn(true);
+        when(serviceBus.artemisImage()).thenReturn("apache/artemis:" + ArtemisPatchVersions.ARTEMIS_VERSION);
     }
 
     @Test

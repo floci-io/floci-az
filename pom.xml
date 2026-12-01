@@ -4,7 +4,7 @@
 
     <groupId>io.floci.az</groupId>
     <artifactId>floci-az</artifactId>
-    <version>0.17.0</version>
+    <version>0.18.0</version>
 
     <properties>
         <compiler-plugin.version>3.16.0</compiler-plugin.version>
@@ -18,8 +18,8 @@
              artemis-amqp-protocol and proton-j jars built below replace the same-version jars inside
              that image, so these two only move together with the image tag. Guarded by
              ArtemisPatchVersionsTest; excluded from the dependabot group in .github/dependabot.yml. -->
-        <artemis.version>2.44.0</artemis.version>
-        <proton-j.version>0.34.1</proton-j.version>
+        <artemis.version>2.57.0</artemis.version>
+        <proton-j.version>0.35.0</proton-j.version>
         <skipITs>true</skipITs>
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <!-- What checkstyle:check reads; tools/checkstyle/test-rules.sh points it at the rule fixtures. -->
@@ -140,12 +140,12 @@
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcprov-jdk18on</artifactId>
-            <version>1.86</version>
+            <version>1.87</version>
         </dependency>
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcpkix-jdk18on</artifactId>
-            <version>1.86</version>
+            <version>1.87</version>
         </dependency>
         <!-- proton-j for Service Bus CBS responder (same version as azure-core-amqp) -->
         <dependency>
@@ -154,7 +154,7 @@
             <version>${proton-j.version}</version>
         </dependency>
         <dependency>
-            <groupId>org.apache.activemq</groupId>
+            <groupId>org.apache.artemis</groupId>
             <artifactId>artemis-amqp-protocol</artifactId>
             <version>${artemis.version}</version>
             <scope>provided</scope>
@@ -224,7 +224,7 @@
                         <configuration>
                             <artifactItems>
                                 <artifactItem>
-                                    <groupId>org.apache.activemq</groupId>
+                                    <groupId>org.apache.artemis</groupId>
                                     <artifactId>artemis-amqp-protocol</artifactId>
                                     <version>${artemis.version}</version>
                                     <outputDirectory>${project.build.directory}/artemis-amqp-classes</outputDirectory>
@@ -242,7 +242,7 @@
                             <overWriteReleases>true</overWriteReleases>
                             <artifactItems>
                                 <artifactItem>
-                                    <groupId>org.apache.activemq</groupId>
+                                    <groupId>org.apache.artemis</groupId>
                                     <artifactId>artemis-amqp-protocol</artifactId>
                                     <version>${artemis.version}</version>
                                     <classifier>sources</classifier>
@@ -383,7 +383,7 @@
                                 <replace
                                     file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/ProtonServerReceiverContext.java"
                                     token="address = SimpleString.of(targetAddress);"
-                                    value="address = SimpleString.of(AmqpEntityAddress.toEntityPath(targetAddress));"
+                                    value="address = SimpleString.of(ServiceBusSessionSupport.targetEntityPath(sessionSPI.getProtocolManager().getServer(), targetAddress));"
                                     failOnNoReplacements="true" />
                                 <replace
                                     file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/ProtonServerReceiverContext.java"
@@ -628,7 +628,7 @@
                     <dependency>
                         <groupId>com.puppycrawl.tools</groupId>
                         <artifactId>checkstyle</artifactId>
-                        <version>14.3.0</version>
+                        <version>14.4.0</version>
                     </dependency>
                 </dependencies>
                 <configuration>

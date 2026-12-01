@@ -23,6 +23,7 @@ import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
@@ -317,6 +318,58 @@ class DeploymentsHandlerTest {
         given().when().post(DEPLOYMENTS + "/none/cancel" + API).then().statusCode(404)
             .body("error.code", equalTo("DeploymentNotFound"));
         given().when().get(DEPLOYMENTS + "/dep4/operationStatuses/00000000000000000000" + API).then().statusCode(404);
+    }
+
+    /** The issue's template: a vault URI built from {@code environment().suffixes.keyvaultDns}. */
+    private static final String ENVIRONMENT_DEPLOYMENT = """
+        {"properties": {"mode": "Incremental", "template": {
+          "resources": [],
+          "outputs": {
+            "vaultUri": {"type": "string", "value": "[concat('https://kv-repro', environment().suffixes.keyvaultDns)]"},
+            "suffixes": {"type": "object", "value": "[environment().suffixes]"}}}}}
+        """;
+
+    @Test
+    void environmentSuffixesTakeArmsShapeWithTheLeadingDotOnHostSuffixes() throws Exception {
+        assertEquals("Succeeded", awaitTerminal(put("env", ENVIRONMENT_DEPLOYMENT)));
+
+        given().when().get(DEPLOYMENTS + "/env" + API).then().statusCode(200)
+            .body("properties.outputs.vaultUri.value", equalTo("https://kv-repro.vault.azure.net"))
+            .body("properties.outputs.suffixes.value.keyvaultDns", equalTo(".vault.azure.net"))
+            .body("properties.outputs.suffixes.value.sqlServerHostname", equalTo(".database.windows.net"))
+            .body("properties.outputs.suffixes.value.acrLoginServer", equalTo(".azurecr.io"))
+            .body("properties.outputs.suffixes.value.storage", equalTo("core.windows.net"))
+            .body("properties.outputs.suffixes.value.azureDatalakeStoreFileSystem", equalTo("azuredatalakestore.net"))
+            .body("properties.outputs.suffixes.value.azureDatalakeAnalyticsCatalogAndJob",
+                equalTo("azuredatalakeanalytics.net"))
+            .body("properties.outputs.suffixes.value.azureFrontDoorEndpointSuffix", equalTo("azurefd.net"))
+            .body("properties.outputs.suffixes.value.size()", equalTo(7));
+    }
+
+    /** The issue's shapes: a user-assigned identity keyed by its resource id, and a tag key built from a parameter. */
+    private static final String EXPRESSION_KEY_DEPLOYMENT = """
+        {"properties": {"mode": "Incremental", "template": {
+          "parameters": {"suffix": {"type": "string", "defaultValue": "repro"}},
+          "resources": [
+            {"type": "Microsoft.ManagedIdentity/userAssignedIdentities", "apiVersion": "2023-01-31",
+             "name": "id-contoso", "location": "westeurope"},
+            {"type": "Microsoft.Storage/storageAccounts", "apiVersion": "2023-01-01",
+             "name": "keyexprsa0001", "location": "westeurope", "kind": "StorageV2", "sku": {"name": "Standard_LRS"},
+             "dependsOn": ["[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-contoso')]"],
+             "identity": {"type": "UserAssigned", "userAssignedIdentities": {
+               "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-contoso'))]": {}}},
+             "tags": {"[format('team-{0}', parameters('suffix'))]": "contoso"}}]}}}
+        """;
+
+    @Test
+    void propertyNamesThatAreExpressionsAreEvaluated() throws Exception {
+        assertEquals("Succeeded", awaitTerminal(put("keyexpr", EXPRESSION_KEY_DEPLOYMENT)),
+            () -> given().when().get(DEPLOYMENTS + "/keyexpr" + API).asString());
+
+        given().when().get(RG + "/providers/Microsoft.Storage/storageAccounts/keyexprsa0001?api-version=2023-01-01")
+            .then().statusCode(200)
+            .body("tags.team-repro", equalTo("contoso"))
+            .body("tags", not(hasKey("[format('team-{0}', parameters('suffix'))]")));
     }
 
     private static final String SUB_DEPLOYMENTS = "/subscriptions/" + SUB + "/providers/Microsoft.Resources/deployments";
@@ -630,6 +683,27 @@ class DeploymentsHandlerTest {
             .when().post(DEPLOYMENTS + "/udf-bad/validate" + API).then().statusCode(400)
             .body("error.code", equalTo("InvalidTemplate"))
             .body("error.message", containsString("can't access variables"));
+    }
+
+    /** What Bicep 0.30 and later emit for {@code func prefix(env string) string => prefixByEnv[env]}. */
+    private static final String FUNCTION_READING_VARIABLES_DEPLOYMENT = """
+        {"properties": {"mode": "Incremental", "template": {
+          "languageVersion": "2.0",
+          "variables": {"prefixByEnv": {"dev": "contoso-dev"}},
+          "functions": [{"namespace": "__bicep", "members": {"prefix": {
+            "parameters": [{"type": "string", "name": "env"}],
+            "output": {"type": "string", "value": "[variables('prefixByEnv')[parameters('env')]]"}}}}],
+          "resources": {},
+          "outputs": {"name": {"type": "string", "value": "[__bicep.prefix('dev')]"}}}}}
+        """;
+
+    @Test
+    void aUserDefinedFunctionReadsTheTemplatesVariablesInALanguageVersion2Template() throws Exception {
+        assertEquals("Succeeded", awaitTerminal(put("udf-vars", FUNCTION_READING_VARIABLES_DEPLOYMENT)),
+            () -> given().when().get(DEPLOYMENTS + "/udf-vars" + API).asString());
+
+        given().when().get(DEPLOYMENTS + "/udf-vars" + API).then().statusCode(200)
+            .body("properties.outputs.name.value", equalTo("contoso-dev"));
     }
 
     private static final String TENANT_DEPLOYMENTS = "/providers/Microsoft.Resources/deployments";

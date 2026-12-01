@@ -1,5 +1,6 @@
 package io.floci.az.compat;
 
+import com.azure.core.exception.ResourceExistsException;
 import com.azure.core.exception.ResourceNotFoundException;
 import com.azure.messaging.servicebus.ServiceBusMessage;
 import com.azure.messaging.servicebus.ServiceBusReceivedMessage;
@@ -73,6 +74,42 @@ class ServiceBusCompatibilityTest {
             assertTrue(renewed.isAfter(originalDeadline));
             Thread.sleep(Math.max(0, Duration.between(OffsetDateTime.now(), originalDeadline).toMillis() + 500));
             receiver.complete(message);
+        }
+    }
+
+    @Test
+    @Timeout(40)
+    @DisplayName("an updated queue's lock duration and max delivery count apply to the next delivery")
+    void updatedQueueSettingsApplyToTheNextDelivery() throws Exception {
+        String queue = uniqueName("update");
+        EmulatorConfig.ensureServiceBusQueue(queue,
+                "<LockDuration>PT60S</LockDuration><MaxDeliveryCount>5</MaxDeliveryCount>");
+        assertEquals(200, EmulatorConfig.updateServiceBusQueue(queue,
+                "<LockDuration>PT6S</LockDuration><MaxDeliveryCount>1</MaxDeliveryCount>"));
+
+        send(queue, "updated");
+        try (ServiceBusReceiverClient receiver = peekLockReceiver(queue)) {
+            ServiceBusReceivedMessage message = receiver.receiveMessages(1, RECV_TIMEOUT).stream()
+                    .findFirst().orElseThrow();
+            OffsetDateTime now = OffsetDateTime.now();
+            assertTrue(message.getLockedUntil().isBefore(now.plusSeconds(20)),
+                    "lock follows the updated PT6S, not PT60S: " + message.getLockedUntil());
+            assertTrue(message.getLockedUntil().isAfter(now.plusSeconds(3)),
+                    "lock is not shorter than the PT6S asked for: " + message.getLockedUntil());
+            // One delivery allowed: abandoning it dead-letters the message.
+            receiver.abandon(message);
+        }
+        try (ServiceBusReceiverClient deadLetters = EmulatorConfig.serviceBusClientBuilder()
+                .receiver()
+                .queueName(queue)
+                .subQueue(SubQueue.DEAD_LETTER_QUEUE)
+                .receiveMode(ServiceBusReceiveMode.PEEK_LOCK)
+                .buildClient()) {
+            ServiceBusReceivedMessage deadLetter = deadLetters.receiveMessages(1, RECV_TIMEOUT).stream()
+                    .findFirst().orElse(null);
+            assertNotNull(deadLetter, "max delivery count 1 sends the abandoned message to the DLQ");
+            assertEquals("updated", deadLetter.getBody().toString());
+            deadLetters.complete(deadLetter);
         }
     }
 
@@ -580,6 +617,41 @@ class ServiceBusCompatibilityTest {
 
         assertThrows(ResourceNotFoundException.class, () -> admin.updateQueue(properties));
         assertFalse(admin.getQueueExists(queue), "An update must not recreate a deleted queue");
+    }
+
+    @Test
+    @DisplayName("administration client create of an existing queue, topic or subscription answers ResourceExists")
+    void administrationClientCreateOfAnExistingEntityIsResourceExists() {
+        String queue = uniqueName("exists-queue");
+        String topic = uniqueName("exists-topic");
+        ServiceBusAdministrationClient admin = EmulatorConfig.serviceBusAdministrationClient();
+        admin.createQueue(queue, new CreateQueueOptions().setMaxDeliveryCount(3));
+        admin.createTopic(topic);
+        admin.createSubscription(topic, "sub");
+
+        assertThrows(ResourceExistsException.class,
+                () -> admin.createQueue(queue, new CreateQueueOptions().setMaxDeliveryCount(7)));
+        assertThrows(ResourceExistsException.class, () -> admin.createTopic(topic));
+        assertThrows(ResourceExistsException.class, () -> admin.createSubscription(topic, "sub"));
+        assertEquals(3, admin.getQueue(queue).getMaxDeliveryCount(), "A rejected create must leave the queue as it was");
+    }
+
+    @Test
+    @DisplayName("administration client reaches a queue and a subscription through any casing of their names")
+    void administrationClientMatchesEntityNamesIgnoringCase() {
+        String queue = uniqueName("case-queue");
+        String topic = uniqueName("case-topic");
+        ServiceBusAdministrationClient admin = EmulatorConfig.serviceBusAdministrationClient();
+        admin.createQueue(queue, new CreateQueueOptions().setMaxDeliveryCount(3));
+        admin.createTopic(topic);
+        admin.createSubscription(topic, "case-sub");
+
+        assertEquals(queue, admin.getQueue(queue.toUpperCase()).getName(), "A get answers the created spelling");
+        assertThrows(ResourceExistsException.class, () -> admin.createQueue(queue.toUpperCase()));
+        assertEquals(1, admin.listQueues().stream().filter(q -> q.getName().equalsIgnoreCase(queue)).count(),
+                "Another casing must not create a second queue");
+        assertEquals("case-sub", admin.getSubscription(topic.toUpperCase(), "CASE-SUB").getSubscriptionName());
+        assertThrows(ResourceExistsException.class, () -> admin.createSubscription(topic, "Case-Sub"));
     }
 
     @Test

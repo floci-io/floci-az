@@ -537,7 +537,7 @@ public final class EmulatorConfig {
      * Creates a queue via the Azure spec path (/{entityName}) — the same path used by
      * {@code ServiceBusAdministrationClient}. Triggers lazy namespace auto-start.
      */
-    static void createQueueViaSpecPath(String queueName, boolean requiresSession) throws Exception {
+    static int createQueueViaSpecPath(String queueName, boolean requiresSession) throws Exception {
         String url = BASE + "/" + ACCOUNT + "-servicebus/" + queueName;
         String body = requiresSession
                 ? "<entry xmlns=\"http://www.w3.org/2005/Atom\"><content type=\"application/xml\">"
@@ -558,9 +558,10 @@ public final class EmulatorConfig {
             os.write(bodyBytes);
         }
         int status = conn.getResponseCode();
-        if (status != 200 && status != 201) {
+        if (status != 201 && status != 409) {
             throw new RuntimeException("createQueueViaSpecPath '" + queueName + "' failed, HTTP " + status);
         }
+        return status;
     }
 
     /** GET the Service Bus namespaces list; returns the raw JSON body. */
@@ -606,10 +607,35 @@ public final class EmulatorConfig {
             os.write(bodyBytes);
         }
         int status = conn.getResponseCode();
-        if (status != 200 && status != 201) {
+        if (status != 200 && status != 201 && status != 409) {
             throw new RuntimeException(
                     "Failed to create Service Bus queue '" + queueName + "', HTTP " + status);
         }
+    }
+
+    /**
+     * Updates a queue the way {@code ServiceBusAdministrationClient.updateQueue} does: a PUT of the full
+     * {@code QueueDescription} with {@code If-Match: *}, on the namespaced path {@link #ensureServiceBusQueue}
+     * creates it on. Returns the HTTP status.
+     */
+    static int updateServiceBusQueue(String queueName, String descriptionElements) throws Exception {
+        String url = BASE + "/" + ACCOUNT + "-servicebus/" + SERVICEBUS_NAMESPACE + "/queues/" + queueName;
+        String body = "<entry xmlns=\"http://www.w3.org/2005/Atom\"><content type=\"application/xml\">"
+                + "<QueueDescription xmlns=\"http://schemas.microsoft.com/netservices/2010/10/servicebus/connect\">"
+                + descriptionElements + "</QueueDescription></content></entry>";
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+        conn.setRequestMethod("PUT");
+        conn.setDoOutput(true);
+        conn.setConnectTimeout(5_000);
+        conn.setReadTimeout(30_000);
+        conn.setRequestProperty("Content-Type", "application/atom+xml;charset=utf-8");
+        conn.setRequestProperty("If-Match", "*");
+        conn.setRequestProperty("Content-Length", String.valueOf(bodyBytes.length));
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(bodyBytes);
+        }
+        return conn.getResponseCode();
     }
 
     /** Creates a topic via the floci-az management API. */
@@ -625,7 +651,7 @@ public final class EmulatorConfig {
         conn.setRequestProperty("Content-Length", "0");
         conn.getOutputStream().close();
         int status = conn.getResponseCode();
-        if (status != 200 && status != 201) {
+        if (status != 200 && status != 201 && status != 409) {
             throw new RuntimeException(
                     "Failed to create Service Bus topic '" + topicName + "', HTTP " + status);
         }
@@ -658,7 +684,7 @@ public final class EmulatorConfig {
             os.write(bodyBytes);
         }
         int status = conn.getResponseCode();
-        if (status != 200 && status != 201) {
+        if (status != 200 && status != 201 && status != 409) {
             throw new RuntimeException(
                     "Failed to create subscription '" + topicName + "/" + subName + "', HTTP " + status);
         }

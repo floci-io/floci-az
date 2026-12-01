@@ -81,21 +81,26 @@ class ContainerAppsKeyVaultSecretCompatibilityTest {
 
         ManagedEnvironmentInner environment = manager.serviceClient().getManagedEnvironments()
                 .createOrUpdate(RESOURCE_GROUP, ENVIRONMENT, new ManagedEnvironmentInner().withLocation("eastus"));
+        String vaultUrl = "https://" + EmulatorConfig.ACCOUNT + ".vault.azure.net/secrets/" + VAULT_SECRET;
         Configuration configuration = new Configuration()
                 .withActiveRevisionsMode(ActiveRevisionsMode.SINGLE)
-                .withSecrets(List.of(new Secret().withName("token")
-                        .withKeyVaultUrl("https://" + EmulatorConfig.ACCOUNT + ".vault.azure.net/secrets/" + VAULT_SECRET)
-                        .withIdentity("System")))
+                // azurerm sends an empty value with every Key Vault reference.
+                .withSecrets(List.of(
+                        new Secret().withName("token").withKeyVaultUrl(vaultUrl).withIdentity("System"),
+                        new Secret().withName("token-emptyvalue").withValue("").withKeyVaultUrl(vaultUrl)
+                                .withIdentity("System")))
                 .withIngress(new Ingress().withExternal(true).withTargetPort(8080));
-        // busybox serves the env var's value, so the ingress shows what the replica was started with.
+        // busybox serves the env vars' values, so the ingress shows what the replica was started with.
         Template template = new Template()
                 .withRevisionSuffix("v1")
                 .withContainers(List.of(new Container()
                         .withName("echo")
                         .withImage("busybox:1.37")
                         .withCommand(List.of("sh", "-c",
-                                "mkdir -p /www && printf '%s' \"$TOKEN\" > /www/index.html && exec httpd -f -p 8080 -h /www"))
-                        .withEnv(List.of(new EnvironmentVar().withName("TOKEN").withSecretRef("token")))
+                                "mkdir -p /www && printf '%s|%s' \"$TOKEN\" \"$TOKEN_EMPTYVALUE\" > /www/index.html && exec httpd -f -p 8080 -h /www"))
+                        .withEnv(List.of(
+                                new EnvironmentVar().withName("TOKEN").withSecretRef("token"),
+                                new EnvironmentVar().withName("TOKEN_EMPTYVALUE").withSecretRef("token-emptyvalue")))
                         .withResources(new ContainerResources().withCpu(0.25).withMemory("0.5Gi"))))
                 .withScale(new Scale().withMinReplicas(1).withMaxReplicas(1));
         try {
@@ -115,7 +120,7 @@ class ContainerAppsKeyVaultSecretCompatibilityTest {
             assertFalse(response.contains("ContainerAppMocked"),
                     "Container Apps is mocked: run this suite with FLOCI_AZ_SERVICES_CONTAINER_APPS_MOCKED=false");
             assertTrue(response.startsWith("HTTP/1.1 200") || response.startsWith("HTTP/1.0 200"), response);
-            assertTrue(response.contains(value), response);
+            assertTrue(response.endsWith(value + "|" + value), response);
         } finally {
             manager.serviceClient().getContainerApps().delete(RESOURCE_GROUP, APP);
             manager.serviceClient().getManagedEnvironments().delete(RESOURCE_GROUP, ENVIRONMENT);

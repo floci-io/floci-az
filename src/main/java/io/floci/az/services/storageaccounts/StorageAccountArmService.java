@@ -77,6 +77,19 @@ public class StorageAccountArmService
             "isSkuConversionBlocked", "accountMigrationInProgress", "storageAccountSkuConversionStatus");
 
     /**
+     * The properties {@code StorageAccountPropertiesUpdateParameters} declares at 2025-08-01, the version azurerm pins:
+     * the ones a {@code StorageAccounts_Update} PATCH may change. Anything else in its {@code properties} is ignored.
+     */
+    private static final Set<String> UPDATABLE_PROPERTIES = Set.of(
+            "accessTier", "allowBlobPublicAccess", "allowCrossTenantReplication", "allowSharedKeyAccess",
+            "allowSharedKeyAccessForServices", "allowedCopyScope", "azureFilesIdentityBasedAuthentication",
+            "customDomain", "dataCollaborationPolicyProperties", "defaultToOAuthAuthentication", "dnsEndpointType",
+            "dualStackEndpointPreference", "enableExtendedGroups", "encryption", "geoPriorityReplicationStatus",
+            "immutableStorageWithVersioning", "isLocalUserEnabled", "isSftpEnabled", "keyPolicy",
+            "largeFileSharesState", "minimumTlsVersion", "networkAcls", "publicNetworkAccess", "routingPreference",
+            "sasPolicy", "supportsHttpsTrafficOnly");
+
+    /**
      * A resource group's account collection, query stripped. The namespace matches in any casing, as clients
      * disagree on it; the type and child segments in the casing {@link ArmPaths#resourceName} reads the account
      * name with.
@@ -143,15 +156,13 @@ public class StorageAccountArmService
         return String.valueOf(document.get("id"));
     }
 
-    /**
-     * The Blob data plane keeps each account's hierarchical-namespace switch in memory; an account that survived a
-     * restart sets it again, so its DFS endpoint answers as its {@code isHnsEnabled} says.
-     */
+    /** Restore data-plane account settings from persisted ARM accounts. */
     void restoreHierarchicalNamespaces(@Observes StartupEvent event) {
         for (Stored<Map<String, Object>> stored : accounts.all()) {
             Map<String, Object> properties = ArmJson.cast(stored.value().get("properties"));
             blobHandler.setHierarchicalNamespaceEnabled(stored.id().name(),
                 Boolean.TRUE.equals(properties.get("isHnsEnabled")));
+            syncAccessTier(stored.id().name(), properties);
         }
     }
 
@@ -408,6 +419,9 @@ public class StorageAccountArmService
     private synchronized Response createOrUpdate(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyLenient(req);
         Map<String, Object> requestedProperties = ArmJson.cast(body.get("properties"));
+        if (!validAccessTier(requestedProperties.get("accessTier"))) {
+            return ArmErrors.error(400, "InvalidValuesForRequestParameters", "Invalid storage account access tier.");
+        }
         Optional<Map<String, Object>> existing = accounts.get(id).map(Stored::value);
         Map<String, Object> existingProperties = ArmJson.cast(existing.map(e -> e.get("properties")).orElse(null));
         boolean existingHnsEnabled = Boolean.TRUE.equals(existingProperties.get("isHnsEnabled"));
@@ -425,13 +439,16 @@ public class StorageAccountArmService
                         : config.services().blob().hierarchicalNamespaceAccounts().contains(account);
         String accountId = existing.map(StorageAccountArmService::idOf).orElse(id.id());
         Map<String, Object> written = accounts.createOrUpdate(id,
-                ignored -> document(accountId, account, body, hnsEnabled, defaults.defaultLocation(req.scope()))).stored().value();
+                ignored -> document(accountId, account, body, existingProperties, hnsEnabled,
+                        defaults.defaultLocation(req.scope()))).stored().value();
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
+        syncAccessTier(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
         return Response.ok(written).build();
     }
 
     private static Map<String, Object> document(String id, String account, Map<String, Object> body,
+                                                Map<String, Object> existingProperties,
                                                 boolean hnsEnabled, String defaultLocation) {
         String location = ArmJson.string(body, "location", defaultLocation);
         // Return domain-based storage endpoints so the azurerm provider can parse the account name. No port, so
@@ -454,7 +471,7 @@ public class StorageAccountArmService
         properties.put("supportsHttpsTrafficOnly", false);
         // azurerm rejects an access tier on the kinds that do not have one.
         if (Set.of("StorageV2", "BlobStorage", "FileStorage").contains(kind)) {
-            properties.put("accessTier", "Hot");
+            properties.put("accessTier", existingProperties.getOrDefault("accessTier", "Hot"));
         }
         putWritable(properties, requested, READ_ONLY_PROPERTIES);
         properties.put("encryption", encryption(ArmJson.cast(requested.get("encryption"))));
@@ -497,17 +514,60 @@ public class StorageAccountArmService
     }
 
     /**
-     * {@code StorageAccounts_Update}: the {@code tags} the body names replace the account's, as azurerm updates them;
-     * nothing else in the body is applied yet.
+     * {@code StorageAccounts_Update}: what the body names is merged onto the account and the rest is kept, as the
+     * spec's examples answer it. {@code tags} replace the account's; {@code sku} and {@code kind} replace theirs; each
+     * updatable property the body names replaces the stored one, {@code encryption} filled in as a PUT fills it.
+     * {@code identity}, {@code zones} and {@code placement} are not modelled, as on the PUT.
      */
-    private Response update(AzureRequest req, ArmResourceId id) {
-        Map<String, Object> tags = tags(ArmJson.parseBodyLenient(req).get("tags"));
-        Optional<Stored<Map<String, Object>>> updated = tags == null
-                ? accounts.get(id)
-                : accounts.update(id, resource -> withTags(resource, tags));
+    private synchronized Response update(AzureRequest req, ArmResourceId id) {
+        Map<String, Object> body = ArmJson.parseBodyLenient(req);
+        Object tier = ArmJson.cast(body.get("properties")).get("accessTier");
+        if (!validAccessTier(tier)) {
+            return ArmErrors.error(400, "InvalidValuesForRequestParameters", "Invalid storage account access tier.");
+        }
+        Optional<Stored<Map<String, Object>>> updated = accounts.update(id, resource -> patched(resource, body));
+        updated.ifPresent(stored -> syncAccessTier(stored.id().name(), ArmJson.cast(stored.value().get("properties"))));
         return updated
                 .map(stored -> Response.ok(stored.value()).build())
                 .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
+    }
+
+    private static Map<String, Object> patched(Map<String, Object> resource, Map<String, Object> body) {
+        Map<String, Object> tags = tags(body.get("tags"));
+        Map<String, Object> updated = tags == null ? new LinkedHashMap<>(resource) : withTags(resource, tags);
+        String skuName = ArmJson.string(ArmJson.cast(body.get("sku")), "name", null);
+        if (skuName != null) {
+            updated.put("sku", Map.of("name", skuName, "tier", skuName.startsWith("Premium") ? "Premium" : "Standard"));
+        }
+        String kind = ArmJson.string(body, "kind", null);
+        if (kind != null) {
+            updated.put("kind", kind);
+        }
+        Map<String, Object> requested = ArmJson.cast(body.get("properties"));
+        Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(resource.get("properties")));
+        requested.forEach((name, value) -> {
+            if (value != null && UPDATABLE_PROPERTIES.contains(name)) {
+                properties.put(name, name.equals("encryption") ? encryption(ArmJson.cast(value)) : value);
+            }
+        });
+        updated.put("properties", properties);
+        return updated;
+    }
+
+    private static boolean validAccessTier(Object tier) {
+        return tier == null || tier instanceof String value && Set.of("Hot", "Cool", "Cold", "Premium", "Smart").contains(value);
+    }
+
+    private void syncAccessTier(String account, Map<String, Object> properties) {
+        Object tier = properties.get("accessTier");
+        if (tier instanceof String value && validAccessTier(value)) {
+            blobHandler.setAccountAccessTier(account, value);
+        } else {
+            if (tier != null) {
+                LOG.warnv("Storage account {0} has invalid persisted access tier {1}; using the default", account, tier);
+            }
+            blobHandler.removeAccountAccessTier(account);
+        }
     }
 
     /** {@code resource} with {@code tags} in place of its own, right after its location. */
@@ -536,8 +596,11 @@ public class StorageAccountArmService
 
     /** {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it. */
     private synchronized Response delete(ArmResourceId id) {
-        accounts.delete(id).ifPresent(stored ->
-                blobHandler.removeHierarchicalNamespaceOverride(String.valueOf(stored.value().get("name"))));
+        accounts.delete(id).ifPresent(stored -> {
+            String account = String.valueOf(stored.value().get("name"));
+            blobHandler.removeHierarchicalNamespaceOverride(account);
+            blobHandler.removeAccountAccessTier(account);
+        });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();

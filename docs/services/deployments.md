@@ -225,9 +225,12 @@ expansion could not fit in.
 | Numeric | `add`, `sub`, `mul`, `div`, `mod`, `min`, `max` |
 | Date | `utcNow`, `dateTimeAdd`, `dateTimeFromEpoch`, `dateTimeToEpoch` |
 
-`environment()` returns the subscription's cloud's own metadata (Azure's endpoints and suffixes), so a
-template that builds a hostname from `environment().suffixes.storage` gets the real Azure suffix, which the
-emulator routes.
+`environment()` returns the subscription's cloud's own metadata (Azure's endpoints), so a template that builds
+a hostname from `environment().suffixes.storage` gets the real Azure suffix, which the emulator routes. Its
+`suffixes` object has ARM's shape rather than the metadata one: the seven suffixes ARM documents, with a leading dot
+on the host suffixes (`keyvaultDns` is `.vault.azure.net`, as are `sqlServerHostname` and `acrLoginServer`), so
+`concat(name, environment().suffixes.keyvaultDns)` is a host name. `/metadata/endpoints` keeps the metadata shape
+(`keyVaultDns`, no dot), which the CLI and the SDKs read.
 
 ### Key Vault parameter references
 
@@ -258,8 +261,9 @@ expression over its own parameters, checked against their declared types, and it
 output's type. The scope functions (`resourceGroup()`, `subscription()`, `tenant()`, `deployment()`,
 `environment()`) answer for the deployment. The restrictions Azure documents are each `400 InvalidTemplate`: a
 function reads only its own parameters, never the template's or `variables()`, calls no other user-defined
-function, uses neither `reference()` nor a `list*` function, and declares no parameter defaults. An outer-scope
-nested deployment calls its parent's functions.
+function, uses neither `reference()` nor a `list*` function, and declares no parameter defaults. In a
+`languageVersion` 2.0 template a function may also read the template's variables, which is what Bicep 0.30 and later
+emit for a `func` that uses a `var`. An outer-scope nested deployment calls its parent's functions.
 
 ## Symbolic names (`languageVersion` 2.0)
 

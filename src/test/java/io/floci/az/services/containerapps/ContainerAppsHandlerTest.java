@@ -1,13 +1,9 @@
 package io.floci.az.services.containerapps;
 
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
-import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.endsWith;
@@ -21,16 +17,8 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
-@TestProfile(ContainerAppsHandlerTest.MockedProfile.class)
 @DisplayName("Container Apps ARM and revision behavior")
 public class ContainerAppsHandlerTest {
-
-    public static class MockedProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.services.container-apps.mocked", "true");
-        }
-    }
 
     private static final String SUB = "test-sub-containerapps";
     private static final String RG = "test-rg-containerapps";
@@ -400,5 +388,27 @@ public class ContainerAppsHandlerTest {
     private static String environmentDomain() {
         return given().get(ENVIRONMENT_URL).then().statusCode(200)
                 .extract().path("properties.defaultDomain");
+    }
+
+    @Test
+    void typeAndResourceGroupSegmentsMatchInAnyCase() {
+        String lowered = "/subscriptions/" + SUB + "/resourcegroups/" + RG + "/providers/Microsoft.App";
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"zoneRedundant\":false}}")
+                .put(lowered + "/managedenvironments/" + ENVIRONMENT + "?api-version=2025-07-01").then()
+                .statusCode(201)
+                .body("name", equalTo(ENVIRONMENT))
+                .body("type", equalTo("Microsoft.App/managedEnvironments"));
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"zoneRedundant\":false}}")
+                .put("/subscriptions/" + SUB + "/resourceGroups/other-rg/providers/Microsoft.App"
+                        + "/managedEnvironments/other-env?api-version=2025-07-01").then()
+                .statusCode(201);
+
+        given().get(ENVIRONMENT_URL).then().statusCode(200).body("name", equalTo(ENVIRONMENT));
+        given().get(lowered + "/managedenvironments?api-version=2025-07-01").then()
+                .statusCode(200)
+                .body("value", hasSize(1))
+                .body("value[0].name", equalTo(ENVIRONMENT));
     }
 }

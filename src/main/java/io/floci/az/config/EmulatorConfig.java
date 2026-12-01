@@ -369,10 +369,34 @@ public interface EmulatorConfig {
         boolean enabled();
     }
 
-    /** Azure AI Search: Microsoft.Search/searchServices on ARM. */
+    /** Azure AI Search: Microsoft.Search/searchServices on ARM, and its data plane. */
     interface SearchServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** The Solr sidecar that runs the queries. */
+        SearchEngineConfig engine();
+    }
+
+    /**
+     * The Solr container behind Azure AI Search queries. It is pulled and started only once a search service exists,
+     * and removed when the last one is deleted.
+     */
+    interface SearchEngineConfig {
+        /** {@code false}: Solr is never pulled or started, and the query endpoints answer 503. */
+        @WithDefault("true")
+        boolean enabled();
+
+        @WithDefault("solr:10.1.0-slim")
+        String image();
+
+        /** Solr's JVM heap, as {@code SOLR_HEAP} takes it. */
+        @WithDefault("256m")
+        String heap();
+
+        /** How long a query waits for the container to be pulled and started before it answers 503. */
+        @WithDefault("120")
+        int startTimeoutSeconds();
     }
 
     interface ServicesConfig {
@@ -829,7 +853,7 @@ public interface EmulatorConfig {
         @WithDefault("5674")
         int amqpTlsPort();
 
-        @WithDefault("apache/activemq-artemis:2.44.0")
+        @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
         @WithDefault("10")
@@ -870,7 +894,7 @@ public interface EmulatorConfig {
         @WithDefault("9093")
         int kafkaPort();
 
-        @WithDefault("apache/activemq-artemis:2.44.0")
+        @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
         @WithDefault("redpandadata/redpanda:latest")
@@ -1324,7 +1348,7 @@ public interface EmulatorConfig {
         boolean enabled();
 
         /** The console image. A {@code floci/floci-ui} image gets the built-in profile for its pre-v2 releases. */
-        @WithDefault("floci/floci-ui:0.7.0")
+        @WithDefault("floci/floci-ui:0.9.0")
         String image();
 
         /** The host port the console is published on. floci-aws's console defaults to the same port. */

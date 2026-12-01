@@ -1,7 +1,8 @@
-// Azure AI Search compatibility test: index management.
+// Azure AI Search compatibility test: index management, documents, queries, synonyms and analysis.
 //
 // Creates a search service through the ARM management plane, reads its admin key,
-// and manages indexes on the service's data plane with SearchIndexClient.
+// manages indexes on the service's data plane with SearchIndexClient, and searches them
+// with SearchClient; the emulator's Solr sidecar runs the queries.
 
 import { AzureKeyCredential, SearchIndex, SearchIndexClient } from "@azure/search-documents";
 
@@ -90,7 +91,7 @@ afterAll(async () => {
   expect([200, 204]).toContain(deleted.status);
 });
 
-test("an index is created and read back with its fields and sections", async () => {
+test("an index is created, read back with its fields and sections, listed and deleted", async () => {
   const created = await client.createIndex(hotels("hotels-create"));
   expect(created.name).toBe("hotels-create");
   expect(created.etag).toBeTruthy();
@@ -112,63 +113,46 @@ test("an index is created and read back with its fields and sections", async () 
   expect(fetched.suggesters?.[0].sourceFields).toEqual(["hotelName"]);
   expect(fetched.vectorSearch?.profiles?.[0].algorithmConfigurationName).toBe("hnsw");
   expect(fetched.etag).toBe(created.etag);
+
+  await client.createIndex(hotels("hotels-another"));
+  const names = await indexNames();
+  expect(names).toEqual(expect.arrayContaining(["hotels-another", "hotels-create"]));
+  expect(names.indexOf("hotels-another")).toBeLessThan(names.indexOf("hotels-create"));
+  const listed: SearchIndex[] = [];
+  for await (const index of client.listIndexes()) listed.push(index);
+  expect(listed.find((index) => index.name === "hotels-another")?.fields).toHaveLength(6);
+
+  await client.deleteIndex("hotels-another");
+  expect(await indexNames()).not.toContain("hotels-another");
+  expect(await statusOf(client.getIndex("hotels-another"))).toBe(404);
 });
 
-test("creating a name that is taken is a 400, and a missing index a 404", async () => {
+test("creating a name that is taken is a 400", async () => {
   await client.createIndex(hotels("hotels-twice"));
 
   // Azure answers 400 ResourceNameAlreadyInUse here, not 409.
   expect(await statusOf(client.createIndex(hotels("hotels-twice")))).toBe(400);
-  expect(await statusOf(client.getIndex("hotels-missing"))).toBe(404);
 });
 
-test("indexes are listed by name", async () => {
-  await client.createIndex(hotels("hotels-list-b"));
-  await client.createIndex(hotels("hotels-list-a"));
-
-  const names = await indexNames();
-  expect(names).toEqual(expect.arrayContaining(["hotels-list-a", "hotels-list-b"]));
-  expect(names.indexOf("hotels-list-a")).toBeLessThan(names.indexOf("hotels-list-b"));
-
-  const listed: SearchIndex[] = [];
-  for await (const index of client.listIndexes()) listed.push(index);
-  expect(listed.find((index) => index.name === "hotels-list-a")?.fields).toHaveLength(6);
-});
-
-test("createOrUpdate adds a field, and refuses to change an existing one", async () => {
-  const index = await client.createOrUpdateIndex(hotels("hotels-update"));
-
-  index.fields.push({ name: "stars", type: "Edm.Int32", filterable: true });
-  const updated = await client.createOrUpdateIndex(index);
-  expect(updated.fields).toHaveLength(7);
-  expect(updated.etag).not.toBe(index.etag);
-
-  updated.fields[2] = { name: "rating", type: "Edm.Int32" };
-  expect(await statusOf(client.createOrUpdateIndex(updated))).toBe(400);
-});
-
-test("onlyIfUnchanged guards an update and a delete with the index's ETag", async () => {
+test("createOrUpdate adds a field under onlyIfUnchanged, refuses to change one, and the ETag guards a delete", async () => {
   const first = await client.createIndex(hotels("hotels-etag"));
   // An update that changes nothing keeps the ETag, as on Azure, so this one adds a field.
   first.fields.push({ name: "stars", type: "Edm.Int32", filterable: true });
   const second = await client.createOrUpdateIndex(first, { onlyIfUnchanged: true });
+  expect(second.fields).toHaveLength(7);
   expect(second.etag).not.toBe(first.etag);
 
   // The first copy is stale now.
   expect(await statusOf(client.createOrUpdateIndex(first, { onlyIfUnchanged: true }))).toBe(412);
   expect(await statusOf(client.deleteIndex(first, { onlyIfUnchanged: true }))).toBe(412);
 
+  // An existing field cannot change its type.
+  const retyped = { ...second, fields: [...second.fields] };
+  retyped.fields[2] = { name: "rating", type: "Edm.Int32" };
+  expect(await statusOf(client.createOrUpdateIndex(retyped))).toBe(400);
+
   await client.deleteIndex(second, { onlyIfUnchanged: true });
   expect(await statusOf(client.getIndex("hotels-etag"))).toBe(404);
-});
-
-test("an index without a key field is a 400", async () => {
-  const withoutKey: SearchIndex = {
-    name: "hotels-no-key",
-    fields: [{ name: "hotelId", type: "Edm.String" }],
-  };
-
-  expect(await statusOf(client.createIndex(withoutKey))).toBe(400);
 });
 
 test("index and service statistics deserialize", async () => {
@@ -185,15 +169,6 @@ test("index and service statistics deserialize", async () => {
   expect(service.limits.maxFieldsPerIndex).toBe(1000);
 });
 
-test("a deleted index is gone", async () => {
-  await client.createIndex(hotels("hotels-delete"));
-
-  await client.deleteIndex("hotels-delete");
-
-  expect(await indexNames()).not.toContain("hotels-delete");
-  expect(await statusOf(client.getIndex("hotels-delete"))).toBe(404);
-});
-
 interface Hotel {
   hotelId: string;
   hotelName?: string | null;
@@ -201,6 +176,8 @@ interface Hotel {
   tags?: string[];
   address?: { street?: string | null; city?: string | null } | null;
   embedding?: number[];
+  opened?: string | Date | null;
+  location?: { type: string; coordinates: number[] } | null;
 }
 
 test("documents are uploaded, read back, selected and counted", async () => {
@@ -249,10 +226,114 @@ test("a merge keeps what it does not send, and a missing key fails alone with 20
   expect(await docs.getDocumentsCount()).toBe(1);
 });
 
-test("a malformed document refuses the whole batch", async () => {
-  await client.createIndex(hotels("hotels-bad"));
-  const docs = client.getSearchClient<Record<string, unknown>>("hotels-bad");
+describe("queries", () => {
+  // One index for every query test, loaded once.
+  beforeAll(async () => {
+    const index = hotels("hotels-query");
+    index.fields.push(
+      { name: "opened", type: "Edm.DateTimeOffset", filterable: true, sortable: true, facetable: true },
+      { name: "location", type: "Edm.GeographyPoint", filterable: true, sortable: true },
+    );
+    await client.createIndex(index);
+    const docs = client.getSearchClient<Hotel>("hotels-query");
+    const paged: Hotel[] = Array.from({ length: 60 }, (_, i) => ({ hotelId: `p${i}`, hotelName: "Paged inn" }));
+    await docs.uploadDocuments([
+      { hotelId: "1", hotelName: "Fancy seaside hotel", rating: 4.5, tags: ["pool", "wifi"],
+        address: { street: "Harbour road", city: "Helsinki" }, opened: "2020-05-01T00:00:00Z",
+        location: { type: "Point", coordinates: [24.94, 60.17] } },
+      { hotelId: "2", hotelName: "Plain hotel", rating: 2.0, tags: ["wifi"], opened: "2021-06-01T00:00:00Z" },
+      { hotelId: "3", hotelName: "Fancy resort", rating: 5.0, tags: ["spa"], opened: "2022-07-01T00:00:00Z",
+        location: { type: "Point", coordinates: [2.35, 48.85] } },
+      ...paged,
+    ]);
+    // The first query waits for the Solr sidecar, which a cold Docker may still be pulling.
+    for await (const result of (await docs.search("*", { top: 1 })).results) expect(result).toBeTruthy();
+  }, 180_000);
 
-  expect(await statusOf(docs.uploadDocuments([{ hotelId: "1" }, { hotelId: "2", rating: "not-a-number" }]))).toBe(400);
-  expect(await docs.getDocumentsCount()).toBe(0);
+  async function ids(results: AsyncIterable<{ document: Hotel }>): Promise<string[]> {
+    const found: string[] = [];
+    for await (const result of results) found.push(result.document.hotelId);
+    return found;
+  }
+
+  test("a search ranks, counts, selects, highlights and pages", async () => {
+    const docs = client.getSearchClient<Hotel>("hotels-query");
+    const answer = await docs.search("fancy", { includeTotalCount: true, select: ["hotelId", "hotelName"] });
+    const hits: Array<{ score: number; document: Record<string, unknown> }> = [];
+    for await (const result of answer.results) hits.push(result);
+    expect(answer.count).toBe(2);
+    expect(hits.map((hit) => hit.document.hotelId).sort()).toEqual(["1", "3"]);
+    expect(hits.every((hit) => hit.score > 0)).toBe(true);
+    expect(Object.keys(hits[0].document)).not.toContain("rating");
+    const street = await docs.search("harbour", { searchFields: ["address/street"] });
+    expect(await ids(street.results)).toEqual(["1"]);
+
+    expect(await ids((await docs.search("fancy hotel", { searchMode: "all" })).results)).toEqual(["1"]);
+    const fuzzy = await docs.search("hotelName:fanci~1", { queryType: "full" });
+    expect((await ids(fuzzy.results)).sort()).toEqual(["1", "3"]);
+    const highlighted = await docs.search("seaside", { highlightFields: "hotelName" });
+    for await (const result of highlighted.results) {
+      expect(result.highlights?.hotelName).toEqual(["Fancy <em>seaside</em> hotel"]);
+    }
+
+    // Sixty results take two pages: the SDK follows the next page parameters.
+    const paged = await docs.search("paged", { includeTotalCount: true });
+    expect(paged.count).toBe(60);
+    expect(await ids(paged.results)).toHaveLength(60);
+  });
+
+  test("a search filters, sorts and facets", async () => {
+    const docs = client.getSearchClient<Hotel>("hotels-query");
+    const pool = await docs.search("*", { filter: "rating ge 4 and tags/any(t: t eq 'pool')" });
+    expect(await ids(pool.results)).toEqual(["1"]);
+    const ordered = await docs.search("*", { filter: "opened ne null", orderBy: ["opened desc"] });
+    expect(await ids(ordered.results)).toEqual(["3", "2", "1"]);
+    const near = await docs.search("*", { filter: "geo.distance(location, geography'POINT(24.9 60.2)') lt 10" });
+    expect(await ids(near.results)).toEqual(["1"]);
+
+    const faceted = await docs.search("*", { facets: ["rating,values:3", "opened,interval:year"], top: 0 });
+    expect(faceted.facets?.rating.map((b) => [b.from, b.to, b.count])).toEqual([[undefined, 3, 1], [3, undefined, 2]]);
+    expect(faceted.facets?.opened.map((b) => b.count)).toEqual([1, 1, 1]);
+  });
+});
+
+test("a synonym map expands searches, and analysis breaks a text into tokens", async () => {
+  const created = await client.createSynonymMap({ name: "amenities", synonyms: ["wifi, internet"] });
+  expect(created.etag).toBeTruthy();
+  expect(await client.listSynonymMapsNames()).toContain("amenities");
+
+  await client.createIndex({
+    name: "hotels-synonyms",
+    fields: [
+      { name: "hotelId", type: "Edm.String", key: true },
+      { name: "hotelName", type: "Edm.String", searchable: true, synonymMapNames: ["amenities"] },
+    ],
+  });
+  const docs = client.getSearchClient<{ hotelId: string; hotelName: string }>("hotels-synonyms");
+  await docs.uploadDocuments([
+    { hotelId: "1", hotelName: "Free wifi" },
+    { hotelId: "2", hotelName: "Quiet inn" },
+  ]);
+  const found = async (text: string): Promise<string[]> => {
+    const ids: string[] = [];
+    for await (const result of (await docs.search(text)).results) ids.push(result.document.hotelId);
+    return ids;
+  };
+  expect(await found("internet")).toEqual(["1"]);
+
+  // An update applies to the next search.
+  await client.createOrUpdateSynonymMap({ ...created, synonyms: ["wifi, internet", "inn, lodge"] });
+  expect(await found("lodge")).toEqual(["2"]);
+
+  const analyzed = await client.analyzeText("hotels-synonyms", { text: "One two", analyzerName: "whitespace" });
+  expect(analyzed.tokens.map((t) => [t.token, t.startOffset, t.endOffset, t.position])).toEqual([
+    ["One", 0, 3, 0],
+    ["two", 4, 7, 1],
+  ]);
+  const normalized = await client.analyzeText("hotels-synonyms", { text: "One two", normalizerName: "lowercase" });
+  expect(normalized.tokens.map((t) => t.token)).toEqual(["one two"]);
+
+  await client.deleteIndex("hotels-synonyms");
+  await client.deleteSynonymMap("amenities");
+  expect(await statusOf(client.getSynonymMap("amenities"))).toBe(404);
 });

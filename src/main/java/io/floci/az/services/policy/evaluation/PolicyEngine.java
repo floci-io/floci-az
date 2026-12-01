@@ -30,8 +30,9 @@ import java.util.Set;
  * "top-level provider resources"; a PATCH is evaluated on the stored resource with the patch applied
  * ({@code properties} merged, {@code tags} replaced), or on its own body when the resource cannot be read;
  * a PATCH that changes only {@code tags} is evaluated against the definitions whose condition inspects tags;
- * {@code modify}, {@code denyAction}, {@code auditIfNotExists}, {@code deployIfNotExists}, {@code manual}
- * and the resource-provider modes evaluate to nothing.
+ * {@code modify}, {@code auditIfNotExists}, {@code deployIfNotExists}, {@code manual} and the resource-provider
+ * modes evaluate to nothing; {@code denyAction} refuses a DELETE of the resource or resource group its rule
+ * matches, but not the delete of the resource group that holds a matching resource.
  */
 @ApplicationScoped
 public class PolicyEngine {
@@ -40,6 +41,10 @@ public class PolicyEngine {
 
     private static final String MANAGEMENT_GROUPS = "providers/microsoft.management/managementgroups/";
     private static final String RESOURCE_GROUP_TYPE = "Microsoft.Resources/subscriptions/resourceGroups";
+    private static final Set<String> IDENTITY_SELECTORS = Set.of("userprincipalid", "groupprincipalid");
+    /** The types Azure exempts from denyAction, to prevent lockout scenarios. */
+    private static final Set<String> DENY_ACTION_EXEMPT_TYPES = Set.of("microsoft.authorization/denyassignments",
+        "microsoft.authorization/locks", "microsoft.blueprint/blueprintassignments", "microsoft.resources/deploymentstacks");
 
     /**
      * Request-time facts the rule hands the engine.
@@ -113,6 +118,22 @@ public class PolicyEngine {
             return !id.isCollection() && id.name() != null && !isPolicyResource(id);
         }
         return isResourceGroupPath(id);
+    }
+
+    /**
+     * True for a delete the engine evaluates against {@code denyAction}: a DELETE of one provider resource or of
+     * a resource group.
+     */
+    public static boolean evaluatesDelete(ArmCall call) {
+        ArmResourceId id = call.id();
+        if (id == null || !"DELETE".equals(call.method())) {
+            return false;
+        }
+        if (id.providerNamespace() == null) {
+            return isResourceGroupPath(id);
+        }
+        return !id.isCollection() && id.name() != null && !isPolicyResource(id)
+            && !DENY_ACTION_EXEMPT_TYPES.contains(resourceType(id).toLowerCase(Locale.ROOT));
     }
 
     /** The policy resources themselves are not evaluated, so a deny can never lock policy management out. */
@@ -196,6 +217,7 @@ public class PolicyEngine {
         List<Match> denials = new ArrayList<>();
         List<Evaluation> evaluations = new ArrayList<>();
         boolean changed = false;
+        boolean deleting = "DELETE".equals(call.method());
         for (String phase : List.of("append", "deny", "audit", "other")) {
             for (Candidate candidate : candidates) {
                 String effect = candidate.effect();
@@ -205,11 +227,11 @@ public class PolicyEngine {
                     case "audit" -> effect.equals("audit");
                     default -> !Set.of("append", "deny", "audit", "disabled").contains(effect);
                 };
-                if (!inPhase || !isApplicable(candidate, base)
+                if (!inPhase || (deleting && !deniesDelete(candidate)) || !isApplicable(candidate, base)
                         || (request.tagsOnly() && !inspectsTags(candidate, base))) {
                     continue;
                 }
-                if (isExempt(candidate, resourceKey, content, resourceType)) {
+                if (isExempt(candidate, resourceKey, content, resourceType, request.readOnly() ? null : request.identity())) {
                     evaluations.add(evaluation(candidate, false, true));
                     continue;
                 }
@@ -244,7 +266,7 @@ public class PolicyEngine {
                         changed = true;
                         evaluations.set(verdict, evaluation(candidate, false, false));
                     }
-                } else if ("deny".equals(effect) && match.enforced()) {
+                } else if (("deny".equals(effect) || deleting) && match.enforced()) {
                     denials.add(match);
                 }
                 matches.add(match);
@@ -256,6 +278,24 @@ public class PolicyEngine {
     private static Evaluation evaluation(Candidate candidate, boolean matched, boolean exempt) {
         return new Evaluation(candidate.assignment(), candidate.definition(), candidate.setDefinition(), candidate.referenceId(),
             candidate.effect(), candidate.parameters(), matched, exempt);
+    }
+
+    /**
+     * A {@code denyAction} whose details name the delete action, the only action Azure supports. A candidate whose
+     * parameters could not be resolved has lost its effect, so an override decides, or else its details alone.
+     */
+    private static boolean deniesDelete(Candidate candidate) {
+        Object rule = properties(candidate.definition()).get("policyRule");
+        Object then = rule instanceof Map<?, ?> r ? ResourceFields.get(r, "then") : null;
+        Object details = then instanceof Map<?, ?> t ? ResourceFields.get(t, "details") : null;
+        Object actionNames = details instanceof Map<?, ?> d ? ResourceFields.get(d, "actionNames") : null;
+        String effect = candidate.effect();
+        if (candidate.error() != null) {
+            String overridden = overriddenEffect(candidate.assignment(), candidate.referenceId());
+            effect = overridden == null ? "denyaction" : overridden;
+        }
+        return "denyaction".equals(effect) && actionNames instanceof List<?> names
+            && names.stream().anyMatch(name -> "delete".equalsIgnoreCase(String.valueOf(name)));
     }
 
     /** Whether the definition's mode covers the resource and the definition carries a rule to evaluate. */
@@ -284,7 +324,8 @@ public class PolicyEngine {
                 }
             }
         }
-        return selectorsAdmit(properties(assignment).get("resourceSelectors"), content, resourceType);
+        // The identity selectors belong to exemptions: on an assignment they select nothing.
+        return selectorsAdmit(properties(assignment).get("resourceSelectors"), content, resourceType, null);
     }
 
     /** A scope covers a resource at or below it; a management group covers every subscription (no hierarchy). */
@@ -298,8 +339,14 @@ public class PolicyEngine {
         return resourceKey.equals(scopeKey) || resourceKey.startsWith(scopeKey + "/");
     }
 
-    /** Resource selectors admit a resource when any selector set matches it in full; none means all resources. */
-    static boolean selectorsAdmit(Object resourceSelectors, Map<String, Object> content, String resourceType) {
+    /**
+     * Resource selectors admit a resource when any selector set matches it in full; none means all resources.
+     *
+     * @param identity the caller's claims, or null when there is no caller to exempt: an identity selector then
+     *                 matches nothing, whichever of {@code in} and {@code notIn} it uses
+     */
+    static boolean selectorsAdmit(Object resourceSelectors, Map<String, Object> content, String resourceType,
+                                  Map<String, Object> identity) {
         if (!(resourceSelectors instanceof List<?> sets) || sets.isEmpty()) {
             return true;
         }
@@ -313,7 +360,7 @@ public class PolicyEngine {
             }
             boolean all = true;
             for (Object selector : list) {
-                if (!(selector instanceof Map<?, ?> s) || !selectorMatches(s, content, resourceType)) {
+                if (!(selector instanceof Map<?, ?> s) || !selectorMatches(s, content, resourceType, identity)) {
                     all = false;
                     break;
                 }
@@ -325,21 +372,28 @@ public class PolicyEngine {
         return false;
     }
 
-    private static boolean selectorMatches(Map<?, ?> selector, Map<String, Object> content, String resourceType) {
+    private static boolean selectorMatches(Map<?, ?> selector, Map<String, Object> content, String resourceType,
+                                           Map<String, Object> identity) {
         String kind = String.valueOf(ResourceFields.get(selector, "kind")).toLowerCase(Locale.ROOT);
         Object in = ResourceFields.get(selector, "in");
         Object notIn = ResourceFields.get(selector, "notIn");
-        String subject = switch (kind) {
+        if (identity == null && IDENTITY_SELECTORS.contains(kind)) {
+            return false;
+        }
+        Object subject = switch (kind) {
             case "resourcelocation" -> ResourceFields.normalizeLocation(content.get("location"));
             case "resourcetype" -> resourceType;
             case "resourcewithoutlocation" -> content.get("location") == null ? "subscriptionLevelResources" : null;
+            case "userprincipalid" -> identity.get("oid");
+            case "groupprincipalid" -> identity.get("groups");
             default -> null;
         };
+        List<?> subjects = subject instanceof List<?> several ? several : subject == null ? List.of() : List.of(subject);
         if (in instanceof List<?> allowed) {
-            return subject != null && containsIgnoreCase(allowed, kind.equals("resourcelocation") ? subject : subject);
+            return subjects.stream().anyMatch(s -> containsIgnoreCase(allowed, String.valueOf(s)));
         }
         if (notIn instanceof List<?> blocked) {
-            return subject == null || !containsIgnoreCase(blocked, subject);
+            return subjects.stream().noneMatch(s -> containsIgnoreCase(blocked, String.valueOf(s)));
         }
         return true;
     }
@@ -355,7 +409,8 @@ public class PolicyEngine {
         return false;
     }
 
-    private boolean isExempt(Candidate candidate, String resourceKey, Map<String, Object> content, String resourceType) {
+    private boolean isExempt(Candidate candidate, String resourceKey, Map<String, Object> content, String resourceType,
+                             Map<String, Object> identity) {
         String assignmentId = String.valueOf(candidate.assignment().get("id")).toLowerCase(Locale.ROOT);
         for (Map<String, Object> exemption : store.listExemptions()) {
             Map<String, Object> properties = properties(exemption);
@@ -373,7 +428,7 @@ public class PolicyEngine {
                     && (candidate.referenceId() == null || !containsIgnoreCase(ids, candidate.referenceId()))) {
                 continue;
             }
-            if (!selectorsAdmit(properties.get("resourceSelectors"), content, resourceType)) {
+            if (!selectorsAdmit(properties.get("resourceSelectors"), content, resourceType, identity)) {
                 continue;
             }
             return true;
@@ -537,13 +592,9 @@ public class PolicyEngine {
     private static String resolveEffect(Map<String, Object> assignment, Map<String, Object> definitionProperties,
                                         Map<String, Object> parameters, Map<String, Object> policy, String referenceId,
                                         EvaluationContext valueContext) {
-        if (properties(assignment).get("overrides") instanceof List<?> overrides) {
-            for (Object override : overrides) {
-                if (override instanceof Map<?, ?> o && "policyEffect".equalsIgnoreCase(String.valueOf(ResourceFields.get(o, "kind")))
-                        && overrideSelects(ResourceFields.get(o, "selectors"), referenceId)) {
-                    return String.valueOf(ResourceFields.get(o, "value")).toLowerCase(Locale.ROOT);
-                }
-            }
+        String overridden = overriddenEffect(assignment, referenceId);
+        if (overridden != null) {
+            return overridden;
         }
         Object rule = definitionProperties.get("policyRule");
         Object then = rule instanceof Map<?, ?> r ? ResourceFields.get(r, "then") : null;
@@ -559,6 +610,19 @@ public class PolicyEngine {
             }
         }
         return effect == null ? "disabled" : String.valueOf(effect).toLowerCase(Locale.ROOT);
+    }
+
+    /** The effect an override of the assignment picks for the reference, lowercase; null when none does. */
+    private static String overriddenEffect(Map<String, Object> assignment, String referenceId) {
+        if (properties(assignment).get("overrides") instanceof List<?> overrides) {
+            for (Object override : overrides) {
+                if (override instanceof Map<?, ?> o && "policyEffect".equalsIgnoreCase(String.valueOf(ResourceFields.get(o, "kind")))
+                        && overrideSelects(ResourceFields.get(o, "selectors"), referenceId)) {
+                    return String.valueOf(ResourceFields.get(o, "value")).toLowerCase(Locale.ROOT);
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean overrideSelects(Object selectors, String referenceId) {

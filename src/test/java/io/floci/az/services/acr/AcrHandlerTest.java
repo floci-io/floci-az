@@ -1,14 +1,12 @@
 package io.floci.az.services.acr;
 
+import io.floci.az.testing.NoDockerProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.CoreMatchers.is;
@@ -27,15 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * <p>Always runs in mocked mode (no registry container) regardless of the default in application.yml.
  */
 @QuarkusTest
-@TestProfile(AcrHandlerTest.MockedProfile.class)
+@TestProfile(NoDockerProfile.class)
 public class AcrHandlerTest {
-
-    public static class MockedProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.services.acr.mocked", "true");
-        }
-    }
 
     private static final String SUB = "00000000-0000-0000-0000-000000000001";
     private static final String RG = "test-rg";
@@ -244,5 +235,29 @@ public class AcrHandlerTest {
         given().when().get("/subscriptions/" + SUB + "/resources?api-version=2021-04-01")
                 .then().statusCode(200)
                 .body("value.find { it.name == 'acridx' }.type", is("Microsoft.ContainerRegistry/registries"));
+    }
+
+    @Test
+    void typeAndResourceGroupSegmentsMatchInAnyCase() {
+        String lowered = "/subscriptions/" + SUB + "/resourcegroups/" + RG + "/providers/Microsoft.ContainerRegistry";
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"sku\":{\"name\":\"Basic\"}}")
+                .when().put(lowered + "/REGISTRIES/acrlower" + API)
+                .then().statusCode(201)
+                .body("name", is("acrlower"))
+                .body("type", is("Microsoft.ContainerRegistry/registries"));
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"sku\":{\"name\":\"Basic\"}}")
+                .when().put("/subscriptions/" + SUB + "/resourceGroups/other-rg/providers/Microsoft.ContainerRegistry"
+                        + "/registries/acrother" + API)
+                .then().statusCode(201);
+
+        given().when().get(registry("acrlower") + API)
+                .then().statusCode(200)
+                .body("name", is("acrlower"));
+        given().when().get(lowered + "/registries" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(1))
+                .body("value[0].name", is("acrlower"));
     }
 }

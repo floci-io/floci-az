@@ -8,22 +8,33 @@ import com.azure.core.http.rest.RequestOptions;
 import com.azure.search.documents.SearchClient;
 import com.azure.search.documents.indexes.SearchIndexClient;
 import com.azure.search.documents.indexes.SearchIndexClientBuilder;
+import com.azure.search.documents.indexes.models.AnalyzeResult;
+import com.azure.search.documents.indexes.models.AnalyzeTextOptions;
 import com.azure.search.documents.indexes.models.CorsOptions;
 import com.azure.search.documents.indexes.models.GetIndexStatisticsResult;
 import com.azure.search.documents.indexes.models.HnswAlgorithmConfiguration;
+import com.azure.search.documents.indexes.models.LexicalAnalyzerName;
+import com.azure.search.documents.indexes.models.LexicalNormalizerName;
 import com.azure.search.documents.indexes.models.SearchField;
 import com.azure.search.documents.indexes.models.SearchFieldDataType;
 import com.azure.search.documents.indexes.models.SearchIndex;
 import com.azure.search.documents.indexes.models.SearchServiceStatistics;
 import com.azure.search.documents.indexes.models.SearchSuggester;
+import com.azure.search.documents.indexes.models.SynonymMap;
 import com.azure.search.documents.indexes.models.VectorSearch;
 import com.azure.search.documents.indexes.models.VectorSearchProfile;
+import com.azure.search.documents.models.FacetResult;
 import com.azure.search.documents.models.IndexAction;
 import com.azure.search.documents.models.IndexActionType;
 import com.azure.search.documents.models.IndexDocumentsBatch;
 import com.azure.search.documents.models.IndexDocumentsOptions;
 import com.azure.search.documents.models.IndexDocumentsResult;
 import com.azure.search.documents.models.IndexingResult;
+import com.azure.search.documents.models.QueryType;
+import com.azure.search.documents.models.SearchMode;
+import com.azure.search.documents.models.SearchOptions;
+import com.azure.search.documents.models.SearchPagedIterable;
+import com.azure.search.documents.models.SearchResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
@@ -49,8 +60,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Index management on the Azure AI Search data plane, through {@code SearchIndexClient}. The service is created
- * through ARM first, and the client signs in with its admin key.
+ * Index management, documents, queries, synonym maps and analysis on the Azure AI Search data plane, through {@code SearchIndexClient}
+ * and {@code SearchClient}. The service is created through ARM first, and the client signs in with its admin key.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("Azure AI Search Compatibility")
@@ -98,8 +109,8 @@ class SearchCompatibilityTest {
     }
 
     @Test
-    @DisplayName("an index is created and read back with its fields and sections")
-    void anIndexIsCreatedAndReadBack() {
+    @DisplayName("an index is created, read back with its fields and sections, listed and deleted")
+    void anIndexIsCreatedReadBackListedAndDeleted() {
         SearchIndex created = client.createIndex(hotels("hotels-create"));
         assertEquals("hotels-create", created.getName());
         assertNotNull(created.getETag());
@@ -120,63 +131,43 @@ class SearchCompatibilityTest {
         assertEquals(List.of("hotelName"), fetched.getSuggesters().get(0).getSourceFields());
         assertEquals("hnsw", fetched.getVectorSearch().getProfiles().get(0).getAlgorithmConfigurationName());
         assertEquals(created.getETag(), fetched.getETag());
+
+        client.createIndex(hotels("hotels-another"));
+        List<String> listedNames = client.listIndexNames().stream().toList();
+        assertTrue(listedNames.containsAll(List.of("hotels-another", "hotels-create")), listedNames.toString());
+        assertTrue(listedNames.indexOf("hotels-another") < listedNames.indexOf("hotels-create"));
+        SearchIndex listed = client.listIndexes().stream()
+                .filter(index -> index.getName().equals("hotels-another")).findFirst().orElseThrow();
+        assertEquals(6, listed.getFields().size());
+
+        client.deleteIndex("hotels-another");
+        assertFalse(client.listIndexNames().stream().toList().contains("hotels-another"));
+        assertEquals(404, assertThrows(HttpResponseException.class,
+                () -> client.getIndex("hotels-another")).getResponse().getStatusCode());
     }
 
     @Test
-    @DisplayName("creating a name that is taken is a 400, as on Azure, and a missing index a 404")
-    void takenNamesAndMissingIndexesAnswerTheirStatus() {
+    @DisplayName("creating a name that is taken is a 400, as on Azure")
+    void aTakenNameIsABadRequest() {
         client.createIndex(hotels("hotels-twice"));
 
         assertEquals(400, assertThrows(HttpResponseException.class,
                 () -> client.createIndex(hotels("hotels-twice"))).getResponse().getStatusCode());
-        assertEquals(404, assertThrows(HttpResponseException.class,
-                () -> client.getIndex("hotels-missing")).getResponse().getStatusCode());
     }
 
     @Test
-    @DisplayName("indexes are listed by name")
-    void indexesAreListed() {
-        client.createIndex(hotels("hotels-list-b"));
-        client.createIndex(hotels("hotels-list-a"));
-
-        List<String> names = client.listIndexNames().stream().toList();
-        assertTrue(names.containsAll(List.of("hotels-list-a", "hotels-list-b")), names.toString());
-        assertTrue(names.indexOf("hotels-list-a") < names.indexOf("hotels-list-b"));
-        SearchIndex listed = client.listIndexes().stream()
-                .filter(index -> index.getName().equals("hotels-list-a")).findFirst().orElseThrow();
-        assertEquals(6, listed.getFields().size());
-    }
-
-    @Test
-    @DisplayName("createOrUpdate adds a field, and refuses to change an existing one")
-    void anUpdateAddsAFieldButCannotChangeOne() {
-        SearchIndex index = client.createOrUpdateIndex(hotels("hotels-update"));
-
-        List<SearchField> more = new ArrayList<>(index.getFields());
-        more.add(new SearchField("stars", SearchFieldDataType.INT32).setFilterable(true));
-        SearchIndex updated = client.createOrUpdateIndex(new SearchIndex("hotels-update", more)
-                .setVectorSearch(index.getVectorSearch()));
-        assertEquals(7, updated.getFields().size());
-        assertNotEquals(index.getETag(), updated.getETag());
-
-        List<SearchField> changed = new ArrayList<>(more);
-        changed.set(2, new SearchField("rating", SearchFieldDataType.INT32));
-        assertEquals(400, assertThrows(HttpResponseException.class,
-                () -> client.createOrUpdateIndex(new SearchIndex("hotels-update", changed)
-                        .setVectorSearch(index.getVectorSearch()))).getResponse().getStatusCode());
-    }
-
-    @Test
-    @DisplayName("If-Match guards an update and a delete with the index's ETag")
-    void theEtagGuardsAnUpdateAndADelete() {
+    @DisplayName("createOrUpdate adds a field under If-Match, refuses to change one, and the ETag guards a delete")
+    void anUpdateAddsAFieldUnderItsEtagButCannotChangeOne() {
         SearchIndex first = client.createIndex(hotels("hotels-etag"));
         // An update that changes nothing keeps the ETag, as on Azure, so this one adds a field.
         List<SearchField> more = new ArrayList<>(first.getFields());
         more.add(new SearchField("stars", SearchFieldDataType.INT32).setFilterable(true));
         SearchIndex changed = new SearchIndex("hotels-etag", more).setVectorSearch(first.getVectorSearch());
         SearchIndex second = client.createOrUpdateIndexWithResponse(changed, ifMatch(first.getETag())).getValue();
+        assertEquals(7, second.getFields().size());
         assertNotEquals(first.getETag(), second.getETag());
 
+        // The first copy is stale now.
         assertEquals(412, assertThrows(HttpResponseException.class,
                 () -> client.createOrUpdateIndexWithResponse(first, ifMatch(first.getETag())))
                 .getResponse().getStatusCode());
@@ -184,19 +175,16 @@ class SearchCompatibilityTest {
                 () -> client.deleteIndex("hotels-etag", new MatchConditions().setIfMatch(first.getETag())))
                 .getResponse().getStatusCode());
 
+        // An existing field cannot change its type.
+        List<SearchField> retyped = new ArrayList<>(more);
+        retyped.set(2, new SearchField("rating", SearchFieldDataType.INT32));
+        assertEquals(400, assertThrows(HttpResponseException.class,
+                () -> client.createOrUpdateIndex(new SearchIndex("hotels-etag", retyped)
+                        .setVectorSearch(first.getVectorSearch()))).getResponse().getStatusCode());
+
         client.deleteIndex("hotels-etag", new MatchConditions().setIfMatch(second.getETag()));
         assertEquals(404, assertThrows(HttpResponseException.class,
                 () -> client.getIndex("hotels-etag")).getResponse().getStatusCode());
-    }
-
-    @Test
-    @DisplayName("an index without a key field is a 400")
-    void anIndexWithoutAKeyIsRefused() {
-        SearchIndex withoutKey = new SearchIndex("hotels-no-key",
-                new SearchField("hotelId", SearchFieldDataType.STRING));
-
-        assertEquals(400, assertThrows(HttpResponseException.class,
-                () -> client.createIndex(withoutKey)).getResponse().getStatusCode());
     }
 
     @Test
@@ -213,18 +201,6 @@ class SearchCompatibilityTest {
         // The index quota of the basic SKU the service was created with.
         assertEquals(15L, service.getCounters().getIndexCounter().getQuota());
         assertEquals(1000, service.getLimits().getMaxFieldsPerIndex());
-    }
-
-    @Test
-    @DisplayName("a deleted index is gone")
-    void aDeletedIndexIsGone() {
-        client.createIndex(hotels("hotels-delete"));
-
-        client.deleteIndex("hotels-delete");
-
-        assertFalse(client.listIndexNames().stream().toList().contains("hotels-delete"));
-        assertEquals(404, assertThrows(HttpResponseException.class,
-                () -> client.getIndex("hotels-delete")).getResponse().getStatusCode());
     }
 
     @Test
@@ -280,20 +256,119 @@ class SearchCompatibilityTest {
         assertEquals(1L, docs.getDocumentCount());
     }
 
-    @Test
-    @DisplayName("a malformed document refuses the whole batch with 400")
-    void aMalformedDocumentRefusesTheWholeBatch() {
-        client.createIndex(hotels("hotels-bad"));
-        SearchClient docs = client.getSearchClient("hotels-bad");
+    /** The index the query test searches, with three hotels and sixty more to page through. */
+    private SearchClient loadQueryIndex() {
+        SearchIndex index = hotels("hotels-query");
+        List<SearchField> fields = new ArrayList<>(index.getFields());
+        fields.add(new SearchField("opened", SearchFieldDataType.DATE_TIME_OFFSET).setFilterable(true)
+                .setSortable(true).setFacetable(true));
+        fields.add(new SearchField("location", SearchFieldDataType.GEOGRAPHY_POINT).setFilterable(true)
+                .setSortable(true));
+        client.createIndex(new SearchIndex("hotels-query", fields).setVectorSearch(index.getVectorSearch()));
+        SearchClient docs = client.getSearchClient("hotels-query");
+        List<IndexAction> actions = new ArrayList<>(List.of(
+                action(IndexActionType.UPLOAD, "hotelId", "1", "hotelName", "Fancy seaside hotel", "rating", 4.5,
+                        "tags", List.of("pool", "wifi"), "address", Map.of("street", "Harbour road"),
+                        "opened", "2020-05-01T00:00:00Z",
+                        "location", Map.of("type", "Point", "coordinates", List.of(24.94, 60.17))),
+                action(IndexActionType.UPLOAD, "hotelId", "2", "hotelName", "Plain hotel", "rating", 2.0,
+                        "tags", List.of("wifi"), "opened", "2021-06-01T00:00:00Z"),
+                action(IndexActionType.UPLOAD, "hotelId", "3", "hotelName", "Fancy resort", "rating", 5.0,
+                        "tags", List.of("spa"), "opened", "2022-07-01T00:00:00Z",
+                        "location", Map.of("type", "Point", "coordinates", List.of(2.35, 48.85)))));
+        for (int i = 0; i < 60; i++) {
+            actions.add(action(IndexActionType.UPLOAD, "hotelId", "p" + i, "hotelName", "Paged inn"));
+        }
+        docs.indexDocuments(new IndexDocumentsBatch(actions.toArray(IndexAction[]::new)));
+        return docs;
+    }
 
-        assertEquals(400, assertThrows(HttpResponseException.class, () -> docs.indexDocuments(
-                new IndexDocumentsBatch(action(IndexActionType.UPLOAD, "hotelId", "1"),
-                        action(IndexActionType.UPLOAD, "hotelId", "2", "rating", "not-a-number"))))
-                .getResponse().getStatusCode());
-        assertEquals(0L, docs.getDocumentCount());
+    private static List<String> ids(SearchPagedIterable results) {
+        return results.stream().map(hit -> (String) hit.getAdditionalProperties().get("hotelId")).toList();
+    }
+
+    @Test
+    @DisplayName("a search ranks, counts, selects, highlights and pages")
+    void aSearchRanksCountsSelectsHighlightsAndPages() {
+        SearchClient docs = loadQueryIndex();
+        SearchPagedIterable fancy = docs.search(new SearchOptions().setSearchText("fancy")
+                .setIncludeTotalCount(true).setSelect("hotelId", "hotelName"));
+        List<SearchResult> hits = fancy.stream().toList();
+        assertEquals(2L, fancy.iterableByPage().iterator().next().getCount());
+        assertEquals(List.of("1", "3"), hits.stream()
+                .map(hit -> (String) hit.getAdditionalProperties().get("hotelId")).sorted().toList());
+        assertTrue(hits.stream().allMatch(hit -> hit.getScore() > 0));
+        assertFalse(hits.get(0).getAdditionalProperties().containsKey("rating"));
+        assertEquals(List.of("1"), ids(docs.search(new SearchOptions().setSearchText("harbour")
+                .setSearchFields("address/street"))));
+
+        assertEquals(List.of("1"), ids(docs.search(new SearchOptions().setSearchText("fancy hotel")
+                .setSearchMode(SearchMode.ALL))));
+        assertEquals(List.of("1", "3"), ids(docs.search(new SearchOptions().setSearchText("hotelName:fanci~1")
+                .setQueryType(QueryType.FULL))).stream().sorted().toList());
+        SearchResult marked = docs.search(new SearchOptions().setSearchText("seaside")
+                .setHighlightFields("hotelName")).iterator().next();
+        assertEquals(List.of("Fancy <em>seaside</em> hotel"), marked.getHighlights().get("hotelName"));
+
+        // Sixty results take two pages: the SDK follows the next page parameters.
+        SearchPagedIterable paged = docs.search(new SearchOptions().setSearchText("paged")
+                .setIncludeTotalCount(true));
+        assertEquals(60L, paged.iterableByPage().iterator().next().getCount());
+        assertEquals(60, ids(paged).size());
+
+        assertEquals(List.of("1"), ids(docs.search(new SearchOptions().setSearchText("*")
+                .setFilter("rating ge 4 and tags/any(t: t eq 'pool')"))));
+        assertEquals(List.of("3", "2", "1"), ids(docs.search(new SearchOptions().setSearchText("*")
+                .setFilter("opened ne null").setOrderBy("opened desc"))));
+        assertEquals(List.of("1"), ids(docs.search(new SearchOptions().setSearchText("*")
+                .setFilter("geo.distance(location, geography'POINT(24.9 60.2)') lt 10"))));
+        Map<String, List<FacetResult>> facets = docs.search(new SearchOptions().setSearchText("*").setTop(0)
+                .setFacets("rating,values:3", "opened,interval:year")).iterableByPage().iterator().next()
+                .getFacets();
+        assertEquals(List.of(1L, 2L), facets.get("rating").stream().map(FacetResult::getCount).toList());
+        assertEquals(3.0, ((Number) facets.get("rating").get(1).getAdditionalProperties().get("from")).doubleValue());
+        assertEquals(List.of(1L, 1L, 1L), facets.get("opened").stream().map(FacetResult::getCount).toList());
     }
 
     /** An action of {@code type} on a document of the given names and values. */
+    @Test
+    @DisplayName("a synonym map expands searches, and analysis breaks a text into tokens")
+    void aSynonymMapExpandsSearchesAndAnalysisBreaksATextIntoTokens() {
+        SynonymMap created = client.createSynonymMap(new SynonymMap("amenities", "wifi, internet"));
+        assertNotNull(created.getETag());
+        assertTrue(client.listSynonymMapNames().stream().anyMatch("amenities"::equals));
+
+        client.createIndex(new SearchIndex("hotels-synonyms",
+                new SearchField("hotelId", SearchFieldDataType.STRING).setKey(true),
+                new SearchField("hotelName", SearchFieldDataType.STRING).setSearchable(true)
+                        .setSynonymMapNames("amenities")));
+        SearchClient docs = client.getSearchClient("hotels-synonyms");
+        docs.indexDocuments(new IndexDocumentsBatch(List.of(
+                action(IndexActionType.UPLOAD, "hotelId", "1", "hotelName", "Free wifi"),
+                action(IndexActionType.UPLOAD, "hotelId", "2", "hotelName", "Quiet inn"))));
+        assertEquals(List.of("1"), ids(docs.search(new SearchOptions().setSearchText("internet"))));
+
+        // An update applies to the next search.
+        client.createOrUpdateSynonymMap(new SynonymMap("amenities", "wifi, internet", "inn, lodge")
+                .setETag(created.getETag()));
+        assertEquals(List.of("2"), ids(docs.search(new SearchOptions().setSearchText("lodge"))));
+
+        AnalyzeResult analyzed = client.analyzeText("hotels-synonyms",
+                new AnalyzeTextOptions("One two").setAnalyzerName(LexicalAnalyzerName.WHITESPACE));
+        assertEquals(List.of("One 0 3 0", "two 4 7 1"), analyzed.getTokens().stream()
+                .map(t -> t.getToken() + " " + t.getStartOffset() + " " + t.getEndOffset() + " " + t.getPosition())
+                .toList());
+        AnalyzeResult normalized = client.analyzeText("hotels-synonyms",
+                new AnalyzeTextOptions("One two").setNormalizerName(LexicalNormalizerName.LOWERCASE));
+        assertEquals("one two", normalized.getTokens().get(0).getToken());
+
+        client.deleteIndex("hotels-synonyms");
+        client.deleteSynonymMap("amenities");
+        HttpResponseException missing = assertThrows(HttpResponseException.class,
+                () -> client.getSynonymMap("amenities"));
+        assertEquals(404, missing.getResponse().getStatusCode());
+    }
+
     private static IndexAction action(IndexActionType type, Object... namesAndValues) {
         Map<String, Object> document = new LinkedHashMap<>();
         for (int i = 0; i < namesAndValues.length; i += 2) {

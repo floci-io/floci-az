@@ -14,11 +14,15 @@ in-process.
 
 ## Supported
 
-- **Management service** resources: create, get, list (by resource group and across the subscription), delete, and
-  `checkNameAvailability`.
+- **Management service** resources: create, get, update (`PATCH`), list (by resource group and across the
+  subscription), delete, and `checkNameAvailability`. A service keeps its `tags` and its managed `identity`.
+  A `SystemAssigned` identity gets a `principalId`, kept across later writes, and the `tenantId`; each entry of
+  `userAssignedIdentities` answers the `principalId` and `clientId` of that Managed Identity resource. A `PATCH`
+  replaces the tags, identity, SKU fields and properties it sends and keeps the rest, and answers `200` with the
+  service at once, which the long-running-operation pollers of the SDKs and azurerm read as finished.
 - **API** resources: create, get, list, delete.
 - **Operation** resources: create, get, list, delete.
-- **Policy** resources at service, API, and operation scope.
+- **Policy** resources at service, product, API, and operation scope. The gateway applies them in that order; a product policy applies to a request made with a subscription key of that product, and goes when the product is deleted.
 - **Product** resources and product-to-API links.
 - **Subscription** resources with gateway subscription-key enforcement.
 - **Named values**, including secret named values whose `properties.value` is not exposed in ARM responses.
@@ -43,12 +47,21 @@ covered by the references floci-az is checked against. To mock an API without a 
 
 The policy engine intentionally supports a focused subset:
 
-- `<set-header>` with `exists-action="override" | skip | append | delete`
-- `<set-query-parameter>` with `exists-action="override" | skip | delete`
-- `<rewrite-uri template="...">`
-- `<set-backend-service base-url="...">` and `<set-backend-service backend-id="...">`
-- `<return-response>` with nested `<set-status code="...">` and `<set-body>`
+- `<set-header>` with `exists-action="override" | skip | append | delete`: in `<inbound>` and `<backend>` it sets
+  the request header sent to the backend; in `<outbound>` it sets, appends to or deletes a header of the backend's
+  response before it reaches the caller, one header value per `<value>` element (so two `Set-Cookie` lines stay two)
+- `<set-query-parameter>` with `exists-action="override" | skip | delete`, in `<inbound>` and `<backend>`
+- `<rewrite-uri template="...">`, in `<inbound>`
+- `<set-backend-service base-url="...">` and `<set-backend-service backend-id="...">`, in `<inbound>` and `<backend>`
+- `<return-response>` with nested `<set-status code="...">`, `<set-header>` and `<set-body>`, in `<inbound>` and
+  `<backend>`; the response carries only the headers set inside it, and no `<outbound>` policy runs on it
 - Named-value interpolation with `{{name}}` in supported policy values
+
+Each policy acts only in the sections listed above; the same element elsewhere is ignored, and `<on-error>` is not
+interpreted. Scopes compose outermost first (service, product, API, operation) in every section, which matches the
+usual placement of `<base />` at the start of each section. The gateway passes the backend's response headers on to
+the caller, except the hop-by-hop and framing ones (`Connection`, `Content-Length`, `Transfer-Encoding` and the like) and any
+header the backend's `Connection` header names.
 
 ## Deleted services
 

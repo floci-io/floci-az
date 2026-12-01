@@ -1,7 +1,7 @@
 package io.floci.az.services.policyinsights;
 
+import io.floci.az.testing.NoDockerProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,7 +9,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -21,17 +20,9 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
-@TestProfile(PolicyInsightsTest.MockedRedis.class)
+@TestProfile(NoDockerProfile.class)
 @DisplayName("Policy Insights: compliance states from evaluations and scans, queries, summaries, trigger evaluation")
 class PolicyInsightsTest {
-
-    /** The scans need Redis records, not Valkey containers. */
-    public static class MockedRedis implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.services.redis.mocked", "true");
-        }
-    }
 
     private static final String SUB = "aaaaaaaa-4444-4444-4444-000000000001";
     private static final String SUB_SCOPE = "/subscriptions/" + SUB;
@@ -172,6 +163,25 @@ class PolicyInsightsTest {
         query(SUB_SCOPE, "").statusCode(200).body("'@odata.count'", equalTo(1));
         given().when().delete(ASSIGNMENT + POLICY_API).then().statusCode(200);
         query(SUB_SCOPE, "").statusCode(200).body("'@odata.count'", equalTo(0));
+    }
+
+    @Test
+    void scansApplyNoIdentityExemption() {
+        storageAccount("weaksa", "TLS1_0");
+
+        for (String selector : List.of(
+                "{\"kind\": \"userPrincipalId\", \"in\": [\"user-1\"]}", "{\"kind\": \"userPrincipalId\", \"notIn\": [\"user-1\"]}",
+                "{\"kind\": \"groupPrincipalId\", \"in\": [\"group-1\"]}", "{\"kind\": \"groupPrincipalId\", \"notIn\": [\"group-1\"]}")) {
+            given().contentType("application/json")
+                    .body("{\"properties\": {\"policyAssignmentId\": \"" + ASSIGNMENT + "\", \"exemptionCategory\": \"Waiver\","
+                            + " \"resourceSelectors\": [{\"name\": \"callers\", \"selectors\": [" + selector + "]}]}}")
+                    .when().put(RG_SCOPE + AUTH + "/policyExemptions/callers?api-version=2022-07-01-preview")
+                    .then().statusCode(isOneOf(200, 201));
+            given().when().post(RG_SCOPE + "/providers/Microsoft.PolicyInsights/policyStates/latest/triggerEvaluation" + INSIGHTS_API)
+                    .then().statusCode(202);
+            query(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/weaksa", "").statusCode(200)
+                    .body("'@odata.count'", equalTo(1)).body("value[0].complianceState", equalTo("NonCompliant"));
+        }
     }
 
     @Test
