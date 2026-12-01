@@ -194,7 +194,8 @@ with a destination and no `logs` or `metrics` is accepted, as Azure accepts it, 
   '{name}' doesn't exist."}`. This text is taken from Azure CLI output of 2021; no later capture was found.
 - **Categories**: `diagnosticSettingsCategories` on a subscription answers `400 ResourceTypeNotSupported`
   (`The resource type '/' does not support diagnostic settings.`), as Azure does. The categories of each resource
-  type are not modelled: on a resource it answers `404`.
+  type are not modelled: on a resource the list answers `200` with no category, `{"value": []}`, rather than
+  made-up ones, and a named category answers `404`.
 
 With `floci-az.parity-overrides.strict-diagnostic-settings` (on from `parity: strict`), a setting is refused as Azure
 refuses it, with the flat `{"code": ..., "message": ...}` body:

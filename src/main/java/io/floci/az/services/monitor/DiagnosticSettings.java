@@ -66,7 +66,7 @@ final class DiagnosticSettings {
     Response handle(String path, String method, Map<String, Object> body) {
         Matcher categories = CATEGORIES.matcher(path);
         if (categories.find()) {
-            return categories(categories.group(1));
+            return categories(categories.group(1), categories.group(2), method);
         }
         Matcher m = SETTINGS.matcher(path);
         if (!m.find()) {
@@ -315,10 +315,16 @@ final class DiagnosticSettings {
         return retention;
     }
 
-    /** The categories list: not served for a subscription; per resource type, not modelled. */
-    private static Response categories(String resourceUri) {
+    /**
+     * The categories: not served for a subscription. A resource type's categories are not modelled, so a resource lists
+     * none, in the collection shape its list answers with, rather than made-up ones; a named category is not found.
+     */
+    private static Response categories(String resourceUri, String name, String method) {
         if (SUBSCRIPTION.matcher(resourceUri).matches()) {
             return error(400, "ResourceTypeNotSupported", "The resource type '/' does not support diagnostic settings.");
+        }
+        if (name == null && "GET".equals(method)) {
+            return json(200, Map.of("value", List.of()));
         }
         return ArmErrors.notFound("Resource not found: " + resourceUri + "/providers/microsoft.insights/diagnosticSettingsCategories");
     }

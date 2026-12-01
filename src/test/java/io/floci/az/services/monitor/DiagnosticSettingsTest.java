@@ -107,7 +107,7 @@ class DiagnosticSettingsTest {
     }
 
     @Test
-    void aMissingSettingIsResourceNotFoundAndTheCategoriesListIsNotServedForASubscription() {
+    void aMissingSettingIsResourceNotFoundAndTheCategoriesListIsEmptyOnAResourceAndNotServedForASubscription() {
         given().when().get(VAULT + SETTINGS + "missing" + API).then().statusCode(404)
                 .body("code", equalTo("ResourceNotFound"))
                 .body("message", equalTo("The diagnostic setting 'missing' doesn't exist."));
@@ -115,8 +115,10 @@ class DiagnosticSettingsTest {
                 .body("code", equalTo("ResourceTypeNotSupported"))
                 .body("message", equalTo("The resource type '/' does not support diagnostic settings."));
         put(VAULT + SETTINGS + "audit", "{\"properties\": {\"storageAccountId\": \"" + STORAGE + "\"}}", 200);
-        given().when().get(VAULT + "/providers/Microsoft.Insights/diagnosticSettingsCategories" + API).then()
-                .statusCode(404);
+        assertEquals(Map.of("value", List.of()),
+                given().when().get(VAULT + "/providers/Microsoft.Insights/diagnosticSettingsCategories" + API).then()
+                        .statusCode(200).contentType("application/json").extract().jsonPath().getMap(""),
+                "a resource's categories are not modelled: none is made up, even with a setting saved");
     }
 
     @Test
