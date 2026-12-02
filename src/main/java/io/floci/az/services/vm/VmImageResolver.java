@@ -57,7 +57,7 @@ public class VmImageResolver {
             return s.startsWith("11") ? "debian:11" : "debian:12";
         }
         if (off.contains("alpine") || s.contains("alpine")) {
-            return "alpine:latest";
+            return "alpine:3.24";
         }
 
         LOG.warnv("Unknown imageReference {0}/{1}/{2}; falling back to {3}",

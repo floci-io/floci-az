@@ -771,7 +771,7 @@ public interface EmulatorConfig {
         boolean mocked();
 
         /** Docker image for the k3s container. */
-        @WithDefault("rancher/k3s:latest")
+        @WithDefault("rancher/k3s:v1.37.2-k3s1")
         String defaultImage();
 
         /** Start of the host port range for k3s API servers. */
@@ -885,7 +885,7 @@ public interface EmulatorConfig {
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
-        @WithDefault("redpandadata/redpanda:latest")
+        @WithDefault("redpandadata/redpanda:v26.3.1")
         String redpandaImage();
 
         /** Comma-separated consumer group names created on every event hub, e.g. "$Default,my-group". */
@@ -1061,7 +1061,7 @@ public interface EmulatorConfig {
         String acceptEula();
 
         /** Docker image for the SQL Server container. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2025-latest")
+        @WithDefault("mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04")
         String image();
 
         /**
