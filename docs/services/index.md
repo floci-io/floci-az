@@ -53,9 +53,9 @@ The following services spin up Docker containers on demand and require the Docke
 | Service | Docker image | Data plane |
 |---|---|---|
 | **Azure Functions** | User-provided image | HTTP to container |
-| **Azure SQL Database** | `mcr.microsoft.com/mssql/server:2025-latest` | Optional managed mode; TDS direct to container port |
+| **Azure SQL Database** | `mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04` | Optional managed mode; TDS direct to container port |
 | **Cosmos DB engines** | Various (mongo, postgres, cassandra, …) | Protocol direct to container port |
-| **Azure Kubernetes Service** | `rancher/k3s:latest` | kubectl direct to k3s API server port |
+| **Azure Kubernetes Service** | `rancher/k3s:v1.37.2-k3s1` | kubectl direct to k3s API server port |
 | **Azure Database for PostgreSQL** | `postgres:17-alpine` | PostgreSQL wire protocol direct to container port |
 | **Azure Database for MySQL** | `mysql:8.0` | MySQL wire protocol direct to container port |
 | **Azure Database for MariaDB** | `mariadb:10.11` | MySQL wire protocol direct to container port |
