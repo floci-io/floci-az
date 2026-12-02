@@ -43,6 +43,13 @@ public class ActivityLogRule implements ArmRequestRule {
     /** The operations begun and not yet ended, by call identity. */
     private final Map<ArmCall, ActivityLog.RequestFacts> begun = Collections.synchronizedMap(new IdentityHashMap<>());
 
+    /**
+     * The same facts by request identity, for later gate rules: a rule ahead of them may amend the call (the location
+     * rule does), but the request it carries stays the same.
+     */
+    private final Map<AzureRequest, ActivityLog.RequestFacts> byRequest =
+        Collections.synchronizedMap(new IdentityHashMap<>());
+
     @Inject
     public ActivityLogRule(ActivityLog log, EmulatorConfig config) {
         this(log, config.services().monitor().enabled() && config.services().monitor().activityLog().enabled());
@@ -65,6 +72,9 @@ public class ActivityLogRule implements ArmRequestRule {
         }
         ActivityLog.RequestFacts facts = facts(call);
         begun.put(call, facts);
+        if (call.request() != null) {
+            byRequest.put(call.request(), facts);
+        }
         log.record(entry(facts, "BeginRequest", "Started", "", "Informational", Map.of()));
         return ArmVerdict.proceed();
     }
@@ -72,6 +82,9 @@ public class ActivityLogRule implements ArmRequestRule {
     @Override
     public void exit(ArmCall call, Response response) {
         ActivityLog.RequestFacts facts = begun.remove(call);
+        if (call.request() != null) {
+            byRequest.remove(call.request());
+        }
         if (facts == null) {
             return;
         }
@@ -142,6 +155,15 @@ public class ActivityLogRule implements ArmRequestRule {
             return cut > 0 ? path.substring(0, cut) : path;
         }
         return id.id();
+    }
+
+    /**
+     * The facts this rule logged the request's {@code BeginRequest} with, so every entry the request produces shares
+     * its correlation id, even when the client sent none; built afresh only for a request this rule has not entered.
+     */
+    public ActivityLog.RequestFacts requestFacts(ArmCall call) {
+        ActivityLog.RequestFacts facts = call.request() == null ? null : byRequest.get(call.request());
+        return facts != null ? facts : facts(call);
     }
 
     /**

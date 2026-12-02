@@ -706,6 +706,37 @@ class PolicyEvaluationTest {
     }
 
     @Test
+    void withoutAClientCorrelationIdTheDenyAndTheWriteStillShareOne() {
+        definition("tls", TLS_RULE.formatted("deny"), "Secure transfer");
+        assign("tls-assign", DEFINITIONS + "/tls", "{}");
+
+        // A display-name location makes the location rule amend the call ahead of policy evaluation.
+        storageAccount("sa1", "TLS1_0", "East US").statusCode(403);
+
+        String correlationId = policyEvents(null).statusCode(200).body("value", hasSize(1))
+                .extract().path("value[0].correlationId");
+        given().when().get(ACTIVITY_LOG + "&$filter=eventTimestamp ge '" + since + "' and correlationId eq '" + correlationId + "'")
+                .then().statusCode(200)
+                .body("value", hasSize(3))
+                .body("value.category.value", contains("Administrative", "Policy", "Administrative"));
+    }
+
+    @Test
+    void withoutAClientCorrelationIdTheAuditAndTheWriteStillShareOne() {
+        definition("tls", TLS_RULE.formatted("audit"), "Secure transfer");
+        assign("tls-audit", DEFINITIONS + "/tls", "{}");
+
+        storageAccount("sa1", "TLS1_0").statusCode(admitted());
+
+        String correlationId = policyEvents(null).statusCode(200).body("value", hasSize(1))
+                .extract().path("value[0].correlationId");
+        given().when().get(ACTIVITY_LOG + "&$filter=eventTimestamp ge '" + since + "' and correlationId eq '" + correlationId + "'")
+                .then().statusCode(200)
+                .body("value", hasSize(3))
+                .body("value.category.value", Matchers.containsInAnyOrder("Administrative", "Policy", "Administrative"));
+    }
+
+    @Test
     void stateResetClearsThePolicyEvents() {
         definition("tls", TLS_RULE.formatted("deny"), "Secure transfer");
         assign("tls-assign", DEFINITIONS + "/tls", "{}");

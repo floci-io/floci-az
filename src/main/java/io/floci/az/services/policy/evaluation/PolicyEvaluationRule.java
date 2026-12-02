@@ -69,24 +69,27 @@ public class PolicyEvaluationRule implements ArmRequestRule {
 
     private final ComplianceStore compliance;
     private final ActivityLog activityLog;
+    private final ActivityLogRule activityLogRule;
     private final boolean activityLogEnabled;
 
     @Inject
     public PolicyEvaluationRule(PolicyEngine engine, PolicyEvaluationLog log, Instance<ArmRouter> router,
-                                ComplianceStore compliance, ActivityLog activityLog, EmulatorConfig config) {
-        this(engine, log, router, compliance, activityLog,
+                                ComplianceStore compliance, ActivityLog activityLog, ActivityLogRule activityLogRule,
+                                EmulatorConfig config) {
+        this(engine, log, router, compliance, activityLog, activityLogRule,
             config.services().policy().enabled() && config.services().policy().enforcement(),
             config.services().monitor().enabled() && config.services().monitor().activityLog().enabled());
     }
 
     PolicyEvaluationRule(PolicyEngine engine, PolicyEvaluationLog log, Instance<ArmRouter> router,
-                         ComplianceStore compliance, ActivityLog activityLog, boolean enabled,
-                         boolean activityLogEnabled) {
+                         ComplianceStore compliance, ActivityLog activityLog, ActivityLogRule activityLogRule,
+                         boolean enabled, boolean activityLogEnabled) {
         this.engine = engine;
         this.log = log;
         this.router = router;
         this.compliance = compliance;
         this.activityLog = activityLog;
+        this.activityLogRule = activityLogRule;
         this.enabled = enabled;
         this.activityLogEnabled = activityLogEnabled;
     }
@@ -249,9 +252,12 @@ public class PolicyEvaluationRule implements ArmRequestRule {
 
     // ── Activity Log ────────────────────────────────────────────────────────────
 
-    /** The Activity Log facts of the request, or null when the Activity Log is off or would not log this call. */
+    /**
+     * The Activity Log facts the request's own entries carry, so its policy entries share their correlation id; null
+     * when the Activity Log is off or would not log this call.
+     */
     private ActivityLog.RequestFacts facts(ArmCall call) {
-        return activityLogEnabled && ActivityLogRule.isLogged(call) ? ActivityLogRule.facts(call) : null;
+        return activityLogEnabled && ActivityLogRule.isLogged(call) ? activityLogRule.requestFacts(call) : null;
     }
 
     /** One correlation id per request, shared by every entry it produces: the client's, else one made up for it. */
