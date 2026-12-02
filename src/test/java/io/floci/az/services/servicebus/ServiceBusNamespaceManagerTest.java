@@ -15,13 +15,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ServiceBusNamespaceManagerTest {
 
     @Test
-    void brokerQueueConfigurationDisablesGroupingForNonSessionEntities() {
-        for (boolean requiresSession : List.of(false, true)) {
-            var configuration = QueueConfiguration.fromJSON(
-                    ServiceBusNamespaceManager.messageQueueConfiguration("orders", requiresSession));
-            assertEquals(RoutingType.ANYCAST, configuration.getRoutingType());
-            assertEquals(requiresSession ? -1 : 0, configuration.getGroupBuckets());
-        }
+    void brokerQueueConfigurationDisablesGrouping() {
+        var configuration = QueueConfiguration.fromJSON(
+                ServiceBusNamespaceManager.messageQueueConfiguration("orders"));
+        assertEquals(RoutingType.ANYCAST, configuration.getRoutingType());
+        assertEquals(0, configuration.getGroupBuckets());
     }
 
     @Test

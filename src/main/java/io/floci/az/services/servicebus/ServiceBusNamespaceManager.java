@@ -507,13 +507,13 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     jsonArr(queueName, "ANYCAST"));
             jolokiaExec(http, baseUrl, auth, mbean,
                     "createQueue(java.lang.String)",
-                    jsonArr(messageQueueConfiguration(queueName, requiresSession)));
+                    jsonArr(messageQueueConfiguration(queueName)));
             jolokiaExec(http, baseUrl, auth, mbean,
                     "createAddress(java.lang.String,java.lang.String)",
                     jsonArr(deadLetterQueue, "ANYCAST"));
             jolokiaExec(http, baseUrl, auth, mbean,
                     "createQueue(java.lang.String)",
-                    jsonArr(messageQueueConfiguration(deadLetterQueue, false)));
+                    jsonArr(messageQueueConfiguration(deadLetterQueue)));
             createManagementAddress(http, baseUrl, auth, mbean, queueName);
             createManagementAddress(http, baseUrl, auth, mbean, deadLetterQueue);
             applyQueueSettings(http, baseUrl, auth, mbean, queueName, requiresSession,
@@ -714,13 +714,13 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     jsonArr(queueName, "ANYCAST"));
             jolokiaExec(http, baseUrl, auth, mbean,
                     "createQueue(java.lang.String)",
-                    jsonArr(messageQueueConfiguration(queueName, requiresSession)));
+                    jsonArr(messageQueueConfiguration(queueName)));
             jolokiaExec(http, baseUrl, auth, mbean,
                     "createAddress(java.lang.String,java.lang.String)",
                     jsonArr(deadLetterQueue, "ANYCAST"));
             jolokiaExec(http, baseUrl, auth, mbean,
                     "createQueue(java.lang.String)",
-                    jsonArr(messageQueueConfiguration(deadLetterQueue, false)));
+                    jsonArr(messageQueueConfiguration(deadLetterQueue)));
             createManagementAddress(http, baseUrl, auth, mbean, queueName);
             createManagementAddress(http, baseUrl, auth, mbean, deadLetterQueue);
             applyQueueSettings(http, baseUrl, auth, mbean, queueName, requiresSession,
@@ -847,11 +847,14 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                         exclusive, filter, null));
     }
 
-    static String messageQueueConfiguration(String queueName, boolean requiresSession) {
-        // SessionId survives dead-lettering, but a DLQ must not pin that message to one consumer.
+    static String messageQueueConfiguration(String queueName) {
+        // Artemis message grouping stays off, sessions included. A session receiver's selector
+        // already gives it every message of its session, in order, and nothing else. With grouping
+        // on, a delivery pass ends at the first message whose session receiver has no credit, so
+        // one busy session holds back every session queued behind it. Off, a DLQ also does not pin
+        // a message that kept its SessionId to one consumer.
         return "{\"name\":" + jsonString(queueName) + ",\"address\":" + jsonString(queueName)
-                + ",\"routing-type\":\"ANYCAST\",\"durable\":true,\"group-buckets\":"
-                + (requiresSession ? -1 : 0) + "}";
+                + ",\"routing-type\":\"ANYCAST\",\"durable\":true,\"group-buckets\":0}";
     }
 
     private void applyLockMetadata(HttpClient http, String baseUrl, String auth,
