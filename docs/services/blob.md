@@ -132,12 +132,27 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 ```
 http://127.0.0.1:4577/{account}/{container}                  # container operations
 http://127.0.0.1:4577/{account}/{container}/{blob}           # blob operations
-http://127.0.0.1:4577/{account}/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths
+http://127.0.0.1:4577/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths, Host: {account}.dfs.core.windows.net
 ```
+
+ADLS Gen2 operations need a Data Lake (DFS) host. On it the account comes from the host, so the path
+starts at the filesystem; a path-style `/{account}/{filesystem}` request is a Blob request.
 
 The account also answers at the host-style address `{account}.blob.core.windows.net` (and the Data
 Lake Gen2 alias `{account}.dfs.core.windows.net`, which maps to the same blob backend) when the
 `Host` header is set, matching how the SDKs address storage endpoints.
+
+The Data Lake Gen2 (DFS) and Blob APIs share URL shapes, so floci-az tells them apart by the host, as
+Azure does: a host whose second label is `dfs` selects the DFS API. Any `{account}.dfs.{host}` works, so
+a Data Lake SDK client needs no header rewriting when pointed at the built-in wildcard domain, which
+resolves to floci-az:
+
+```
+http://{account}.dfs.localhost.floci.io:4577/{filesystem}                    # ADLS filesystem
+http://{account}.dfs.localhost.floci.io:4577/{filesystem}/{path}             # ADLS path
+```
+
+A request without a DFS host is handled by the Blob API, which does not know the ADLS operations.
 
 ARM storage account responses include both `blob` and `dfs` primary endpoints so Data Lake SDK
 clients can discover the Gen2 endpoint shape.

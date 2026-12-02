@@ -1569,6 +1569,42 @@ public class BlobServiceTest {
     }
 
     @Test
+    void dataLakeOperationsAnswerOnTheEmulatorDfsHost() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.localhost.floci.io:4577";
+
+        given()
+            .header("Host", dfsHost)
+            .when().put("/{container}/dir/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        given()
+            .header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.name", hasItem("dir/file.txt"));
+
+        given()
+            .header("Host", dfsHost)
+            .when().head("/{container}/dir/file.txt", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("x-ms-resource-type", "file");
+    }
+
+    @Test
+    void blobHostIsNotTreatedAsDataLake() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+
+        given()
+            .header("Host", ACCOUNT + ".blob.localhost.floci.io")
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(501);
+    }
+
+    @Test
     void dataLakeNonRecursiveDeleteRejectsNonEmptyDirectory() {
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
         given()
@@ -3645,6 +3681,31 @@ public class BlobServiceTest {
             .header("Content-Type", startsWith("text/plain"))
             .header("Cache-Control", equalTo("public, max-age=60"))
             .header("Content-MD5", equalTo("XrY7u+Ae7tCTyyK7j1rNww=="));
+    }
+
+    @Test
+    void committedBlockBlobWithoutContentTypeIsOctetStream() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String blockId = Base64.getEncoder()
+            .encodeToString("block-1".getBytes(StandardCharsets.UTF_8));
+
+        given()
+            .body("chunk")
+            .when().put("/{account}/{container}/{blob}?comp=block&blockid={id}",
+                    ACCOUNT, CONTAINER, BLOB, blockId)
+            .then().statusCode(201);
+
+        given()
+            .contentType("application/xml")
+            .body("<BlockList><Latest>" + blockId + "</Latest></BlockList>")
+            .when().put("/{account}/{container}/{blob}?comp=blocklist", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201);
+
+        given()
+            .when().head("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
+            .then()
+            .statusCode(200)
+            .header("Content-Type", startsWith("application/octet-stream"));
     }
 
     // HEAD carries no body (RFC 9110 9.3.2), so an error response must not advertise a content type

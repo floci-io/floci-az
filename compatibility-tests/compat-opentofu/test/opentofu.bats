@@ -253,6 +253,19 @@ setup() {
     assert_output --partial "hostName"
 }
 
+@test "OpenTofu: mysql flexible server properties read back, so a second plan leaves the server unchanged" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DBforMySQL/flexibleServers/${MYSQL_NAME}"
+    assert_success
+    assert_output --partial '"autoGrow":"Disabled"'
+    assert_output --partial '"backupRetentionDays":1'
+    assert_output --partial '"customWindow":"Enabled"'
+
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_mysql_flexible_server.mysql
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: search service created in the succeeded state with its endpoint" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Search/searchServices/${SEARCH_NAME}?api-version=2025-05-01"
     assert_success
@@ -652,6 +665,21 @@ setup() {
     run tofu plan -input=false -no-color -detailed-exitcode \
         -target=azurerm_service_plan.func -target=azurerm_application_insights.appi \
         -target=azurerm_linux_function_app.func
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "OpenTofu: event grid system topic created for the storage account with a system-assigned identity" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic?api-version=2025-02-15"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.source | ascii_downcase | endswith("/storageaccounts/flocitestsa")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.topicType')" "Microsoft.Storage.StorageAccounts"
+    assert_equal "$(echo "$output" | jq -r '.identity.principalId | length > 0')" "true"
+}
+
+@test "OpenTofu: a plan after apply leaves the event grid system topic unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_eventgrid_system_topic.st
     assert_success
     assert_output --partial "No changes"
 }

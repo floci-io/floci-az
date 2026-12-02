@@ -65,6 +65,16 @@ class ArtemisPatchVersionsTest {
                 .isEmpty());
     }
 
+    @Test
+    void noStartupWarningForATagPinnedToADigest() {
+        String digest = "@sha256:" + "0".repeat(64);
+        assertTrue(ArtemisPatchVersions.matchesImage("apache/artemis:" + ArtemisPatchVersions.ARTEMIS_VERSION + digest));
+        assertTrue(ArtemisPatchVersions.matchesImage(
+                "localhost:5000/apache/artemis:" + ArtemisPatchVersions.ARTEMIS_VERSION + digest));
+        assertFalse(ArtemisPatchVersions.matchesImage("apache/artemis:2.44.0" + digest));
+        assertFalse(ArtemisPatchVersions.matchesImage("localhost:5000/apache/artemis" + digest));
+    }
+
     private static String mismatch(String service, String image) {
         return "floci-az.services." + service + ".artemis-image is '" + image + "' but pom.xml patches Artemis "
                 + ArtemisPatchVersions.ARTEMIS_VERSION + " (proton-j " + ArtemisPatchVersions.PROTON_J_VERSION

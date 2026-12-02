@@ -254,7 +254,7 @@ floci-az:
       kafka-enabled: false
       kafka-port: 9093
       artemis-image: "apache/artemis:2.57.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
-      redpanda-image: "redpandadata/redpanda:latest"
+      redpanda-image: "redpandadata/redpanda:v26.3.1"
       consumer-groups: "$Default,my-consumer-group"
     sql:
       enabled: true
@@ -263,7 +263,7 @@ floci-az:
       #   provider: managed
       # mocked: false       # Deprecated alias: true = none, false = managed
       # accept-eula: "Y"     # Must be set to "Y" to accept the Microsoft SQL Server EULA
-      image: "mcr.microsoft.com/mssql/server:2025-latest"
+      image: "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04"
       sa-password: "FlociAz_Strong123!"
       startup-timeout-seconds: 60
       default-port: 0        # 0 = OS picks a free port per server (recommended)
@@ -308,7 +308,7 @@ floci-az:
     aks:
       enabled: true
       mocked: false
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.37.2-k3s1"
       api-server-base-port: 6443
       api-server-max-port: 7443
       keep-running-on-shutdown: false

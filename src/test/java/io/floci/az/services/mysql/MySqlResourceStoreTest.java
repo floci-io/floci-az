@@ -2,6 +2,7 @@ package io.floci.az.services.mysql;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
@@ -70,14 +71,21 @@ class MySqlResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create("mysql");
         String oldKey = "legacymy";
-        byte[] data = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).writeValueAsBytes(legacy);
+        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        // A record of that age has no settings either.
+        ObjectNode old = mapper.valueToTree(legacy);
+        old.remove("settings");
+        byte[] data = mapper.writeValueAsBytes(old);
         backend.put(oldKey, new StoredObject(oldKey, data, Map.of("serverName", "LegacyMy"), Instant.now(), oldKey));
 
         given().when().get(server("sub-legacy", "rg-legacy", "legacymy") + API).then().statusCode(200)
             .body("name", equalTo("LegacyMy"))
             .body("properties.localPort", nullValue())
-            .body("properties.fullyQualifiedDomainName", equalTo("localhost"));
+            .body("properties.fullyQualifiedDomainName", equalTo("localhost"))
+            .body("properties.storage.autoGrow", equalTo("Disabled"))
+            .body("properties.backup.backupRetentionDays", equalTo(7))
+            .body("properties.highAvailability.mode", equalTo("Disabled"));
         given().when().get("/subscriptions/Sub-Legacy/providers/Microsoft.DBforMySQL/flexibleServers" + API)
             .then().statusCode(200).body("value", hasSize(1));
         // The account path finds a server by name through an index built when the state starts, as it does after a

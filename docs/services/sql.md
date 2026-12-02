@@ -360,7 +360,7 @@ floci-az:
       data-plane:
         provider: managed                           # none (default) | managed | external (reserved)
       accept-eula: "Y"                              # Required to start containers
-      image: "mcr.microsoft.com/mssql/server:2025-latest"
+      image: "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04"
       startup-timeout-seconds: 60
 ```
 
@@ -373,7 +373,7 @@ ARM64 hosts require an explicitly configured alternative image or unsupported CP
 | `FLOCI_AZ_SERVICES_SQL_DATA_PLANE_PROVIDER` | `none` | Data-plane provider: `none`, `managed`, or reserved `external` |
 | `FLOCI_AZ_SERVICES_SQL_MOCKED` | _(unset)_ | Deprecated alias used only when provider is unset: `true` = `none`, `false` = `managed` |
 | `FLOCI_AZ_SERVICES_SQL_ACCEPT_EULA` | `N` | Set to `Y` to accept the Microsoft SQL Server EULA in managed mode |
-| `FLOCI_AZ_SERVICES_SQL_IMAGE` | `mcr.microsoft.com/mssql/server:2025-latest` | Docker image to use for SQL Server containers |
+| `FLOCI_AZ_SERVICES_SQL_IMAGE` | `mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04` | Docker image to use for SQL Server containers |
 | `FLOCI_AZ_SERVICES_SQL_STARTUP_TIMEOUT_SECONDS` | `60` | Seconds to wait for the SQL Server engine to become ready |
 
 ---
