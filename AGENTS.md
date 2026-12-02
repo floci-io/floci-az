@@ -17,9 +17,9 @@ floci-az is the Azure counterpart of Floci (the AWS emulator) and floci-gcp. The
 - Kafka port: **9093** (Event Hubs Kafka, managed by Redpanda sidecar, opt-in)
 - Stack:
   - Java 25
-  - Quarkus 3.x
+  - Quarkus 4.x (Vert.x 5, Jakarta REST 4)
   - JUnit 5 + RestAssured
-  - Jackson
+  - Jackson 3 (`tools.jackson.*`; annotations stay `com.fasterxml.jackson.annotation`)
   - docker-java for sidecar container management
 
 ---
@@ -147,6 +147,15 @@ Event Hubs does **not** use the HTTP port for data-plane traffic. All SDK send/r
 - Use `XmlUtils` for Jackson-based serialisation of annotated model classes
 - JSON errors must follow Azure error structures (`{"error":{"code":"...","message":"..."}}`)
 - Types returned from handlers must remain reflection-safe for GraalVM native image
+- Get every Jackson mapper from `JacksonConfig` (`jsonMapper()`, `isoDateMapper()`, `largePayloadMapperBuilder()`,
+  `xmlMapperBuilder()`, `cborMapperBuilder()`), never `new ObjectMapper()` or `JsonMapper.builder()`. They start from
+  Jackson 2's defaults, which the wire contracts were written against; a bare Jackson 3 mapper changes property
+  order, enum names, date format and nesting limits
+- Jackson 3 exceptions are unchecked (`JacksonException`). A `catch (IOException e)` around a Jackson call no longer
+  catches a parse failure, so malformed input becomes a 500 instead of the Azure error; catch `JacksonException` too
+- JSON resources declare `@Produces(MediaTypes.APPLICATION_JSON_UTF8)`, not `MediaType.APPLICATION_JSON`: Quarkus 4 no
+  longer appends `;charset=UTF-8` by itself
+- The compatibility suites are a separate module that uses the Azure SDKs' own Jackson 2; these rules cover `src/` only
 
 ---
 
