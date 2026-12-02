@@ -133,6 +133,41 @@ class ControlPlaneContractTest {
         }
     }
 
+    @Test
+    void trustAnchorsAnswerClientsThatAskForTheirPemType() {
+        String previous = TlsConfigSource.currentCertPem;
+        String pem = "-----BEGIN CERTIFICATE-----\nYWNjZXB0LXRlc3Q=\n-----END CERTIFICATE-----\n";
+        TlsConfigSource.currentCertPem = pem;
+        try {
+            given().accept("text/plain")
+                .when().get("/_floci/ca.pem")
+                .then()
+                .statusCode(200)
+                .contentType(containsString("text/plain"))
+                .body(is(pem));
+            given().accept("application/x-pem-file")
+                .when().get("/_floci/tls-cert")
+                .then()
+                .statusCode(200)
+                .contentType(containsString("application/x-pem-file"))
+                .body(is(pem));
+        } finally {
+            TlsConfigSource.currentCertPem = previous;
+        }
+    }
+
+    @Test
+    void caPemAnswersTheJson404WhateverTheClientAccepts() {
+        for (String accept : new String[] {"text/plain", "application/json"}) {
+            given().accept(accept)
+                .when().get("/_floci/ca.pem")
+                .then()
+                .statusCode(404)
+                .contentType(containsString("application/json"))
+                .body("tlsEnabled", is(false));
+        }
+    }
+
     /** {@code /_floci/state/reset} is deprecated but still answers as before. */
     @Test
     void legacyAliasesAnswerAsBefore() {

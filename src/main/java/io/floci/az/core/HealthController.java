@@ -101,6 +101,7 @@ public class HealthController {
 
     @GET
     @Path("_floci/tls-cert")
+    @Produces({"application/x-pem-file", MediaType.APPLICATION_JSON})
     public Response tlsCert() {
         return trustAnchor("application/x-pem-file");
     }
@@ -111,6 +112,7 @@ public class HealthController {
      */
     @GET
     @Path("_floci/ca.pem")
+    @Produces({MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON})
     public Response caPem() {
         return trustAnchor(MediaType.TEXT_PLAIN);
     }
