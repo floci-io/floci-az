@@ -1,9 +1,12 @@
 package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.services.servicebus.ServiceBusNamespaceManager;
+import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import org.apache.activemq.artemis.api.core.ActiveMQSecurityException;
 import org.apache.activemq.artemis.api.core.Message;
 import org.apache.activemq.artemis.api.core.QueueConfiguration;
@@ -68,7 +71,7 @@ class IotHubTelemetryPluginTest {
         plugin = (ActiveMQServerPlugin) Class.forName(IotHubBrokerConfigGenerator.PLUGIN_CLASS, true, loader)
                 .getDeclaredConstructor().newInstance();
         plugin.init(Map.of("secret", SECRET));
-        interceptor = (MQTTInterceptor) Class.forName(IotHubBrokerConfigGenerator.SUBSCRIBE_INTERCEPTOR_CLASS, true,
+        interceptor = (MQTTInterceptor) Class.forName(IotHubBrokerConfigGenerator.PACKET_INTERCEPTOR_CLASS, true,
                 loader).getDeclaredConstructor().newInstance();
         ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
         when(server.getConfiguration().getWildcardConfiguration()).thenReturn(new WildcardConfiguration());
@@ -102,6 +105,26 @@ class IotHubTelemetryPluginTest {
         RemotingConnection connection = mock(RemotingConnection.class);
         when(connection.getClientID()).thenReturn(clientId);
         return interceptor.intercept(subscribe, connection);
+    }
+
+    /** Whether a publish by {@code d1} to its telemetry topic at {@code qos} gets past the interceptor. */
+    private static boolean publish(MqttQoS qos) throws Exception {
+        MqttPublishMessage publish = MqttMessageBuilders.publish().messageId(1).qos(qos)
+                .topicName("devices/d1/messages/events/").payload(Unpooled.EMPTY_BUFFER).build();
+        RemotingConnection connection = mock(RemotingConnection.class);
+        when(connection.getClientID()).thenReturn("d1");
+        return interceptor.intercept(publish, connection);
+    }
+
+    /** Whether a CONNECT with a will message at {@code willQos}, or none when null, gets past the interceptor. */
+    private static boolean connectWithWill(MqttQoS willQos) throws Exception {
+        MqttMessageBuilders.ConnectBuilder connect = MqttMessageBuilders.connect().clientId("d1")
+                .protocolVersion(MqttVersion.MQTT_3_1_1);
+        if (willQos != null) {
+            connect.willFlag(true).willQoS(willQos).willTopic("devices/d1/messages/events/")
+                    .willMessage(new byte[]{1});
+        }
+        return interceptor.intercept(connect.build(), mock(RemotingConnection.class));
     }
 
     @AfterAll
@@ -275,5 +298,19 @@ class IotHubTelemetryPluginTest {
                 QueueConfiguration.of("iothub.telemetry").setAddress("iothub.telemetry")));
         assertDoesNotThrow(() -> plugin.beforeCreateQueue(
                 QueueConfiguration.of("$sys.mqtt.sessions").setAddress("$sys.mqtt.sessions")));
+    }
+
+    @Test
+    void aQos2PublishClosesTheConnectionAsIotHubDoes() throws Exception {
+        assertTrue(publish(MqttQoS.AT_MOST_ONCE));
+        assertTrue(publish(MqttQoS.AT_LEAST_ONCE));
+        assertFalse(publish(MqttQoS.EXACTLY_ONCE));
+    }
+
+    @Test
+    void aQos2WillClosesTheConnectionAsTheBrokerWouldPublishItUnchecked() throws Exception {
+        assertTrue(connectWithWill(null));
+        assertTrue(connectWithWill(MqttQoS.AT_LEAST_ONCE));
+        assertFalse(connectWithWill(MqttQoS.EXACTLY_ONCE));
     }
 }

@@ -111,7 +111,7 @@ public class IotHubDevices {
             try {
                 puts.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(device), Map.of(), Instant.now(),
                         device.etag()));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("A device identity could not be written as JSON", e);
             }
         }

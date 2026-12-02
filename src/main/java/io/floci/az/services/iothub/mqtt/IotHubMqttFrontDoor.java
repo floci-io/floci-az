@@ -126,7 +126,7 @@ public class IotHubMqttFrontDoor implements ServiceHealth {
                 .setPort(config.services().iothub().mqtt().port())
                 .setSsl(true)
                 .setSni(true)
-                .setPemKeyCertOptions(new PemKeyCertOptions()
+                .setKeyCertOptions(new PemKeyCertOptions()
                         .setCertValue(Buffer.buffer(certificate.chainPem()))
                         .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
         client = vertx.createNetClient();

@@ -299,7 +299,7 @@ class IotHubMqttDockerTest {
 
     @Test
     @Order(3)
-    @DisplayName("a publish to another device's topic, or over 256 KB, closes the connection without a PUBACK")
+    @DisplayName("a publish to another device's topic, over 256 KB or at QoS 2, or a QoS 2 will, closes the connection")
     void anotherDevicesTopic() throws Exception {
         MqttClient device = connect(HUB1, "d1");
         assertThrows(MqttException.class, () -> device.publish(events("d2"), bytes("spoofed"), 1, false));
@@ -307,9 +307,15 @@ class IotHubMqttDockerTest {
         MqttClient large = connect(HUB1, "d1");
         assertThrows(MqttException.class, () -> large.publish(events("d1"), new byte[256 * 1024 + 1], 1, false));
         awaitDisconnect(large, Duration.ofSeconds(5));
+        MqttClient exactlyOnce = connect(HUB1, "d1");
+        assertThrows(MqttException.class, () -> exactlyOnce.publish(events("d1"), bytes("qos 2"), 2, false));
+        awaitDisconnect(exactlyOnce, Duration.ofSeconds(5));
+        MqttConnectOptions qos2Will = options(HUB1, "d1", deviceToken(HUB1, "d1"));
+        qos2Will.setWill(events("d1"), bytes("will"), 2, false);
+        assertThrows(MqttException.class, () -> client("d1").connect(qos2Will));
 
         connect(HUB1, "d1").publish(events("d1"), bytes("after"), 1, false);
-        assertArrayEquals(bytes("after"), ingress.next().body(), "neither refused message may arrive");
+        assertArrayEquals(bytes("after"), ingress.next().body(), "no refused message may arrive");
     }
 
     @Test

@@ -376,11 +376,13 @@ The device then reconnects with a new token, as the SDKs do.
 - A publish to another device's topic, or to any topic but the device's telemetry topic, closes the
   connection without a PUBACK, and so does a message over 256 KB, Azure's
   [device-to-cloud limit](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-quotas-throttling),
-  counting the payload and the property bag. A subscription to anything but the device's own
-  `devices/{deviceId}/messages/devicebound/#` is refused (SUBACK `0x80`); that one is granted and receives
-  nothing, since cloud-to-device messages are not served. A subscription that would read one of the broker's
-  existing queues instead, such as a shared (`$share/...`) subscription or one whose topic names the broker's
-  telemetry queue, closes the connection.
+  counting the payload and the property bag. A QoS 2 publish closes the connection too, as
+  [it does on Azure](https://learn.microsoft.com/en-us/azure/iot/iot-mqtt-connect-to-iot-hub).
+- A subscription to anything but the device's own `devices/{deviceId}/messages/devicebound/#` is refused
+  (SUBACK `0x80`); that one is granted and receives nothing, since cloud-to-device messages are not served. It
+  is granted the QoS it asked for, where Azure grants at most QoS 1. A subscription that would read one of the
+  broker's existing queues instead, such as a shared (`$share/...`) subscription or one whose topic names the
+  broker's telemetry queue, closes the connection.
 - The same device ID can connect to two hubs at once: each hub has its own broker.
 - Telemetry a broker holds when floci-az stops is lost. A message floci-az fails to take 30 times, once a second,
   is dropped, so it cannot hold up the hub's later telemetry.

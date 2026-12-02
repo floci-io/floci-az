@@ -60,7 +60,7 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
 
     private volatile String secret;
 
-    /** The broker this plugin is registered with, which IotHubSubscribeInterceptor looks queues up in. */
+    /** The broker this plugin is registered with, which IotHubPacketInterceptor looks queues up in. */
     static ActiveMQServer server() {
         return server;
     }
@@ -159,7 +159,7 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
 
     /**
      * The broker's own queues and floci-az's telemetry queue, each named as its address. No device makes such a
-     * queue: an MQTT subscription's queue is named {@code {clientId}.{address}}, and IotHubSubscribeInterceptor
+     * queue: an MQTT subscription's queue is named {@code {clientId}.{address}}, and IotHubPacketInterceptor
      * disconnects a subscription to an existing anycast address, the one kind of address MQTT names a queue after.
      */
     private static boolean internal(String name, String address) {
