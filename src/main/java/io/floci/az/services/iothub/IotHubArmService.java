@@ -367,53 +367,57 @@ public class IotHubArmService {
         String ifMatch = ifMatch(req);
 
         ArmResourceStore.Written<IotHubResource> written;
-        try {
-            // Every check that reads the stored hub runs inside the store's lock, so a concurrent DELETE cannot
-            // change the answer between the check and the write.
-            written = hubs.createOrUpdate(id, existing -> {
-                existing.ifPresentOrElse(hub -> {
-                    refuseStaleEtag(hub, ifMatch);
-                    refuseLocationChange(hub, location);
-                    refuseSkuChange(hub, sku.get());
-                }, () -> refuseETagOfMissingHub(id, ifMatch));
-                refusePartitionCount(sent, sku.get(), existing);
-                // The id keeps the casing of the PUT that created the hub.
-                ArmResourceId stored = existing.map(hub -> ArmResourceId.parse(hub.id()).orElseThrow()).orElse(id);
-                List<AccessPolicy> policies = sentPolicies
-                        .map(this::policiesFrom)
-                        .orElseGet(() -> existing.map(IotHubResource::policies).orElseGet(this::defaultPolicies));
-                Map<String, Object> restored = Secrets.restore(sent,
-                        existing.map(IotHubResource::properties).orElse(Map.of()));
-                if (Secrets.containsMask(restored)) {
-                    throw new Refused(invalid("The request sends a masked secret ('" + Secrets.MASK + "') that"
-                            + " matches no stored one: send the endpoint's real connection string or key, and keep"
-                            + " the endpoint's name when sending back the masked value."));
-                }
-                Map<String, Object> properties = properties(restored, sku.get());
-                existing.ifPresent(hub -> keepPartitionCount(hub, sent, properties));
-                cosmosEndpointIds(properties, existing.map(IotHubResource::properties).orElse(Map.of()));
-                return new IotHubResource(stored.id(), stored.name(), location, tags(body.get("tags")), sku.get(),
-                        capacity.get(),
-                        identity(body.get("identity"), existing.map(IotHubResource::identity).orElse(null), req),
-                        properties,
-                        policies,
-                        existing.map(IotHubResource::incarnation).orElseGet(random::nextInt),
-                        existing.map(hub -> hub.version() + 1).orElse(1L),
-                        existing.map(IotHubResource::createdAt).orElseGet(IotHubArmService::now),
-                        existing.map(IotHubResource::eventHubPath).orElseGet(() -> newEventHubPath(stored.name())),
-                        existing.map(IotHubResource::eventHubNamespace)
-                                .orElseGet(() -> newEventHubNamespace(stored.name())),
-                        // A hub PUT replaces the hub's body, which never lists its groups: they stay. A new hub
-                        // gets $Default, created with it.
-                        existing.map(IotHubResource::consumerGroups).orElse(null));
-            });
-        } catch (Refused refusal) {
-            return refusal.response();
+        // The broker is told inside the store's lock, as the delete's is: the brokers change in the order the hubs
+        // did, so a write that loses a race to a delete and a new PUT cannot start the deleted hub's broker last.
+        synchronized (hubs) {
+            try {
+                // Every check that reads the stored hub runs inside the store's lock, so a concurrent DELETE cannot
+                // change the answer between the check and the write.
+                written = hubs.createOrUpdate(id, existing -> {
+                    existing.ifPresentOrElse(hub -> {
+                        refuseStaleEtag(hub, ifMatch);
+                        refuseLocationChange(hub, location);
+                        refuseSkuChange(hub, sku.get());
+                    }, () -> refuseETagOfMissingHub(id, ifMatch));
+                    refusePartitionCount(sent, sku.get(), existing);
+                    // The id keeps the casing of the PUT that created the hub.
+                    ArmResourceId stored = existing.map(hub -> ArmResourceId.parse(hub.id()).orElseThrow()).orElse(id);
+                    List<AccessPolicy> policies = sentPolicies
+                            .map(this::policiesFrom)
+                            .orElseGet(() -> existing.map(IotHubResource::policies).orElseGet(this::defaultPolicies));
+                    Map<String, Object> restored = Secrets.restore(sent,
+                            existing.map(IotHubResource::properties).orElse(Map.of()));
+                    if (Secrets.containsMask(restored)) {
+                        throw new Refused(invalid("The request sends a masked secret ('" + Secrets.MASK + "') that"
+                                + " matches no stored one: send the endpoint's real connection string or key, and keep"
+                                + " the endpoint's name when sending back the masked value."));
+                    }
+                    Map<String, Object> properties = properties(restored, sku.get());
+                    existing.ifPresent(hub -> keepPartitionCount(hub, sent, properties));
+                    cosmosEndpointIds(properties, existing.map(IotHubResource::properties).orElse(Map.of()));
+                    return new IotHubResource(stored.id(), stored.name(), location, tags(body.get("tags")), sku.get(),
+                            capacity.get(),
+                            identity(body.get("identity"), existing.map(IotHubResource::identity).orElse(null), req),
+                            properties,
+                            policies,
+                            existing.map(IotHubResource::incarnation).orElseGet(random::nextInt),
+                            existing.map(hub -> hub.version() + 1).orElse(1L),
+                            existing.map(IotHubResource::createdAt).orElseGet(IotHubArmService::now),
+                            existing.map(IotHubResource::eventHubPath).orElseGet(() -> newEventHubPath(stored.name())),
+                            existing.map(IotHubResource::eventHubNamespace)
+                                    .orElseGet(() -> newEventHubNamespace(stored.name())),
+                            // A hub PUT replaces the hub's body, which never lists its groups: they stay. A new hub
+                            // gets $Default, created with it.
+                            existing.map(IotHubResource::consumerGroups).orElse(null));
+                });
+            } catch (Refused refusal) {
+                return refusal.response();
+            }
+            // Every write: an update starts a broker that failed to start, and leaves a running one alone.
+            IotHubResource stored = written.stored().value();
+            brokers.hubWritten(new IotHubRef(cloudName(req), stored.name(), stored.incarnation()));
         }
         LOG.infov("ARM: {0} IoT hub {1}", written.created() ? "created" : "updated", written.stored().value().id());
-        // Every write: an update starts a broker that failed to start, and leaves a running one alone.
-        IotHubResource stored = written.stored().value();
-        brokers.hubWritten(new IotHubRef(cloudName(req), stored.name(), stored.incarnation()));
         return Response.status(201).entity(toArm(req, written.stored().value())).type("application/json").build();
     }
 
@@ -456,13 +460,13 @@ public class IotHubArmService {
                     }
                 }
                 removed = hubs.delete(id);
+                removed.ifPresent(hub -> brokers.hubDeleted(hub.value().name()));
             }
             if (removed.isEmpty()) {
                 return Response.noContent().build();
             }
             devices.deleteAll(cloudName(req), removed.get().value().name());
         }
-        brokers.hubDeleted(removed.get().value().name());
         LOG.infov("ARM: deleted IoT hub {0}", removed.get().value().id());
         return Response.ok().build();
     }
@@ -707,18 +711,25 @@ public class IotHubArmService {
 
     /** Forgets every hub and its devices: {@code POST /_floci/state/reset}. */
     public void clear() {
-        hubs.clear();
+        synchronized (hubs) {
+            hubs.clear();
+            brokers.allHubsDeleted();
+        }
         devices.clear();
-        brokers.allHubsDeleted();
     }
 
-    /** Every stored hub, with the cloud of its subscription: what a restart in persistent mode finds. */
-    public List<IotHubRef> storedHubs() {
-        return hubs.all().stream()
-                .map(stored -> new IotHubRef(
+    /**
+     * Starts the brokers of the hubs a restart in persistent mode finds. The starts are queued inside the store's
+     * lock, so a hub deleted meanwhile has its stop queued after its start.
+     */
+    public void startStoredBrokers() {
+        synchronized (hubs) {
+            for (ArmResourceStore.Stored<IotHubResource> stored : hubs.all()) {
+                brokers.hubWritten(new IotHubRef(
                         directory.cloudOfTenant(directory.tenantOfSubscription(stored.id().subscriptionId())).name(),
-                        stored.value().name(), stored.value().incarnation()))
-                .toList();
+                        stored.value().name(), stored.value().incarnation()));
+            }
+        }
     }
 
     /**

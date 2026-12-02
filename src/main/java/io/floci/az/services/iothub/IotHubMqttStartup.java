@@ -2,7 +2,6 @@ package io.floci.az.services.iothub;
 
 import io.floci.az.services.iothub.mqtt.IotHubBrokerManager;
 import io.floci.az.services.iothub.mqtt.IotHubMqttFrontDoor;
-import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -42,9 +41,7 @@ public class IotHubMqttStartup {
         } catch (RuntimeException e) {
             LOG.errorf(e, "Could not reap orphaned IoT Hub broker containers");
         }
-        for (IotHubRef hub : arm.storedHubs()) {
-            brokers.hubWritten(hub);
-        }
+        arm.startStoredBrokers();
         frontDoor.start();
     }
 }
