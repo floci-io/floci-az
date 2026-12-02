@@ -132,8 +132,11 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 ```
 http://127.0.0.1:4577/{account}/{container}                  # container operations
 http://127.0.0.1:4577/{account}/{container}/{blob}           # blob operations
-http://127.0.0.1:4577/{account}/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths
+http://127.0.0.1:4577/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths, Host: {account}.dfs.core.windows.net
 ```
+
+ADLS Gen2 operations need a Data Lake (DFS) host. On it the account comes from the host, so the path
+starts at the filesystem; a path-style `/{account}/{filesystem}` request is a Blob request.
 
 The account also answers at the host-style address `{account}.blob.core.windows.net` (and the Data
 Lake Gen2 alias `{account}.dfs.core.windows.net`, which maps to the same blob backend) when the
