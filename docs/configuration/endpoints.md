@@ -95,6 +95,18 @@ With TLS off, or before the certificate exists, it answers
 `curl -o` output goes straight into a trust store. See
 [Trust the certificate](../terraform.md#2-trust-the-certificate) for the per-OS commands.
 
+### Wildcard domain
+
+The generated certificate names `localhost.floci.io` and `*.localhost.floci.io`, the domain every Floci emulator
+uses. When floci-az runs in Docker, its [embedded DNS](../services/functions.md#embedded-dns-docker-in-docker)
+resolves the same names to floci-az, so a container can reach it as, for example,
+`https://mystorageaccount.localhost.floci.io:4577` and validate the certificate.
+
+Earlier releases named `localhost.floci-az.io` instead, which the embedded DNS never answered. The certificate still
+carries `localhost.floci-az.io` and `*.localhost.floci-az.io` for this release so clients configured with them keep
+validating; move them to `localhost.floci.io`, as the old names will be dropped. Upgrading changes the certificate's
+names, so floci-az issues a new certificate and, when the stored CA may not sign the new domain, a new CA that clients
+must trust again.
 
 ### Azure's own hosts
 
