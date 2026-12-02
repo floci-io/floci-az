@@ -21,8 +21,9 @@ import java.util.Map;
 
 /**
  * The parts of the floci-loft 0022 control-plane contract that floci-az serves beside health, info and the
- * TLS certificate: {@code /_floci/init}, {@code /_floci/state/reset} (and its alias {@code state/nuke}), and a
- * JSON 404 for any other {@code /_floci/*} path, so a wrong control-plane path never reaches a service.
+ * TLS certificate: {@code /_floci/init}, {@code /_floci/state/reset}, and a JSON 404 for any other
+ * {@code /_floci/*} path, so a wrong control-plane path never reaches a service. The former
+ * {@code state/nuke} alias was removed and now gets that 404 too.
  *
  * <p>Mounted at {@code /} like {@link HealthController}: a resource class at {@code _floci} would win the class
  * match for {@code /_floci/health} and {@code /_floci/tls-cert} and hide them. The catch-all's template has fewer
@@ -42,8 +43,8 @@ public class ControlPlaneController {
         "_floci/info", "GET, HEAD, OPTIONS",
         "_floci/init", "GET, HEAD, OPTIONS",
         "_floci/tls-cert", "GET, HEAD, OPTIONS",
-        "_floci/state/reset", "POST, OPTIONS",
-        "_floci/state/nuke", "POST, OPTIONS");
+        "_floci/ca.pem", "GET, HEAD, OPTIONS",
+        "_floci/state/reset", "POST, OPTIONS");
 
     private final EmulatorReadiness readiness;
     private final EmulatorStateReset stateReset;
@@ -79,12 +80,6 @@ public class ControlPlaneController {
     public Response reset() {
         stateReset.resetAll();
         return Response.ok(Map.of("status", "OK")).build();
-    }
-
-    @POST
-    @Path("_floci/state/nuke")
-    public Response nuke() {
-        return reset();
     }
 
     @GET

@@ -48,7 +48,7 @@ class RbacTenantScopingTest {
 
     @Test
     void sameNamedGroupsOfTwoTenantsKeepTheirAssignmentsApart() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         createGroupWith(given(), DEFAULT_SUB);
         createGroupWith(given().header("Authorization", bearer(TEAM_TENANT)), TEAM_SUB);
 

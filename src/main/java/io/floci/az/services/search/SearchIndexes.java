@@ -363,7 +363,7 @@ public class SearchIndexes {
         deleteKeysStartingWith(prefix(new Service(cloud, service)), SearchDocuments.servicePrefix(cloud, service));
     }
 
-    /** Forgets every index and document: {@code POST /_admin/reset}. */
+    /** Forgets every index and document: {@code POST /_floci/state/reset}. */
     public void clear() {
         deleteKeysStartingWith(KEY_PREFIX, SearchDocuments.KEY_PREFIX);
     }

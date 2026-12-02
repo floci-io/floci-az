@@ -542,7 +542,7 @@ public class EmailHandler implements AzureServiceHandler, Resettable, StoreIndex
         return ArmErrors.error(500, "InternalError", message);
     }
 
-    /** Wipes the captured emails and the Communication resources: {@code POST /_admin/reset}. */
+    /** Wipes the captured emails and the Communication resources: {@code POST /_floci/state/reset}. */
     public void clear() {
         emailStorage.clear();
     }

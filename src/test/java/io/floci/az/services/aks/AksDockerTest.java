@@ -67,7 +67,7 @@ class AksDockerTest {
     @DisplayName("PUT cluster returns 201 with provisioningState=Creating")
     void createClusterReturns201Creating() {
         // Reset state before first test (safe here — Quarkus is ready by test time)
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         given()
             .contentType("application/json")

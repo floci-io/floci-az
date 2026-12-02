@@ -234,18 +234,32 @@ and an `app` otherwise.
 
 ### Inspecting what fired
 
-Every effect that fired is kept in memory, newest last, with the fields the Activity Log carries for a
-`Microsoft.Authorization/policies/{deny|denyAction|audit|append}/action` event:
+Every effect that fires is written to the subscription's [Activity Log](monitor.md#activity-log), where
+Azure reports it: one `Policy` category entry per effect and request, with the operation
+`Microsoft.Authorization/policies/{deny|denyAction|audit|append}/action`. A deny or denyAction is
+`Failed` at `Error` level, an audit `Succeeded` at `Warning` (written only once the handler answered
+`2xx`), an append `Succeeded` at `Informational`. Each entry carries the request's caller, claims,
+correlation id and `authorization` action, the resource's id, type, group and region
+(`properties.resourceLocation`), and `properties.policies`: a JSON array with one item per matching
+assignment (`policyDefinitionId`, `policyDefinitionName`, `policyDefinitionEffect`, `policyAssignmentId`,
+`policyAssignmentName`, `policyAssignmentScope`, `policyAssignmentParameters`, plus
+`policySetDefinitionId`, `policySetDefinitionName` and `policyDefinitionReferenceId` for an initiative).
+Read them the way you would against Azure:
 
 ```bash
-curl -s "http://localhost:4577/_admin/policy/evaluations" | jq .
-curl -s "http://localhost:4577/_admin/policy/evaluations?effect=deny&resourceId=/subscriptions/.../storageAccounts/sa1"
-curl -s -X DELETE "http://localhost:4577/_admin/policy/evaluations"
+az monitor activity-log list --resource-id /subscriptions/.../storageAccounts/sa1 \
+  --query "[?category.value=='Policy']"
+
+curl -s "http://localhost:4577/subscriptions/<sub>/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&\$filter=eventTimestamp%20ge%20'2026-01-01T00:00:00Z'%20and%20category%20eq%20'Policy'" | jq .
 ```
 
-Each entry names the resource, the assignment, the definition, the set definition and reference id when
-there is one, the resolved effect, the enforcement mode, the caller and claims, the correlation id and
-the `evaluatedExpressions`. `POST /_admin/reset` empties the log too.
+`POST /_floci/state/reset` clears them with the rest of the Activity Log. An assignment with
+`enforcementMode: DoNotEnforce`, or `floci-az.services.policy.enforcement=false`, writes none.
+
+!!! warning "Deprecated: `/_admin/policy/evaluations`"
+    floci-az's own `GET /_admin/policy/evaluations` (and its `DELETE`) still lists the same effects, but it is
+    deprecated, logs a warning on first use, and will be removed with the rest of the `/_admin` prefix. Query
+    the Activity Log instead, which works the same against Azure.
 
 ### Compliance states
 
@@ -355,8 +369,9 @@ floci-az:
   groups are evaluated in `All` mode only.
 - **Aliases resolve by convention**, not from Azure's alias table (see [Alias resolution](#alias-resolution)).
   A definition referenced through a built-in id evaluates nothing, since built-ins are not seeded.
-- **Audit and deny events are kept in memory**, readable at `/_admin/policy/evaluations`; the Activity
-  Log endpoint does not serve them yet.
+- **Policy Activity Log entries are written for request-time effects only** (`isComplianceCheck` is
+  `False`); compliance scans write none, and `properties.ancestors` is empty, since the emulator has no
+  management-group hierarchy. The Activity Log keeps entries in memory, up to its capacity.
 - **No built-in definitions.** Azure ships thousands of built-in definitions and initiatives; none are
   seeded. Tenant-rooted listings return an empty collection, tenant-rooted reads return
   `PolicyDefinitionNotFound` / `PolicySetDefinitionNotFound`, and built-in ids

@@ -723,7 +723,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     /**
      * Removes every cluster's k3s container and data volume, then wipes all AKS data. Used by
-     * {@code POST /_admin/reset}: a record dropped without its container leaves the container running, and nothing
+     * {@code POST /_floci/state/reset}: a record dropped without its container leaves the container running, and nothing
      * removes it later. {@code keepRunningOnShutdown} does not apply, since no record is left to reach it.
      */
     public void clear() {

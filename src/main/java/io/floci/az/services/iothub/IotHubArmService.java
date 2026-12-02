@@ -684,7 +684,7 @@ public class IotHubArmService {
         return hubs.get(owner).filter(stored -> name.equalsIgnoreCase(stored.id().name())).isPresent();
     }
 
-    /** Forgets every hub and its devices: {@code POST /_admin/reset}. */
+    /** Forgets every hub and its devices: {@code POST /_floci/state/reset}. */
     public void clear() {
         hubs.clear();
         devices.clear();

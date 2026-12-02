@@ -47,7 +47,7 @@ class SqlHandlerAsyncManagedTest {
 
     @BeforeEach
     void setUp() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         startEntered = new CountDownLatch(1);
         releaseStart = new CountDownLatch(1);
         when(serverManager.startServer(any())).thenAnswer(invocation -> {

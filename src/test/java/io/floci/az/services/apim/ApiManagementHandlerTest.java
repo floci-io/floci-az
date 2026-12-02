@@ -57,7 +57,7 @@ class ApiManagementHandlerTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/", ApiManagementHandlerTest::echo);
         backend.start();

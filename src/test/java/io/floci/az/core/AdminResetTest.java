@@ -15,7 +15,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 
 @QuarkusTest
-@DisplayName("/_admin/reset — every state-holding service self-registers via Resettable")
+@DisplayName("/_floci/state/reset — every state-holding service self-registers via Resettable")
 class AdminResetTest {
 
     private static final String APIM_SERVICE =
@@ -43,8 +43,8 @@ class AdminResetTest {
           .then().statusCode(200)
           .body("value", hasItem(EntraStore.DEV_GROUP_OBJECT_ID));
 
-        given().when().post("/_admin/reset")
-          .then().statusCode(204);
+        given().when().post("/_floci/state/reset")
+          .then().statusCode(200);
 
         // The directory store didn't self-register as Resettable before: this Graph-written
         // membership (and the user backing it) used to survive a reset.
@@ -95,8 +95,8 @@ class AdminResetTest {
                 .then().statusCode(200)
                 .body("count", greaterThan(0));
 
-        given().when().post("/_admin/reset")
-                .then().statusCode(204);
+        given().when().post("/_floci/state/reset")
+                .then().statusCode(200);
 
         // apim and email were both silently missing from reset before
         // Resettable self-registration.
@@ -118,8 +118,8 @@ class AdminResetTest {
         String body = "{\"location\": \"eastus\", \"sku\": {\"name\": \"basic\"}}";
         given().contentType("application/json").body(body).when().put(service).then().statusCode(201);
 
-        given().when().post("/_admin/reset")
-                .then().statusCode(204);
+        given().when().post("/_floci/state/reset")
+                .then().statusCode(200);
 
         given().when().get(service).then().statusCode(404);
         // 201, not 200: the service is new again, and its global name was released with it.
@@ -133,8 +133,8 @@ class AdminResetTest {
         String body = "{\"location\": \"eastus\", \"sku\": {\"name\": \"S1\"}}";
         given().contentType("application/json").body(body).when().put(hub).then().statusCode(201);
 
-        given().when().post("/_admin/reset")
-                .then().statusCode(204);
+        given().when().post("/_floci/state/reset")
+                .then().statusCode(200);
 
         given().when().get(hub).then().statusCode(404);
         given().contentType("application/json").body(body).when().put(hub).then().statusCode(201);

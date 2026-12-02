@@ -617,7 +617,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
     }
 
     /**
-     * Removes every cache's container, then wipes all Redis data. Used by {@code POST /_admin/reset}: a record
+     * Removes every cache's container, then wipes all Redis data. Used by {@code POST /_floci/state/reset}: a record
      * dropped without its container leaves the container running, and nothing removes it later.
      */
     public void clear() {

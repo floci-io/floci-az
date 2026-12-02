@@ -17,7 +17,7 @@ class CosmosQueryPartitionTest {
 
     @BeforeEach
     void setup() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body(Map.of("id", "queryscope"))
                 .post("/partitionacct-cosmos/dbs").then().statusCode(201);
         given().contentType("application/json").body("""

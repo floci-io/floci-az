@@ -250,7 +250,7 @@ public class SearchSynonymMaps {
         deleteKeysStartingWith(prefix(new Service(cloud, service)));
     }
 
-    /** Forgets every synonym map: {@code POST /_admin/reset}. */
+    /** Forgets every synonym map: {@code POST /_floci/state/reset}. */
     public void clear() {
         deleteKeysStartingWith(KEY_PREFIX);
     }

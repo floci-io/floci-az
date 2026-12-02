@@ -1223,7 +1223,7 @@ public class ServiceBusArmService implements StoreIndexSource, GlobalNameSource,
                 && namespaces.get(owner).filter(stored -> name.equalsIgnoreCase(stored.id().name())).isPresent();
     }
 
-    /** Forgets every ARM resource: {@code POST /_admin/reset}. The entities go with the handler's own reset. */
+    /** Forgets every ARM resource: {@code POST /_floci/state/reset}. The entities go with the handler's own reset. */
     @Override
     public void clear() {
         for (ArmResourceStore<?> store : List.of(namespaces, namespaceRules, queueRules, topicRules, queueProperties,

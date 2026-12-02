@@ -756,7 +756,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         return ArmErrors.error(405, "MethodNotAllowed", "Method not allowed");
     }
 
-    /** Wipes all VM data — used by {@code POST /_admin/reset}. */
+    /** Wipes all VM data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
         operations.clear();

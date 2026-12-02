@@ -44,7 +44,7 @@ class EventGridResourceStoreTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         delivered = new CountDownLatch(1);
         webhook = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         webhook.createContext("/hook", exchange -> {

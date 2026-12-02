@@ -251,7 +251,7 @@ public final class ArmResourceStore<T> {
         return List.copyOf(byKey.values());
     }
 
-    /** Removes every entry this store owns, legacy ones included: {@code POST /_admin/reset}. */
+    /** Removes every entry this store owns, legacy ones included: {@code POST /_floci/state/reset}. */
     public synchronized void clear() {
         for (String key : backend.keys()) {
             if (isCanonical(key) || (!isAnyCanonical(key) && legacyKey.test(key))) {

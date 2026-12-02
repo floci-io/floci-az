@@ -66,7 +66,10 @@ public record ActivityLogEvent(String eventDataId, String operationId, String co
             : "BeginRequest".equals(eventName) ? "Begin request" : eventName));
         put(json, select, "category", localizable(category, category));
         put(json, select, "eventTimestamp", eventTimestamp.toString());
-        put(json, select, "httpRequest", httpRequest());
+        if (!"Policy".equals(category)) {
+            // The Policy event schema has no httpRequest element.
+            put(json, select, "httpRequest", httpRequest());
+        }
         put(json, select, "id", id());
         put(json, select, "level", level);
         put(json, select, "operationId", operationId);

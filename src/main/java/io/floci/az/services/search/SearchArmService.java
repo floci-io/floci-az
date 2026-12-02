@@ -467,7 +467,7 @@ public class SearchArmService {
         return !services.all().isEmpty();
     }
 
-    /** Forgets every search service: {@code POST /_admin/reset}. */
+    /** Forgets every search service: {@code POST /_floci/state/reset}. */
     public void clear() {
         services.clear();
         engine.stop();

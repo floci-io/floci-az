@@ -119,7 +119,7 @@ public class IotHubDevices {
         deleteKeysStartingWith(namePrefix(cloud, hub));
     }
 
-    /** Forgets every device: {@code POST /_admin/reset}. */
+    /** Forgets every device: {@code POST /_floci/state/reset}. */
     public void clear() {
         deleteKeysStartingWith(KEY_PREFIX);
     }

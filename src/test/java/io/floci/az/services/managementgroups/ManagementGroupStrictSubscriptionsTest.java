@@ -38,7 +38,7 @@ class ManagementGroupStrictSubscriptionsTest {
 
     @Test
     void membershipWritesCheckTheSubscription() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{}")
                 .when().put(BASE + "/managementGroups/strict-mg" + API).then().statusCode(200);
 

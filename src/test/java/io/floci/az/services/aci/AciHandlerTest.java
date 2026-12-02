@@ -80,7 +80,7 @@ class AciHandlerTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private void createGroup(String name) {
@@ -390,10 +390,10 @@ class AciHandlerTest {
     }
 
     @Test
-    @DisplayName("POST /_admin/reset wipes all container groups")
+    @DisplayName("POST /_floci/state/reset wipes all container groups")
     void adminResetClearsGroups() {
         createGroup("cg-reset");
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().when().get(BASE + "/containerGroups" + API)
                 .then().statusCode(200)
                 .body("value", hasSize(0));

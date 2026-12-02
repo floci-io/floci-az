@@ -917,7 +917,7 @@ public class AciHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         }
     }
 
-    /** Wipes all container-group data — used by {@code POST /_admin/reset}. */
+    /** Wipes all container-group data — used by {@code POST /_floci/state/reset}. */
     @Override
     public void clear() {
         // Container-backed groups own real containers, volumes and host ports. Clearing the ARM

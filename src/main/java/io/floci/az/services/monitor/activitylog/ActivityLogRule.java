@@ -90,7 +90,7 @@ public class ActivityLogRule implements ArmRequestRule {
     }
 
     /** Writes, deletes and actions on provider resources and on resource groups; never reads or listings. */
-    static boolean isLogged(ArmCall call) {
+    public static boolean isLogged(ArmCall call) {
         ArmResourceId id = call.id();
         if (id == null || call.method() == null) {
             return false;
@@ -144,7 +144,12 @@ public class ActivityLogRule implements ArmRequestRule {
         return id.id();
     }
 
-    private static ActivityLog.RequestFacts facts(ArmCall call) {
+    /**
+     * The request-side facts of a logged call ({@link #isLogged}): its correlation id (the request's
+     * {@code x-ms-correlation-request-id}, or a new one), caller, claims, RBAC action, resource and scope. Other
+     * gate rules that write to the Activity Log, such as policy evaluation, build their entries from these too.
+     */
+    public static ActivityLog.RequestFacts facts(ArmCall call) {
         AzureRequest request = call.request();
         BearerClaims claims = BearerClaims.of(request);
         ArmResourceId id = call.id();

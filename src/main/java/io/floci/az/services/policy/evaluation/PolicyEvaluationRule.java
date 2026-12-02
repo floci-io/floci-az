@@ -9,6 +9,8 @@ import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmRequestRule;
 import io.floci.az.core.arm.ArmVerdict;
 import io.floci.az.core.auth.BearerClaims;
+import io.floci.az.services.monitor.activitylog.ActivityLog;
+import io.floci.az.services.monitor.activitylog.ActivityLogRule;
 import io.floci.az.services.policy.evaluation.PolicyEngine.Match;
 import io.floci.az.services.policy.evaluation.PolicyEngine.Outcome;
 import io.floci.az.services.policyinsights.ComplianceStore;
@@ -20,6 +22,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -33,7 +36,8 @@ import java.util.UUID;
  * a matching {@code deny} answers {@code 403 RequestDisallowedByPolicy} in the handler's place, a matching
  * {@code append} amends the body the handler then reads, and a matching {@code audit} is recorded once the
  * handler has answered. A DELETE is evaluated against {@code denyAction} alone, and a match answers the same
- * 403. Every effect that fires is kept in the {@link PolicyEvaluationLog}.
+ * 403. Every effect that fires is written to the subscription's Activity Log as a {@code Policy} entry, the way
+ * Azure reports it, and is also kept in the deprecated {@link PolicyEvaluationLog}.
  *
  * <p>Off under {@code floci-az.services.policy.enforcement=false}, and when the policy service is disabled.
  */
@@ -60,25 +64,31 @@ public class PolicyEvaluationRule implements ArmRequestRule {
     private final Set<ArmCall> deletions = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
 
     private record Pending(PolicyEngine.Request request, List<Match> audits, String caller, String correlationId,
-                           List<PolicyEngine.Evaluation> evaluations) {
+                           List<PolicyEngine.Evaluation> evaluations, ActivityLog.RequestFacts facts) {
     }
 
     private final ComplianceStore compliance;
+    private final ActivityLog activityLog;
+    private final boolean activityLogEnabled;
 
     @Inject
     public PolicyEvaluationRule(PolicyEngine engine, PolicyEvaluationLog log, Instance<ArmRouter> router,
-                                ComplianceStore compliance, EmulatorConfig config) {
-        this(engine, log, router, compliance,
-            config.services().policy().enabled() && config.services().policy().enforcement());
+                                ComplianceStore compliance, ActivityLog activityLog, EmulatorConfig config) {
+        this(engine, log, router, compliance, activityLog,
+            config.services().policy().enabled() && config.services().policy().enforcement(),
+            config.services().monitor().enabled() && config.services().monitor().activityLog().enabled());
     }
 
     PolicyEvaluationRule(PolicyEngine engine, PolicyEvaluationLog log, Instance<ArmRouter> router,
-                         ComplianceStore compliance, boolean enabled) {
+                         ComplianceStore compliance, ActivityLog activityLog, boolean enabled,
+                         boolean activityLogEnabled) {
         this.engine = engine;
         this.log = log;
         this.router = router;
         this.compliance = compliance;
+        this.activityLog = activityLog;
         this.enabled = enabled;
+        this.activityLogEnabled = activityLogEnabled;
     }
 
     @Override
@@ -125,7 +135,8 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         BearerClaims claims = BearerClaims.of(request);
         Map<String, Object> identity = identity(claims);
         String caller = caller(claims);
-        String correlationId = header(request, "x-ms-correlation-request-id");
+        ActivityLog.RequestFacts facts = facts(call);
+        String correlationId = correlationId(request, facts);
         PolicyEngine.Request evaluation = new PolicyEngine.Request(call, evaluated,
             request == null ? null : request.queryParams().get("api-version"), identity,
             "PATCH".equals(call.method()) && changesOnlyTags(content));
@@ -138,7 +149,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
                 "The assigned policies could not be evaluated for this request: " + e.getMessage()));
         }
         if (outcome.denied()) {
-            return refuse(evaluation, outcome, "deny", caller, correlationId);
+            return refuse(evaluation, outcome, "deny", caller, correlationId, facts);
         }
         if (outcome.contentChanged()) {
             // An append on a PATCH amends the caller's patch, so the handler still receives a PATCH.
@@ -152,7 +163,8 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         for (Match append : appends) {
             log.record(event(evaluation, append, "append", "Informational", "Succeeded", caller, correlationId));
         }
-        pending.put(call, new Pending(evaluation, audits, caller, correlationId, outcome.evaluations()));
+        recordActivity(facts, evaluation, "append", appends);
+        pending.put(call, new Pending(evaluation, audits, caller, correlationId, outcome.evaluations(), facts));
         return ArmVerdict.proceed();
     }
 
@@ -177,16 +189,20 @@ public class PolicyEvaluationRule implements ArmRequestRule {
             return ArmVerdict.respond(ArmErrors.error(500, "PolicyEvaluationFailed",
                 "The assigned policies could not be evaluated for this request: " + e.getMessage()));
         }
-        return outcome.denied()
-            ? refuse(evaluation, outcome, "denyAction", caller(claims), header(request, "x-ms-correlation-request-id")) : null;
+        if (!outcome.denied()) {
+            return null;
+        }
+        ActivityLog.RequestFacts facts = facts(call);
+        return refuse(evaluation, outcome, "denyAction", caller(claims), correlationId(request, facts), facts);
     }
 
     private ArmVerdict refuse(PolicyEngine.Request evaluation, Outcome outcome, String operation, String caller,
-                              String correlationId) {
+                              String correlationId, ActivityLog.RequestFacts facts) {
         ArmCall call = evaluation.call();
         for (Match denial : outcome.denials()) {
             log.record(event(evaluation, denial, operation, "Error", "Failed", caller, correlationId));
         }
+        recordActivity(facts, evaluation, operation, outcome.denials());
         LOG.infof("Policy: %s %s disallowed by %d policy definition(s)", call.method(), call.id().id(),
             outcome.denials().size());
         return ArmVerdict.respond(PolicyDenial.response(PolicyEngine.resourceName(call.id()), outcome.denials()));
@@ -208,6 +224,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         for (Match match : admitted.audits()) {
             log.record(event(admitted.request(), match, "audit", "Warning", "Succeeded", admitted.caller(), admitted.correlationId()));
         }
+        recordActivity(admitted.facts(), admitted.request(), "audit", admitted.audits());
         // A tags-only PATCH is evaluated against the tag-inspecting definitions only, so the verdicts of the
         // others stand; any other write re-evaluated everything and replaces the resource's records.
         if (!admitted.request().tagsOnly()) {
@@ -228,6 +245,65 @@ public class PolicyEvaluationRule implements ArmRequestRule {
             match.setDefinition() == null ? null : String.valueOf(match.setDefinition().get("id")), match.referenceId(),
             match.effect(), String.valueOf(assignmentProperties.getOrDefault("enforcementMode", "Default")),
             match.nonComplianceMessage(), match.trace());
+    }
+
+    // ── Activity Log ────────────────────────────────────────────────────────────
+
+    /** The Activity Log facts of the request, or null when the Activity Log is off or would not log this call. */
+    private ActivityLog.RequestFacts facts(ArmCall call) {
+        return activityLogEnabled && ActivityLogRule.isLogged(call) ? ActivityLogRule.facts(call) : null;
+    }
+
+    /** One correlation id per request, shared by every entry it produces: the client's, else one made up for it. */
+    private static String correlationId(AzureRequest request, ActivityLog.RequestFacts facts) {
+        if (facts != null) {
+            return facts.correlationId();
+        }
+        String header = header(request, "x-ms-correlation-request-id");
+        return header == null ? UUID.randomUUID().toString() : header;
+    }
+
+    /**
+     * Writes one {@code Microsoft.Authorization/policies/{operation}/action} entry for the matches of one effect on
+     * one request, the way Azure does: the definitions and assignments involved go in {@code properties.policies}.
+     */
+    private void recordActivity(ActivityLog.RequestFacts facts, PolicyEngine.Request request, String operation,
+                                List<Match> matches) {
+        if (facts == null || matches.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> policies = new ArrayList<>();
+        for (Match match : matches) {
+            policies.add(activityPolicy(match, operation));
+        }
+        activityLog.recordPolicyEffect(facts, operation, policies, resourceLocation(request));
+    }
+
+    /** One item of the Policy event's {@code properties.policies}, with the keys the Activity Log schema lists. */
+    static Map<String, Object> activityPolicy(Match match, String operation) {
+        Map<String, Object> assignmentProperties = PolicyEngine.properties(match.assignment());
+        Map<String, Object> policy = new LinkedHashMap<>();
+        policy.put("policyDefinitionId", match.definition().get("id"));
+        policy.put("policyDefinitionName", match.definition().get("name"));
+        policy.put("policyDefinitionEffect", "denyAction".equals(operation) ? "denyAction" : match.effect());
+        if (match.setDefinition() != null) {
+            policy.put("policySetDefinitionId", match.setDefinition().get("id"));
+            policy.put("policySetDefinitionName", match.setDefinition().get("name"));
+            policy.put("policyDefinitionReferenceId", match.referenceId());
+        }
+        policy.put("policyAssignmentId", match.assignment().get("id"));
+        policy.put("policyAssignmentName", match.assignment().get("name"));
+        policy.put("policyAssignmentScope", assignmentProperties.get("scope"));
+        policy.put("policyAssignmentParameters", PolicyEngine.parameterValues(assignmentProperties.get("parameters")));
+        return policy;
+    }
+
+    /** The evaluated resource's region, canonical when the location rule has read it. */
+    private static String resourceLocation(PolicyEngine.Request request) {
+        if (request.call().normalizedLocation() != null) {
+            return request.call().normalizedLocation();
+        }
+        return request.content() != null && request.content().get("location") instanceof String location ? location : null;
     }
 
     /** A PATCH body that changes nothing but {@code tags}. */

@@ -753,7 +753,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     }
 
     /**
-     * Removes the shared registry container, then wipes all ACR data. Used by {@code POST /_admin/reset}: the images
+     * Removes the shared registry container, then wipes all ACR data. Used by {@code POST /_floci/state/reset}: the images
      * pushed to any registry live in that one container, so keeping it would hand them to the next registry created.
      * The next create starts a fresh container. A poll already starting the container finishes first, so the
      * shutdown here removes what it started.

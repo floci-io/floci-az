@@ -272,7 +272,7 @@ class ArmStorageAccountTest {
             .then()
             .statusCode(200);
 
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         given()
             .when().get("/subscriptions/sub-reset/resourceGroups/rg-reset"
