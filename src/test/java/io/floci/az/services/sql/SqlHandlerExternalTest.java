@@ -23,7 +23,7 @@ class SqlHandlerExternalTest {
 
     @BeforeEach
     void resetState() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     @Test

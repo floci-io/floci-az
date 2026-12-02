@@ -34,7 +34,7 @@ class VmResourceStoreTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String vm(String sub, String rg, String name) {

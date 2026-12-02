@@ -54,7 +54,7 @@ class PolicyInsightsTenantScopingTest {
 
     @Test
     void eachTenantsProdGroupAnswersItsOwnSubscriptions() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         nonCompliantStorage(HOME_SUB, "weaksahome", null);
         nonCompliantStorage(TEAM_SUB, "weaksateam", bearer(TEAM_TENANT));
         // Both tenants have a group called prod, each holding its own subscription.

@@ -64,7 +64,7 @@ class EventGridHandlerTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         validations.clear();
         notifications.clear();
         failedDeliveries.set(0);
@@ -568,7 +568,7 @@ class EventGridHandlerTest {
         publishOrderEvent("evt-before-reset");
         awaitFailedDeliveries(1);
 
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         createContainer("deadletter-reset");
 
         // Left alone, the two remaining attempts (200 ms and 400 ms backoff) would dead-letter well within this window.
@@ -607,7 +607,7 @@ class EventGridHandlerTest {
             publishOrderEvent("evt-in-flight");
             assertTrue(attemptStarted.await(5, TimeUnit.SECONDS), "the delivery attempt should reach the webhook");
 
-            given().post("/_admin/reset").then().statusCode(204);
+            given().post("/_floci/state/reset").then().statusCode(200);
             createContainer("deadletter-inflight");
         } finally {
             release.countDown();

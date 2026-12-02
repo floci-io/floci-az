@@ -53,7 +53,7 @@ class ArmInternalDispatchTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     /** A request as the routing filter would build it for a client at RestAssured's host and port. */
@@ -86,7 +86,7 @@ class ArmInternalDispatchTest {
         io.restassured.response.Response client = given().contentType("application/json").body(BODY)
             .when().put(ACCOUNT + "?api-version=" + API);
         String clientJson = mapper.writeValueAsString(blankGenerated(mapper.readTree(client.asString())));
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         Response internal = router.dispatchInternal("PUT", ACCOUNT, Map.of("api-version", API), Map.of(),
             BODY.getBytes(StandardCharsets.UTF_8), origin());

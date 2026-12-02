@@ -21,7 +21,7 @@ class CosmosOwnerPathTest {
 
     @BeforeEach
     void reset() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"id\":\"" + DB + "\"}")
                 .when().post(BASE + "/dbs").then().statusCode(201);
         given().contentType("application/json")

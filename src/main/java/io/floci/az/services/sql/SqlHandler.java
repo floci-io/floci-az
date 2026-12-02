@@ -1023,7 +1023,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
 
     /**
      * Stops all running SQL Server containers and wipes state.
-     * Used by {@code POST /_admin/reset} for test isolation.
+     * Used by {@code POST /_floci/state/reset} for test isolation.
      */
     public synchronized void clear() {
         provisioningService.clear();

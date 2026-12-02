@@ -24,7 +24,7 @@ class BlobServiceSasTest {
 
     @BeforeEach
     void setup() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().put(BASE + "?restype=container").then().statusCode(201);
         given().header("x-ms-blob-type", "BlockBlob").body("original")
                 .put(BASE + "/file").then().statusCode(201);

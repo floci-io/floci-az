@@ -23,7 +23,7 @@ class GraphApplicationsCredentialTest {
 
     @Test
     void aMintedSecretAuthenticatesUntilRemovedAndOnlyWithinItsDates() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         String appId = given().contentType("application/json").body("{\"displayName\": \"ci\"}")
                 .when().post("/v1.0/applications").then().statusCode(201).extract().path("appId");
         String objectId = given().when().get("/v1.0/applications(appId='" + appId + "')").then().statusCode(200).extract().path("id");

@@ -38,7 +38,7 @@ class RbacStrictTest {
 
     @BeforeEach
     void resetAndCreateTheGroup() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"location\":\"eastus\"}")
                 .queryParam("api-version", "2021-04-01").when().put(RG)
                 .then().statusCode(anyOf(equalTo(200), equalTo(201)));

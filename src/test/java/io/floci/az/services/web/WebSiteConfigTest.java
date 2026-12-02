@@ -23,7 +23,7 @@ class WebSiteConfigTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String site(String sub, String name) {
@@ -165,7 +165,7 @@ class WebSiteConfigTest {
         String app = site("sub-reset", "resetsite");
         putSite(app);
         putConfig(app + "/config/appsettings", "{\"A\":\"1\"}");
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         putSite(app);
         given().when().post(app + "/config/appsettings/list" + API)

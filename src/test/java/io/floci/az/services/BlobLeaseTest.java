@@ -23,7 +23,7 @@ public class BlobLeaseTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER)
             .then().statusCode(201);
         given().body("lock").put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)

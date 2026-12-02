@@ -904,7 +904,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    /** Wipes all Key Vault data — used by {@code POST /_admin/reset}. */
+    /** Wipes all Key Vault data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
     }

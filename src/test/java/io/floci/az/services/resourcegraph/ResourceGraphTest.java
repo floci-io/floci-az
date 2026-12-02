@@ -36,7 +36,7 @@ class ResourceGraphTest {
 
     @BeforeEach
     void seed() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"location\": \"East US\", \"tags\": {\"team\": \"ops\"}}")
                 .when().put(RG_SCOPE + "?api-version=2021-04-01").then().statusCode(isOneOf(200, 201));
         given().contentType("application/json")

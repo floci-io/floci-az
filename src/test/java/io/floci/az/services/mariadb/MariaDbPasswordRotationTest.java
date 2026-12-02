@@ -45,7 +45,7 @@ class MariaDbPasswordRotationTest {
 
     @BeforeEach
     void setUp() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         doAnswer(invocation -> {
             MariaDbState.ServerEntry entry = invocation.getArgument(0);
             return entry.withContainer("cid-" + entry.serverName(), 3306, "localhost");

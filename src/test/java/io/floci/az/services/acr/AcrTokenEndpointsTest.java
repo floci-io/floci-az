@@ -50,7 +50,7 @@ public class AcrTokenEndpointsTest {
     /** The data plane serves a registry that exists, so create it the way a client would. */
     @BeforeEach
     void createTheRegistry() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json")
                 .body("{\"location\":\"eastus\",\"sku\":{\"name\":\"Basic\"},"
                         + "\"properties\":{\"adminUserEnabled\":true}}")

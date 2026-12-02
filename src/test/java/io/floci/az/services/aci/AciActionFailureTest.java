@@ -49,7 +49,7 @@ class AciActionFailureTest {
 
     @BeforeEach
     void createGroup() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body(CREATE_BODY)
                 .when().put(GROUP + API)
                 .then().statusCode(anyOf(is(200), is(201)));

@@ -42,7 +42,7 @@ class RedisGlobalNameTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String cache(String sub, String rg, String name) {

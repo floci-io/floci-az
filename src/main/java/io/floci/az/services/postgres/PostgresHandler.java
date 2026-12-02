@@ -1021,7 +1021,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
 
     /**
      * Stops all running PostgreSQL containers and wipes state.
-     * Used by {@code POST /_admin/reset} for test isolation.
+     * Used by {@code POST /_floci/state/reset} for test isolation.
      */
     public void clear() {
         state.listServers().forEach(entry -> {

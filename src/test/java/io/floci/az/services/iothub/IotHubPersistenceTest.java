@@ -83,7 +83,7 @@ class IotHubPersistenceTest {
     @Test
     void aStoredDeviceKeepsItsKeysAndEtag() throws Exception {
         // The file outlives the run, so a device an earlier run stored would make the create a conflict.
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         IotHubTestClient.createHub("persisted-devices");
         Response created = IotHubTestClient.owner("persisted-devices")
             .body("{\"deviceId\": \"esp32-1\"}").when().put("/devices/esp32-1" + IotHubTestClient.SERVICE_API);

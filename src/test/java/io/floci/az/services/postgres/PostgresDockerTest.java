@@ -87,7 +87,7 @@ class PostgresDockerTest {
     @Order(1)
     @DisplayName("PUT server starts a container and returns 202 with provisioningState=Succeeded + localPort")
     void createServer() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         // 202 + Location: the create shape both azurerm 3.x and 4.x accept, answered only once
         // the container is actually up, so the client's first poll already sees Succeeded.

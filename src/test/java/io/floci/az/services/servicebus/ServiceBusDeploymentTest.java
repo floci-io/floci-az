@@ -62,7 +62,7 @@ class ServiceBusDeploymentTest {
 
     @BeforeEach
     void group() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"location\":\"westeurope\"}")
                 .when().put(RG + "?api-version=2021-04-01").then().statusCode(201);
     }

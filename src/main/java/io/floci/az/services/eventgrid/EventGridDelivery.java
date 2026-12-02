@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
  * subscription's {@code StorageBlob} dead-letter destination through the in-process blob service,
  * or dropped when there is none.
  *
- * <p>Queued and in-flight deliveries are emulator state: {@code POST /_admin/reset} cancels them, so
+ * <p>Queued and in-flight deliveries are emulator state: {@code POST /_floci/state/reset} cancels them, so
  * an event published before a reset is neither retried nor dead-lettered after it.
  */
 @ApplicationScoped

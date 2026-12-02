@@ -54,7 +54,7 @@ class ManagementGroupTenantScopingTest {
 
     @Test
     void eachTenantManagesItsOwnHierarchy() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{}")
                 .when().put(BASE + "/managementGroups/shared" + API).then().statusCode(200)
                 .body("properties.tenantId", equalTo(DEFAULT_TENANT));

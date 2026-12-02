@@ -112,7 +112,7 @@ public class IotHubHandler implements AzureServiceHandler, Resettable, StoreInde
         return suffix == CloudSuffix.IOTHUB && arm.holds(name, owner);
     }
 
-    /** Wipes the hubs and their devices: {@code POST /_admin/reset}. */
+    /** Wipes the hubs and their devices: {@code POST /_floci/state/reset}. */
     @Override
     public void clear() {
         arm.clear();

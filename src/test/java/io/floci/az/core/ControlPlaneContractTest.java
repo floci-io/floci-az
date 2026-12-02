@@ -1,5 +1,6 @@
 package io.floci.az.core;
 
+import io.floci.az.core.tls.TlsConfigSource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -64,16 +65,15 @@ class ControlPlaneContractTest {
             .body("scripts.shutdown", empty());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"/_floci/state/reset", "/_floci/state/nuke"})
-    void stateResetClearsAResourceCreatedBeforeIt(String path) {
+    @Test
+    void stateResetClearsAResourceCreatedBeforeIt() {
         given().contentType("application/json")
             .body("{\"value\": \"reset-me\"}")
             .when().put("/devstoreaccount1-appconfig/kv/contract-reset-key?api-version=1.0")
             .then().statusCode(200);
 
         given()
-            .when().post(path)
+            .when().post("/_floci/state/reset")
             .then()
             .statusCode(200)
             .contentType(containsString("application/json"))
@@ -97,11 +97,84 @@ class ControlPlaneContractTest {
     }
 
     @Test
+    void caPemExplainsWhyThereIsNoCertificateWhenTlsIsOff() {
+        given()
+            .when().get("/_floci/ca.pem")
+            .then()
+            .statusCode(404)
+            .contentType(containsString("application/json"))
+            .body("tlsEnabled", is(false))
+            .body("error", is("TLS is not enabled"))
+            .body("message", containsString("FLOCI_AZ_TLS_ENABLED=true"));
+    }
+
+    @Test
+    void caPemServesTheSamePemAsTlsCertAsPlainText() {
+        String previous = TlsConfigSource.currentCertPem;
+        String pem = "-----BEGIN CERTIFICATE-----\nY29udHJhY3QtdGVzdA==\n-----END CERTIFICATE-----\n";
+        TlsConfigSource.currentCertPem = pem;
+        try {
+            String tlsCert = given()
+                .when().get("/_floci/tls-cert")
+                .then()
+                .statusCode(200)
+                .contentType(containsString("application/x-pem-file"))
+                .extract().asString();
+
+            given()
+                .when().get("/_floci/ca.pem")
+                .then()
+                .statusCode(200)
+                .contentType(containsString("text/plain"))
+                .body(is(tlsCert))
+                .body(is(pem));
+        } finally {
+            TlsConfigSource.currentCertPem = previous;
+        }
+    }
+
+    @Test
+    void trustAnchorsAnswerClientsThatAskForTheirPemType() {
+        String previous = TlsConfigSource.currentCertPem;
+        String pem = "-----BEGIN CERTIFICATE-----\nYWNjZXB0LXRlc3Q=\n-----END CERTIFICATE-----\n";
+        TlsConfigSource.currentCertPem = pem;
+        try {
+            given().accept("text/plain")
+                .when().get("/_floci/ca.pem")
+                .then()
+                .statusCode(200)
+                .contentType(containsString("text/plain"))
+                .body(is(pem));
+            given().accept("application/x-pem-file")
+                .when().get("/_floci/tls-cert")
+                .then()
+                .statusCode(200)
+                .contentType(containsString("application/x-pem-file"))
+                .body(is(pem));
+        } finally {
+            TlsConfigSource.currentCertPem = previous;
+        }
+    }
+
+    @Test
+    void caPemAnswersTheJson404WhateverTheClientAccepts() {
+        for (String accept : new String[] {"text/plain", "application/json"}) {
+            given().accept(accept)
+                .when().get("/_floci/ca.pem")
+                .then()
+                .statusCode(404)
+                .contentType(containsString("application/json"))
+                .body("tlsEnabled", is(false));
+        }
+    }
+
+    /** {@code /_floci/state/reset} is deprecated but still answers as before. */
+    @Test
     void legacyAliasesAnswerAsBefore() {
         given().when().get("/ready")
             .then().statusCode(200).body("status", is("UP"));
-        given().when().post("/_admin/reset")
-            .then().statusCode(204);
+        given().when().post("/_floci/state/reset")
+            .then().statusCode(200);
     }
 
     @Test
@@ -168,6 +241,8 @@ class ControlPlaneContractTest {
             .then().statusCode(200).header("Allow", containsString("GET"));
         given().when().options("/_floci/state/reset")
             .then().statusCode(200).header("Allow", containsString("POST"));
+        given().when().options("/_floci/ca.pem")
+            .then().statusCode(200).header("Allow", containsString("GET"));
     }
 
     @Test

@@ -12,16 +12,29 @@ are not part of any Azure contract: use them for health probes, test isolation a
 | `GET` | `/_floci/ui` | Starts the [web console](../ui/index.md) and serves the page that waits for it |
 | `GET` | `/_floci/ui/status` | `200` `{"ready", "url", "error"}`: the console's state, polled by that page |
 | `GET` | `/_floci/tls-cert` | `200` with the TLS certificate (`application/x-pem-file`), or `404` with a JSON explanation when TLS is off |
+| `GET` | `/_floci/ca.pem` | Same PEM as `/_floci/tls-cert`, as `text/plain`, with the same JSON `404` when there is no certificate |
 | `GET` | `/_floci/init` | `200` with the [init status](#init-status) |
 | `POST` | `/_floci/state/reset` | `200` `{"status": "OK"}`, after clearing the state of every service |
-| `POST` | `/_floci/state/nuke` | Same as `/_floci/state/reset` |
-| `POST` | `/_admin/reset` | `204`, after clearing the state of every service (the same reset) |
+| `POST` | `/_admin/reset` | **Deprecated.** `204`, after the same reset. Use `/_floci/state/reset` |
+| `GET`, `DELETE` | `/_admin/policy/evaluations` | **Deprecated.** The policy effects that fired. Read them from the [Activity Log](../services/policy.md#inspecting-what-fired) |
 | any | any other `/_floci/...` path | `404` `{"error": "NotFound", "path": "<path>"}` |
 
 The `/_floci` paths are the control-plane contract every Floci emulator serves (floci-aws, floci-gcp, floci-oci
-and floci-az), so one client can probe, wait for and reset any of them the same way. `/health`, `/ready` and
-`/_admin/*` are kept as aliases. A request for a `/_floci` path is never routed to a storage account, whatever
+and floci-az), so one client can probe, wait for and reset any of them the same way. `/health` and `/ready` are
+kept as aliases. A request for a `/_floci` path is never routed to a storage account, whatever
 its `Host` header names.
+
+## Deprecated `/_admin` paths
+
+The `/_admin` prefix is deprecated and will be removed once the Floci clients (floci-cli, floci-ui and the
+Testcontainers modules) have released on `/_floci`. Until then its remaining paths answer as before, and the
+first call to each logs one warning that names the replacement:
+
+| Deprecated path | Use instead |
+|---|---|
+| `POST /_admin/reset` (`204`) | `POST /_floci/state/reset` (`200` `{"status": "OK"}`), the same reset |
+| `GET`, `DELETE /_admin/policy/evaluations` | The subscription [Activity Log](../services/policy.md#inspecting-what-fired), filtered on `category eq 'Policy'` |
+| `GET /_admin/accounts`, `DELETE /_admin/accounts/{name}` | Removed; they now answer the JSON `404`. List storage accounts with ARM `Microsoft.Storage/storageAccounts` |
 
 ## Health
 
@@ -95,6 +108,14 @@ With TLS off, or before the certificate exists, it answers
 `curl -o` output goes straight into a trust store. See
 [Trust the certificate](../terraform.md#2-trust-the-certificate) for the per-OS commands.
 
+`GET /_floci/ca.pem` serves the same PEM as `text/plain`, and answers the same JSON `404` when there is no
+certificate. It is part of the Floci control-plane contract (floci-aws serves the same path), so a client can
+build its trust store from one URL whatever the cloud:
+
+```bash
+curl -s -o floci-ca.pem http://localhost:4577/_floci/ca.pem
+```
+
 ### Wildcard domain
 
 The generated certificate names `localhost.floci.io` and `*.localhost.floci.io`, the domain every Floci emulator
@@ -135,8 +156,11 @@ the configuration files load, so a value in `application.yml` is ignored.
 curl -X POST http://localhost:4577/_floci/state/reset
 ```
 
-`POST /_floci/state/nuke` is an alias. `POST /_admin/reset` performs the same reset and keeps answering
-`204 No Content`.
+`POST /_admin/reset` performs the same reset and keeps answering `204 No Content`, but it is deprecated
+and will be removed in a future release: use `POST /_floci/state/reset`.
+
+`POST /_floci/state/nuke`, a former alias of `/_floci/state/reset`, was removed and now answers the JSON `404`
+like any unknown `/_floci` path. Use `POST /_floci/state/reset`.
 
 The reset is best effort: a service whose reset fails is logged and skipped, and the others are still
 cleared.

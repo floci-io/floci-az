@@ -82,7 +82,7 @@ class SqlCompatibilityTest {
             .build();
 
         // Reset emulator state to ensure a clean slate
-        send("POST", BASE + "/_admin/reset", null);
+        send("POST", BASE + "/_floci/state/reset", null);
 
         // PUT the logical server — managed container startup continues asynchronously.
         String serverBody = String.format(
@@ -364,7 +364,7 @@ class SqlCompatibilityTest {
 
     @Test
     @Order(80)
-    @DisplayName("_admin/reset wipes all SQL state (server + databases gone, container stopped)")
+    @DisplayName("/_floci/state/reset wipes all SQL state (server + databases gone, container stopped)")
     void adminResetClearsSqlState() throws Exception {
         // Precondition: server created in @BeforeAll must still exist
         HttpResponse<String> before = send("GET",
@@ -379,9 +379,9 @@ class SqlCompatibilityTest {
             "master db should exist before reset: " + masterBefore.body());
 
         // ── Reset ──────────────────────────────────────────────────────────────
-        HttpResponse<String> resetResp = send("POST", BASE + "/_admin/reset", null);
-        assertEquals(204, resetResp.statusCode(),
-            "/_admin/reset should return 204: " + resetResp.body());
+        HttpResponse<String> resetResp = send("POST", BASE + "/_floci/state/reset", null);
+        assertEquals(200, resetResp.statusCode(),
+            "/_floci/state/reset should return 200: " + resetResp.body());
 
         // ── Verify server is gone ──────────────────────────────────────────────
         HttpResponse<String> afterServer = send("GET",

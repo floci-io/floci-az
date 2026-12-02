@@ -1813,7 +1813,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         return errorAtom(404, message);
     }
 
-    /** Wipes all Service Bus data — used by {@code POST /_admin/reset}. */
+    /** Wipes all Service Bus data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
     }
