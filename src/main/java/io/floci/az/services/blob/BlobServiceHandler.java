@@ -4343,6 +4343,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
+    /**
+     * Whether the request addresses the Data Lake (DFS) endpoint rather than the Blob one. Both share URL
+     * shapes, so only the host tells them apart: {@code {account}.dfs.{rest…}}, the same rule the routing
+     * filter uses to send the host here, covers both {@code .dfs.core.windows.net} and emulator hostnames
+     * such as {@code {account}.dfs.localhost.floci.io}.
+     */
     private static boolean isDataLakeRequest(AzureRequest request) {
         String host = request.host();
         if (host == null || host.isBlank()) {
@@ -4353,7 +4359,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (portSeparator >= 0) {
             normalizedHost = normalizedHost.substring(0, portSeparator);
         }
-        return normalizedHost.endsWith(".dfs.core.windows.net");
+        int firstDot = normalizedHost.indexOf('.');
+        if (firstDot <= 0) {
+            return false;
+        }
+        int secondDot = normalizedHost.indexOf('.', firstDot + 1);
+        return secondDot > 0 && secondDot < normalizedHost.length() - 1
+                && normalizedHost.substring(firstDot + 1, secondDot).equals("dfs");
     }
 
     public void clear() {

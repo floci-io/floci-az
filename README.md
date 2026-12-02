@@ -458,7 +458,7 @@ Floci AZ uses path-style routing:
 | Service           | Endpoint                                              | Notes |
 |-------------------|-------------------------------------------------------|-------|
 | Blob              | `http://127.0.0.1:4577/{accountName}`                 | |
-| Data Lake Storage Gen2 | `http://127.0.0.1:4577/{accountName}`            | Use the `{accountName}.dfs.core.windows.net` Host header; maps to the Blob backend and supports Hadoop ABFS 3.3.4 filesystem/path flows, including HNS detection, conditional create/overwrite, properties/XAttrs, ACL metadata, leases, append/flush, listing, status, rename, and delete |
+| Data Lake Storage Gen2 | `http://127.0.0.1:4577/{accountName}`            | Use a DFS host: `{accountName}.dfs.localhost.floci.io:4577`, or the `{accountName}.dfs.core.windows.net` Host header; maps to the Blob backend and supports Hadoop ABFS 3.3.4 filesystem/path flows, including HNS detection, conditional create/overwrite, properties/XAttrs, ACL metadata, leases, append/flush, listing, status, rename, and delete |
 | Queue             | `http://127.0.0.1:4577/{accountName}-queue`           | |
 | Table             | `http://127.0.0.1:4577/{accountName}-table`           | |
 | Functions         | `http://localhost:4577/{accountName}-functions`       | |
