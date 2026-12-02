@@ -11,6 +11,7 @@ on:
       - 'tools/checkstyle/**'
       - 'pom.xml'
       - '.github/workflows/checkstyle.yml'
+      - '.github/workflows/actions.lock'
   push:
     branches:
       - main
@@ -19,6 +20,7 @@ on:
       - 'tools/checkstyle/**'
       - 'pom.xml'
       - '.github/workflows/checkstyle.yml'
+      - '.github/workflows/actions.lock'
 
 permissions:
   contents: read
@@ -34,15 +36,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-java@v6.3.0
         with:
           java-version: '25'
           distribution: 'temurin'
 
       # Restore only. ci.yml is the repo's single cache writer.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@v6.1.0
         with:
           path: ~/.m2/repository
           key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
