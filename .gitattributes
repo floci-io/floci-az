@@ -1,0 +1,2 @@
+# Golden storage fixtures are compared byte for byte.
+src/test/resources/storage/*.wal binary
