@@ -1,8 +1,7 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.storage.StorageBackend;
@@ -11,9 +10,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -62,7 +61,7 @@ public class SearchIndexes {
 
     private static final Logger LOG = Logger.getLogger(SearchIndexes.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String STORE = "search";
     /** A null byte cannot appear in a service or index name, so it separates the parts of a key safely. */
@@ -983,7 +982,7 @@ public class SearchIndexes {
         try {
             storage.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(definition), Map.of(), Instant.now(),
                     etag));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("An index definition could not be written as JSON", e);
         }
         return new Entry(definition, etag);
@@ -993,8 +992,8 @@ public class SearchIndexes {
     private static Entry decode(StoredObject stored) {
         try {
             return new Entry(MAPPER.readValue(stored.data(), LinkedHashMap.class), stored.etag());
-        } catch (IOException e) {
-            throw new UncheckedIOException("The stored index " + stored.key() + " is not readable", e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("The stored index " + stored.key() + " is not readable", e);
         }
     }
 

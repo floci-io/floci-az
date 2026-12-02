@@ -1,10 +1,12 @@
 package io.floci.az.services.signalr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -14,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 final class SignalRTokens {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     record Claims(List<Map.Entry<String, String>> values) {
         // The Azure SignalR SDK writes asrs.s.uid only when the app's IUserIdProvider
         // returns a user ID. Otherwise it keeps the caller's first "sub" claim, which

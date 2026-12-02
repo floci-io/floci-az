@@ -1,7 +1,7 @@
 package io.floci.az.core.directory;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
@@ -9,8 +9,9 @@ import io.floci.az.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -38,7 +39,7 @@ import java.util.function.UnaryOperator;
 public class ResourceGroups implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ResourceGroups.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PREFIX = "resourcegroup/";
 
     /** Null when groups are memory-only. */
@@ -218,7 +219,7 @@ public class ResourceGroups implements Resettable {
     private static Optional<ResourceGroup> read(String key, StoredObject stored) {
         try {
             return Optional.of(MAPPER.readValue(stored.data(), ResourceGroup.class));
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.warnv(e, "Resource groups: skipping unreadable entry {0}", key);
             return Optional.empty();
         }
@@ -231,7 +232,7 @@ public class ResourceGroups implements Resettable {
         try {
             store.put(PREFIX + key, new StoredObject(PREFIX + key, MAPPER.writeValueAsBytes(group), Map.of(),
                 Instant.now(), UUID.randomUUID().toString()));
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Resource groups: cannot serialize " + key, e);
         }
     }

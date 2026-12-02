@@ -1,9 +1,10 @@
 package io.floci.az.core.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,7 +30,7 @@ import java.util.Map;
 public record BearerClaims(String oid, String appId, String upn, String idtyp, boolean managedIdentity,
                            Map<String, String> claims, Map<String, Object> values) {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     public static final BearerClaims NONE = new BearerClaims(null, null, null, null, false, Map.of(), Map.of());
 
@@ -95,7 +96,7 @@ public record BearerClaims(String oid, String appId, String upn, String idtyp, b
                 idtyp = upn != null || string(claims, "scp") != null ? "user" : "app";
             }
             return new BearerClaims(oid, appId, upn, idtyp, managedIdentity, Map.copyOf(all), Map.copyOf(typed));
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             return NONE;
         }
     }

@@ -1,7 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Instant;
@@ -32,7 +33,7 @@ class PasswordGrantIntegrationTest {
     private static final String TOKEN = "/" + TENANT + "/oauth2/v2.0/token";
     private static final String PASSWORD = "isolated-ROPC-test-password";
     private static final String SCOPE = "openid profile email api://resource/read";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject GraphDirectoryStore directory;
 
@@ -127,8 +128,8 @@ class PasswordGrantIntegrationTest {
                 .formParam("username", user.text("userPrincipalName")).formParam("password", PASSWORD)
                 .formParam("scope", SCOPE).post("/organizations/oauth2/v2.0/token")
                 .then().statusCode(200).extract().response();
-        assertEquals(user.id(), claims(response.path("access_token")).path("oid").asText());
-        assertEquals(TENANT, claims(response.path("access_token")).path("tid").asText());
+        assertEquals(user.id(), claims(response.path("access_token")).path("oid").asString());
+        assertEquals(TENANT, claims(response.path("access_token")).path("tid").asString());
     }
 
     @Test
@@ -184,20 +185,20 @@ class PasswordGrantIntegrationTest {
             for (Response response : new Response[]{ropc, code}) {
                 JsonNode access = claims(response.path("access_token"));
                 JsonNode id = claims(response.path("id_token"));
-                assertEquals(user.id(), access.path("oid").asText());
-                assertEquals(user.id(), access.path("sub").asText());
-                assertEquals(TENANT, access.path("tid").asText());
-                assertEquals(user.text("userPrincipalName"), access.path("preferred_username").asText());
-                assertEquals(user.id(), id.path("oid").asText());
-                assertEquals(user.id(), id.path("sub").asText());
+                assertEquals(user.id(), access.path("oid").asString());
+                assertEquals(user.id(), access.path("sub").asString());
+                assertEquals(TENANT, access.path("tid").asString());
+                assertEquals(user.text("userPrincipalName"), access.path("preferred_username").asString());
+                assertEquals(user.id(), id.path("oid").asString());
+                assertEquals(user.id(), id.path("sub").asString());
                 given().auth().oauth2(response.path("access_token")).get("/oidc/userinfo").then().statusCode(200)
                         .body("sub", is(user.id())).body("name", is(user.text("displayName")));
                 given().auth().oauth2(response.path("access_token")).contentType("application/json").body("{}")
-                        .post("/v1.0/users/" + access.path("oid").asText() + "/getMemberGroups")
+                        .post("/v1.0/users/" + access.path("oid").asString() + "/getMemberGroups")
                         .then().statusCode(200).body("value", contains(groupId));
             }
             JsonNode info = MAPPER.readTree(Base64.getUrlDecoder().decode(ropc.<String>path("client_info")));
-            assertEquals(user.id(), info.path("uid").asText());
+            assertEquals(user.id(), info.path("uid").asString());
             given().queryParam("$filter", "id eq '" + groupId + "'").queryParam("$expand", "members")
                     .get("/v1.0/groups").then().statusCode(200)
                     .body("value[0].members[0].id", is(user.id()))
@@ -218,8 +219,8 @@ class PasswordGrantIntegrationTest {
                 .body("refresh_token", not(emptyOrNullString())).body("id_token", nullValue());
         Response v1 = passwordRequest(PASSWORD, SCOPE + " offline_access").post("/" + TENANT + "/oauth2/token")
                 .then().statusCode(200).body("refresh_token", nullValue()).extract().response();
-        assertEquals(user.id(), claims(v1.path("access_token")).path("oid").asText());
-        assertEquals("1.0", claims(v1.path("access_token")).path("ver").asText());
+        assertEquals(user.id(), claims(v1.path("access_token")).path("oid").asString());
+        assertEquals("1.0", claims(v1.path("access_token")).path("ver").asString());
     }
 
     @Test
@@ -237,11 +238,11 @@ class PasswordGrantIntegrationTest {
         Response renewed = refresh(originalRefresh).then().statusCode(200)
                 .body("refresh_token", not(is(originalRefresh))).extract().response();
         JsonNode after = claims(renewed.path("access_token"));
-        assertEquals(user.id(), after.path("oid").asText());
-        assertEquals(user.id(), after.path("sub").asText());
-        assertEquals(TENANT, after.path("tid").asText());
+        assertEquals(user.id(), after.path("oid").asString());
+        assertEquals(user.id(), after.path("sub").asString());
+        assertEquals(TENANT, after.path("tid").asString());
         assertTrue(after.path("exp").asLong() > expires);
-        assertEquals(user.id(), claims(renewed.path("id_token")).path("sub").asText());
+        assertEquals(user.id(), claims(renewed.path("id_token")).path("sub").asString());
         given().auth().oauth2(renewed.path("access_token")).get("/oidc/userinfo").then().statusCode(200)
                 .body("sub", is(user.id()));
         refresh(originalRefresh).then().statusCode(200);

@@ -1,6 +1,6 @@
 package io.floci.az.services.email;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.Map;
@@ -29,7 +30,7 @@ class EmailResourceStoreTest {
 
     private static final String API = "?api-version=2023-03-31";
     private static final String BODY = "{\"location\":\"global\",\"properties\":{\"dataLocation\":\"United States\"}}";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     StorageFactory storageFactory;

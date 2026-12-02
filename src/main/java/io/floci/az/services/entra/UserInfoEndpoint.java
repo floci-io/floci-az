@@ -1,7 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
@@ -11,6 +10,8 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.Signature;
@@ -28,7 +29,7 @@ public class UserInfoEndpoint implements EntraEndpoint {
 
     private static final Logger LOG = Logger.getLogger(UserInfoEndpoint.class);
     private static final String PATH = "oidc/userinfo";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000";
 
     private final SigningKeyProvider keys;
@@ -67,18 +68,18 @@ public class UserInfoEndpoint implements EntraEndpoint {
         if (claims == null) {
             return bearerError(401, "invalid_token");
         }
-        Set<String> scopes = Arrays.stream(claims.path("scp").asText("").split("\\s+"))
+        Set<String> scopes = Arrays.stream(claims.path("scp").asString("").split("\\s+"))
                 .collect(Collectors.toSet());
         if (!scopes.contains("openid")) {
             return bearerError(403, "insufficient_scope");
         }
-        TenantRef tenant = tenants.resolve(claims.path("tid").asText(), null);
-        DirectoryUser user = directory.user(tenant.directoryTenantId(), claims.path("oid").asText()).orElse(null);
-        if (user == null || !user.id().equals(claims.path("sub").asText())) {
+        TenantRef tenant = tenants.resolve(claims.path("tid").asString(), null);
+        DirectoryUser user = directory.user(tenant.directoryTenantId(), claims.path("oid").asString()).orElse(null);
+        if (user == null || !user.id().equals(claims.path("sub").asString())) {
             return bearerError(401, "invalid_token");
         }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("sub", claims.path("sub").asText());
+        body.put("sub", claims.path("sub").asString());
         if (scopes.contains("profile")) {
             putIfPresent(body, "name", user.displayName());
         }
@@ -100,7 +101,7 @@ public class UserInfoEndpoint implements EntraEndpoint {
         }
         try {
             JsonNode header = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[0]));
-            if (!"RS256".equals(header.path("alg").asText()) || !keys.kid().equals(header.path("kid").asText())) {
+            if (!"RS256".equals(header.path("alg").asString()) || !keys.kid().equals(header.path("kid").asString())) {
                 return null;
             }
             Signature verifier = Signature.getInstance("SHA256withRSA");
@@ -113,12 +114,12 @@ public class UserInfoEndpoint implements EntraEndpoint {
             long now = Instant.now().getEpochSecond();
             if (!claims.path("exp").isIntegralNumber() || claims.path("exp").asLong() <= now
                     || (claims.has("nbf") && (!claims.path("nbf").isIntegralNumber()
-                    || claims.path("nbf").asLong() > now)) || "app".equals(claims.path("idtyp").asText())) {
+                    || claims.path("nbf").asLong() > now)) || "app".equals(claims.path("idtyp").asString())) {
                 return null;
             }
-            String tid = claims.path("tid").asText("");
-            String client = claims.path("azp").asText(claims.path("appid").asText(""));
-            String audience = claims.path("aud").asText("");
+            String tid = claims.path("tid").asString("");
+            String client = claims.path("azp").asString(claims.path("appid").asString(""));
+            String audience = claims.path("aud").asString("");
             CloudProfile cloud = request.request().scope() == null
                     ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD) : request.request().scope().cloud();
             boolean graphAudience = GRAPH_APP_ID.equals(audience) || cloud.endpoints().microsoftGraph().equals(audience);
@@ -126,8 +127,8 @@ public class UserInfoEndpoint implements EntraEndpoint {
             if (tid.isBlank() || client.isBlank() || (!client.equals(audience) && !graphAudience)) {
                 return null;
             }
-            String issuer = issuers.issuer(request.baseUrl(), tid, "2.0".equals(claims.path("ver").asText()));
-            return issuer.equals(claims.path("iss").asText()) ? claims : null;
+            String issuer = issuers.issuer(request.baseUrl(), tid, "2.0".equals(claims.path("ver").asString()));
+            return issuer.equals(claims.path("iss").asString()) ? claims : null;
         } catch (Exception e) {
             LOG.debugv(e, "Entra UserInfo rejected an unreadable or invalid token");
             return null;

@@ -1,9 +1,9 @@
 package io.floci.az.core;
 
-import com.fasterxml.jackson.dataformat.xml.annotation.JacksonXmlRootElement;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.dataformat.xml.annotation.JacksonXmlRootElement;
 
 import java.util.Map;
 

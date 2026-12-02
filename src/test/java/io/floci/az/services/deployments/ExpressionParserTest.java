@@ -1,7 +1,5 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.node.IntNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.az.services.deployments.Expression.FunctionCall;
 import io.floci.az.services.deployments.Expression.IndexAccess;
 import io.floci.az.services.deployments.Expression.Literal;
@@ -10,6 +8,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.List;
 
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ExpressionParserTest {
 
     private static Literal text(String value) {
-        return new Literal(TextNode.valueOf(value));
+        return new Literal(StringNode.valueOf(value));
     }
 
     @Test

@@ -1,12 +1,13 @@
 package io.floci.az.core.cloud;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudProfile.Location;
 import io.floci.az.core.cloud.CloudProfile.Sourced;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CloudCatalogTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The host suffixes {@code RoutingTableAssemblyTest} pins for today's routes, all public-cloud. */
     private static final Set<String> ROUTED_PUBLIC_HOST_SUFFIXES = Set.of(
@@ -209,12 +210,12 @@ class CloudCatalogTest {
     void everyCloudCarriesTheThreeMetadataShapes() {
         for (CloudProfile cloud : CloudCatalog.all()) {
             JsonNode latest = cloud.metadataPayload("2022-09-01").orElseThrow();
-            assertEquals(cloud.name(), latest.path("name").asText());
-            assertFalse(latest.path("authentication").path("loginEndpoint").asText().isBlank(), cloud.name());
+            assertEquals(cloud.name(), latest.path("name").asString());
+            assertFalse(latest.path("authentication").path("loginEndpoint").asString().isBlank(), cloud.name());
             assertTrue(latest.path("authentication").path("audiences").isArray(), cloud.name());
             assertTrue(latest.path("suffixes").isObject(), cloud.name());
             assertEquals(latest.path("ossrDbmsResourceId"), latest.path("ossrdbmsResourceId"), cloud.name());
-            assertEquals(cloud.name(), cloud.metadataPayload("2019-05-01").orElseThrow().path("name").asText());
+            assertEquals(cloud.name(), cloud.metadataPayload("2019-05-01").orElseThrow().path("name").asString());
             JsonNode legacy = cloud.metadataPayload("2018-01-01").orElseThrow();
             assertTrue(legacy.path("cloudEndpoint").path("usGovCloud").path("locations").isArray(), cloud.name());
         }
@@ -225,9 +226,9 @@ class CloudCatalogTest {
     void metadataPayloadsAreCopies() {
         CloudProfile cloud = CloudCatalog.forNameOrPublic(null);
         ((ObjectNode) cloud.metadataPayload("2022-09-01").orElseThrow()).put("name", "changed");
-        assertEquals("AzureCloud", cloud.metadataPayload("2022-09-01").orElseThrow().path("name").asText());
+        assertEquals("AzureCloud", cloud.metadataPayload("2022-09-01").orElseThrow().path("name").asString());
         ((ObjectNode) cloud.metadataEndpoints().get("2022-09-01")).put("name", "changed");
-        assertEquals("AzureCloud", cloud.metadataPayload("2022-09-01").orElseThrow().path("name").asText());
+        assertEquals("AzureCloud", cloud.metadataPayload("2022-09-01").orElseThrow().path("name").asString());
     }
 
     @Test

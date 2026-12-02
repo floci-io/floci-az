@@ -1,7 +1,5 @@
 package io.floci.az.core.ui;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.docker.ContainerBuilder;
@@ -16,6 +14,9 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -296,7 +297,7 @@ public class FlociUiManager {
                 body = in.readNBytes(MAX_PROBE_BODY_BYTES);
             }
             return judge(consoleProbe, mapper.readTree(body));
-        } catch (IOException | IllegalArgumentException e) {
+        } catch ( JacksonException |IOException | IllegalArgumentException e) {
             LOG.debugv("Web console probe {0} failed: {1}", url, e.getMessage());
             return new ProbeResult(false, false, null);
         } finally {
@@ -308,14 +309,14 @@ public class FlociUiManager {
 
     /** The verdict of a 200 response body: ready, unavailable (with the console's reason), or still starting. */
     static ProbeResult judge(ConsoleProbe consoleProbe, JsonNode body) {
-        String verdict = body == null ? "" : body.path(consoleProbe.readyField()).asText("");
+        String verdict = body == null ? "" : body.path(consoleProbe.readyField()).asString("");
         if (consoleProbe.readyValue().equals(verdict)) {
             return new ProbeResult(true, true, null);
         }
         if (consoleProbe.unavailableValue().equals(verdict)) {
             JsonNode error = body.path("error");
-            String reason = error.isTextual() && !error.asText().isBlank()
-                    ? error.asText()
+            String reason = error.isString() && !error.asString().isBlank()
+                    ? error.asString()
                     : "The console is running but cannot reach floci-az.";
             return new ProbeResult(true, false, reason);
         }

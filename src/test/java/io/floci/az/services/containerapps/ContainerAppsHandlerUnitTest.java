@@ -1,9 +1,8 @@
 package io.floci.az.services.containerapps;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.docker.ContainerLifecycleManager;
@@ -16,6 +15,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +46,7 @@ import static org.mockito.Mockito.when;
 
 class ContainerAppsHandlerUnitTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PROVIDER = "subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/";
     private static final String ENVIRONMENT_ID = "/subscriptions/sub/resourceGroups/rg/providers/"
             + "Microsoft.App/managedEnvironments/env";
@@ -80,8 +81,8 @@ class ContainerAppsHandlerUnitTest {
 
         assertEquals(200, update.getStatus());
         ObjectNode app = (ObjectNode) update.getEntity();
-        assertEquals("app--v1", app.path("properties").path("latestReadyRevisionName").asText());
-        assertEquals("Failed", app.path("properties").path("provisioningState").asText());
+        assertEquals("app--v1", app.path("properties").path("latestReadyRevisionName").asString());
+        assertEquals("Failed", app.path("properties").path("provisioningState").asString());
 
         Response revisionsResponse = handler.handle(request("GET",
                 PROVIDER + "containerApps/app/revisions", null));
@@ -192,14 +193,14 @@ class ContainerAppsHandlerUnitTest {
     void defaultDomainsRemainStableAndUniqueAcrossResourceGroups() {
         ObjectNode first = (ObjectNode) createEnvironment("sub", "rg-a", "shared").getEntity();
         ObjectNode second = (ObjectNode) createEnvironment("sub", "rg-b", "shared").getEntity();
-        String firstDomain = first.path("properties").path("defaultDomain").asText();
-        String secondDomain = second.path("properties").path("defaultDomain").asText();
+        String firstDomain = first.path("properties").path("defaultDomain").asString();
+        String secondDomain = second.path("properties").path("defaultDomain").asString();
 
         assertNotEquals(firstDomain, secondDomain);
         ObjectNode persisted = (ObjectNode) handler.handle(request("GET",
                 "subscriptions/sub/resourceGroups/rg-a/providers/Microsoft.App/managedEnvironments/shared", null))
                 .getEntity();
-        assertEquals(firstDomain, persisted.path("properties").path("defaultDomain").asText());
+        assertEquals(firstDomain, persisted.path("properties").path("defaultDomain").asString());
     }
 
     private Response createEnvironment(String subscription, String resourceGroup, String name) {
@@ -209,7 +210,7 @@ class ContainerAppsHandlerUnitTest {
     }
 
     private static String ingressAccountName(ObjectNode environment, String appName) {
-        String fqdn = appName + "." + environment.path("properties").path("defaultDomain").asText();
+        String fqdn = appName + "." + environment.path("properties").path("defaultDomain").asString();
         return fqdn.substring(0, fqdn.length() - ".azurecontainerapps.io".length());
     }
 

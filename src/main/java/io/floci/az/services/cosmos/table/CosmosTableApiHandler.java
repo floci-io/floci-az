@@ -1,11 +1,13 @@
 package io.floci.az.services.cosmos.table;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -40,7 +42,7 @@ import java.util.stream.Collectors;
 public class CosmosTableApiHandler {
 
     private static final Logger LOG = Logger.getLogger(CosmosTableApiHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TS_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
@@ -145,7 +147,7 @@ public class CosmosTableApiHandler {
             }
             LOG.infof("Table created: account=%s table=%s", account, tableName);
             return Response.status(201).entity(tableMetaObject(tableName)).build();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return badRequest("Invalid body: " + e.getMessage());
         }
     }
@@ -207,7 +209,7 @@ public class CosmosTableApiHandler {
                         .build();
             }
             return Response.status(201).entity(withMeta(entity)).build();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return badRequest("Invalid body: " + e.getMessage());
         }
     }
@@ -231,7 +233,7 @@ public class CosmosTableApiHandler {
                 entities.put(key, buildEntity(partitionKey, rowKey, body));
             }
             return Response.noContent().build();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return badRequest("Invalid body: " + e.getMessage());
         }
     }

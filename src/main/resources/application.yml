@@ -14,6 +14,14 @@ quarkus:
       # AzureRoutingFilter or a JAX-RS resource.
       enabled: true
       origins: /.*/
+  jackson:
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
   native:
     resources:
       includes: artemis/**,azure/**,ui/**

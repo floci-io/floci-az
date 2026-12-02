@@ -1,6 +1,5 @@
 package io.floci.az.services.containerapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
@@ -12,6 +11,7 @@ import io.floci.az.services.keyvault.KeyVaultHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -134,7 +134,7 @@ public class ContainerAppRuntimeManager {
         List<String> networkAddresses = List.of();
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 SERVICE_TOKEN, app.getName(), app.getSubscriptionId(), app.getResourceGroup(),
-                app.getDocument().path("location").asText()));
+                app.getDocument().path("location").asString()));
         labels.putAll(environmentLabels(normalizedEnvironmentId(app)));
 
         try {
@@ -236,9 +236,9 @@ public class ContainerAppRuntimeManager {
             if (!secret.hasNonNull("name")) {
                 continue;
             }
-            String name = secret.path("name").asText();
-            String value = secret.hasNonNull("value") ? secret.path("value").asText() : null;
-            String url = secret.hasNonNull("keyVaultUrl") ? secret.path("keyVaultUrl").asText() : "";
+            String name = secret.path("name").asString();
+            String value = secret.hasNonNull("value") ? secret.path("value").asString() : null;
+            String url = secret.hasNonNull("keyVaultUrl") ? secret.path("keyVaultUrl").asString() : "";
             if (value != null && (!value.isEmpty() || url.isBlank())) {
                 result.put(name, value);
             } else if (!url.isBlank()) {
@@ -258,18 +258,18 @@ public class ContainerAppRuntimeManager {
     private static List<String> environment(JsonNode envNode, Map<String, String> secrets) {
         List<String> result = new ArrayList<>();
         for (JsonNode variable : envNode) {
-            String name = variable.path("name").asText();
+            String name = variable.path("name").asString();
             if (name.isBlank()) {
                 continue;
             }
             if (variable.hasNonNull("secretRef")) {
-                String secretName = variable.path("secretRef").asText();
+                String secretName = variable.path("secretRef").asString();
                 if (!secrets.containsKey(secretName)) {
                     throw new IllegalArgumentException("Secret '" + secretName + "' was not found");
                 }
                 result.add(name + "=" + secrets.get(secretName));
             } else {
-                result.add(name + "=" + variable.path("value").asText(""));
+                result.add(name + "=" + variable.path("value").asString(""));
             }
         }
         return result;
@@ -292,7 +292,7 @@ public class ContainerAppRuntimeManager {
 
     private static String normalizedEnvironmentId(ContainerAppState app) {
         return normalizeEnvironmentId(
-                app.getDocument().path("properties").path("environmentId").asText());
+                app.getDocument().path("properties").path("environmentId").asString());
     }
 
     private static String normalizeEnvironmentId(String environmentId) {
@@ -311,7 +311,7 @@ public class ContainerAppRuntimeManager {
     }
 
     private static String requiredText(JsonNode node, String field) {
-        String value = node.path(field).asText();
+        String value = node.path(field).asString();
         if (value.isBlank()) {
             throw new IllegalArgumentException("Container " + field + " is required");
         }
@@ -321,7 +321,7 @@ public class ContainerAppRuntimeManager {
     private static List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node.isArray()) {
-            node.forEach(value -> values.add(value.asText()));
+            node.forEach(value -> values.add(value.asString()));
         }
         return values;
     }

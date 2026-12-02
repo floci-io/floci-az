@@ -1,9 +1,6 @@
 package io.floci.az.services.mysql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -14,6 +11,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Map;
@@ -71,8 +70,7 @@ class MySqlResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create("mysql");
         String oldKey = "legacymy";
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        JsonMapper mapper = JacksonConfig.isoDateMapper();
         // A record of that age has no settings either.
         ObjectNode old = mapper.valueToTree(legacy);
         old.remove("settings");

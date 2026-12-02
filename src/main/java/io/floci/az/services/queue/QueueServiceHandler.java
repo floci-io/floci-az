@@ -1,10 +1,10 @@
 package io.floci.az.services.queue;
 
-import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
@@ -18,8 +18,11 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.dataformat.xml.XmlMapper;
 
 import javax.xml.stream.XMLStreamException;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
@@ -63,7 +66,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private static final int MESSAGE_LOCK_COUNT = 64;
 
     private final StorageBackend<String, StoredObject> store;
-    private final XmlMapper xmlMapper = new XmlMapper();
+    private final XmlMapper xmlMapper = JacksonConfig.xmlMapperBuilder().build();
 
     private final EmulatorConfig config;
     // Set Queue Metadata and Set Queue ACL each rewrite one half of the queue record; serialise them
@@ -344,7 +347,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         try {
             identifiers = SignedIdentifiers.parse(
                     new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
-        } catch (IOException | XMLStreamException e) {
+        } catch (IOException | XMLStreamException | JacksonException e) {
             LOGGER.debugv("Rejecting queue ACL body for {0}: {1}", queueName, e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
@@ -440,7 +443,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
                     .type(MediaType.APPLICATION_XML)
                     .entity(XmlUtils.toXml(new QueueModels.QueueMessageResponse(List.of(item))))
                     .build();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -611,7 +614,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         Optional<String> newText;
         try {
             newText = readMessageText(request);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return Response.serverError().build();
         }
 

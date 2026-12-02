@@ -1,13 +1,13 @@
 package io.floci.az.services.policy.evaluation;
 
 import io.floci.az.core.LegacyPathDeprecation;
+import io.floci.az.core.MediaTypes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.List;
@@ -20,7 +20,7 @@ import java.util.Map;
  * one deprecation warning naming that query. Removed with the rest of the {@code /_admin} prefix.
  */
 @Path("/_admin/policy")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class PolicyEvaluationAdmin {
 
     static final String EVALUATIONS_PATH = "/_admin/policy/evaluations";

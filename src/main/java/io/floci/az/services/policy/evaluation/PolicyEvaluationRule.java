@@ -1,9 +1,9 @@
 package io.floci.az.services.policy.evaluation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmCall;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmRequestRule;
@@ -19,8 +19,8 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,7 +48,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
     public static final int ORDER = 40;
 
     private static final Logger LOG = Logger.getLogger(PolicyEvaluationRule.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> KEPT_CLAIMS = Set.of("oid", "appid", "azp", "idtyp", "tid", "upn", "name",
         "preferred_username", "sub", "acrs", "groups");
 
@@ -343,7 +343,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
                 return parsed instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
             }
             return entity == null ? null : MAPPER.convertValue(entity, Map.class);
-        } catch (RuntimeException | IOException e) {
+        } catch (RuntimeException  e) {
             LOG.debugf(e, "Policy: the stored resource %s could not be read; the request is evaluated without it", call.id().id());
             return null;
         }

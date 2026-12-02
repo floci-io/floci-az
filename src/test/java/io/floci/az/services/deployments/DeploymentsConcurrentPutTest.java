@@ -1,9 +1,8 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmTypeRegistry;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
@@ -61,7 +60,7 @@ class DeploymentsConcurrentPutTest {
         when(directory.subscription(SUB)).thenReturn(Optional.empty());
         when(directory.tenant(TENANT)).thenReturn(Optional.empty());
         DeploymentEngine engine = new DeploymentEngine(mock(Instance.class), new ResourceGroups(null), directory,
-                ArmTypeRegistry.empty(), new ObjectMapper(), CloudDefaults.catalogOnly()) {
+                ArmTypeRegistry.empty(), JacksonConfig.jsonMapper(), CloudDefaults.catalogOnly()) {
             @Override
             public Prepared prepare(Request request) {
                 Prepared prepared = super.prepare(request);

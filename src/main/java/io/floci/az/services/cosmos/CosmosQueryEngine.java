@@ -1,8 +1,9 @@
 package io.floci.az.services.cosmos;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -12,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,7 +51,7 @@ import java.util.stream.Stream;
 public class CosmosQueryEngine {
 
     private static final Logger LOG = Logger.getLogger(CosmosQueryEngine.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String QUOTED_STRING = "'(?:\\\\.|''|[^'\\\\])*'|\"(?:\\\\.|\"\"|[^\"\\\\])*\"";
 
     public record OrderByField(String path, boolean asc) {}
@@ -642,7 +642,7 @@ public class CosmosQueryEngine {
                 String literal = member.group(2);
                 try {
                     key = literal.startsWith("\"") ? MAPPER.readValue(literal, String.class) : stripQuotes(literal);
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     return List.of();
                 }
             }
@@ -1299,7 +1299,7 @@ public class CosmosQueryEngine {
             try {
                 String key = MAPPER.writeValueAsString(item);
                 if (seen.add(key)) result.add(item);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 result.add(item);
             }
         }

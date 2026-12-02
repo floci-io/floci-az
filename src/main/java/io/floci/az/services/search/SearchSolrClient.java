@@ -1,9 +1,10 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -29,7 +30,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class SearchSolrClient {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(60);
@@ -68,7 +69,7 @@ public class SearchSolrClient {
                 .timeout(PROBE_TIMEOUT).GET().build();
         try {
             return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -124,7 +125,7 @@ public class SearchSolrClient {
             HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             return response.statusCode() == 200
                     ? Optional.of(new String(response.body(), StandardCharsets.UTF_8)) : Optional.empty();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new SolrUnreachable("Solr did not answer GET " + request.uri().getPath(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -217,7 +218,7 @@ public class SearchSolrClient {
         byte[] json;
         try {
             json = MAPPER.writeValueAsBytes(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A Solr request could not be written as JSON", e);
         }
         return send(HttpRequest.newBuilder(base.resolve(pathAndQuery))
@@ -236,7 +237,7 @@ public class SearchSolrClient {
             // Slow, not gone: the container and what was built in it stay.
             throw new SolrError(504, "Solr did not answer " + request.method() + " " + request.uri().getPath()
                     + " within " + REQUEST_TIMEOUT.toSeconds() + " s");
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new SolrUnreachable("Solr did not answer " + request.method() + " " + request.uri().getPath(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -252,7 +253,7 @@ public class SearchSolrClient {
     private static JsonNode parse(byte[] bytes) {
         try {
             return bytes.length == 0 ? MAPPER.createObjectNode() : MAPPER.readTree(bytes);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             // Jetty answers some errors (an unknown collection) as HTML.
             return MAPPER.createObjectNode().put("raw", new String(bytes, StandardCharsets.UTF_8));
         }
@@ -261,10 +262,10 @@ public class SearchSolrClient {
     /** Solr's own words for an error, with the details the Schema API gives. */
     private static String message(JsonNode body, int status) {
         JsonNode error = body.path("error");
-        StringBuilder message = new StringBuilder(error.path("msg").asText("Solr answered " + status));
+        StringBuilder message = new StringBuilder(error.path("msg").asString("Solr answered " + status));
         for (JsonNode detail : error.path("details")) {
             for (JsonNode text : detail.path("errorMessages")) {
-                message.append(' ').append(text.asText().trim());
+                message.append(' ').append(text.asString().trim());
             }
         }
         return message.toString();

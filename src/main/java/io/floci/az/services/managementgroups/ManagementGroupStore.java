@@ -1,7 +1,6 @@
 package io.floci.az.services.managementgroups;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.directory.AzureDirectory;
@@ -12,8 +11,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -121,8 +122,9 @@ public class ManagementGroupStore implements Resettable {
     private static final String GROUP_PREFIX = "managementgroup/";
     private static final String PLACEMENT_PREFIX = "managementgroupplacement/";
     private static final Logger LOG = Logger.getLogger(ManagementGroupStore.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+        .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+        .build();
 
     private final AzureDirectory directory;
     private final StorageBackend<String, StoredObject> store;
@@ -504,7 +506,7 @@ public class ManagementGroupStore implements Resettable {
     private static <T> Optional<T> read(String storedKey, StoredObject stored, Class<T> type) {
         try {
             return Optional.of(MAPPER.readValue(stored.data(), type));
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             LOG.warnv(e, "Management groups: skipping unreadable entry {0}", storedKey);
             return Optional.empty();
         }
@@ -514,7 +516,7 @@ public class ManagementGroupStore implements Resettable {
         try {
             return new StoredObject(storedKey, MAPPER.writeValueAsBytes(value), Map.of(), Instant.now(),
                 UUID.randomUUID().toString());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Management groups: cannot serialize " + storedKey, e);
         }
     }

@@ -1,12 +1,13 @@
 package io.floci.az.services.functions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.functions.FunctionModels.FunctionDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +27,7 @@ import java.util.stream.Stream;
 public class FunctionCodeStore {
 
     private static final Logger LOG = Logger.getLogger(FunctionCodeStore.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern ROUTE_DECORATOR = Pattern.compile(
             "@app\\.route\\s*\\((.*?)\\)\\s*(?:\\r?\\n\\s*@[^\\r\\n]+)*\\s*def\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(",
             Pattern.DOTALL);
@@ -71,7 +72,7 @@ public class FunctionCodeStore {
         }
         JsonNode root = MAPPER.readTree(Files.readString(hostJson, StandardCharsets.UTF_8));
         JsonNode routePrefix = root.path("extensions").path("http").get("routePrefix");
-        return routePrefix != null && routePrefix.isTextual() ? routePrefix.asText() : null;
+        return routePrefix != null && routePrefix.isString() ? routePrefix.asString() : null;
     }
 
     public String functionRoute(Path codePath, String handler) throws IOException {

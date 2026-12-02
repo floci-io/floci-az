@@ -1,14 +1,9 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.core.json.JsonReadFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -23,8 +18,14 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -84,8 +85,8 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
      * unquoted key ({@code ..., template:{...}}}), so the body is JSONC: unquoted field names, comments and
      * trailing commas.
      */
-    private static final JsonMapper LENIENT = JsonMapper.builder()
-        .enable(JsonReadFeature.ALLOW_UNQUOTED_FIELD_NAMES)
+    private static final JsonMapper LENIENT = JacksonConfig.jsonMapperBuilder()
+        .enable(JsonReadFeature.ALLOW_UNQUOTED_PROPERTY_NAMES)
         .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
         .build();
@@ -171,7 +172,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
                             ArrayNode operations) {
 
         String state() {
-            return body.path("properties").path("provisioningState").asText();
+            return body.path("properties").path("provisioningState").asString();
         }
 
         boolean active() {
@@ -372,7 +373,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
             return ArmErrors.notFound("Deployment operation status not found: " + operationId);
         }
         Response.ResponseBuilder response = Response.ok(answer).type(MediaType.APPLICATION_JSON);
-        if (ACTIVE_STATES.contains(answer.path("status").asText().toLowerCase(Locale.ROOT))) {
+        if (ACTIVE_STATES.contains(answer.path("status").asString().toLowerCase(Locale.ROOT))) {
             response.header("Retry-After", RETRY_AFTER_SECONDS);
         }
         return response.build();
@@ -419,7 +420,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
             return json(200, page(req, path, items));
         }
         for (JsonNode operation : stored.operations()) {
-            if (operation.path("operationId").asText().equalsIgnoreCase(operationId)) {
+            if (operation.path("operationId").asString().equalsIgnoreCase(operationId)) {
                 return json(200, operation);
             }
         }
@@ -574,7 +575,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         for (Map.Entry<String, StoredDeployment> entry : entries) {
             ObjectNode body = entry.getValue().body();
             if (entry.getKey().startsWith(prefix) && (state == null
-                    || body.path("properties").path("provisioningState").asText().equalsIgnoreCase(state))) {
+                    || body.path("properties").path("provisioningState").asString().equalsIgnoreCase(state))) {
                 matching.add(body);
             }
         }
@@ -626,7 +627,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
             ObjectNode properties = answer.putObject("properties");
             properties.put("templateHash", prepared.templateHash());
             properties.set("parameters", prepared.echoedParameters());
-            properties.put("mode", body.path("properties").path("mode").asText());
+            properties.put("mode", body.path("properties").path("mode").asString());
             properties.put("provisioningState", "Succeeded");
             properties.put("timestamp", Instant.now().toString());
             properties.put("duration", "PT0S");
@@ -646,7 +647,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         ObjectNode properties = answer.putObject("properties");
         properties.put("templateHash", result.templateHash());
         properties.set("parameters", result.parameters());
-        properties.put("mode", body.path("properties").path("mode").asText());
+        properties.put("mode", body.path("properties").path("mode").asString());
         echoLinks(body, properties);
         properties.put("provisioningState", result.provisioningState());
         properties.put("timestamp", result.finished().toString());
@@ -674,13 +675,13 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         if (resourceGroup != null) {
             return null;
         }
-        String location = body.path("location").asText("");
+        String location = body.path("location").asString("");
         if (location.isBlank()) {
             return ArmErrors.error(400, "LocationRequired", "The location property is required for the "
                 + (managementGroup != null ? "management-group" : subscriptionId == null ? "tenant" : "subscription")
                 + "-scope deployment '" + name + "'.");
         }
-        String previous = existing == null ? null : existing.body().path("location").asText(null);
+        String previous = existing == null ? null : existing.body().path("location").asString(null);
         if (previous != null && !squash(previous).equals(squash(location))) {
             return ArmErrors.error(400, "InvalidDeploymentLocation", "Invalid deployment location '" + location
                 + "'. The deployment '" + name + "' already exists in location '" + previous + "'.");
@@ -698,7 +699,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         ObjectNode answer = header(request, body);
         ObjectNode properties = answer.putObject("properties");
         properties.put("templateHash", prepared.templateHash());
-        properties.put("mode", body.path("properties").path("mode").asText());
+        properties.put("mode", body.path("properties").path("mode").asString());
         echoLinks(body, properties);
         properties.put("provisioningState", "Accepted");
         properties.put("timestamp", Instant.now().toString());
@@ -750,8 +751,8 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         answer.put("id", request.id());
         answer.put("name", request.name());
         answer.put("type", DeploymentEngine.DEPLOYMENTS_TYPE);
-        if (!request.inResourceGroup() && body.path("location").isTextual()) {
-            answer.put("location", body.get("location").asText());
+        if (!request.inResourceGroup() && body.path("location").isString()) {
+            answer.put("location", body.get("location").asString());
         }
         if (body.path("tags").isObject()) {
             answer.set("tags", body.get("tags"));
@@ -768,7 +769,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         if (body == null || !body.has("properties")) {
             return body;
         }
-        ObjectNode inlined = body.deepCopy();
+        ObjectNode inlined = (ObjectNode) body.deepCopy();
         inlined.set("properties", links.inline(body.get("properties")));
         return inlined;
     }
@@ -778,7 +779,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
         try {
             JsonNode body = req.bodyStream() == null ? null : LENIENT.readTree(req.bodyStream());
             return body != null && body.isObject() ? body : null;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Deployment body is not JSON: {0}", e.getMessage());
             return null;
         }

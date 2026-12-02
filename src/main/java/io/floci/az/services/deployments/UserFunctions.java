@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -61,7 +61,7 @@ final class UserFunctions {
         }
         Map<String, Function> functions = new LinkedHashMap<>();
         for (JsonNode namespace : declared) {
-            String prefix = namespace.path("namespace").asText("");
+            String prefix = namespace.path("namespace").asString("");
             if (prefix.isBlank()) {
                 throw DeploymentTemplate.invalid("Each entry of the template 'functions' must name a 'namespace'.");
             }
@@ -117,7 +117,7 @@ final class UserFunctions {
                 + "' must be an array.");
         }
         for (JsonNode parameter : declared) {
-            String parameterName = parameter.path("name").asText("");
+            String parameterName = parameter.path("name").asString("");
             JsonNode resolved = types.apply(parameter);
             String type = DeploymentTemplate.declaredType(resolved.path("type"));
             if (parameterName.isBlank() || type == null) {

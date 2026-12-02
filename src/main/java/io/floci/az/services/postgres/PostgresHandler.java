@@ -1,10 +1,9 @@
 package io.floci.az.services.postgres;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -25,6 +24,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.security.SecureRandom;
@@ -98,7 +99,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     private final PostgresServerManager serverManager;
     private final GlobalNameRegistry names;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** An instance field, not a static one: a SecureRandom seeded at native image build time is refused. */
     private final SecureRandom random = new SecureRandom();
 
@@ -244,7 +245,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     private Response handleCheckNameAvailability(AzureRequest request) {
         try {
             JsonNode body = readBody(request.bodyStream());
-            String name = body.path("name").asText();
+            String name = body.path("name").asString();
             boolean available = names.owner(cloud(request), CloudSuffix.POSTGRES, name).isEmpty();
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("nameAvailable", available);
@@ -290,8 +291,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
 
             if (isNew) {
                 PostgresState.AuthConfig authConfig = authConfig(props.path("authConfig"));
-                String login    = props.path("administratorLogin").asText();
-                String password = props.path("administratorLoginPassword").asText();
+                String login    = props.path("administratorLogin").asString();
+                String password = props.path("administratorLoginPassword").asString();
                 boolean generatedLogin = passwordAuthDisabled(authConfig);
                 if (generatedLogin) {
                     // Azure needs administratorLogin only "the first time that you enable password based
@@ -304,11 +305,11 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     if (password.isBlank()) return badRequest("administratorLoginPassword is required");
                 }
 
-                String location = body.path("location").asText(defaults.defaultLocation(request.scope()));
-                String version  = props.path("version").asText("16");
+                String location = body.path("location").asString(defaults.defaultLocation(request.scope()));
+                String version  = props.path("version").asString("16");
                 int storageGB   = props.path("storage").path("storageSizeGB").asInt(32);
-                String skuName  = sku.path("name").asText("Standard_B1ms");
-                String skuTier  = sku.path("tier").asText("Burstable");
+                String skuName  = sku.path("name").asString("Standard_B1ms");
+                String skuTier  = sku.path("tier").asString("Burstable");
 
                 PostgresState.ServerEntry entry = new PostgresState.ServerEntry(
                     serverName, sub, rg, location, version, login, password,
@@ -340,7 +341,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
             }
 
             // Update existing server metadata in place — do NOT restart the container.
-            String password = props.path("administratorLoginPassword").asText("");
+            String password = props.path("administratorLoginPassword").asString("");
 
             // Rotate-then-commit under the start lock the create holds across startServer and
             // attachContainer: an update that lands while the container starts waits for it, then
@@ -359,10 +360,10 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     return notFound("Server '" + serverName + "' not found");
                 }
                 PostgresState.ServerEntry live = current.get();
-                String version  = props.path("version").asText(live.version());
+                String version  = props.path("version").asString(live.version());
                 int storageGB   = props.path("storage").path("storageSizeGB").asInt(live.storageSizeGB());
-                String skuName  = sku.path("name").asText(live.skuName());
-                String skuTier  = sku.path("tier").asText(live.skuTier());
+                String skuName  = sku.path("name").asString(live.skuName());
+                String skuTier  = sku.path("tier").asString(live.skuTier());
                 Map<String, String> mergedTags = body.has("tags") ? tags : live.tags();
                 PostgresState.AuthConfig authConfig = updatedAuthConfig(props.path("authConfig"), live.authConfig(), isPatch);
                 PostgresState.Network network = updatedNetwork(props.path("network"), live.network(), isPatch);
@@ -371,7 +372,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                 // and never changes it after (2025-08-01). A server created with password sign-in off carries
                 // only the generated superuser, so the first enable adds the client's login as a new role.
                 boolean firstPasswordEnable = live.generatedLogin() && !passwordAuthDisabled(authConfig);
-                String requestedLogin = props.path("administratorLogin").asText("");
+                String requestedLogin = props.path("administratorLogin").asString("");
                 if (firstPasswordEnable && requestedLogin.isBlank()) {
                     return badRequest("administratorLogin is required the first time password authentication is enabled");
                 }
@@ -516,8 +517,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                 try {
                     JsonNode props = readBody(request.bodyStream()).path("properties");
                     PostgresState.AdministratorEntry admin = new PostgresState.AdministratorEntry(objectId,
-                        props.path("principalName").asText(null), props.path("principalType").asText(null),
-                        props.path("tenantId").asText(null));
+                        props.path("principalName").asString(null), props.path("principalType").asString(null),
+                        props.path("tenantId").asString(null));
                     state.putAdministrator(serverName, admin);
                     yield accepted(request, administratorId(server.get(), objectId),
                         administratorResponse(server.get(), admin));
@@ -565,8 +566,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         try {
             JsonNode body  = readBody(request.bodyStream());
             JsonNode props = body.path("properties");
-            String charset   = props.path("charset").asText("");
-            String collation = props.path("collation").asText("");
+            String charset   = props.path("charset").asString("");
+            String collation = props.path("collation").asString("");
 
             // The emulator tracks the database in state only. Actual CREATE DATABASE is the
             // application's responsibility (psql, Flyway, Liquibase, etc.) via the /connect URL.
@@ -633,8 +634,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         try {
             JsonNode body  = readBody(request.bodyStream());
             JsonNode props = body.path("properties");
-            String start   = props.path("startIpAddress").asText();
-            String end     = props.path("endIpAddress").asText();
+            String start   = props.path("startIpAddress").asString();
+            String end     = props.path("endIpAddress").asString();
             if (start.isBlank() || end.isBlank())
                 return badRequest("startIpAddress and endIpAddress are required");
             PostgresState.FirewallRule rule = new PostgresState.FirewallRule(ruleName, start, end);
@@ -668,7 +669,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
             case "PUT", "PATCH" -> {
                 try {
                     JsonNode body = readBody(request.bodyStream());
-                    String value  = body.path("properties").path("value").asText("");
+                    String value  = body.path("properties").path("value").asString("");
                     state.putConfiguration(serverName, cfgName, value);
                     Map<String, Object> resp = configurationResponse(serverName, cfgName, value);
                     yield accepted(request, String.valueOf(resp.get("id")), resp);
@@ -784,8 +785,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         if (node == null || !node.isObject()) {
             return null;
         }
-        return new PostgresState.AuthConfig(node.path("activeDirectoryAuth").asText(null),
-            node.path("passwordAuth").asText(null), node.path("tenantId").asText(null));
+        return new PostgresState.AuthConfig(node.path("activeDirectoryAuth").asString(null),
+            node.path("passwordAuth").asString(null), node.path("tenantId").asString(null));
     }
 
     /**
@@ -811,8 +812,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         if (node == null || !node.isObject()) {
             return null;
         }
-        return new PostgresState.Network(node.path("delegatedSubnetResourceId").asText(null),
-            node.path("privateDnsZoneArmResourceId").asText(null), node.path("publicNetworkAccess").asText(null));
+        return new PostgresState.Network(node.path("delegatedSubnetResourceId").asString(null),
+            node.path("privateDnsZoneArmResourceId").asString(null), node.path("publicNetworkAccess").asString(null));
     }
 
     /**
@@ -935,7 +936,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }

@@ -1,12 +1,9 @@
 package io.floci.az.services.vm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -27,6 +24,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.time.Instant;
@@ -71,9 +70,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
     private static final Logger LOG = Logger.getLogger(VmHandler.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private static final String NAMESPACE = "Microsoft.Compute";
     private static final String API_VERSION = "2024-11-01";
@@ -235,7 +232,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     private Response handleCreateOrUpdate(String sub, String rg, String vmName, AzureRequest req) {
         try {
             JsonNode body = readBody(req.bodyStream());
-            String location = body.path("location").asText(defaults.defaultLocation(req.scope()));
+            String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             Map<String, String> tags = parseTags(body.path("tags"));
             Map<String, Object> properties = objectToMap(body.path("properties"));
 
@@ -720,7 +717,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }

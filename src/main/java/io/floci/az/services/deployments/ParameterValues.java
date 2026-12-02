@@ -1,11 +1,12 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -19,7 +20,7 @@ final class ParameterValues {
 
     private static final Logger LOG = Logger.getLogger(ParameterValues.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Azure's spelling of each declared type in the deployment's echoed {@code parameters}. */
     private static final Map<String, String> TYPE_NAMES = Map.of("string", "String", "securestring", "SecureString",
@@ -76,22 +77,22 @@ final class ParameterValues {
         }
         JsonNode vaultId = reference.path("keyVault").path("id");
         JsonNode secretName = reference.path("secretName");
-        if (!vaultId.isTextual() || !secretName.isTextual()) {
+        if (!vaultId.isString() || !secretName.isString()) {
             throw DeploymentTemplate.invalid("The Key Vault reference of the template parameter '" + declared.name()
                 + "' needs a 'keyVault' id and a 'secretName'.");
         }
         JsonNode version = reference.path("secretVersion");
-        JsonNode secret = secrets.read(vaultId.asText(), secretName.asText(), version.isTextual() ? version.asText() : null);
+        JsonNode secret = secrets.read(vaultId.asString(), secretName.asString(), version.isString() ? version.asString() : null);
         if (!declared.type().equals("secureobject")) {
             return secret;
         }
         // A secret is text; a secureObject parameter reads it as the JSON object it holds.
         try {
-            JsonNode parsed = MAPPER.readTree(secret.asText());
+            JsonNode parsed = MAPPER.readTree(secret.asString());
             if (parsed != null && parsed.isObject()) {
                 return parsed;
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             // The parser's message quotes the text it failed on, which here is the secret, so it is never logged.
             LOG.debugv("The secret for parameter {0} is not JSON", declared.name());
         }
@@ -123,7 +124,7 @@ final class ParameterValues {
             return false;
         }
         return switch (type) {
-            case "string", "securestring" -> value.isTextual();
+            case "string", "securestring" -> value.isString();
             case "int" -> value.isIntegralNumber();
             case "bool" -> value.isBoolean();
             case "object", "secureobject" -> value.isObject();
@@ -163,6 +164,6 @@ final class ParameterValues {
     }
 
     private static String display(JsonNode value) {
-        return value.isTextual() ? value.asText() : value.toString();
+        return value.isString() ? value.asString() : value.toString();
     }
 }

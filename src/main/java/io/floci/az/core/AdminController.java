@@ -21,7 +21,7 @@ import jakarta.ws.rs.core.UriInfo;
  * {@code /_floci}.
  */
 @Path("/_admin")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class AdminController {
 
     static final String RESET_PATH = "/_admin/reset";

@@ -8,7 +8,6 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.LinkedHashMap;
@@ -24,7 +23,7 @@ import java.util.TreeMap;
  * console must ignore fields it does not know.
  */
 @Path("_floci/info")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class EmulatorInfoController {
 
     /** The manifest schema this controller serves. */

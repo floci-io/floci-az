@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class HealthController {
 
     private final EmulatorConfig config;

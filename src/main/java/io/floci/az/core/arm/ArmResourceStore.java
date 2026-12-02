@@ -1,15 +1,14 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -52,10 +51,9 @@ public final class ArmResourceStore<T> {
 
     private static final Logger LOG = Logger.getLogger(ArmResourceStore.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-        .registerModule(new JavaTimeModule())
-        .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-        .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapperBuilder()
+        .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+        .build();
 
     /** Older first; an entry written without a timestamp counts as the oldest. */
     private static final Comparator<Stored<?>> BY_LAST_MODIFIED =
@@ -364,7 +362,7 @@ public final class ArmResourceStore<T> {
         try {
             T value = MAPPER.readValue(object.data(), type);
             return Optional.of(new Stored<>(idFor(value), value, object.lastModified()));
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             LOG.warnv("Store {0}: skipping the unreadable entry {1}: {2}", name, object.key(), e.getMessage());
             return Optional.empty();
         }
@@ -373,7 +371,7 @@ public final class ArmResourceStore<T> {
     private byte[] encode(T value) {
         try {
             return MAPPER.writeValueAsBytes(value);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("store " + name + ": cannot serialize " + type.getSimpleName(), e);
         }
     }

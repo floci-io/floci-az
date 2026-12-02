@@ -1,11 +1,12 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("DeploymentTemplate: what Phase 1 reads and what it refuses")
 class DeploymentTemplateTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static JsonNode json(String text) throws Exception {
         return MAPPER.readTree(text);
@@ -38,16 +39,16 @@ class DeploymentTemplateTest {
 
         assertEquals("Name", template.parameter("name").name());
         assertEquals("string", template.parameter("NAME").type());
-        assertEquals("sa1", template.parameter("name").defaultValue().asText());
+        assertEquals("sa1", template.parameter("name").defaultValue().asString());
         assertEquals(2, template.parameter("name").allowedValues().size());
         assertTrue(template.parameter("secret").secure());
         assertFalse(template.parameter("name").secure());
         assertNull(template.parameter("secret").defaultValue());
         assertNull(template.parameter("missing"));
-        assertEquals("[parameters('Name')]", template.variables().path("v").asText());
+        assertEquals("[parameters('Name')]", template.variables().path("v").asString());
         assertEquals(1, template.resources().size());
         assertEquals(0, template.resources().getFirst().index());
-        assertEquals("string", template.outputs().path("id").path("type").asText());
+        assertEquals("string", template.outputs().path("id").path("type").asString());
     }
 
     @Test
@@ -142,11 +143,11 @@ class DeploymentTemplateTest {
             "Microsoft.Storage/storageAccounts/blobServices:[concat(parameters('account'), '/', 'default')]",
             "Microsoft.Storage/storageAccounts/blobServices/containers:"
                 + "[concat(concat(parameters('account'), '/', 'default'), '/', 'it''s')]"),
-            template.resources().stream().map(resource -> resource.definition().get("type").asText() + ":"
-                + resource.definition().get("name").asText()).toList());
+            template.resources().stream().map(resource -> resource.definition().get("type").asString() + ":"
+                + resource.definition().get("name").asString()).toList());
         assertEquals(List.of(0, 1, 2, 3, 4, 5), template.resources().stream().map(DeploymentTemplate.Resource::index).toList());
         assertFalse(template.resources().getFirst().definition().has("resources"));
-        assertEquals("vnet1", template.resources().get(1).definition().get("dependsOn").get(0).asText());
+        assertEquals("vnet1", template.resources().get(1).definition().get("dependsOn").get(0).asString());
     }
 
     @Test

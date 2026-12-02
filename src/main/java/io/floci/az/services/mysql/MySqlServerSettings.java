@@ -1,7 +1,7 @@
 package io.floci.az.services.mysql;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -55,7 +55,7 @@ public record MySqlServerSettings(
     }
 
     private static String text(JsonNode node, String field, String stored) {
-        return node.path(field).asText(stored);
+        return node.path(field).asString(stored);
     }
 
     private static Integer integer(JsonNode node, String field, Integer stored) {

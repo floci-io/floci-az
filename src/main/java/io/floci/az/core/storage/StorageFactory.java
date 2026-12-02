@@ -1,6 +1,5 @@
 package io.floci.az.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.config.EmulatorConfig.ServiceStorageConfig;
 import io.floci.az.core.StoredObject;
@@ -9,6 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.ArrayList;

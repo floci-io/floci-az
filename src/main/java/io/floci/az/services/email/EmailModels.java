@@ -1,5 +1,6 @@
 package io.floci.az.services.email;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -177,6 +178,7 @@ public final class EmailModels {
             String status,
             Object error
     ) {
+        @JsonCreator
         EmailSendResult(String id, String status) {
             this(id, status, null);
         }

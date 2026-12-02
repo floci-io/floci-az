@@ -1,9 +1,5 @@
 package io.floci.az.services.graph;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.services.entra.DirectoryEntitySet;
@@ -12,6 +8,11 @@ import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TokenIssuer;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.security.SecureRandom;
@@ -512,7 +513,7 @@ final class GraphApplications {
         body.put("keyCredentials", List.of());
         body.put("tags", List.of());
         body.put("notes", null);
-        app.props().fields().forEachRemaining(field -> {
+        app.props().properties().iterator().forEachRemaining(field -> {
             if (!field.getKey().equals(GraphDirectoryStore.PASSWORD_CREDENTIALS)) {
                 body.put(field.getKey(), mapper.convertValue(field.getValue(), Object.class));
             }
@@ -538,7 +539,7 @@ final class GraphApplications {
     }
 
     private static String textOrNull(JsonNode node, String property) {
-        return node != null && node.hasNonNull(property) ? node.get(property).asText() : null;
+        return node != null && node.hasNonNull(property) ? node.get(property).asString() : null;
     }
 
     private String randomSecret() {
@@ -587,7 +588,7 @@ final class GraphApplications {
             }
             Object parsed = mapper.readValue(bytes, Object.class);
             return parsed instanceof Map<?, ?> map ? castMap(map) : null;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return null;
         }
     }
@@ -599,7 +600,7 @@ final class GraphApplications {
     private String write(Object body) {
         try {
             return mapper.writeValueAsString(body);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

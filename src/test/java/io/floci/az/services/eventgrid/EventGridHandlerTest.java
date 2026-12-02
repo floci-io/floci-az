@@ -1,13 +1,14 @@
 package io.floci.az.services.eventgrid;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -42,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("EventGridHandler — ARM, publish, and webhook delivery")
 class EventGridHandlerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String SUB = "test-sub-eventgrid";
     private static final String RG = "test-rg-eventgrid";
@@ -74,7 +75,7 @@ class EventGridHandlerTest {
             byte[] body = exchange.getRequestBody().readAllBytes();
             JsonNode root = MAPPER.readTree(body);
             JsonNode first = root.isArray() && root.size() > 0 ? root.get(0) : root;
-            String validationCode = first.path("data").path("validationCode").asText(null);
+            String validationCode = first.path("data").path("validationCode").asString(null);
             if (validationCode != null) {
                 validations.add(first);
                 byte[] resp = ("{\"validationResponse\":\"" + validationCode + "\"}").getBytes(StandardCharsets.UTF_8);
@@ -313,7 +314,7 @@ class EventGridHandlerTest {
 
         assertEquals(1, validations.size(), "subscriber should receive exactly one validation event");
         assertEquals("Microsoft.EventGrid.SubscriptionValidationEvent",
-                validations.get(0).path("eventType").asText());
+                validations.get(0).path("eventType").asString());
     }
 
     @Test
@@ -379,11 +380,11 @@ class EventGridHandlerTest {
             .then().statusCode(200);
 
         JsonNode delivered = awaitNotification();
-        assertEquals("Order.Created", delivered.path("eventType").asText());
-        assertEquals("/orders/123", delivered.path("subject").asText());
-        assertEquals(TOPIC_SCOPE, delivered.path("topic").asText(),
+        assertEquals("Order.Created", delivered.path("eventType").asString());
+        assertEquals("/orders/123", delivered.path("subject").asString());
+        assertEquals(TOPIC_SCOPE, delivered.path("topic").asString(),
                 "delivered event topic must be the topic's full resource id");
-        assertEquals("1", delivered.path("metadataVersion").asText());
+        assertEquals("1", delivered.path("metadataVersion").asString());
     }
 
     @Test
@@ -403,7 +404,7 @@ class EventGridHandlerTest {
         // Delivery runs in publish order on one thread, so once a later matching event arrives, a
         // dispatched /shipments event would already have arrived before it.
         publishBarrierEvent("/orders/barrier");
-        assertEquals("evt-barrier", awaitNotification().path("id").asText());
+        assertEquals("evt-barrier", awaitNotification().path("id").asString());
         assertEquals(1, notifications.size(), "event under /shipments should not match subjectBeginsWith=/orders");
     }
 
@@ -456,13 +457,13 @@ class EventGridHandlerTest {
         assertTrue(root.isArray(), "dead-letter blob holds a JSON array");
         assertEquals(1, root.size());
         JsonNode event = root.get(0);
-        assertEquals("evt-dl-1", event.path("id").asText());
-        assertEquals("Order.Created", event.path("eventType").asText());
-        assertEquals(TOPIC_SCOPE, event.path("topic").asText());
+        assertEquals("evt-dl-1", event.path("id").asString());
+        assertEquals("Order.Created", event.path("eventType").asString());
+        assertEquals(TOPIC_SCOPE, event.path("topic").asString());
         assertEquals(123, event.path("data").path("orderId").asInt());
-        assertEquals("MaxDeliveryAttemptsExceeded", event.path("deadLetterReason").asText());
+        assertEquals("MaxDeliveryAttemptsExceeded", event.path("deadLetterReason").asString());
         assertEquals(2, event.path("deliveryAttempts").asInt());
-        assertEquals("Busy", event.path("lastDeliveryOutcome").asText());
+        assertEquals("Busy", event.path("lastDeliveryOutcome").asString());
         assertEquals(500, event.path("lastHttpStatusCode").asInt());
         assertTrue(event.hasNonNull("publishTime"));
         assertTrue(event.hasNonNull("lastDeliveryAttemptTime"));
@@ -485,7 +486,7 @@ class EventGridHandlerTest {
         // runs the barrier's delivery, so the barrier arriving means that decision is made.
         createSubscription("barrier", "/barrier");
         publishBarrierEvent("/barrier/1");
-        assertEquals("evt-barrier", awaitNotification().path("id").asText());
+        assertEquals("evt-barrier", awaitNotification().path("id").asString());
         assertTrue(listBlobs("deadletter-none").isEmpty(), "no blob may be written without a dead-letter destination");
     }
 
@@ -504,8 +505,8 @@ class EventGridHandlerTest {
         assertEquals(1, blobs.size(), "exactly one dead-letter blob expected");
         assertTrue(blobs.get(0).startsWith("ORDERS-IDENTITY/"), "unexpected dead-letter blob name: " + blobs.get(0));
         JsonNode event = readDeadLetteredEvent("deadletter-identity", blobs.get(0));
-        assertEquals("evt-dl-identity", event.path("id").asText());
-        assertEquals("MaxDeliveryAttemptsExceeded", event.path("deadLetterReason").asText());
+        assertEquals("evt-dl-identity", event.path("id").asString());
+        assertEquals("MaxDeliveryAttemptsExceeded", event.path("deadLetterReason").asString());
         assertEquals(2, event.path("deliveryAttempts").asInt());
     }
 
@@ -522,14 +523,14 @@ class EventGridHandlerTest {
         List<String> blobs = awaitBlobs("deadletter-cloud");
         assertEquals(1, blobs.size(), "exactly one dead-letter blob expected");
         JsonNode event = readDeadLetteredEvent("deadletter-cloud", blobs.get(0));
-        assertEquals("evt-dl-cloud", event.path("id").asText());
-        assertEquals("1.0", event.path("specversion").asText());
-        assertEquals("Order.Created", event.path("type").asText());
-        assertEquals(TOPIC_SCOPE, event.path("source").asText());
+        assertEquals("evt-dl-cloud", event.path("id").asString());
+        assertEquals("1.0", event.path("specversion").asString());
+        assertEquals("Order.Created", event.path("type").asString());
+        assertEquals(TOPIC_SCOPE, event.path("source").asString());
         assertEquals(123, event.path("data").path("orderId").asInt());
-        assertEquals("MaxDeliveryAttemptsExceeded", event.path("deadletterreason").asText());
+        assertEquals("MaxDeliveryAttemptsExceeded", event.path("deadletterreason").asString());
         assertEquals(2, event.path("deliveryattempts").asInt());
-        assertEquals("Busy", event.path("lastdeliveryoutcome").asText());
+        assertEquals("Busy", event.path("lastdeliveryoutcome").asString());
         assertTrue(event.hasNonNull("publishtime"));
         assertFalse(event.has("deadLetterReason"), "CloudEvents dead-letter attributes are lower case");
         assertFalse(event.has("deliveryAttempts"), "CloudEvents dead-letter attributes are lower case");
@@ -553,7 +554,7 @@ class EventGridHandlerTest {
 
         List<String> blobs = awaitBlobs("deadletter-present");
         assertEquals(1, blobs.size(), "delivery must keep working after an event was dropped");
-        assertEquals("evt-dl-present", readDeadLetteredEvent("deadletter-present", blobs.get(0)).path("id").asText());
+        assertEquals("evt-dl-present", readDeadLetteredEvent("deadletter-present", blobs.get(0)).path("id").asString());
         assertTrue(listBlobs("deadletter-missing").isEmpty(), "nothing may be written for a missing container");
     }
 
@@ -622,7 +623,7 @@ class EventGridHandlerTest {
         List<String> blobs = awaitBlobs("deadletter-inflight");
         assertEquals(1, blobs.size(), "only the event published after the reset may be dead-lettered");
         assertEquals("evt-after-reset",
-                readDeadLetteredEvent("deadletter-inflight", blobs.get(0)).path("id").asText());
+                readDeadLetteredEvent("deadletter-inflight", blobs.get(0)).path("id").asString());
     }
 
     private static String deadLetterJson(String container) {

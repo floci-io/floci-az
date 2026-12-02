@@ -1,9 +1,8 @@
 package io.floci.az.services.policyinsights;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmCall;
 import io.floci.az.core.arm.ArmRequestBody;
 import io.floci.az.core.arm.ArmResourceId;
@@ -21,8 +20,9 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +39,7 @@ import java.util.Map;
 public class ComplianceScanner {
 
     private static final Logger LOG = Logger.getLogger(ComplianceScanner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final ArmHandler armHandler;
     private final Instance<ArmRouter> router;
@@ -126,7 +126,7 @@ public class ComplianceScanner {
             }
             // A deep copy: the handler may have handed out the map it stores, and the evaluation fills computed fields.
             return entity == null ? null : MAPPER.convertValue(entity, new TypeReference<Map<String, Object>>() { });
-        } catch (RuntimeException | IOException e) {
+        } catch (RuntimeException  e) {
             LOG.debugf(e, "Policy compliance scan: reading %s failed", id);
             return null;
         }

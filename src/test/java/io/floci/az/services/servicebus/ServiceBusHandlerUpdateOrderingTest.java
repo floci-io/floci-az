@@ -1,9 +1,8 @@
 package io.floci.az.services.servicebus;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -12,6 +11,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
 @Timeout(15)
 class ServiceBusHandlerUpdateOrderingTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final ServiceBusEntityXml.DuplicateDetectionSettings NO_DUPLICATES =
             new ServiceBusEntityXml.DuplicateDetectionSettings(false, 0);
     private static final ServiceBusEntityXml.MessageLifetimeSettings LIFETIME =

@@ -1,14 +1,9 @@
 package io.floci.az.services.containerapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
@@ -27,6 +22,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -50,9 +50,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     private static final String NAMESPACE = "Microsoft.App";
     private static final String ENV_PREFIX = "environment/";
     private static final String APP_PREFIX = "app/";
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private final EmulatorConfig config;
     private final ContainerAppRuntimeManager runtimeManager;
@@ -113,7 +111,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
             return handleIngress(request);
         } catch (InvalidRequestException e) {
             return ArmErrors.error(400, e.code(), e.getMessage());
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return ArmErrors.error(400, "InvalidRequestContent",
                     "The request content was invalid and could not be deserialized.");
         }
@@ -188,8 +186,8 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
             return ArmErrors.notFound("Managed Environment '" + environmentName + "' was not found.");
         }
         ObjectNode body = readObject(request);
-        String name = body.path("name").asText();
-        String type = body.path("type").asText();
+        String name = body.path("name").asString();
+        String type = body.path("type").asString();
         boolean available = !"Microsoft.App/containerApps".equalsIgnoreCase(type)
                 || apps().stream().noneMatch(app -> app.getName().equalsIgnoreCase(name)
                         && environmentId(app).equalsIgnoreCase(
@@ -227,7 +225,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
                 : incoming;
         if (!document.hasNonNull("location")) {
             String fallback = defaults.defaultLocation(request.scope());
-            document.put("location", existing.map(value -> value.getDocument().path("location").asText(fallback))
+            document.put("location", existing.map(value -> value.getDocument().path("location").asString(fallback))
                     .orElse(fallback));
         }
 
@@ -315,7 +313,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
 
     private void applyAppDefaults(ObjectNode document, Optional<ContainerAppState> existing, String defaultLocation) {
         if (!document.hasNonNull("location")) {
-            document.put("location", existing.map(app -> app.getDocument().path("location").asText(defaultLocation))
+            document.put("location", existing.map(app -> app.getDocument().path("location").asString(defaultLocation))
                     .orElse(defaultLocation));
         }
         ObjectNode properties = document.withObject("/properties");
@@ -333,7 +331,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
         configuration.path("secrets").forEach(secret -> {
             if (secret instanceof ObjectNode object) {
                 for (String field : List.of("keyVaultUrl", "identity")) {
-                    if (object.path(field).asText().isBlank()) {
+                    if (object.path(field).asString().isBlank()) {
                         object.remove(field);
                     }
                 }
@@ -343,7 +341,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
 
     private void validateApp(ObjectNode document) {
         JsonNode properties = document.path("properties");
-        String environmentId = properties.path("environmentId").asText();
+        String environmentId = properties.path("environmentId").asString();
         if (environmentId.isBlank()) {
             throw new InvalidRequestException("InvalidParameter", "properties.environmentId is required");
         }
@@ -357,7 +355,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
                     "properties.template.containers must contain at least one container");
         }
         containers.forEach(container -> {
-            if (container.path("name").asText().isBlank() || container.path("image").asText().isBlank()) {
+            if (container.path("name").asString().isBlank() || container.path("image").asString().isBlank()) {
                 throw new InvalidRequestException("InvalidParameter", "Container name and image are required");
             }
         });
@@ -403,7 +401,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     private void createRevision(ContainerAppState app) {
         JsonNode properties = app.getDocument().path("properties");
         JsonNode template = properties.path("template").deepCopy();
-        String suffix = template.path("revisionSuffix").asText();
+        String suffix = template.path("revisionSuffix").asString();
         if (suffix.isBlank()) {
             suffix = String.format("%06d", app.getNextRevision());
             app.setNextRevision(app.getNextRevision() + 1);
@@ -550,7 +548,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     private void activate(ContainerAppState app, RevisionState revision) {
         JsonNode properties = app.getDocument().path("properties");
         boolean singleMode = "Single".equalsIgnoreCase(
-                properties.path("configuration").path("activeRevisionsMode").asText("Single"));
+                properties.path("configuration").path("activeRevisionsMode").asString("Single"));
         int replicaCount = desiredReplicas(revision.getTemplate());
         revision.setProvisioningState("Provisioning");
         try {
@@ -613,7 +611,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
                 LOG.errorf(e, "Failed to scale Container App revision %s from zero", revision.getName());
             }
         }
-        boolean http2 = "http2".equalsIgnoreCase(ingress.path("transport").asText());
+        boolean http2 = "http2".equalsIgnoreCase(ingress.path("transport").asString());
         return endpoint.map(value -> ingressProxy.proxy(request, value, http2))
                 .orElseGet(() -> ArmErrors.error(503, "ContainerAppUnavailable",
                         "Active revision has no running ingress replica."));
@@ -631,7 +629,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
             for (JsonNode target : traffic) {
                 Optional<RevisionState> candidate = target.path("latestRevision").asBoolean(false)
                         ? latestActiveRevision(app)
-                        : findRevision(app, target.path("revisionName").asText());
+                        : findRevision(app, target.path("revisionName").asString());
                 int weight = target.path("weight").asInt(0);
                 if (candidate.isPresent() && candidate.get().isActive() && weight > 0) {
                     weighted.merge(candidate.get(), weight, Integer::sum);
@@ -741,7 +739,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
         JsonNode traffic = app.getDocument().path("properties").path("configuration")
                 .path("ingress").path("traffic");
         for (JsonNode target : traffic) {
-            if (revision.getName().equals(target.path("revisionName").asText())) {
+            if (revision.getName().equals(target.path("revisionName").asString())) {
                 return target.path("weight").asInt(0);
             }
             if (target.path("latestRevision").asBoolean(false)
@@ -806,7 +804,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
 
     private static String activeRevisionsMode(JsonNode document) {
         return document.path("properties").path("configuration")
-                .path("activeRevisionsMode").asText("Single");
+                .path("activeRevisionsMode").asString("Single");
     }
 
     private String generateDefaultDomain(String subscription, String resourceGroup, String name) {
@@ -828,7 +826,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     }
 
     private static String environmentId(ContainerAppState app) {
-        return app.getDocument().path("properties").path("environmentId").asText();
+        return app.getDocument().path("properties").path("environmentId").asString();
     }
 
     private static String environmentId(String subscription, String resourceGroup, String name) {
@@ -905,7 +903,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
         entry.put("id", id);
         entry.put("name", name);
         entry.put("type", type);
-        entry.put("location", document.path("location").asText());
+        entry.put("location", document.path("location").asString());
         JsonNode tags = document.get("tags");
         if (tags != null && tags.isObject()) {
             entry.put("tags", MAPPER.convertValue(tags, Map.class));
@@ -922,7 +920,7 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     }
 
     private static ObjectNode deepMerge(ObjectNode target, ObjectNode update) {
-        update.fields().forEachRemaining(entry -> {
+        update.properties().iterator().forEachRemaining(entry -> {
             JsonNode existing = target.get(entry.getKey());
             if (existing instanceof ObjectNode existingObject && entry.getValue() instanceof ObjectNode updateObject) {
                 deepMerge(existingObject, updateObject);

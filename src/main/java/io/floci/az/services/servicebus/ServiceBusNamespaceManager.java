@@ -1,10 +1,7 @@
 package io.floci.az.services.servicebus;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.ServiceHealth;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
@@ -17,8 +14,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.management.ObjectName;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -49,7 +52,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
     public static final String DEFAULT_NAMESPACE = "default";
 
     private static final Logger LOG = Logger.getLogger(ServiceBusNamespaceManager.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     public static final String ARTEMIS_EXTENSION_RESOURCE = "/artemis/servicebus-artemis-extension.jar";
     static final String PROTON_PATCH_RESOURCE = ArtemisPatchVersions.PROTON_PATCH_RESOURCE;
@@ -940,7 +943,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RuntimeException("Interrupted during required Jolokia operation", e);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new RuntimeException("Required Jolokia operation failed", e);
         }
     }
@@ -1011,7 +1014,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
     private static long parseJolokiaMessageCountOrZero(JsonNode response) {
         try {
             return parseJolokiaMessageCount(response);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return 0;
         }
     }
@@ -1028,9 +1031,9 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
         long count;
         if (value.isIntegralNumber()) {
             count = value.longValue();
-        } else if (value.isTextual()) {
+        } else if (value.isString()) {
             try {
-                count = Long.parseLong(value.textValue());
+                count = Long.parseLong(value.stringValue());
             } catch (NumberFormatException e) {
                 throw new IOException("Invalid Jolokia MessageCount value: " + value, e);
             }

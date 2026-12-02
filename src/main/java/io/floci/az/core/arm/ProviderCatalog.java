@@ -1,7 +1,8 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -64,18 +65,18 @@ public final class ProviderCatalog {
     }
 
     static Map<String, ProviderEntry> parse(InputStream in) throws IOException {
-        JsonNode providers = new ObjectMapper().readTree(in).path("providers");
+        JsonNode providers = JacksonConfig.jsonMapper().readTree(in).path("providers");
         if (!providers.isArray() || providers.isEmpty()) {
             throw new IllegalStateException(RESOURCE + ": 'providers' must be a non-empty list");
         }
         Map<String, ProviderEntry> byNamespace = new LinkedHashMap<>();
         for (JsonNode provider : providers) {
-            String namespace = provider.path("namespace").asText("");
+            String namespace = provider.path("namespace").asString("");
             List<ResourceTypeEntry> types = new ArrayList<>();
             for (JsonNode type : provider.path("resourceTypes")) {
                 List<String> versions = new ArrayList<>();
-                type.path("apiVersions").forEach(version -> versions.add(version.asText()));
-                String resourceType = type.path("resourceType").asText("");
+                type.path("apiVersions").forEach(version -> versions.add(version.asString()));
+                String resourceType = type.path("resourceType").asString("");
                 if (resourceType.isEmpty() || versions.isEmpty()) {
                     throw new IllegalStateException(RESOURCE + ": malformed resource type in " + namespace);
                 }
@@ -100,7 +101,7 @@ public final class ProviderCatalog {
                     throw new IllegalStateException(RESOURCE + " is not on the classpath");
                 }
                 return parse(in);
-            } catch (IOException e) {
+            } catch (IOException | JacksonException e) {
                 throw new IllegalStateException("cannot read " + RESOURCE + ": " + e.getMessage(), e);
             }
         }
