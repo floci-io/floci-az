@@ -253,6 +253,19 @@ setup() {
     assert_output --partial "hostName"
 }
 
+@test "OpenTofu: mysql flexible server properties read back, so a second plan leaves the server unchanged" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DBforMySQL/flexibleServers/${MYSQL_NAME}"
+    assert_success
+    assert_output --partial '"autoGrow":"Disabled"'
+    assert_output --partial '"backupRetentionDays":1'
+    assert_output --partial '"customWindow":"Enabled"'
+
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_mysql_flexible_server.mysql
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: search service created in the succeeded state with its endpoint" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Search/searchServices/${SEARCH_NAME}?api-version=2025-05-01"
     assert_success
