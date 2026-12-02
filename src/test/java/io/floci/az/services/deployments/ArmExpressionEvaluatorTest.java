@@ -1,9 +1,6 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,6 +8,10 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("ExpressionEvaluator: the template function library")
 class ArmExpressionEvaluatorTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SUB = "00000000-0000-0000-0000-000000000001";
 
     /** A fixed scope: two parameters, two variables, a resource group and recorded reference and list calls. */
@@ -330,19 +331,19 @@ class ArmExpressionEvaluatorTest {
 
         assertEquals(unique, eval("[uniqueString(resourceGroup().id)]"));
         assertNotEquals(unique, eval("[uniqueString(resourceGroup().id, 'x')]"));
-        assertTrue(unique.asText().matches("[a-z2-7]{13}"), unique.asText());
+        assertTrue(unique.asString().matches("[a-z2-7]{13}"), unique.asString());
         assertEquals(guid, eval("[guid(resourceGroup().id, 'a')]"));
-        assertTrue(guid.asText().matches("[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"),
-            guid.asText());
-        assertTrue(eval("[newGuid()]").asText().matches("[0-9a-f-]{36}"));
+        assertTrue(guid.asString().matches("[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"),
+            guid.asString());
+        assertTrue(eval("[newGuid()]").asString().matches("[0-9a-f-]{36}"));
     }
 
     @Test
     void utcNowFormatsTheCurrentTime() {
-        assertTrue(eval("[utcNow()]").asText().matches("\\d{8}T\\d{6}Z"));
-        assertTrue(eval("[utcNow('u')]").asText().matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}Z"));
-        assertTrue(eval("[utcNow('d')]").asText().matches("\\d{2}/\\d{2}/\\d{4}"));
-        assertTrue(eval("[utcNow('M d')]").asText().matches("\\d{1,2} \\d{1,2}"));
+        assertTrue(eval("[utcNow()]").asString().matches("\\d{8}T\\d{6}Z"));
+        assertTrue(eval("[utcNow('u')]").asString().matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}Z"));
+        assertTrue(eval("[utcNow('d')]").asString().matches("\\d{2}/\\d{2}/\\d{4}"));
+        assertTrue(eval("[utcNow('M d')]").asString().matches("\\d{1,2} \\d{1,2}"));
     }
 
     @ParameterizedTest
@@ -373,7 +374,7 @@ class ArmExpressionEvaluatorTest {
         "[flatten(createArray(createArray(0, 1), createArray(), createArray(createArray(2))))] | [0,1,[2]]",
     })
     void theLambdaFunctionsAndFlattenAnswerAsDocumented(String expression, String expected) throws Exception {
-        assertEquals(new ObjectMapper().readTree(expected), eval(expression));
+        assertEquals(JacksonConfig.jsonMapper().readTree(expected), eval(expression));
     }
 
     @ParameterizedTest
@@ -389,7 +390,7 @@ class ArmExpressionEvaluatorTest {
         "[cidrHost('::/0', 1)] | \"::1\"",
     })
     void theCidrFunctionsAnswerAsDocumented(String expression, String expected) throws Exception {
-        assertEquals(new ObjectMapper().readTree(expected), eval(expression));
+        assertEquals(JacksonConfig.jsonMapper().readTree(expected), eval(expression));
     }
 
     @ParameterizedTest

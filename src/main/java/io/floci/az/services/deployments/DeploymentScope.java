@@ -1,9 +1,9 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -117,8 +117,8 @@ final class DeploymentScope implements TemplateScope {
         if (value == null) {
             // A variable may be built by a copy loop: variables.copy is an array of {"name", "count", "input"}.
             for (JsonNode loop : template.variables().path("copy")) {
-                if (loop.path("name").asText().equalsIgnoreCase(name)) {
-                    value = guarded("variable '" + loop.get("name").asText() + "'", () -> CopyLoops.loop(loop, this));
+                if (loop.path("name").asString().equalsIgnoreCase(name)) {
+                    value = guarded("variable '" + loop.get("name").asString() + "'", () -> CopyLoops.loop(loop, this));
                 }
             }
         }

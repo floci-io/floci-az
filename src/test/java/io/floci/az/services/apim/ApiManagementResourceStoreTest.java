@@ -1,6 +1,5 @@
 package io.floci.az.services.apim;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.InMemoryStorage;
 import io.floci.az.core.storage.PersistentStorage;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.ArrayList;

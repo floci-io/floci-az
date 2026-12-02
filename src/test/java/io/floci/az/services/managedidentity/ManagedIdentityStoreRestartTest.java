@@ -1,6 +1,5 @@
 package io.floci.az.services.managedidentity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmScope;
@@ -11,6 +10,7 @@ import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedId
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;

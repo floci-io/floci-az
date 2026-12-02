@@ -1,16 +1,15 @@
 package io.floci.az.services.iothub;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -33,7 +32,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class IotHubDevices {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String STORE = "iothub";
     /** A null byte cannot appear in a hub name or a device ID, so it separates the parts of a key safely. */
@@ -85,7 +84,7 @@ public class IotHubDevices {
         try {
             storage.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(device), Map.of(), Instant.now(),
                     device.etag()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A device identity could not be written as JSON", e);
         }
     }
@@ -151,8 +150,8 @@ public class IotHubDevices {
     private static Device decode(StoredObject stored) {
         try {
             return MAPPER.readValue(stored.data(), Device.class);
-        } catch (IOException e) {
-            throw new UncheckedIOException("The stored device " + stored.key() + " is not readable", e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("The stored device " + stored.key() + " is not readable", e);
         }
     }
 }

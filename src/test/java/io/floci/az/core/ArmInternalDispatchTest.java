@@ -1,8 +1,5 @@
 package io.floci.az.core;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import jakarta.inject.Inject;
@@ -10,6 +7,9 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
@@ -65,7 +65,7 @@ class ArmInternalDispatchTest {
 
     private static JsonNode blankGenerated(JsonNode node) {
         if (node instanceof ObjectNode object) {
-            Iterator<String> names = object.fieldNames();
+            Iterator<String> names = object.propertyNames().iterator();
             while (names.hasNext()) {
                 String name = names.next();
                 if (GENERATED.contains(name)) {
@@ -130,7 +130,7 @@ class ArmInternalDispatchTest {
 
         assertEquals(409, taken.getStatus());
         assertEquals("StorageAccountAlreadyTaken",
-            mapper.valueToTree(taken.getEntity()).path("error").path("code").asText());
+            mapper.valueToTree(taken.getEntity()).path("error").path("code").asString());
     }
 
     @Test
@@ -151,7 +151,7 @@ class ArmInternalDispatchTest {
 
         assertEquals(403, denied.getStatus());
         assertEquals("RequestDisallowedByPolicy",
-            mapper.valueToTree(denied.getEntity()).path("error").path("code").asText());
+            mapper.valueToTree(denied.getEntity()).path("error").path("code").asString());
         given().when().get(ACCOUNT + "?api-version=" + API).then().statusCode(404);
     }
 

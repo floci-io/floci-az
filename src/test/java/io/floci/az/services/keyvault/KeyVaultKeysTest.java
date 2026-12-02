@@ -1,6 +1,6 @@
 package io.floci.az.services.keyvault;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.Response;
@@ -1057,7 +1057,7 @@ class KeyVaultKeysTest {
 
     private static String toJson(Object obj) {
         try {
-            return new ObjectMapper().writeValueAsString(obj);
+            return JacksonConfig.jsonMapper().writeValueAsString(obj);
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }

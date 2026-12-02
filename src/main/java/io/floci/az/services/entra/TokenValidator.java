@@ -1,10 +1,12 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -39,7 +41,7 @@ public class TokenValidator {
     public record Rejection(Reason reason, String message) {
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String BEARER = "Bearer ";
     private static final String ALGORITHM = "RS256";
     private static final String JCA_ALGORITHM = "SHA256withRSA";
@@ -83,7 +85,7 @@ public class TokenValidator {
         try {
             JsonNode header = decode(parts[0]);
             JsonNode claims = decode(parts[1]);
-            if (!ALGORITHM.equals(header.path("alg").asText()) || !kid.get().equals(header.path("kid").asText())) {
+            if (!ALGORITHM.equals(header.path("alg").asString()) || !kid.get().equals(header.path("kid").asString())) {
                 return invalid("The access token was not signed by this emulator's signing key.");
             }
             if (!signatureMatches(parts)) {
@@ -92,7 +94,7 @@ public class TokenValidator {
             return lifetimeRejection(claims)
                 .or(() -> issuerRejection(claims))
                 .or(() -> audienceRejection(claims, acceptedAudience));
-        } catch (IllegalArgumentException | IOException expected) {
+        } catch (IllegalArgumentException | IOException | JacksonException expected) {
             // Not base64url or not JSON: what any client-supplied garbage looks like, so it is an answer, not a fault.
             return invalid("The access token is not a JSON Web Token.");
         } catch (GeneralSecurityException expected) {
@@ -131,11 +133,11 @@ public class TokenValidator {
     }
 
     private Optional<Rejection> issuerRejection(JsonNode claims) {
-        String tenant = claims.path("tid").asText("");
+        String tenant = claims.path("tid").asString("");
         if (tenant.isBlank()) {
             return invalid("The access token names no tenant.");
         }
-        String issuer = claims.path("iss").asText("");
+        String issuer = claims.path("iss").asString("");
         return issuerMatches(issuer, tenant) ? Optional.empty()
             : invalid("The access token issuer '" + issuer + "' does not belong to tenant '" + tenant + "'.");
     }
@@ -157,7 +159,7 @@ public class TokenValidator {
     }
 
     private static Optional<Rejection> audienceRejection(JsonNode claims, Predicate<String> acceptedAudience) {
-        String audience = claims.path("aud").asText("");
+        String audience = claims.path("aud").asString("");
         return acceptedAudience.test(audience) ? Optional.empty()
             : rejected(Reason.AUDIENCE, "The access token was issued for audience '" + audience
                 + "', which this service does not accept.");

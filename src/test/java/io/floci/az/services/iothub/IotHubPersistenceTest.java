@@ -1,9 +1,6 @@
 package io.floci.az.services.iothub;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.PersistentStorage;
 import io.floci.az.services.iothub.IotHubModels.AccessPolicy;
@@ -16,8 +13,11 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -63,8 +63,9 @@ class IotHubPersistenceTest {
         PersistentStorage<String, StoredObject> reloaded =
             new PersistentStorage<>(DIR.resolve("iothub.json"), new TypeReference<Map<String, StoredObject>>() { });
         reloaded.load();
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
         List<IotHubResource> hubs = reloaded.scan(key -> key.endsWith("/iothubs/persisted-hub")).stream()
             .map(stored -> read(mapper, stored))
             .toList();
@@ -106,8 +107,9 @@ class IotHubPersistenceTest {
 
     @Test
     void aHubStoredBeforeConsumerGroupsLoadsWithTheDefaultGroup() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
         // A hub as the Phase 1 release wrote it: no consumerGroups field.
         IotHubResource stored = mapper.readValue("""
                 {"id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Devices/IotHubs/old-hub",
@@ -122,8 +124,8 @@ class IotHubPersistenceTest {
 
     private static Device readDevice(StoredObject stored) {
         try {
-            return new ObjectMapper().readValue(stored.data(), Device.class);
-        } catch (IOException e) {
+            return JacksonConfig.jsonMapper().readValue(stored.data(), Device.class);
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -131,7 +133,7 @@ class IotHubPersistenceTest {
     private static IotHubResource read(ObjectMapper mapper, StoredObject stored) {
         try {
             return mapper.readValue(stored.data(), IotHubResource.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

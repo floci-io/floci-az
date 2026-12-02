@@ -1,11 +1,12 @@
 package io.floci.az.services.monitor.activitylog;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -26,7 +27,7 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class ActivityLog implements Resettable {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** An entry with the sequence number that orders it, which page cursors refer to. */
     public record Entry(long sequence, ActivityLogEvent event) {
@@ -139,7 +140,7 @@ public class ActivityLog implements Resettable {
     static String json(Object value) {
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

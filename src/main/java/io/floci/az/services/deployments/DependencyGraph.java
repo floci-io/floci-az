@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -104,8 +104,8 @@ public final class DependencyGraph {
     }
 
     private static void collect(JsonNode value, List<Expression> references) {
-        if (value.isTextual()) {
-            collectText(value.asText(), references);
+        if (value.isString()) {
+            collectText(value.asString(), references);
         } else if (value.isObject()) {
             // A property name can be an expression too, so a reference() in a key is a dependency as well.
             value.properties().forEach(field -> {

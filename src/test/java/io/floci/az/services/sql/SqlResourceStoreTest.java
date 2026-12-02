@@ -1,8 +1,6 @@
 package io.floci.az.services.sql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.core.storage.StorageBackend;
@@ -71,8 +69,7 @@ class SqlResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create(SqlState.STORE);
         String oldKey = "legacysrv";
-        byte[] data = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).writeValueAsBytes(legacy);
+        byte[] data = JacksonConfig.isoDateMapper().writeValueAsBytes(legacy);
         backend.put(oldKey, new StoredObject(oldKey, data, Map.of("serverName", "legacysrv"), Instant.now(), "etag"));
         names.clear();
 

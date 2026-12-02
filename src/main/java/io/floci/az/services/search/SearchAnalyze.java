@@ -1,15 +1,16 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.search.SearchDocuments.Refused;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -37,7 +38,7 @@ import java.util.Map;
 public class SearchAnalyze {
 
     private static final Logger LOG = Logger.getLogger(SearchAnalyze.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     static final String OPERATION = "search.analyze";
     private static final String UNAVAILABLE = "ServiceUnavailable";
 
@@ -269,7 +270,7 @@ public class SearchAnalyze {
             return tokens;
         }
         for (JsonNode token : last) {
-            tokens.add(token(token.path("text").asText(), token.path("start").asInt(), token.path("end").asInt(),
+            tokens.add(token(token.path("text").asString(), token.path("start").asInt(), token.path("end").asInt(),
                     token.path("position").asInt() - 1));
         }
         return tokens;
@@ -290,7 +291,7 @@ public class SearchAnalyze {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(MAPPER.writeValueAsString(analyzer).getBytes(StandardCharsets.UTF_8));
             return "x_" + HexFormat.of().formatHex(digest, 0, 12);
-        } catch (NoSuchAlgorithmException | JsonProcessingException e) {
+        } catch (NoSuchAlgorithmException | JacksonException e) {
             throw new IllegalStateException("An analysis could not be named", e);
         }
     }

@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -2900,7 +2901,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             subRequests = BlobBatch.parse(request.headers().getHeaderString(HttpHeaders.CONTENT_TYPE),
                     request.bodyStream().readAllBytes(), request.accountName(), containerName,
                     pathAddressed(request));
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         } catch (BlobBatch.BlobBatchException e) {

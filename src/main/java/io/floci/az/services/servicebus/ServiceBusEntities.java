@@ -1,8 +1,6 @@
 package io.floci.az.services.servicebus;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -14,8 +12,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -36,9 +35,7 @@ public class ServiceBusEntities {
     /** The account segment every Service Bus storage key carries; the Atom API routes all traffic under it. */
     static final String ACCOUNT = "devstoreaccount1";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private final ServiceBusHandler handler;
     private final StorageBackend<String, StoredObject> store;
@@ -228,7 +225,7 @@ public class ServiceBusEntities {
     private static <T> T decode(StoredObject stored, Class<T> type) {
         try {
             return MAPPER.readValue(stored.data(), type);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.warnf(e, "Failed to read stored Service Bus entity '%s'", stored.key());
             return null;
         }

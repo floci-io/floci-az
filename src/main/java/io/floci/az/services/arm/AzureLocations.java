@@ -1,7 +1,8 @@
 package io.floci.az.services.arm;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudProfile;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -75,11 +76,13 @@ final class AzureLocations {
                 throw new IllegalStateException("Missing resource " + PHYSICAL_LOCATIONS_RESOURCE);
             }
             Map<String, String> locations = new HashMap<>();
-            new ObjectMapper().readTree(in).path("locations").properties()
-                .forEach(field -> locations.put(field.getKey(), field.getValue().asText()));
+            JacksonConfig.jsonMapper().readTree(in).path("locations").properties()
+                .forEach(field -> locations.put(field.getKey(), field.getValue().asString()));
             return Map.copyOf(locations);
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read " + PHYSICAL_LOCATIONS_RESOURCE, e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not parse " + PHYSICAL_LOCATIONS_RESOURCE, e);
         }
     }
 

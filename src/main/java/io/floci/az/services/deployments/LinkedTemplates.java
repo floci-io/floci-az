@@ -1,11 +1,13 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.core.json.JsonReadFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,7 +47,7 @@ public class LinkedTemplates {
     static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
-    private static final JsonMapper LENIENT = JsonMapper.builder()
+    private static final JsonMapper LENIENT = JacksonConfig.jsonMapperBuilder()
         .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
         .build();
@@ -81,7 +83,7 @@ public class LinkedTemplates {
         if (templateLink.isObject()) {
             if (templateLink.has("id")) {
                 throw DeploymentTemplate.invalid("The template link names a template spec ('"
-                    + templateLink.get("id").asText() + "'), which floci-az does not serve.");
+                    + templateLink.get("id").asString() + "'), which floci-az does not serve.");
             }
             inlined.set("template", download("template", templateLink));
         }
@@ -99,15 +101,15 @@ public class LinkedTemplates {
 
     /** The JSON object a link points to, checked against the {@code contentVersion} the link names. */
     private JsonNode download(String what, JsonNode link) {
-        String uri = link.path("uri").asText("");
+        String uri = link.path("uri").asString("");
         if (uri.isBlank()) {
             throw new TemplateException(INVALID_CONTENT_LINK, "The " + what + " link has no 'uri'.");
         }
         JsonNode content = parse(uri, fetch(uri));
-        String version = link.path("contentVersion").asText("");
-        if (!version.isEmpty() && !version.equals(content.path("contentVersion").asText(""))) {
+        String version = link.path("contentVersion").asString("");
+        if (!version.isEmpty() && !version.equals(content.path("contentVersion").asString(""))) {
             throw new TemplateException(INVALID_CONTENT_LINK, "The content version '"
-                + content.path("contentVersion").asText("") + "' of '" + uri + "' does not match the content version '"
+                + content.path("contentVersion").asString("") + "' of '" + uri + "' does not match the content version '"
                 + version + "' the link names.");
         }
         return content;
@@ -138,7 +140,7 @@ public class LinkedTemplates {
                 throw unavailable(uri, "it is larger than 4 MB");
             }
             return content;
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.debugv("Linked template {0} could not be downloaded: {1}", uri, e.getMessage());
             throw unavailable(uri, e.getMessage());
         } catch (InterruptedException e) {
@@ -176,7 +178,7 @@ public class LinkedTemplates {
             if (parsed instanceof ObjectNode) {
                 return parsed;
             }
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Linked content {0} is not JSON: {1}", uri, e.getMessage());
         }
         throw new TemplateException(INVALID_CONTENT_LINK, "The content of '" + uri + "' is not a JSON object.");

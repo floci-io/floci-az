@@ -1,6 +1,6 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.DisplayName;
@@ -39,7 +39,7 @@ class ArmResourceStoreTest {
     }
 
     private void putLegacy(String key, Thing thing, Instant lastModified) throws Exception {
-        backend.put(key, new StoredObject(key, new ObjectMapper().writeValueAsBytes(thing), Map.of(), lastModified,
+        backend.put(key, new StoredObject(key, JacksonConfig.jsonMapper().writeValueAsBytes(thing), Map.of(), lastModified,
             "etag"));
     }
 
@@ -191,7 +191,7 @@ class ArmResourceStoreTest {
         CountingStorage counting = new CountingStorage();
         ArmResourceStore<Thing> indexed = ArmResourceStore.over(counting, "things", Thing.class, Thing::id, key -> true);
         counting.put("Sub-1/RG-One/a", new StoredObject("Sub-1/RG-One/a",
-            new ObjectMapper().writeValueAsBytes(new Thing(ID, "legacy")), Map.of(), Instant.now(), "etag"));
+            JacksonConfig.jsonMapper().writeValueAsBytes(new Thing(ID, "legacy")), Map.of(), Instant.now(), "etag"));
 
         for (int i = 0; i < 20; i++) {
             indexed.put(new Thing(ID.replace("/a", "/n" + i), "new"));
@@ -208,10 +208,10 @@ class ArmResourceStoreTest {
     void shadowedLegacyEntriesAreRemovedAndReturned() throws Exception {
         String other = ID.replace("/a", "/b");
         backend.put("Sub-1/RG-One/a", new StoredObject("Sub-1/RG-One/a",
-            new ObjectMapper().writeValueAsBytes(new Thing(ID, "old casing")), Map.of(), Instant.now().minusSeconds(60),
+            JacksonConfig.jsonMapper().writeValueAsBytes(new Thing(ID, "old casing")), Map.of(), Instant.now().minusSeconds(60),
             "etag"));
         backend.put("sub-1/rg-one/a", new StoredObject("sub-1/rg-one/a",
-            new ObjectMapper().writeValueAsBytes(new Thing(ID.toLowerCase(), "newest casing")), Map.of(), Instant.now(),
+            JacksonConfig.jsonMapper().writeValueAsBytes(new Thing(ID.toLowerCase(), "newest casing")), Map.of(), Instant.now(),
             "etag"));
         putLegacy("Sub-1/RG-One/b", new Thing(other, "legacy b"));
         putLegacy(other.toLowerCase(), new Thing(other, "canonical b"));

@@ -1,9 +1,9 @@
 package io.floci.az.services.graph;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.directory.AzureDirectory;
@@ -20,6 +20,8 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.security.SecureRandom;
@@ -58,7 +60,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
     private final DirectoryReader directory;
     private final TenantResolver tenants;
     private final AzureDirectory azureDirectory;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SecureRandom random = new SecureRandom();
 
     @Inject
@@ -282,7 +284,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
                 return Map.of();
             }
             return mapper.readValue(bytes, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return Map.of();
         }
     }

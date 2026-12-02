@@ -1,19 +1,20 @@
 package io.floci.az.services.eventgrid;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.eventgrid.EventGridModels.DeadLetterDestination;
 import io.floci.az.services.eventgrid.EventGridModels.EventSubscription;
-import io.floci.az.services.eventgrid.EventGridModels.RetryPolicy;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -52,7 +53,7 @@ import java.util.concurrent.TimeUnit;
 public class EventGridDelivery implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(EventGridDelivery.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final long BACKOFF_BASE_MS = 200;
     private static final long BACKOFF_CAP_MS = 30_000;
@@ -227,7 +228,7 @@ public class EventGridDelivery implements Resettable {
                 LOG.warnv("Event Grid dead-letter container {0}/{1} for subscription {2} does not exist; event dropped",
                         account, destination.blobContainerName(), sub.name());
             }
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.warnv("Event Grid subscription {0} could not build the dead-letter payload: {1}; event dropped",
                     sub.name(), e.getMessage());
         }
@@ -361,7 +362,7 @@ public class EventGridDelivery implements Resettable {
         }
         try {
             JsonNode node = MAPPER.readTree(body).path("validationResponse");
-            return node.isTextual() ? node.asText() : null;
+            return node.isString() ? node.asString() : null;
         } catch (Exception e) {
             return null;
         }

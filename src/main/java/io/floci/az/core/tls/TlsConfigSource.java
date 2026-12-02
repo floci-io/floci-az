@@ -1,6 +1,6 @@
 package io.floci.az.core.tls;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
@@ -10,6 +10,8 @@ import io.floci.az.core.docker.DockerClientProducer;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -147,7 +149,7 @@ public class TlsConfigSource implements ConfigSource {
     static final List<String> PERMITTED_IP_RANGES = List.of("127.0.0.0/8", "::1/128", "0.0.0.0/32",
             "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16");
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // Internal ports used when TLS proxy is active
     static final int HTTP_INTERNAL_PORT  = 4570;
@@ -425,7 +427,7 @@ public class TlsConfigSource implements ConfigSource {
 
             LOG.infov("TLS: issued self-signed certificate {0}", certFile);
             persistMetadata(tlsDir, sans);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to write self-signed TLS certificate", e);
         }
     }
@@ -598,7 +600,7 @@ public class TlsConfigSource implements ConfigSource {
             String json = OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: failed to write certificate metadata (will regenerate on next restart): {0}", e.getMessage());
         }
     }
@@ -623,7 +625,7 @@ public class TlsConfigSource implements ConfigSource {
             }
             LOG.debugv("TLS: hostname configuration unchanged, reusing certificate");
             return false;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: failed to read metadata file (will regenerate certificate): {0}", e.getMessage());
             return true;
         }

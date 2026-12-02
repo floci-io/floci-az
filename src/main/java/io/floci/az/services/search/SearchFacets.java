@@ -1,9 +1,9 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.az.services.search.SearchDocuments.Refused;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.ValueField;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -347,8 +347,8 @@ final class SearchFacets {
             return List.of();
         }
         boolean date = "Edm.DateTimeOffset".equals(facet.field().type());
-        Object last = date ? dateStart(Instant.parse(hi.asText()), facet) : numberStart(hi.decimalValue(), facet);
-        Object start = date ? dateStart(Instant.parse(lo.asText()), facet) : numberStart(lo.decimalValue(), facet);
+        Object last = date ? dateStart(Instant.parse(hi.asString()), facet) : numberStart(hi.decimalValue(), facet);
+        Object start = date ? dateStart(Instant.parse(lo.asString()), facet) : numberStart(lo.decimalValue(), facet);
         if (!date) {
             BigDecimal count = ((BigDecimal) last).subtract((BigDecimal) start)
                     .divide(new BigDecimal(facet.interval()), 0, RoundingMode.FLOOR).add(BigDecimal.ONE);
@@ -378,7 +378,7 @@ final class SearchFacets {
                 // INF and -INF fall in no interval: an interval of infinite width has no start.
                 continue;
             }
-            starts.add(date ? dateStart(Instant.parse(value.asText()), facet) : numberStart(value.decimalValue(), facet));
+            starts.add(date ? dateStart(Instant.parse(value.asString()), facet) : numberStart(value.decimalValue(), facet));
         }
         List<Object[]> intervals = new ArrayList<>();
         for (Object start : starts) {
@@ -462,7 +462,7 @@ final class SearchFacets {
             case "Edm.Boolean" -> value.asBoolean();
             case "Edm.Int32", "Edm.Int64" -> value.asLong();
             case "Edm.Double" -> value.asDouble();
-            default -> value.asText();
+            default -> value.asString();
         };
     }
 

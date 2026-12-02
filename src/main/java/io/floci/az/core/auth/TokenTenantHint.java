@@ -1,9 +1,10 @@
 package io.floci.az.core.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.Base64;
 import java.util.Optional;
 
@@ -17,7 +18,7 @@ import java.util.Optional;
  */
 public final class TokenTenantHint {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String BEARER = "Bearer ";
 
     private TokenTenantHint() {
@@ -34,8 +35,8 @@ public final class TokenTenantHint {
         }
         try {
             JsonNode tid = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[1])).path("tid");
-            return tid.isTextual() && !tid.asText().isBlank() ? Optional.of(tid.asText()) : Optional.empty();
-        } catch (IllegalArgumentException | IOException ignored) {
+            return tid.isString() && !tid.asString().isBlank() ? Optional.of(tid.asString()) : Optional.empty();
+        } catch (IllegalArgumentException | JacksonException ignored) {
             // Not base64url or not JSON: an opaque token, which simply gives no hint.
             return Optional.empty();
         }

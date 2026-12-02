@@ -1,8 +1,7 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
@@ -13,6 +12,7 @@ import io.floci.az.services.entra.EntraModels.Tenant;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -61,7 +61,7 @@ public class EntraStore implements Resettable {
     private final EmulatorConfig config;
     private final StorageBackend<String, StoredObject> store;
     private final Clock clock;
-    private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SecureRandom random = new SecureRandom();
     private Instant nextRefreshCleanup = Instant.MIN;
 

@@ -1,7 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -10,6 +9,8 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -33,7 +34,7 @@ class RefreshTokenGrantIntegrationTest {
     private static final String REDIRECT = "https://app.local/callback";
     private static final String SCOPE = "openid profile email offline_access api://resource/read";
     private static final String VERIFIER = "a-valid-pkce-verifier-with-at-least-43-characters-long";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     EntraStore store;
@@ -137,7 +138,7 @@ class RefreshTokenGrantIntegrationTest {
         assertEquals(claims(original.path("id_token")).path("sub"), claims(renewed.path("id_token")).path("sub"));
         assertFalse(claims(renewed.path("id_token")).has("nonce"));
         given().auth().oauth2(renewed.path("access_token")).get("/oidc/userinfo").then().statusCode(200)
-                .body("sub", is(before.path("sub").asText()));
+                .body("sub", is(before.path("sub").asString()));
     }
 
     @Test
@@ -173,7 +174,7 @@ class RefreshTokenGrantIntegrationTest {
         Response narrowed = tokenRequest(false).formParam("grant_type", "refresh_token").formParam("refresh_token", token)
                 .formParam("scope", "api://resource/read").post(TOKEN).then().statusCode(200)
                 .body("id_token", nullValue()).body("scope", is("api://resource/read")).extract().response();
-        assertEquals("api://resource/read", claims(narrowed.path("access_token")).path("scp").asText());
+        assertEquals("api://resource/read", claims(narrowed.path("access_token")).path("scp").asString());
         refresh(narrowed.path("refresh_token"), false).then().statusCode(200).body("id_token", notNullValue());
     }
 
@@ -188,7 +189,7 @@ class RefreshTokenGrantIntegrationTest {
                 .body("scope", is(graph)).body("id_token", notNullValue()).extract().response();
         JsonNode before = claims(original.path("access_token"));
         JsonNode after = claims(renewed.path("access_token"));
-        assertEquals("openid " + graph, after.path("scp").asText());
+        assertEquals("openid " + graph, after.path("scp").asString());
         assertEquals(before.path("sub"), after.path("sub"));
         assertEquals(before.path("tid"), after.path("tid"));
         assertNotEquals(token, renewed.path("refresh_token"));
@@ -205,7 +206,7 @@ class RefreshTokenGrantIntegrationTest {
         Response renewed = tokenRequest(false).formParam("grant_type", "refresh_token").formParam("refresh_token", token)
                 .formParam("scope", scope).post(TOKEN).then().statusCode(200)
                 .body("scope", is(scope)).body("id_token", nullValue()).extract().response();
-        assertEquals(scope, claims(renewed.path("access_token")).path("scp").asText());
+        assertEquals(scope, claims(renewed.path("access_token")).path("scp").asString());
     }
 
     @Test

@@ -1,8 +1,9 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.XmlBuilder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -182,7 +183,7 @@ final class SearchSolrSchema {
         }
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int LAYOUTS_KEPT = 64;
     /** Guarded by itself. In access order, so the least recently used goes first. */
     private static final Map<String, Layout> LAYOUTS = new LinkedHashMap<>(16, 0.75f, true) {
@@ -204,7 +205,7 @@ final class SearchSolrSchema {
         String key;
         try {
             key = MAPPER.writeValueAsString(definition);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return buildLayout(definition);
         }
         synchronized (LAYOUTS) {

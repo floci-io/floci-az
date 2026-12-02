@@ -1,8 +1,8 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Locale;
 import java.util.Map;
@@ -89,8 +89,8 @@ final class WhatIf {
         if (before.isNumber() && after.isNumber()) {
             return before.decimalValue().compareTo(after.decimalValue()) == 0;
         }
-        if (name.equalsIgnoreCase("location") && before.isTextual() && after.isTextual()) {
-            return squash(before.asText()).equals(squash(after.asText()));
+        if (name.equalsIgnoreCase("location") && before.isString() && after.isString()) {
+            return squash(before.asString()).equals(squash(after.asString()));
         }
         return before.equals(after);
     }

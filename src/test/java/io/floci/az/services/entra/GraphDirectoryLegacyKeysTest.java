@@ -1,8 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.InMemoryStorage;
 import io.floci.az.core.storage.StorageBackend;
@@ -18,6 +16,8 @@ import io.floci.az.services.entra.EntraModels.Tenant;
 import io.floci.az.services.entra.EntraModels.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -46,7 +46,7 @@ class GraphDirectoryLegacyKeysTest {
     private static final String APP_OBJECT_ID = "dddddddd-0000-0000-0000-000000000004";
     private static final String APP_SECRET = "legacy-app-secret";
 
-    private final ObjectMapper legacyMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper legacyMapper = JacksonConfig.jsonMapper();
     private StorageBackend<String, StoredObject> backend;
     private GraphDirectoryStore store;
     private DirectoryReader reader;

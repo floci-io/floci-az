@@ -1,11 +1,9 @@
 package io.floci.az.services.appconfig;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
@@ -18,8 +16,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -54,7 +54,7 @@ import static io.floci.az.services.appconfig.AppConfigModels.STATUS_READY;
 public class AppConfigHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOG = Logger.getLogger(AppConfigHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSSS'Z'")
             .withZone(ZoneId.of("UTC"));
@@ -603,7 +603,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
                     .header("Operation-Location", "/operations?snapshot="
                             + URLEncoder.encode(name, StandardCharsets.UTF_8) + "&api-version=" + API_VERSION), req)
                     .build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -676,7 +676,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
         OperationDetails details = new OperationDetails(name, "Succeeded", null);
         try {
             return sync(Response.ok(MAPPER.writeValueAsString(details), MT_JSON), req).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -720,7 +720,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
                 rb.header("Link", "<" + page.nextLink() + ">; rel=\"next\"");
             }
             return sync(rb, req).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -847,7 +847,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     private long computeSnapshotSize(List<Map<String, Object>> items) {
         try {
             return MAPPER.writeValueAsBytes(items).length;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return 0L;
         }
     }
@@ -863,7 +863,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
         try {
             return sync(Response.ok(MAPPER.writeValueAsString(snap), MT_SNAPSHOT)
                     .header("ETag", quoted(etag)), req).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -900,7 +900,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
         try {
             return sync(Response.ok(MAPPER.writeValueAsString(item), MT_KV)
                     .header("ETag", quoted(etag)), req).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -916,7 +916,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
             return sync(Response.status(404)
                     .entity(MAPPER.writeValueAsString(body))
                     .type(MT_PROBLEM), req).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.status(404).build();
         }
     }
@@ -985,7 +985,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     private Map<String, Object> parseStoredData(StoredObject obj) {
         try {
             return MAPPER.readValue(obj.data(), new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new LinkedHashMap<>();
         }
     }
@@ -997,7 +997,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     private byte[] toBytes(Object obj) {
         try {
             return MAPPER.writeValueAsBytes(obj);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return new byte[0];
         }
     }

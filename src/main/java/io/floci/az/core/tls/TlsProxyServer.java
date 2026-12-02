@@ -3,7 +3,6 @@ package io.floci.az.core.tls;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.BannerLogger;
 import io.quarkus.runtime.Startup;
-import io.vertx.core.AsyncResult;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
@@ -270,19 +269,8 @@ public class TlsProxyServer {
         }
 
         @Override
-        public void write(Buffer data, Handler<AsyncResult<Void>> handler) {
-            observe(data);
-            delegate.write(data, handler);
-        }
-
-        @Override
         public Future<Void> end() {
             return delegate.end();
-        }
-
-        @Override
-        public void end(Handler<AsyncResult<Void>> handler) {
-            delegate.end(handler);
         }
 
         @Override

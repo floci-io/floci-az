@@ -10,6 +10,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * The headers of a request floci-az makes to itself rather than receives over the transport. Header names
@@ -47,6 +48,23 @@ public final class SyntheticHttpHeaders implements HttpHeaders {
     public String getHeaderString(String name) {
         List<String> values = getRequestHeader(name);
         return values == null || values.isEmpty() ? null : String.join(",", values);
+    }
+
+    /** Jakarta REST 4: whether any value of {@code name}, split on {@code valueSeparatorRegex} and trimmed, matches. */
+    @Override
+    public boolean containsHeaderString(String name, String valueSeparatorRegex, Predicate<String> valuePredicate) {
+        List<String> values = getRequestHeader(name);
+        if (values == null) {
+            return false;
+        }
+        for (String value : values) {
+            for (String part : value.split(valueSeparatorRegex)) {
+                if (valuePredicate.test(part.trim())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override

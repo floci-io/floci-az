@@ -1,6 +1,6 @@
 package io.floci.az.services.managedidentity;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -72,7 +72,7 @@ class ManagedIdentityResourceStoreTest {
             "bbbbbbbb-0000-0000-0000-000000000003");
         StorageBackend<String, StoredObject> backend = storageFactory.create("managedidentity");
         backend.put(id.toLowerCase(), new StoredObject(id.toLowerCase(),
-            new ObjectMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), "etag"));
+            JacksonConfig.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), "etag"));
 
         given().when().get(identity("sub-stored", "rg-stored", "STORED-IDENTITY") + API).then().statusCode(200)
             .body("id", equalTo(id))

@@ -1,9 +1,10 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -21,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class TokenIssuerTest {
 
     private static final Base64.Decoder URL = Base64.getUrlDecoder();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject TokenIssuer tokenIssuer;
     @Inject SigningKeyProvider keys;

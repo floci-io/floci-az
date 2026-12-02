@@ -1,13 +1,6 @@
 package io.floci.az.parity;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.entra.EntraStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -15,6 +8,14 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -86,7 +87,9 @@ class CompatModeGoldenTest {
         EntraStore.DEV_CLIENT_ID, EntraStore.DEV_APP_OBJECT_ID, EntraStore.DEV_SP_OBJECT_ID,
         EntraStore.DEV_USER_OBJECT_ID, EntraStore.DEV_GROUP_OBJECT_ID);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+        .enable(SerializationFeature.INDENT_OUTPUT)
+        .build();
 
     // ── The script ──────────────────────────────────────────────────────────
 
@@ -238,7 +241,7 @@ class CompatModeGoldenTest {
             try {
                 Files.createDirectories(dir);
                 Files.writeString(dir.resolve(name + ".json"), MAPPER.writeValueAsString(actual) + "\n");
-            } catch (IOException e) {
+            } catch (JacksonException | IOException e) {
                 throw new IllegalStateException("cannot record " + name, e);
             }
         }
@@ -248,7 +251,7 @@ class CompatModeGoldenTest {
                     .getResourceAsStream(RESOURCE_DIR + name + ".json")) {
                 assertNotNull(in, "missing golden file " + RESOURCE_DIR + name + ".json; record it from main");
                 return MAPPER.readTree(in);
-            } catch (IOException e) {
+            } catch (IOException | JacksonException e) {
                 throw new IllegalStateException("cannot read golden file " + name, e);
             }
         }
@@ -256,7 +259,7 @@ class CompatModeGoldenTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -264,7 +267,7 @@ class CompatModeGoldenTest {
     private static String pretty(JsonNode node) {
         try {
             return MAPPER.writeValueAsString(sorted(node));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -272,7 +275,7 @@ class CompatModeGoldenTest {
     private static JsonNode sorted(JsonNode node) {
         if (node.isObject()) {
             Map<String, JsonNode> fields = new TreeMap<>();
-            node.fields().forEachRemaining(entry -> fields.put(entry.getKey(), sorted(entry.getValue())));
+            node.properties().iterator().forEachRemaining(entry -> fields.put(entry.getKey(), sorted(entry.getValue())));
             ObjectNode copy = JsonNodeFactory.instance.objectNode();
             fields.forEach(copy::set);
             return copy;
@@ -324,17 +327,17 @@ class CompatModeGoldenTest {
             if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json")) {
                 try {
                     return json(MAPPER.readTree(text), null);
-                } catch (JsonProcessingException e) {
-                    return new TextNode("unparseable JSON: " + text(text));
+                } catch (JacksonException e) {
+                    return new StringNode("unparseable JSON: " + text(text));
                 }
             }
-            return new TextNode(text(text));
+            return new StringNode(text(text));
         }
 
         private JsonNode json(JsonNode node, String fieldName) {
             if (node.isObject()) {
                 ObjectNode copy = JsonNodeFactory.instance.objectNode();
-                Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> field = fields.next();
                     copy.set(field.getKey(), json(field.getValue(), field.getKey()));
@@ -346,15 +349,15 @@ class CompatModeGoldenTest {
                 node.forEach(element -> copy.add(json(element, fieldName)));
                 return copy;
             }
-            if (node.isTextual()) {
-                String value = node.asText();
+            if (node.isString()) {
+                String value = node.asString();
                 if (JWT.matcher(value).matches() && value.startsWith("eyJ")) {
                     return token(value);
                 }
                 if (fieldName != null && VOLATILE_FIELDS.contains(fieldName.toLowerCase(Locale.ROOT))) {
-                    return new TextNode("<" + fieldName.toLowerCase(Locale.ROOT) + ">");
+                    return new StringNode("<" + fieldName.toLowerCase(Locale.ROOT) + ">");
                 }
-                return new TextNode(text(value));
+                return new StringNode(text(value));
             }
             return node;
         }
@@ -370,7 +373,7 @@ class CompatModeGoldenTest {
 
         private JsonNode claims(JsonNode decoded) {
             ObjectNode copy = JsonNodeFactory.instance.objectNode();
-            decoded.fields().forEachRemaining(claim -> {
+            decoded.properties().iterator().forEachRemaining(claim -> {
                 String name = claim.getKey();
                 if (VOLATILE_CLAIMS.contains(name) || "kid".equals(name) || "x5t".equals(name)) {
                     String type = claim.getValue().getNodeType().name().toLowerCase(Locale.ROOT);
@@ -385,8 +388,8 @@ class CompatModeGoldenTest {
         private static JsonNode decode(String segment) {
             try {
                 return MAPPER.readTree(Base64.getUrlDecoder().decode(segment));
-            } catch (IOException | IllegalArgumentException e) {
-                return new TextNode("undecodable JWT segment");
+            } catch (JacksonException | IllegalArgumentException e) {
+                return new StringNode("undecodable JWT segment");
             }
         }
 

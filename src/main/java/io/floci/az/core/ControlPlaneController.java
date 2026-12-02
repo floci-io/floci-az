@@ -31,7 +31,7 @@ import java.util.Map;
  * live on {@code /} too, so {@code /_floci/ui/<unknown>} also reaches this catch-all.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ControlPlaneController {
 
     /** The init hook stages of the shared contract, in order. floci-az runs no init scripts. */

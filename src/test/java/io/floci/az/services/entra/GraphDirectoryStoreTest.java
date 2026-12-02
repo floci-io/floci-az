@@ -1,12 +1,12 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -43,7 +43,7 @@ class GraphDirectoryStoreTest {
         DirectoryObject stored = store.get(tenant(), DirectoryEntitySet.USERS, id).orElseThrow();
         ObjectNode profile = (ObjectNode) stored.props().path("passwordProfile");
         assertFalse(profile.has("password"));
-        SecretHasher.SecretHash hash = new ObjectMapper().treeToValue(profile.path("secretHash"),
+        SecretHasher.SecretHash hash = JacksonConfig.jsonMapper().treeToValue(profile.path("secretHash"),
                 SecretHasher.SecretHash.class);
         assertTrue(SecretHasher.matches(hash, password));
         assertFalse(SecretHasher.matches(hash, "wrong-password"));

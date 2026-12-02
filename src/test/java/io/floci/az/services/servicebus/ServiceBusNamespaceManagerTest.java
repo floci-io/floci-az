@@ -1,6 +1,6 @@
 package io.floci.az.services.servicebus;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.apache.activemq.artemis.api.core.QueueConfiguration;
 import org.apache.activemq.artemis.api.core.RoutingType;
 import org.junit.jupiter.api.Test;
@@ -50,14 +50,14 @@ class ServiceBusNamespaceManagerTest {
         String body = ServiceBusNamespaceManager.jolokiaMessageCountRequest(
                 "default", List.of("orders", "topic/Subscriptions/processor"));
 
-        var requests = new ObjectMapper().readTree(body);
+        var requests = JacksonConfig.jsonMapper().readTree(body);
         assertEquals(4, requests.size());
-        assertTrue(requests.get(0).path("mbean").asText().contains("queue=\"orders\""));
-        assertTrue(requests.get(1).path("mbean").asText()
+        assertTrue(requests.get(0).path("mbean").asString().contains("queue=\"orders\""));
+        assertTrue(requests.get(1).path("mbean").asString()
                 .contains("queue=\"orders/$DeadLetterQueue\""));
-        assertTrue(requests.get(2).path("mbean").asText()
+        assertTrue(requests.get(2).path("mbean").asString()
                 .contains("queue=\"topic/Subscriptions/processor\""));
-        assertTrue(requests.get(3).path("mbean").asText()
+        assertTrue(requests.get(3).path("mbean").asString()
                 .contains("queue=\"topic/Subscriptions/processor/$DeadLetterQueue\""));
     }
 

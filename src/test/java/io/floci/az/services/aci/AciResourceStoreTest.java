@@ -1,7 +1,6 @@
 package io.floci.az.services.aci;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -67,7 +66,7 @@ class AciResourceStoreTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("aci");
         String oldKey = "Sub-Legacy/RG-Legacy/legacygroup";
         backend.put(oldKey, new StoredObject(oldKey,
-            new ObjectMapper().registerModule(new JavaTimeModule()).writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
 
         given().when().get(group("sub-legacy", "rg-legacy", "legacygroup") + API).then().statusCode(200)

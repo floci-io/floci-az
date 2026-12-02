@@ -1,11 +1,12 @@
 package io.floci.az.services.servicebus;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,7 +42,7 @@ public class ServiceBusTopologyLoader {
     private static final String DEFAULT_RULE = "$Default";
 
     private static final Logger LOG = Logger.getLogger(ServiceBusTopologyLoader.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Per-load application counters, local to one {@link #load()} call. */
     private static final class Tally {

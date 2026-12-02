@@ -1,10 +1,11 @@
 package io.floci.az.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -38,10 +39,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     public PersistentStorage(Path filePath, TypeReference<Map<K, V>> typeReference) {
         this.filePath = filePath;
         this.typeReference = typeReference;
-        this.objectMapper = new ObjectMapper();
-        this.objectMapper.registerModule(new JavaTimeModule());
-        this.objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        this.objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
+        this.objectMapper = JacksonConfig.isoDateMapperBuilder().enable(SerializationFeature.INDENT_OUTPUT).build();
     }
 
     @Override
@@ -104,7 +102,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
             store.clear();
             store.putAll(data);
             LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             // Starting empty here silently drops all persisted state for this store, which can leave
             // other services referencing resources that now appear missing. Quarantine the unreadable
             // file and log loudly so the data loss is detectable rather than masquerading as an
@@ -113,7 +111,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         }
     }
 
-    private void quarantineUnreadableFile(IOException cause) {
+    private void quarantineUnreadableFile(RuntimeException cause) {
         Path quarantine = filePath.resolveSibling(filePath.getFileName() + ".corrupt");
         try {
             Files.move(filePath, quarantine, StandardCopyOption.REPLACE_EXISTING);
@@ -139,7 +137,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
             Path tempFile = filePath.resolveSibling(filePath.getFileName() + ".tmp");
             objectMapper.writeValue(tempFile.toFile(), store);
             Files.move(tempFile, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to persist data to {0}", filePath);
         }
     }

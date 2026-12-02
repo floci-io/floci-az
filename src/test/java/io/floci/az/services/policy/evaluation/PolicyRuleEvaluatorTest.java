@@ -1,10 +1,11 @@
 package io.floci.az.services.policy.evaluation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("PolicyRuleEvaluator: conditions, operators, array aliases and count expressions")
 class PolicyRuleEvaluatorTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static EvaluationContext nsg(String... sourcePrefixes) {
         List<Object> rules = new ArrayList<>();
@@ -45,7 +46,7 @@ class PolicyRuleEvaluatorTest {
             @SuppressWarnings("unchecked")
             Map<String, Object> parsed = MAPPER.readValue(condition, Map.class);
             return PolicyRuleEvaluator.evaluate(parsed, ctx, new ArrayList<>());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -197,7 +198,7 @@ class PolicyRuleEvaluatorTest {
     private static boolean inspectsTags(String condition, EvaluationContext ctx) {
         try {
             return PolicyRuleEvaluator.inspectsTags(MAPPER.readValue(condition, Map.class), ctx);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }

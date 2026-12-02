@@ -17,6 +17,7 @@ public enum SubscriptionState {
 
     private final String wireName;
 
+    @JsonCreator
     SubscriptionState(String wireName) {
         this.wireName = wireName;
     }

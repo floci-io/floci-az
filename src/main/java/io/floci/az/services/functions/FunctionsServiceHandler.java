@@ -1,8 +1,5 @@
 package io.floci.az.services.functions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
@@ -26,6 +23,9 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -70,13 +70,11 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
         this.executor  = executor;
         this.warmPool  = warmPool;
         this.config    = config;
-        this.mapper    = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        // This mapper is built here rather than injected, so the ObjectMapperCustomizer that
-        // raises Jackson's string-length limit does not reach it — without this a function ZIP
-        // over 20 MB is rejected, which real Azure Functions accepts.
-        JacksonConfig.applyLargePayloadConstraints(this.mapper);
+        // Built here rather than injected, so it carries the large-payload string limit itself:
+        // without it a function ZIP over 20 MB is rejected, which real Azure Functions accepts.
+        this.mapper    = JacksonConfig.largePayloadMapperBuilder()
+            .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+            .build();
     }
 
     @Override public String getServiceType() { return "functions"; }
@@ -170,7 +168,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
             store.put(key, toStoredObject(app));
             return Response.status(201).type(MediaType.APPLICATION_JSON)
                     .entity(toAppResponse(app)).build();
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             return error("InvalidInput", "Invalid request body: " + e.getMessage(), 400);
         }
     }
@@ -189,7 +187,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
                     try {
                         FunctionApp app = mapper.readValue(so.data(), FunctionApp.class);
                         return Response.ok(toAppResponse(app)).type(MediaType.APPLICATION_JSON).build();
-                    } catch (IOException e) {
+                    } catch (JacksonException e) {
                         return Response.serverError().build();
                     }
                 })
@@ -202,7 +200,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
                 .filter(so -> so.key().startsWith(APP_PREFIX))
                 .map(so -> {
                     try { return toAppResponse(mapper.readValue(so.data(), FunctionApp.class)); }
-                    catch (IOException e) { return null; }
+                    catch (JacksonException e) { return null; }
                 })
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
@@ -234,7 +232,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
         FunctionApp app;
         try {
             app = mapper.readValue(appSo.get().data(), FunctionApp.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
 
@@ -293,7 +291,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
 
             return Response.status(201).type(MediaType.APPLICATION_JSON)
                     .entity(toFunctionResponse(def, request.accountName())).build();
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return error("InvalidInput", "Invalid request body: " + e.getMessage(), 400);
         }
     }
@@ -305,7 +303,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
                         FunctionDefinition def = readDefinition(so);
                         return Response.ok(toFunctionResponse(def, request.accountName()))
                                 .type(MediaType.APPLICATION_JSON).build();
-                    } catch (IOException e) {
+                    } catch (IOException | JacksonException e) {
                         return Response.serverError().build();
                     }
                 })
@@ -319,7 +317,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
                 .map(so -> {
                     try { return toFunctionResponse(
                             readDefinition(so), request.accountName()); }
-                    catch (IOException e) { return null; }
+                    catch (IOException | JacksonException e) { return null; }
                 })
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
@@ -375,13 +373,13 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
             List<FunctionModels.FunctionDefinition> appDefs = store.scan(k -> k.startsWith(fnPrefix)).stream()
                     .map(so -> {
                         try { return readDefinition(so); }
-                        catch (IOException e) { return null; }
+                        catch (IOException | JacksonException e) { return null; }
                     })
                     .filter(Objects::nonNull)
                     .collect(Collectors.toList());
 
             return executor.invoke(def, appDefs, request);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -403,7 +401,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
                 .filter(stored -> !stored.key().equals(fnKey(accountName, appName, funcName)))
                 .map(stored -> {
                     try { return readDefinition(stored); }
-                    catch (IOException e) { return null; }
+                    catch (IOException | JacksonException e) { return null; }
                 })
                 .filter(Objects::nonNull)
                 .filter(definition -> definition.codeLocalPath() != null)

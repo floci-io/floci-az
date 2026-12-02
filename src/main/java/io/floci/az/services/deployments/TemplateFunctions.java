@@ -1,10 +1,10 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.DoubleNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.DoubleNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -223,10 +223,10 @@ final class TemplateFunctions {
 
     private static String string(String name, List<JsonNode> args, int index, int min, int max) {
         JsonNode value = arg(name, args, index, min, max);
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw typeError(name, value, "a string");
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static long integer(String name, List<JsonNode> args, int index, int min, int max) {
@@ -415,8 +415,8 @@ final class TemplateFunctions {
         arity(name, args, 0, 2);
         String loop = null;
         long offset = 0;
-        if (!args.isEmpty() && args.getFirst().isTextual()) {
-            loop = args.getFirst().asText();
+        if (!args.isEmpty() && args.getFirst().isString()) {
+            loop = args.getFirst().asString();
             if (args.size() == 2) {
                 offset = integer(name, args, 1, 0, 2);
             }
@@ -612,7 +612,7 @@ final class TemplateFunctions {
 
     private static String padLeft(String name, List<JsonNode> args) {
         JsonNode value = arg(name, args, 0, 2, 3);
-        if (!value.isTextual() && !value.isIntegralNumber()) {
+        if (!value.isString() && !value.isIntegralNumber()) {
             throw typeError(name, value, "a string or an integer");
         }
         long total = integer(name, args, 1, 2, 3);
@@ -629,8 +629,8 @@ final class TemplateFunctions {
         String value = string(name, args, 0, 2, 2);
         JsonNode delimiters = args.get(1);
         List<String> separators = new ArrayList<>();
-        if (delimiters.isTextual()) {
-            separators.add(delimiters.asText());
+        if (delimiters.isString()) {
+            separators.add(delimiters.asString());
         } else if (delimiters.isArray()) {
             delimiters.forEach(delimiter -> separators.add(text(delimiter)));
         } else {
@@ -653,8 +653,8 @@ final class TemplateFunctions {
     private static boolean contains(String name, List<JsonNode> args) {
         JsonNode container = arg(name, args, 0, 2, 2);
         JsonNode item = args.get(1);
-        if (container.isTextual()) {
-            return container.asText().contains(text(item));
+        if (container.isString()) {
+            return container.asString().contains(text(item));
         }
         if (container.isArray()) {
             for (JsonNode element : container) {
@@ -677,8 +677,8 @@ final class TemplateFunctions {
     private static long indexOf(String name, List<JsonNode> args, boolean last) {
         JsonNode container = arg(name, args, 0, 2, 2);
         JsonNode item = args.get(1);
-        if (container.isTextual()) {
-            String haystack = lower(container.asText());
+        if (container.isString()) {
+            String haystack = lower(container.asString());
             String needle = lower(text(item));
             return last ? haystack.lastIndexOf(needle) : haystack.indexOf(needle);
         }
@@ -765,9 +765,9 @@ final class TemplateFunctions {
         if (value.isNumber()) {
             return (long) value.doubleValue();
         }
-        if (value.isTextual()) {
+        if (value.isString()) {
             try {
-                return Long.parseLong(value.asText().strip());
+                return Long.parseLong(value.asString().strip());
             } catch (NumberFormatException e) {
                 throw TemplateException.invalid("Unable to evaluate template language function '" + name
                     + "': the value is not an integer.");
@@ -780,9 +780,9 @@ final class TemplateFunctions {
         if (value.isNumber()) {
             return value.doubleValue();
         }
-        if (value.isTextual()) {
+        if (value.isString()) {
             try {
-                return Double.parseDouble(value.asText().strip());
+                return Double.parseDouble(value.asString().strip());
             } catch (NumberFormatException e) {
                 throw TemplateException.invalid("Unable to evaluate template language function '" + name
                     + "': the value is not a number.");
@@ -798,8 +798,8 @@ final class TemplateFunctions {
         if (value.isIntegralNumber()) {
             return value.longValue() != 0;
         }
-        if (value.isTextual() && ("true".equalsIgnoreCase(value.asText()) || "false".equalsIgnoreCase(value.asText()))) {
-            return Boolean.parseBoolean(lower(value.asText()));
+        if (value.isString() && ("true".equalsIgnoreCase(value.asString()) || "false".equalsIgnoreCase(value.asString()))) {
+            return Boolean.parseBoolean(lower(value.asString()));
         }
         throw TemplateException.invalid("Unable to evaluate template language function '" + name
             + "': the value is not a boolean.");
@@ -808,15 +808,15 @@ final class TemplateFunctions {
     private static JsonNode json(String name, String value) {
         try {
             return TemplateValues.MAPPER.readTree(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw TemplateException.invalid("Unable to evaluate template language function '" + name
                 + "': the value is not valid JSON.");
         }
     }
 
     private static long length(String name, JsonNode value) {
-        if (value.isTextual()) {
-            return value.asText().length();
+        if (value.isString()) {
+            return value.asString().length();
         }
         if (value.isArray() || value.isObject()) {
             return value.size();
@@ -828,8 +828,8 @@ final class TemplateFunctions {
         if (isNull(value)) {
             return true;
         }
-        if (value.isTextual()) {
-            return value.asText().isEmpty();
+        if (value.isString()) {
+            return value.asString().isEmpty();
         }
         return (value.isArray() || value.isObject()) && value.isEmpty();
     }
@@ -841,8 +841,8 @@ final class TemplateFunctions {
         if (a.isNumber() && b.isNumber()) {
             return Double.compare(a.doubleValue(), b.doubleValue());
         }
-        if (a.isTextual() && b.isTextual()) {
-            return a.asText().compareTo(b.asText());
+        if (a.isString() && b.isString()) {
+            return a.asString().compareTo(b.asString());
         }
         throw TemplateException.invalid("Unable to evaluate template language function '" + name
             + "': the arguments must both be integers or both be strings.");
@@ -861,8 +861,8 @@ final class TemplateFunctions {
     // ── Arrays and objects ──────────────────────────────────────────────────────
 
     private static JsonNode first(String name, JsonNode value) {
-        if (value.isTextual()) {
-            return NODES.textNode(value.asText().isEmpty() ? "" : value.asText().substring(0, 1));
+        if (value.isString()) {
+            return NODES.textNode(value.asString().isEmpty() ? "" : value.asString().substring(0, 1));
         }
         if (value.isArray()) {
             return value.isEmpty() ? NODES.nullNode() : value.get(0);
@@ -871,8 +871,8 @@ final class TemplateFunctions {
     }
 
     private static JsonNode last(String name, JsonNode value) {
-        if (value.isTextual()) {
-            String text = value.asText();
+        if (value.isString()) {
+            String text = value.asString();
             return NODES.textNode(text.isEmpty() ? "" : text.substring(text.length() - 1));
         }
         if (value.isArray()) {
@@ -884,12 +884,12 @@ final class TemplateFunctions {
     private static JsonNode take(String name, List<JsonNode> args, boolean take) {
         JsonNode value = arg(name, args, 0, 2, 2);
         long count = integer(name, args, 1, 2, 2);
-        int size = value.isTextual() ? value.asText().length() : value.size();
+        int size = value.isString() ? value.asString().length() : value.size();
         int cut = (int) Math.max(0, Math.min(size, count));
         int from = take ? 0 : cut;
         int to = take ? cut : size;
-        if (value.isTextual()) {
-            return NODES.textNode(value.asText().substring(from, to));
+        if (value.isString()) {
+            return NODES.textNode(value.asString().substring(from, to));
         }
         if (value.isArray()) {
             ArrayNode result = NODES.arrayNode();
@@ -924,7 +924,7 @@ final class TemplateFunctions {
     }
 
     private static void deepMerge(ObjectNode target, ObjectNode source) {
-        Iterator<Map.Entry<String, JsonNode>> fields = source.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = source.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             JsonNode existing = target.get(field.getKey());
@@ -957,7 +957,7 @@ final class TemplateFunctions {
         }
         if (args.stream().allMatch(JsonNode::isObject)) {
             ObjectNode result = NODES.objectNode();
-            Iterator<Map.Entry<String, JsonNode>> fields = args.getFirst().fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = args.getFirst().properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 boolean inAll = args.stream().skip(1).allMatch(other -> {
@@ -1016,7 +1016,7 @@ final class TemplateFunctions {
     private static JsonNode items(String name, List<JsonNode> args) {
         ObjectNode value = object(name, args, 0, 1, 1);
         List<String> keys = new ArrayList<>();
-        value.fieldNames().forEachRemaining(keys::add);
+        value.propertyNames().iterator().forEachRemaining(keys::add);
         keys.sort(String.CASE_INSENSITIVE_ORDER);
         ArrayNode result = NODES.arrayNode();
         for (String key : keys) {
@@ -1030,7 +1030,7 @@ final class TemplateFunctions {
 
     private static JsonNode objectKeys(String name, List<JsonNode> args) {
         ArrayNode result = NODES.arrayNode();
-        object(name, args, 0, 1, 1).fieldNames().forEachRemaining(result::add);
+        object(name, args, 0, 1, 1).propertyNames().iterator().forEachRemaining(result::add);
         return result;
     }
 
@@ -1050,8 +1050,8 @@ final class TemplateFunctions {
         JsonNode container = arg(name, args, 0, 2, 2);
         JsonNode key = args.get(1);
         JsonNode found = null;
-        if (container.isObject() && key.isTextual()) {
-            found = property(container, key.asText());
+        if (container.isObject() && key.isString()) {
+            found = property(container, key.asString());
         } else if (container.isArray() && key.isIntegralNumber() && key.longValue() >= 0
                 && key.longValue() < container.size()) {
             found = container.get((int) key.longValue());
@@ -1079,7 +1079,7 @@ final class TemplateFunctions {
         String delimiter = string(name, args, 1, 2, 2);
         List<String> parts = new ArrayList<>();
         for (JsonNode value : values) {
-            if (value.isContainerNode()) {
+            if (value.isContainer()) {
                 throw typeError(name, value, "an array of strings, integers or booleans");
             }
             parts.add(text(value));

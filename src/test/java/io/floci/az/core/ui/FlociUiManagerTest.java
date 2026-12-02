@@ -1,8 +1,8 @@
 package io.floci.az.core.ui;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
@@ -97,7 +97,7 @@ class FlociUiManagerTest {
 
     private FlociUiManager manager(Executor executor) {
         return new FlociUiManager(containerBuilder, lifecycleManager, containerDetector, dockerHostResolver,
-                config, new ObjectMapper(), executor);
+                config, JacksonConfig.jsonMapper(), executor);
     }
 
     private FlociUiManager manager() {

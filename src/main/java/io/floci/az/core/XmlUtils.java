@@ -1,21 +1,18 @@
 package io.floci.az.core;
 
-import com.fasterxml.jackson.dataformat.xml.XmlMapper;
-import com.fasterxml.jackson.dataformat.xml.ser.ToXmlGenerator;
-
-import java.io.IOException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.dataformat.xml.XmlMapper;
+import tools.jackson.dataformat.xml.XmlWriteFeature;
 
 public class XmlUtils {
-    private static final XmlMapper mapper = new XmlMapper();
-    
-    static {
-        mapper.configure(ToXmlGenerator.Feature.WRITE_XML_DECLARATION, true);
-    }
+    private static final XmlMapper mapper = JacksonConfig.xmlMapperBuilder()
+        .configure(XmlWriteFeature.WRITE_XML_DECLARATION, true)
+        .build();
 
     public static String toXml(Object obj) {
         try {
             return mapper.writeValueAsString(obj);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize to XML", e);
         }
     }

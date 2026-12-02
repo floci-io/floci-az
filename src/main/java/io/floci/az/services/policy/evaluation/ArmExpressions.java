@@ -1,7 +1,8 @@
 package io.floci.az.services.policy.evaluation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -48,7 +49,7 @@ final class ArmExpressions {
         }
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter UTC_NOW = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSSS'Z'");
 
     private ArmExpressions() {
@@ -677,7 +678,7 @@ final class ArmExpressions {
                 case "json" -> {
                     try {
                         return MAPPER.readValue(str(a, 0), Object.class);
-                    } catch (JsonProcessingException e) {
+                    } catch (JacksonException e) {
                         throw new EvaluationException("json() argument is not valid JSON", e);
                     }
                 }
@@ -864,7 +865,7 @@ final class ArmExpressions {
         }
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new EvaluationException("Cannot convert value to a string", e);
         }
     }
