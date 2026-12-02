@@ -672,7 +672,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 if (tierFailure != null) {
                     return tierFailure;
                 }
-                addBlobHttpProperties(request, metadata);
+                addBlobHttpProperties(request, metadata, true);
                 String dataLakeResourceType = request.queryParams().get("resource");
                 if ("file".equals(dataLakeResourceType) || "directory".equals(dataLakeResourceType)) {
                     metadata.put("DataLakeResourceType", dataLakeResourceType);
@@ -4025,7 +4025,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 if (tierFailure != null) {
                     return tierFailure;
                 }
-                addBlobHttpProperties(request, metadata);
+                addBlobHttpProperties(request, metadata, false);
                 metadata.put("Name", blobName);
                 metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
                 // Persist committed block list for future GetBlockList calls
@@ -4065,9 +4065,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    private static void addBlobHttpProperties(AzureRequest request, Map<String, String> metadata) {
+    /**
+     * @param bodyIsBlob whether the request body is the blob itself (Put Blob), so its Content-Type
+     *     is the blob's when x-ms-blob-content-type is absent. A Put Block List body is the block
+     *     list XML, so there only x-ms-blob-content-type counts.
+     */
+    private static void addBlobHttpProperties(AzureRequest request, Map<String, String> metadata, boolean bodyIsBlob) {
         String contentType = request.headers().getHeaderString("x-ms-blob-content-type");
-        if (contentType == null) {
+        if (contentType == null && bodyIsBlob) {
             contentType = request.headers().getHeaderString(HttpHeaders.CONTENT_TYPE);
         }
         metadata.put("Content-Type", usableContentType(contentType));
