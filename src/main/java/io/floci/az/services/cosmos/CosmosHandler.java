@@ -1,12 +1,9 @@
 package io.floci.az.services.cosmos;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -19,6 +16,10 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -29,7 +30,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -61,7 +61,7 @@ import java.util.stream.Collectors;
 public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOG = Logger.getLogger(CosmosHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     // Storage key separators — '|' is not a valid Cosmos DB resource-ID character
     private static final String K_DB   = "|db|";
@@ -271,7 +271,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .header("x-ms-activity-id",    UUID.randomUUID().toString())
                     .header("x-ms-version",        "2018-12-31")
                     .build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -507,7 +507,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .header("x-ms-activity-id",    UUID.randomUUID().toString())
                     .header("x-ms-version",        "2018-12-31")
                     .build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -608,7 +608,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .header("x-ms-activity-id",    UUID.randomUUID().toString())
                     .header("x-ms-version",        "2018-12-31")
                     .build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -1169,7 +1169,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             operations = hybridRow
                     ? CosmosHybridRowBatchCodec.decodeOperations(raw)
                     : MAPPER.readValue(raw, new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return errorResponse(400, "BadRequest", "Invalid batch request body.");
         }
 
@@ -1253,7 +1253,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .header("x-ms-activity-id",     UUID.randomUUID().toString())
                     .header("x-ms-version",         "2018-12-31")
                     .build();
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return Response.serverError().build();
         }
     }
@@ -1527,7 +1527,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 rb = rb.header("x-ms-continuation", continuationToken);
             }
             return rb.build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -1557,7 +1557,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             byte[] context = MAPPER.writeValueAsBytes(normalizeContinuationValue(Arrays.asList(
                     req.accountName(), dbId, collId, container.get("_rid"), sql, namedParameters, partition)));
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(context));
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("Invalid query continuation scope", e);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);
@@ -1596,18 +1596,18 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             long consumed = skip.longValue();
             JsonNode rid = map.path("rid");
             if ((map.has("scope") || !rid.isMissingNode() && !rid.isNull())
-                    && !scope.equals(map.path("scope").asText())) {
+                    && !scope.equals(map.path("scope").asString())) {
                 throw new IllegalArgumentException("Continuation does not match query or resource scope");
             }
             if (rid.isMissingNode() || rid.isNull()) {
                 return new CosmosQueryEngine.QueryContinuation(consumed, null, List.of());
             }
-            if (!rid.isTextual() || rid.textValue().isBlank() || !map.path("orderValues").isArray()) {
+            if (!rid.isString() || rid.stringValue().isBlank() || !map.path("orderValues").isArray()) {
                 throw new IllegalArgumentException("Invalid continuation bookmark");
             }
             List<Object> values = MAPPER.convertValue(map.get("orderValues"), new TypeReference<>() {});
-            return new CosmosQueryEngine.QueryContinuation(consumed, rid.textValue(), values);
-        } catch (IOException | IllegalArgumentException e) {
+            return new CosmosQueryEngine.QueryContinuation(consumed, rid.stringValue(), values);
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid query continuation token", e);
         }
     }
@@ -1626,7 +1626,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             }
             String json = MAPPER.writeValueAsString(bookmark);
             return Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot encode query continuation token", e);
         }
     }
@@ -1798,7 +1798,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 rb = rb.header("x-ms-alt-content-path", altContentPath);
             }
             return rb.build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -1822,7 +1822,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 rb = rb.header("x-ms-continuation", continuationToken);
             }
             return rb.build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -1840,7 +1840,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .type("application/json")
                     .header("x-ms-activity-id", UUID.randomUUID().toString())
                     .build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Response.status(status).build();
         }
     }
@@ -1918,7 +1918,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private Map<String, Object> parseData(StoredObject obj) {
         try {
             return MAPPER.readValue(obj.data(), new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new LinkedHashMap<>();
         }
     }
@@ -1950,7 +1950,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 String condition = body.get("condition") instanceof String value ? value : null;
                 return new PatchRequest(operations, condition);
             }
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnf("Failed to parse PATCH body: %s", e.getMessage());
             return new PatchRequest(List.of(), null);
         }
@@ -1961,7 +1961,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     private byte[] toBytes(Object obj) {
         try { return MAPPER.writeValueAsBytes(obj); }
-        catch (JsonProcessingException e) { return new byte[0]; }
+        catch (JacksonException e) { return new byte[0]; }
     }
 
     /**

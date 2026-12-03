@@ -1,10 +1,9 @@
 package io.floci.az.services.mariadb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
@@ -24,6 +23,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.time.Instant;
@@ -62,7 +63,7 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
     private final MariaDbServerManager serverManager;
     private final GlobalNameRegistry names;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ConcurrentHashMap<String, Object> startLocks = new ConcurrentHashMap<>();
 
     /**
@@ -153,7 +154,7 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
     private Response handleCheckNameAvailability(AzureRequest request) {
         try {
             JsonNode body = readBody(request.bodyStream());
-            String name = body.path("name").asText();
+            String name = body.path("name").asString();
             boolean available = names.owner(cloud(request), CloudSuffix.MARIADB, name).isEmpty();
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("nameAvailable", available);
@@ -197,13 +198,13 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
             }
 
             if (isNew) {
-                String login    = props.path("administratorLogin").asText();
-                String password = props.path("administratorLoginPassword").asText();
+                String login    = props.path("administratorLogin").asString();
+                String password = props.path("administratorLoginPassword").asString();
                 if (login.isBlank())    return badRequest("administratorLogin is required");
                 if (password.isBlank()) return badRequest("administratorLoginPassword is required");
 
-                String location = body.path("location").asText(defaults.defaultLocation(request.scope()));
-                String version  = props.path("version").asText("10.3");
+                String location = body.path("location").asString(defaults.defaultLocation(request.scope()));
+                String version  = props.path("version").asString("10.3");
                 int storageMB   = props.path("storageProfile").path("storageMB").asInt(5120);
 
                 MariaDbState.ServerEntry entry = new MariaDbState.ServerEntry(
@@ -235,7 +236,7 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
                 }
             }
 
-            String password = props.path("administratorLoginPassword").asText("");
+            String password = props.path("administratorLoginPassword").asString("");
 
             // Rotate-then-commit runs under the start lock so a concurrent /connect or GET
             // cannot start a container with the pre-update password between the rotation
@@ -254,7 +255,7 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
                     return notFound("Server '" + serverName + "' not found");
                 }
                 MariaDbState.ServerEntry live = current.get();
-                String version  = props.path("version").asText(live.version());
+                String version  = props.path("version").asString(live.version());
                 int storageMB   = props.path("storageProfile").path("storageMB").asInt(live.storageMB());
                 Map<String, String> mergedTags = body.has("tags") ? tags : live.tags();
 
@@ -414,8 +415,8 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
         try {
             JsonNode body  = readBody(request.bodyStream());
             JsonNode props = body.path("properties");
-            String charset   = props.path("charset").asText("");
-            String collation = props.path("collation").asText("");
+            String charset   = props.path("charset").asString("");
+            String collation = props.path("collation").asString("");
 
             boolean isNew = !state.databaseExists(serverName, dbName);
             MariaDbState.DatabaseEntry db = MariaDbState.DatabaseEntry.create(
@@ -482,8 +483,8 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
         try {
             JsonNode body  = readBody(request.bodyStream());
             JsonNode props = body.path("properties");
-            String start   = props.path("startIpAddress").asText();
-            String end     = props.path("endIpAddress").asText();
+            String start   = props.path("startIpAddress").asString();
+            String end     = props.path("endIpAddress").asString();
             if (start.isBlank() || end.isBlank())
                 return badRequest("startIpAddress and endIpAddress are required");
             boolean isNew = !state.getFirewallRule(serverName, ruleName).isPresent();
@@ -518,7 +519,7 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
             case "PUT", "PATCH" -> {
                 try {
                     JsonNode body = readBody(request.bodyStream());
-                    String value  = body.path("properties").path("value").asText("");
+                    String value  = body.path("properties").path("value").asString("");
                     state.putConfiguration(serverName, cfgName, value);
                     yield Response.status(200).entity(configurationResponse(serverName, cfgName, value)).build();
                 } catch (Exception e) {
@@ -705,7 +706,7 @@ public class MariaDbHandler implements AzureServiceHandler, Resettable, Resource
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }

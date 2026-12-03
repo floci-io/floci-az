@@ -1,7 +1,8 @@
 package io.floci.az.services.cosmos;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -17,7 +18,7 @@ import java.util.zip.CRC32;
 /** Codec for the RecordIO/HybridRow transactional-batch format used by Microsoft.Azure.Cosmos. */
 final class CosmosHybridRowBatchCodec {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final byte[] SEGMENT_HEADER = {
         (byte) 0x81, (byte) 0xf0, (byte) 0xd8, (byte) 0xff, 0x7f, 0x01, 0x0a, 0x00, 0x00, 0x00

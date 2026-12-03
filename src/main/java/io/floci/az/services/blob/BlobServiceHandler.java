@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -672,7 +673,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 if (tierFailure != null) {
                     return tierFailure;
                 }
-                addBlobHttpProperties(request, metadata);
+                addBlobHttpProperties(request, metadata, true);
                 String dataLakeResourceType = request.queryParams().get("resource");
                 if ("file".equals(dataLakeResourceType) || "directory".equals(dataLakeResourceType)) {
                     metadata.put("DataLakeResourceType", dataLakeResourceType);
@@ -1340,6 +1341,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (customerProvidedKeySha256 != null) {
                 metadata.put(CUSTOMER_PROVIDED_KEY_SHA256, customerProvidedKeySha256);
             }
+            if (isHierarchicalNamespaceEnabled(request.accountName())) {
+                createMissingDataLakeParents(request.accountName(), filesystem, path);
+            }
             String etag = etags.next();
             Instant now = Instant.now();
             store.put(key, new StoredObject(path, new byte[0], metadata, now, etag));
@@ -1353,6 +1357,26 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .header(HttpHeaders.CONTENT_LENGTH, 0)
                     .build();
         });
+    }
+
+    /**
+     * Stores each missing parent of {@code path} as a real directory, as a hierarchical namespace
+     * holds them. This is inferred, not checked against a real account: Hadoop ABFS's
+     * {@code create()} must create missing parents and sends only Create Path, so it relies on the
+     * service doing so. Existing parents are left as they are.
+     */
+    private void createMissingDataLakeParents(String account, String filesystem, String path) {
+        for (int slash = path.indexOf('/'); slash > 0; slash = path.indexOf('/', slash + 1)) {
+            String parent = path.substring(0, slash);
+            String parentKey = objKey(account, filesystem, parent);
+            if (store.get(parentKey).isEmpty()) {
+                Instant now = Instant.now();
+                Map<String, String> metadata = defaultDataLakeMetadata(parent, true, null);
+                metadata.put(CREATION_TIME_KEY, now.toString());
+                metadata.put("BlobType", "BlockBlob");
+                store.put(parentKey, new StoredObject(parent, new byte[0], metadata, now, etags.next()));
+            }
+        }
     }
 
     private Response setDataLakePathProperties(AzureRequest request, String filesystem, String path) {
@@ -2195,6 +2219,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         ? DATALAKE_DIRECTORY_PERMISSIONS
                         : DATALAKE_FILE_PERMISSIONS))
                 .header("x-ms-request-server-encrypted", "true");
+        if (!implicitDirectory) {
+            // An implicit directory has no stored object, so no creation time to report
+            builder.header("x-ms-creation-time", RFC1123_DATE_TIME.format(creationTime(source)));
+        }
         if (customerProvidedKeySha256 != null) {
             builder.header("x-ms-encryption-key-sha256", customerProvidedKeySha256);
         }
@@ -2900,7 +2928,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             subRequests = BlobBatch.parse(request.headers().getHeaderString(HttpHeaders.CONTENT_TYPE),
                     request.bodyStream().readAllBytes(), request.accountName(), containerName,
                     pathAddressed(request));
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         } catch (BlobBatch.BlobBatchException e) {
@@ -4025,7 +4053,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 if (tierFailure != null) {
                     return tierFailure;
                 }
-                addBlobHttpProperties(request, metadata);
+                addBlobHttpProperties(request, metadata, false);
                 metadata.put("Name", blobName);
                 metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
                 // Persist committed block list for future GetBlockList calls
@@ -4065,9 +4093,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    private static void addBlobHttpProperties(AzureRequest request, Map<String, String> metadata) {
+    /**
+     * @param bodyIsBlob whether the request body is the blob itself (Put Blob), so its Content-Type
+     *     is the blob's when x-ms-blob-content-type is absent. A Put Block List body is the block
+     *     list XML, so there only x-ms-blob-content-type counts.
+     */
+    private static void addBlobHttpProperties(AzureRequest request, Map<String, String> metadata, boolean bodyIsBlob) {
         String contentType = request.headers().getHeaderString("x-ms-blob-content-type");
-        if (contentType == null) {
+        if (contentType == null && bodyIsBlob) {
             contentType = request.headers().getHeaderString(HttpHeaders.CONTENT_TYPE);
         }
         metadata.put("Content-Type", usableContentType(contentType));
@@ -4343,6 +4376,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
+    /**
+     * Whether the request addresses the Data Lake (DFS) endpoint rather than the Blob one. Both share URL
+     * shapes, so only the host tells them apart: {@code {account}.dfs.{rest…}}, the same rule the routing
+     * filter uses to send the host here, covers both {@code .dfs.core.windows.net} and emulator hostnames
+     * such as {@code {account}.dfs.localhost.floci.io}.
+     */
     private static boolean isDataLakeRequest(AzureRequest request) {
         String host = request.host();
         if (host == null || host.isBlank()) {
@@ -4353,7 +4392,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (portSeparator >= 0) {
             normalizedHost = normalizedHost.substring(0, portSeparator);
         }
-        return normalizedHost.endsWith(".dfs.core.windows.net");
+        int firstDot = normalizedHost.indexOf('.');
+        if (firstDot <= 0) {
+            return false;
+        }
+        int secondDot = normalizedHost.indexOf('.', firstDot + 1);
+        return secondDot > 0 && secondDot < normalizedHost.length() - 1
+                && normalizedHost.substring(firstDot + 1, secondDot).equals("dfs");
     }
 
     public void clear() {
@@ -4531,7 +4576,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * Creation time of a stored blob. Falls back to last-modified for blobs persisted
      * before {@code CreationTime} was recorded (reloaded from a persistent backend).
      */
-    private static Instant creationTime(StoredObject so) {
+    static Instant creationTime(StoredObject so) {
         String stored = so.metadata().get(CREATION_TIME_KEY);
         return stored == null ? so.lastModified() : Instant.parse(stored);
     }

@@ -1,9 +1,9 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -114,7 +114,7 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
         if (!(template instanceof ObjectNode object)) {
             throw invalid("The template must be a JSON object.");
         }
-        boolean symbolic = object.path("languageVersion").asText("").startsWith("2.");
+        boolean symbolic = object.path("languageVersion").asString("").startsWith("2.");
         JsonNode resources = object.path("resources");
         if (resources.isObject() && !symbolic) {
             throw invalid("The template 'resources' is an object, which needs a 'languageVersion' of 2.0 or newer.");
@@ -140,10 +140,10 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
      * so a user-defined type reads as its underlying {@code type}. Anything without a {@code $ref} is itself.
      */
     private static JsonNode resolveRef(ObjectNode template, JsonNode declared, Set<String> followed) {
-        if (!(declared instanceof ObjectNode object) || !object.path("$ref").isTextual()) {
+        if (!(declared instanceof ObjectNode object) || !object.path("$ref").isString()) {
             return declared;
         }
-        String ref = object.get("$ref").asText();
+        String ref = object.get("$ref").asString();
         if (!ref.startsWith("#/") || !followed.add(ref)) {
             throw invalid("The template type reference '" + ref + "' is not valid.");
         }
@@ -172,7 +172,7 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
 
     /** A declared type, lowercase, when it is one ARM accepts for a parameter or an output; null otherwise. */
     static String declaredType(JsonNode type) {
-        String lower = type.asText("").toLowerCase(Locale.ROOT);
+        String lower = type.asString("").toLowerCase(Locale.ROOT);
         return PARAMETER_TYPES.contains(lower) ? lower : null;
     }
 
@@ -184,14 +184,14 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
         if (!declared.isObject()) {
             throw invalid("The template 'parameters' must be an object.");
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = declared.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = declared.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             JsonNode definition = types.apply(field.getValue());
             String type = declaredType(definition.path("type"));
             if (type == null) {
                 throw invalid("The template parameter '" + field.getKey() + "' has an invalid type '"
-                    + definition.path("type").asText("") + "'.");
+                    + definition.path("type").asString("") + "'.");
             }
             JsonNode allowed = definition.path("allowedValues");
             parameters.put(field.getKey().toLowerCase(Locale.ROOT), new Parameter(field.getKey(), type,
@@ -223,7 +223,7 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
     /** A 2.x nested deployment evaluates in the {@code inner} scope by default, and {@code outer} is blocked. */
     private static void useInnerScope(ObjectNode definition, String symbol) {
         JsonNode options = definition.path("properties").path("expressionEvaluationOptions");
-        if (options.path("scope").asText("inner").equalsIgnoreCase("outer")) {
+        if (options.path("scope").asString("inner").equalsIgnoreCase("outer")) {
             throw invalid("The nested deployment '" + symbol + "' uses the 'outer' expression evaluation scope, "
                 + "which 'languageVersion' 2.0 or newer blocks.");
         }
@@ -259,17 +259,17 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
             throw invalid("The template resource " + where + " must be an object.");
         }
         for (String required : List.of("type", "apiVersion", "name")) {
-            if (!resource.path(required).isTextual()) {
+            if (!resource.path(required).isString()) {
                 throw invalid("The template resource " + where + " is missing its '" + required + "'.");
             }
         }
         ObjectNode flattened = parent == null ? resource.deepCopy() : asTopLevel(resource, parent);
         JsonNode nested = flattened.remove("resources");
-        String name = flattened.get("name").asText();
+        String name = flattened.get("name").asString();
         if (flattened.has("copy")) {
             checkCopy(flattened);
         }
-        if (ArmResourcePath.segments(flattened.get("type").asText()).size() > 2
+        if (ArmResourcePath.segments(flattened.get("type").asString()).size() > 2
                 && flattened.path("properties").path("copy").isArray()) {
             throw invalid("The resource '" + name + "' uses a property copy loop, which is only allowed on a "
                 + "top-level resource.");
@@ -297,14 +297,14 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
     /** A nested child as a top-level resource: its type and name prefixed with its parent's. */
     private static ObjectNode asTopLevel(ObjectNode child, ObjectNode parent) {
         if (child.has("copy")) {
-            throw invalid("The nested resource '" + child.get("name").asText() + "' has a copy loop; declare it "
+            throw invalid("The nested resource '" + child.get("name").asString() + "' has a copy loop; declare it "
                 + "outside its parent to repeat it.");
         }
         ObjectNode flattened = child.deepCopy();
-        String type = child.get("type").asText();
+        String type = child.get("type").asString();
         if (ArmResourcePath.segments(type).size() == 1) {
-            flattened.put("type", ArmResourcePath.normalizedType(parent.get("type").asText()) + "/" + type);
-            flattened.put("name", joined(parent.get("name").asText(), child.get("name").asText()));
+            flattened.put("type", ArmResourcePath.normalizedType(parent.get("type").asString()) + "/" + type);
+            flattened.put("name", joined(parent.get("name").asString(), child.get("name").asString()));
         }
         return flattened;
     }
@@ -335,7 +335,7 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
 
     /** True for a nested deployment ({@code Microsoft.Resources/deployments}), which a Bicep module compiles to. */
     static boolean isNestedDeployment(ObjectNode resource) {
-        return ArmResourcePath.normalizedType(resource.path("type").asText()).equalsIgnoreCase(NESTED_DEPLOYMENT);
+        return ArmResourcePath.normalizedType(resource.path("type").asString()).equalsIgnoreCase(NESTED_DEPLOYMENT);
     }
 
     /** A nested deployment carries its template inline, or links to it with {@code templateLink}. */
@@ -344,7 +344,7 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
         if (!properties.path("template").isObject() && !properties.path("templateLink").isObject()) {
             throw invalid("The nested deployment '" + name + "' has neither a 'template' nor a 'templateLink'.");
         }
-        String scope = properties.path("expressionEvaluationOptions").path("scope").asText("outer");
+        String scope = properties.path("expressionEvaluationOptions").path("scope").asString("outer");
         if (!scope.equalsIgnoreCase("outer") && !scope.equalsIgnoreCase("inner")) {
             throw invalid("The nested deployment '" + name + "' has an invalid expression evaluation scope '"
                 + scope + "': it is 'inner' or 'outer'.");
@@ -354,17 +354,17 @@ public record DeploymentTemplate(ObjectNode template, Map<String, Parameter> par
     /** A resource copy loop's shape; its count is checked once it is evaluated. */
     private static void checkCopy(ObjectNode resource) {
         JsonNode copy = resource.get("copy");
-        String name = resource.get("name").asText();
-        if (!copy.isObject() || !copy.path("name").isTextual() || !copy.has("count")) {
+        String name = resource.get("name").asString();
+        if (!copy.isObject() || !copy.path("name").isString() || !copy.has("count")) {
             throw invalid("The copy loop of resource '" + name + "' needs a 'name' and a 'count'.");
         }
-        String mode = copy.path("mode").asText("parallel");
+        String mode = copy.path("mode").asString("parallel");
         if (!mode.equalsIgnoreCase("parallel") && !mode.equalsIgnoreCase("serial")) {
-            throw invalid("The copy loop '" + copy.get("name").asText() + "' has an invalid mode '" + mode
+            throw invalid("The copy loop '" + copy.get("name").asString() + "' has an invalid mode '" + mode
                 + "': it is 'parallel' or 'serial'.");
         }
         if (copy.has("batchSize") && (!copy.get("batchSize").isIntegralNumber() || copy.get("batchSize").asInt() < 1)) {
-            throw invalid("The copy loop '" + copy.get("name").asText() + "' needs a 'batchSize' of at least 1.");
+            throw invalid("The copy loop '" + copy.get("name").asString() + "' needs a 'batchSize' of at least 1.");
         }
     }
 

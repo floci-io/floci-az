@@ -14,6 +14,7 @@ import com.azure.messaging.servicebus.administration.models.CreateTopicOptions;
 import com.azure.messaging.servicebus.administration.models.QueueProperties;
 import com.azure.messaging.servicebus.models.AbandonOptions;
 import com.azure.messaging.servicebus.models.DeadLetterOptions;
+import com.azure.messaging.servicebus.models.ServiceBusMessageState;
 import com.azure.messaging.servicebus.models.ServiceBusReceiveMode;
 import com.azure.messaging.servicebus.models.SubQueue;
 import org.junit.jupiter.api.Assumptions;
@@ -866,6 +867,65 @@ class ServiceBusCompatibilityTest {
             assertFalse(msg.getEnqueuedTime().isBefore(requested.minus(Duration.ofMillis(1))),
                     "EnqueuedTime " + msg.getEnqueuedTime() + " is before the scheduled time " + requested);
             receiver.complete(msg);
+        }
+    }
+
+    @Test
+    @Timeout(40)
+    @DisplayName("scheduleMessage returns the sequence number and the message arrives only after its time")
+    void scheduleMessageReturnsSequenceNumberAndDeliversOnTime() throws Exception {
+        String queue = uniqueQueue();
+        OffsetDateTime scheduledTime = OffsetDateTime.now().plusSeconds(4);
+        long sequenceNumber;
+        try (ServiceBusSenderClient sender = EmulatorConfig.serviceBusClientBuilder()
+                .sender().queueName(queue).buildClient()) {
+            sequenceNumber = sender.scheduleMessage(new ServiceBusMessage("scheduled"), scheduledTime);
+        }
+
+        try (ServiceBusReceiverClient receiver = peekLockReceiver(queue)) {
+            ServiceBusReceivedMessage peeked = receiver.peekMessage();
+            assertNotNull(peeked, "peek returns a scheduled message");
+            assertEquals(ServiceBusMessageState.SCHEDULED, peeked.getState());
+            assertEquals(sequenceNumber, peeked.getSequenceNumber());
+            assertEquals(0, receiver.receiveMessages(1, Duration.ofSeconds(1)).stream().count(),
+                    "a scheduled message is not delivered before its time");
+            ServiceBusReceivedMessage msg = receiver.receiveMessages(1, RECV_TIMEOUT).stream()
+                    .findFirst().orElse(null);
+            assertNotNull(msg, "the scheduled message is delivered after its time");
+            assertFalse(OffsetDateTime.now().isBefore(scheduledTime.minus(Duration.ofMillis(500))),
+                    "received before its scheduled time " + scheduledTime);
+            assertEquals("scheduled", msg.getBody().toString());
+            receiver.complete(msg);
+        }
+    }
+
+    @Test
+    @Timeout(40)
+    @DisplayName("cancelScheduledMessage on a topic removes the message from every subscription")
+    void cancelScheduledMessageRemovesItFromEverySubscription() throws Exception {
+        String topic = uniqueName("sched-topic");
+        EmulatorConfig.ensureServiceBusTopic(topic);
+        EmulatorConfig.ensureServiceBusSubscription(topic, "first");
+        EmulatorConfig.ensureServiceBusSubscription(topic, "second");
+        OffsetDateTime scheduledTime = OffsetDateTime.now().plusSeconds(2);
+        try (ServiceBusSenderClient sender = EmulatorConfig.serviceBusClientBuilder()
+                .sender().topicName(topic).buildClient()) {
+            long cancelled = sender.scheduleMessage(new ServiceBusMessage("cancelled"), scheduledTime);
+            sender.scheduleMessage(new ServiceBusMessage("kept"), scheduledTime);
+            sender.cancelScheduledMessage(cancelled);
+
+            for (String subscription : List.of("first", "second")) {
+                try (ServiceBusReceiverClient receiver = subscriptionReceiver(topic, subscription)) {
+                    ServiceBusReceivedMessage msg = receiver.receiveMessages(1, RECV_TIMEOUT).stream()
+                            .findFirst().orElse(null);
+                    assertNotNull(msg, subscription + " receives the message that was not cancelled");
+                    // A subscription's copy has a sequence number of its own in floci-az, so the body identifies it.
+                    assertEquals("kept", msg.getBody().toString());
+                    receiver.complete(msg);
+                    assertEquals(0, receiver.receiveMessages(1, Duration.ofSeconds(3)).stream().count(),
+                            subscription + " never receives the cancelled message");
+                }
+            }
         }
     }
 

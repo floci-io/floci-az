@@ -1,13 +1,14 @@
 package io.floci.az.services.apim;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -32,7 +33,7 @@ import java.util.UUID;
 @ApplicationScoped
 public class ApiManagementStore {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> DOCUMENT = new TypeReference<>() {
     };
     private static final TypeReference<String> TEXT = new TypeReference<>() {
@@ -207,7 +208,7 @@ public class ApiManagementStore {
         private byte[] encode(V value) {
             try {
                 return MAPPER.writeValueAsBytes(value);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Could not encode an API Management child resource", e);
             }
         }
@@ -215,7 +216,7 @@ public class ApiManagementStore {
         private V decode(StoredObject stored) {
             try {
                 return MAPPER.readValue(new String(stored.data(), StandardCharsets.UTF_8), type);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Could not decode API Management child resource " + stored.key(), e);
             }
         }

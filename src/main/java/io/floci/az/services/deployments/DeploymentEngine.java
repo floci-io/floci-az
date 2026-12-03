@@ -1,11 +1,5 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.arm.ArmResourceId;
@@ -13,7 +7,6 @@ import io.floci.az.core.arm.ArmResourceType;
 import io.floci.az.core.arm.ArmScopeKind;
 import io.floci.az.core.arm.ArmTypeRegistry;
 import io.floci.az.core.auth.BearerClaims;
-import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.directory.AzureDirectory;
@@ -25,11 +18,15 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -316,7 +313,7 @@ public class DeploymentEngine {
 
     private ObjectNode whatIf(Request request, Plan plan) {
         boolean idsOnly = "ResourceIdOnly".equalsIgnoreCase(
-            request.properties().path("whatIfSettings").path("resultFormat").asText(""));
+            request.properties().path("whatIfSettings").path("resultFormat").asString(""));
         ArrayNode changes = JsonNodeFactory.instance.arrayNode();
         for (DependencyGraph.Node node : plan.order()) {
             if (plan.template().resources().get(node.index()).existing()) {
@@ -477,7 +474,7 @@ public class DeploymentEngine {
         if (properties == null || !properties.isObject()) {
             throw DeploymentTemplate.invalid("The deployment 'properties' are missing.");
         }
-        String mode = properties.path("mode").asText("");
+        String mode = properties.path("mode").asString("");
         if (mode.isEmpty()) {
             throw DeploymentTemplate.invalid("The deployment 'mode' is required.");
         }
@@ -492,7 +489,7 @@ public class DeploymentEngine {
         Map<String, JsonNode> supplied = ParameterValues.supplied(template, properties.get("parameters"),
             (vaultId, secretName, secretVersion) -> {
                 JsonNode secret = readSecret(request, vaultId, secretName, secretVersion);
-                secrets.add(secret.asText());
+                secrets.add(secret.asString());
                 return secret;
             });
         List<DependencyGraph.Node> nodes = new ArrayList<>();
@@ -507,7 +504,7 @@ public class DeploymentEngine {
                 continue;
             }
             // A copy loop is one resource per iteration, each evaluated with copyIndex() at its iteration.
-            String loop = copy.get("name").asText();
+            String loop = copy.get("name").asString();
             int count = CopyLoops.count(copy.get("count"), scope, loop);
             if (count == 0) {
                 emptyLoops.add(loop.toLowerCase(Locale.ROOT));
@@ -587,7 +584,7 @@ public class DeploymentEngine {
             }
             Matcher group = MANAGEMENT_GROUP_SCOPE.matcher(declared);
             if (!group.matches()) {
-                throw DeploymentTemplate.invalid("The nested deployment '" + definition.path("name").asText()
+                throw DeploymentTemplate.invalid("The nested deployment '" + definition.path("name").asString()
                     + "' has the scope '" + declared + "', which is neither a management group nor '/'.");
             }
             return MANAGEMENT_GROUP_PREFIX + group.group(1);
@@ -600,7 +597,7 @@ public class DeploymentEngine {
         String subscription = definition.has("subscriptionId")
             ? text(evaluate(definition.get("subscriptionId"), scope), "subscriptionId") : request.subscriptionId();
         if (definition.has("resourceGroup") && subscription == null) {
-            throw DeploymentTemplate.invalid("The resource '" + definition.path("name").asText()
+            throw DeploymentTemplate.invalid("The resource '" + definition.path("name").asString()
                 + "' names a resourceGroup at tenant scope, where it must also name its subscriptionId.");
         }
         if (definition.has("resourceGroup")) {
@@ -682,7 +679,7 @@ public class DeploymentEngine {
                     }
                 } else {
                     // A property name can be an expression too, and a reference() in it orders the resource as well.
-                    collectReferences(TextNode.valueOf(field.getKey()), scope, dependsOn);
+                    collectReferences(StringNode.valueOf(field.getKey()), scope, dependsOn);
                     collectReferences(field.getValue(), scope, dependsOn);
                 }
             }
@@ -694,8 +691,8 @@ public class DeploymentEngine {
         }
         for (Expression argument : DependencyGraph.implicitReferences(value)) {
             JsonNode evaluated = ExpressionEvaluator.evaluate(argument, scope);
-            if (evaluated.isTextual() && DependencyGraph.isName(evaluated.asText())) {
-                dependsOn.add(evaluated.asText());
+            if (evaluated.isString() && DependencyGraph.isName(evaluated.asString())) {
+                dependsOn.add(evaluated.asString());
             }
         }
     }
@@ -718,9 +715,9 @@ public class DeploymentEngine {
                 LOG.debugv("Outer nested template reference left to the child: {0}", e.code());
                 continue;
             }
-            if (evaluated.isTextual() && DependencyGraph.isName(evaluated.asText())
-                    && nodes.stream().anyMatch(declared -> declared.name().equalsIgnoreCase(evaluated.asText()))) {
-                dependsOn.add(evaluated.asText());
+            if (evaluated.isString() && DependencyGraph.isName(evaluated.asString())
+                    && nodes.stream().anyMatch(declared -> declared.name().equalsIgnoreCase(evaluated.asString()))) {
+                dependsOn.add(evaluated.asString());
             }
         }
     }
@@ -754,7 +751,7 @@ public class DeploymentEngine {
 
     /** True for a nested deployment whose template evaluates its own expressions ({@code scope: inner}). */
     private static boolean isInnerScope(ObjectNode definition) {
-        return definition.path("properties").path("expressionEvaluationOptions").path("scope").asText("outer")
+        return definition.path("properties").path("expressionEvaluationOptions").path("scope").asString("outer")
             .equalsIgnoreCase("inner");
     }
 
@@ -854,7 +851,7 @@ public class DeploymentEngine {
             operations.add(resourceOperation(node, apiVersion, "Failed", statusCode, failure, started));
             return Created.failed(failure);
         }
-        String state = answer.path("properties").path("provisioningState").asText("Succeeded");
+        String state = answer.path("properties").path("provisioningState").asString("Succeeded");
         if (response.getStatus() == 202 || !TERMINAL_STATES.contains(state.toLowerCase(Locale.ROOT))) {
             Polled polled = poll(request, node.id(), apiVersion,
                 DeploymentTemplate.isNestedDeployment(definition) ? NESTED_POLL_ATTEMPTS : POLL_ATTEMPTS);
@@ -916,13 +913,13 @@ public class DeploymentEngine {
         if (!link.isObject() || !link.has("relativePath")) {
             return;
         }
-        String parent = plan.scope().deployment().path("properties").path("templateLink").path("uri").asText("");
+        String parent = plan.scope().deployment().path("properties").path("templateLink").path("uri").asString("");
         if (parent.isEmpty()) {
             throw DeploymentTemplate.invalid("The template link's 'relativePath' needs a parent deployment whose "
                 + "template is itself linked.");
         }
         URI base = URI.create(parent);
-        String relativePath = link.get("relativePath").asText();
+        String relativePath = link.get("relativePath").asString();
         URI relative;
         try {
             relative = URI.create(relativePath);
@@ -985,7 +982,7 @@ public class DeploymentEngine {
             }
         }
         for (JsonNode loop : plan.template().variables().path("copy")) {
-            String name = loop.path("name").asText();
+            String name = loop.path("name").asString();
             variables.set(name, escaped(plan.scope().variable(name)));
         }
         if (plan.template().template().has("functions")) {
@@ -1014,7 +1011,7 @@ public class DeploymentEngine {
             boolean innerChild = isInnerScope(object) && object.path("properties").has("template");
             ObjectNode copy = JsonNodeFactory.instance.objectNode();
             object.properties().forEach(field -> copy.set(
-                withParentReferences(JsonNodeFactory.instance.textNode(field.getKey()), plan).asText(),
+                withParentReferences(JsonNodeFactory.instance.textNode(field.getKey()), plan).asString(),
                 innerChild && field.getKey().equals("properties")
                     ? withParentReferencesAroundTemplate((ObjectNode) field.getValue(), plan)
                     : withParentReferences(field.getValue(), plan)));
@@ -1025,10 +1022,10 @@ public class DeploymentEngine {
             array.forEach(item -> copy.add(withParentReferences(item, plan)));
             return copy;
         }
-        if (!value.isTextual() || !ExpressionParser.isExpression(value.asText())) {
+        if (!value.isString() || !ExpressionParser.isExpression(value.asString())) {
             return value;
         }
-        Expression parsed = ExpressionParser.parse(value.asText());
+        Expression parsed = ExpressionParser.parse(value.asString());
         Expression rewritten = withParentReferences(parsed, plan);
         return rewritten.equals(parsed) ? value
             : JsonNodeFactory.instance.textNode("[" + ExpressionParser.format(rewritten) + "]");
@@ -1058,8 +1055,8 @@ public class DeploymentEngine {
                         arguments.set(0, new Expression.Literal(JsonNodeFactory.instance.textNode(declared.id())));
                         JsonNode version = plan.template().resources().get(declared.index()).definition()
                             .path("apiVersion");
-                        if (function.equals("reference") && arguments.size() == 1 && version.isTextual()
-                                && !ExpressionParser.isExpression(version.asText())) {
+                        if (function.equals("reference") && arguments.size() == 1 && version.isString()
+                                && !ExpressionParser.isExpression(version.asString())) {
                             arguments.add(new Expression.Literal(version));
                         }
                     }
@@ -1079,17 +1076,17 @@ public class DeploymentEngine {
             LOG.debugv("Outer nested template reference left to the child: {0}", e.code());
             return null;
         }
-        if (!name.isTextual() || !DependencyGraph.isName(name.asText())) {
+        if (!name.isString() || !DependencyGraph.isName(name.asString())) {
             return null;
         }
-        return plan.order().stream().filter(node -> node.name().equalsIgnoreCase(name.asText())).findFirst()
+        return plan.order().stream().filter(node -> node.name().equalsIgnoreCase(name.asString())).findFirst()
             .orElse(null);
     }
 
     /** {@code value} with every string and property name that would read as an expression escaped, so it stays a literal. */
     private static JsonNode escaped(JsonNode value) {
-        if (value.isTextual() && value.asText().startsWith("[")) {
-            return JsonNodeFactory.instance.textNode("[" + value.asText());
+        if (value.isString() && value.asString().startsWith("[")) {
+            return JsonNodeFactory.instance.textNode("[" + value.asString());
         }
         if (value instanceof ObjectNode object) {
             ObjectNode copy = JsonNodeFactory.instance.objectNode();
@@ -1158,7 +1155,7 @@ public class DeploymentEngine {
             Response response = router.get().dispatchInternal("GET", id, Map.of("api-version", apiVersion),
                 request.origin());
             JsonNode answer = entity(response);
-            String state = answer.path("properties").path("provisioningState").asText("Succeeded");
+            String state = answer.path("properties").path("provisioningState").asString("Succeeded");
             if (response.getStatus() == 200 && TERMINAL_STATES.contains(state.toLowerCase(Locale.ROOT))) {
                 return new Polled(state, answer);
             }
@@ -1182,8 +1179,8 @@ public class DeploymentEngine {
         String version = apiVersion;
         if (version == null && declared != null) {
             JsonNode templateVersion = template.resources().get(declared.index()).definition().path("apiVersion");
-            if (templateVersion.isTextual() && !ExpressionParser.isExpression(templateVersion.asText())) {
-                version = templateVersion.asText();
+            if (templateVersion.isString() && !ExpressionParser.isExpression(templateVersion.asString())) {
+                version = templateVersion.asString();
             }
         }
         if (version == null) {
@@ -1200,7 +1197,7 @@ public class DeploymentEngine {
             return answer.path("properties").isMissingNode() ? JsonNodeFactory.instance.objectNode()
                 : answer.get("properties");
         }
-        ObjectNode whole = answer.deepCopy();
+        ObjectNode whole = (ObjectNode) answer.deepCopy();
         whole.put("apiVersion", version);
         return whole;
     }
@@ -1233,14 +1230,14 @@ public class DeploymentEngine {
         }
         // The data plane keys secrets by the vault's own name, the one its vaultUri carries, and an ARM id may spell it
         // in other casing.
-        String vaultName = answer.path("name").asText(vault.group(2));
+        String vaultName = answer.path("name").asString(vault.group(2));
         Response secret = router.get().readKeyVaultSecret(vaultName, secretName, secretVersion, request.origin());
         JsonNode bundle = entity(secret);
-        if (secret.getStatus() != 200 || !bundle.path("value").isTextual()) {
+        if (secret.getStatus() != 200 || !bundle.path("value").isString()) {
             throw DeploymentTemplate.invalid("The secret '" + secretName + "' of Key Vault '" + vaultId
                 + "' could not be read: " + errorMessage(bundle));
         }
-        return JsonNodeFactory.instance.textNode(bundle.get("value").asText());
+        return JsonNodeFactory.instance.textNode(bundle.get("value").asString());
     }
 
     /** {@code managementGroup()} ({@code template-functions-scope.md}): the group a deployment runs at, as ARM reads it. */
@@ -1342,7 +1339,7 @@ public class DeploymentEngine {
                 continue;
             }
             ObjectNode output = outputs.putObject(field.getKey());
-            output.put("type", declared.path("type").asText("String"));
+            output.put("type", declared.path("type").asString("String"));
             output.set("value", declared.has("copy") ? outputLoop(field.getKey(), declared.get("copy"), plan.scope())
                 : evaluate(declared.get("value"), plan.scope()));
         }
@@ -1387,11 +1384,11 @@ public class DeploymentEngine {
             return;
         }
         JsonNode properties = resource.path("properties");
-        properties.path("outputResources").forEach(listed -> addDeployedId(ids, listed.path("id").asText()));
+        properties.path("outputResources").forEach(listed -> addDeployedId(ids, listed.path("id").asString()));
         properties.path("providers").forEach(provider -> {
-            Set<String> resourceTypes = types.computeIfAbsent(provider.path("namespace").asText(),
+            Set<String> resourceTypes = types.computeIfAbsent(provider.path("namespace").asString(),
                 ignored -> new LinkedHashSet<>());
-            provider.path("resourceTypes").forEach(type -> resourceTypes.add(type.path("resourceType").asText()));
+            provider.path("resourceTypes").forEach(type -> resourceTypes.add(type.path("resourceType").asString()));
         });
     }
 
@@ -1535,8 +1532,8 @@ public class DeploymentEngine {
         ObjectNode suffixes = JsonNodeFactory.instance.objectNode();
         for (EnvironmentSuffix suffix : ARM_SUFFIXES) {
             JsonNode value = metadataSuffixes.path(suffix.metadataName());
-            if (value.isTextual()) {
-                String text = value.asText();
+            if (value.isString()) {
+                String text = value.asString();
                 boolean dotted = suffix.leadingDot() && !text.isEmpty() && !text.startsWith(".");
                 suffixes.put(suffix.armName(), dotted ? "." + text : text);
             }
@@ -1554,7 +1551,7 @@ public class DeploymentEngine {
         deployment.put("name", request.name());
         ObjectNode properties = deployment.putObject("properties");
         ObjectNode declared = properties.putObject("template");
-        declared.put("contentVersion", template.template().path("contentVersion").asText(""));
+        declared.put("contentVersion", template.template().path("contentVersion").asString(""));
         declared.set("metadata", template.template().has("metadata") ? template.template().get("metadata").deepCopy()
             : JsonNodeFactory.instance.objectNode());
         if (request.properties().path("templateLink").isObject()) {
@@ -1575,7 +1572,7 @@ public class DeploymentEngine {
         properties.put("templateHash", templateHash(template));
         JsonNode parameters = request.properties().get("parameters");
         properties.set("parameters", parameters == null ? JsonNodeFactory.instance.objectNode() : parameters.deepCopy());
-        properties.put("mode", request.properties().path("mode").asText());
+        properties.put("mode", request.properties().path("mode").asString());
         properties.put("provisioningState", "Accepted");
         return deployment;
     }
@@ -1592,21 +1589,21 @@ public class DeploymentEngine {
     }
 
     private static boolean truthy(JsonNode value) {
-        return value.isBoolean() ? value.asBoolean() : value.asText("").equalsIgnoreCase("true");
+        return value.isBoolean() ? value.asBoolean() : value.asString("").equalsIgnoreCase("true");
     }
 
     private static String text(JsonNode value, String property) {
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw DeploymentTemplate.invalid("The template resource '" + property + "' must evaluate to a string.");
         }
-        return value.asText();
+        return value.asString();
     }
 
     private byte[] bytes(JsonNode body) {
         try {
             return mapper.writeValueAsBytes(body);
-        } catch (IOException e) {
-            throw new UncheckedIOException("cannot serialize a template resource body", e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("cannot serialize a template resource body", e);
         }
     }
 
@@ -1627,7 +1624,7 @@ public class DeploymentEngine {
                 return raw.length == 0 ? JsonNodeFactory.instance.objectNode() : mapper.readTree(raw);
             }
             return mapper.valueToTree(entity);
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             LOG.debugv("Deployment engine: a handler answered a body that is not JSON ({0})", e.getMessage());
             return JsonNodeFactory.instance.objectNode();
         }
@@ -1636,7 +1633,7 @@ public class DeploymentEngine {
     private static ObjectNode handlerError(String id, Response response, JsonNode answer) {
         JsonNode error = answer.path("error");
         if (error.isObject()) {
-            ObjectNode detail = error.deepCopy();
+            ObjectNode detail = (ObjectNode) error.deepCopy();
             if (!detail.has("target")) {
                 detail.put("target", id);
             }
@@ -1655,10 +1652,10 @@ public class DeploymentEngine {
     }
 
     private static String errorCode(JsonNode answer, String fallback) {
-        return answer.path("error").path("code").asText(fallback);
+        return answer.path("error").path("code").asString(fallback);
     }
 
     private static String errorMessage(JsonNode answer) {
-        return answer.path("error").path("message").asText("no error message");
+        return answer.path("error").path("message").asString("no error message");
     }
 }

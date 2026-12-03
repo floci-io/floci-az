@@ -1,11 +1,9 @@
 package io.floci.az.services.sql;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -26,6 +24,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.time.Instant;
@@ -92,7 +93,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         this.serverManager = serverManager;
         this.provisioningService = provisioningService;
         this.names = names;
-        this.mapper = new ObjectMapper();
+        this.mapper = JacksonConfig.jsonMapper();
     }
 
     @Override public String getServiceType()           { return "sql"; }
@@ -210,7 +211,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
     private Response handleCheckNameAvailability(AzureRequest request) {
         try {
             JsonNode body = readBody(request.bodyStream());
-            String name = body.path("name").asText();
+            String name = body.path("name").asString();
             boolean available = names.owner(cloud(request), CloudSuffix.SQL, name).isEmpty();
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("available", available);
@@ -244,14 +245,14 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
 
         try {
             JsonNode body = readBody(request.bodyStream());
-            String location  = body.path("location").asText(defaults.defaultLocation(request.scope()));
+            String location  = body.path("location").asString(defaults.defaultLocation(request.scope()));
             JsonNode props   = body.path("properties");
             Optional<SqlState.SqlServerEntry> current = state.getServer(serverName);
             // The login and password are required to create a server only ("required for server creation"): an
             // update, such as azurerm's PUT of the server it read back, which carries no password, keeps them.
-            String login     = props.path("administratorLogin").asText(
+            String login     = props.path("administratorLogin").asString(
                 current.map(SqlState.SqlServerEntry::administratorLogin).orElse(""));
-            String password  = props.path("administratorLoginPassword").asText(
+            String password  = props.path("administratorLoginPassword").asString(
                 current.map(SqlState.SqlServerEntry::administratorLoginPassword).orElse(""));
 
             if (login.isBlank()) {
@@ -556,7 +557,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
     }
 
     private static String textOrNull(JsonNode node) {
-        return node.isTextual() && !node.asText().isBlank() ? node.asText() : null;
+        return node.isString() && !node.asString().isBlank() ? node.asString() : null;
     }
 
     /** An integer, or its decimal string (the shape this emulator once answered). */
@@ -564,8 +565,8 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         if (node.canConvertToLong() && node.isIntegralNumber()) {
             return node.asLong();
         }
-        if (node.isTextual() && node.asText().matches("\\d{1,18}")) {
-            return Long.parseLong(node.asText());
+        if (node.isString() && node.asString().matches("\\d{1,18}")) {
+            return Long.parseLong(node.asString());
         }
         return null;
     }
@@ -622,8 +623,8 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         try {
             JsonNode body  = readBody(request.bodyStream());
             JsonNode props = body.path("properties");
-            String start   = props.path("startIpAddress").asText();
-            String end     = props.path("endIpAddress").asText();
+            String start   = props.path("startIpAddress").asString();
+            String end     = props.path("endIpAddress").asString();
             if (start.isBlank() || end.isBlank())
                 return badRequest("startIpAddress and endIpAddress are required");
             SqlState.SqlFirewallRule rule = new SqlState.SqlFirewallRule(ruleName, start, end);
@@ -914,7 +915,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }
@@ -1023,7 +1024,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
 
     /**
      * Stops all running SQL Server containers and wipes state.
-     * Used by {@code POST /_admin/reset} for test isolation.
+     * Used by {@code POST /_floci/state/reset} for test isolation.
      */
     public synchronized void clear() {
         provisioningService.clear();

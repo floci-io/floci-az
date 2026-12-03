@@ -10,8 +10,10 @@ proxied through floci-az.
 |---|---|---|
 | `4577` | HTTP | All REST services (Blob, Queue, Table, Functions, App Config, Cosmos, Key Vault) |
 | `4578` | HTTPS | Cosmos DB: Java SDK only (enforces TLS in gateway mode) |
+| `8883` | MQTT over TLS | IoT Hub device telemetry, only with `FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true` ([MQTT telemetry](../services/iothub.md#mqtt-telemetry)). Change it with `FLOCI_AZ_SERVICES_IOTHUB_MQTT_PORT` |
 
-Both ports are exposed by floci-az itself. Only publish these two in your `docker-compose.yml`.
+These ports are exposed by floci-az itself. Publish `4577` and `4578` in your `docker-compose.yml`, and `8883` when
+devices connect over MQTT.
 
 | Port | Protocol | Purpose |
 |---|---|---|

@@ -38,7 +38,7 @@ class RbacHandlerTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     // ── Role definitions ─────────────────────────────────────────────────────────
@@ -324,7 +324,7 @@ class RbacHandlerTest {
     void aResetForgetsAssignments() {
         String id = SUB_SCOPE + ASSIGNMENTS + "/" + UUID.randomUUID();
         putAssignment(id, SUB_SCOPE + DEFINITIONS + "/" + READER, PRINCIPAL, null).statusCode(201);
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         getAssignment(id).statusCode(404);
     }
 

@@ -1042,7 +1042,9 @@ public class ContainerLifecycleManager {
                 // binds; the bound port is read back from the inspected container after start.
                 // Probing for one here would look in floci-az's own network namespace, not the
                 // Docker host's, and reserve nothing between the probe and the bind.
-                Ports.Binding binding = hostPort == 0 ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
+                Ports.Binding binding = hostPort == 0 && spec.loopbackPorts().contains(containerPort) && localDaemon()
+                        ? Ports.Binding.bindIp("127.0.0.1")
+                        : hostPort == 0 ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
                 ports.bind(ExposedPort.tcp(containerPort), binding);
                 LOG.debugv("Port binding: {0} -> {1}", String.valueOf(containerPort),
                         hostPort == 0 ? "any" : String.valueOf(hostPort));
@@ -1188,6 +1190,12 @@ public class ContainerLifecycleManager {
      */
     public boolean publishedEndpoints() {
         return config.docker().endpointMode() == EmulatorConfig.DockerEndpointMode.PUBLISHED;
+    }
+
+    /** Whether the Docker daemon runs on this machine, so a port it publishes on loopback is one floci-az reaches. */
+    private boolean localDaemon() {
+        return isLocalSocket(DockerClientProducer.resolveEffectiveDockerHost(
+                config.docker().dockerHost(), System.getenv("DOCKER_HOST")));
     }
 
     /**

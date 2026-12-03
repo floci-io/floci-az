@@ -240,7 +240,7 @@ floci-az:
     aks:
       enabled: true
       mocked: false             # true = no Docker; false = real k3s (default)
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.37.2-k3s1"
       api-server-base-port: 6443
       api-server-max-port: 7443
       keep-running-on-shutdown: false
@@ -250,7 +250,7 @@ floci-az:
 |---|---|---|
 | `FLOCI_AZ_SERVICES_AKS_ENABLED` | `true` | Enable or disable the AKS service |
 | `FLOCI_AZ_SERVICES_AKS_MOCKED` | `false` | `true` = skip Docker, synthetic kubeconfig |
-| `FLOCI_AZ_SERVICES_AKS_DEFAULT_IMAGE` | `rancher/k3s:latest` | k3s Docker image |
+| `FLOCI_AZ_SERVICES_AKS_DEFAULT_IMAGE` | `rancher/k3s:v1.37.2-k3s1` | k3s Docker image |
 | `FLOCI_AZ_SERVICES_AKS_API_SERVER_BASE_PORT` | `6443` | Start of host port range for k3s API servers |
 | `FLOCI_AZ_SERVICES_AKS_API_SERVER_MAX_PORT` | `7443` | End of host port range for k3s API servers |
 | `FLOCI_AZ_SERVICES_AKS_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave k3s containers running when floci-az stops. Deleting a cluster always removes its container and volume |

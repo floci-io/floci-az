@@ -142,17 +142,17 @@
  },
 
   {
-    "name": "com.fasterxml.jackson.dataformat.cbor.CBORFactory",
+    "name": "tools.jackson.dataformat.cbor.CBORFactory",
     "allDeclaredConstructors": true,
     "allDeclaredMethods": true
   },
   {
-    "name": "com.fasterxml.jackson.dataformat.cbor.CBORParser",
+    "name": "tools.jackson.dataformat.cbor.CBORParser",
     "allDeclaredConstructors": true,
     "allDeclaredMethods": true
   },
   {
-    "name": "com.fasterxml.jackson.dataformat.cbor.CBORGenerator",
+    "name": "tools.jackson.dataformat.cbor.CBORGenerator",
     "allDeclaredConstructors": true,
     "allDeclaredMethods": true
   },

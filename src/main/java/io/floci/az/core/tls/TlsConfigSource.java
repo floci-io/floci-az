@@ -1,14 +1,17 @@
 package io.floci.az.core.tls;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.core.dns.EmbeddedDnsServer;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.DockerClientProducer;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -119,9 +122,21 @@ public class TlsConfigSource implements ConfigSource {
      */
     static final List<String> PERMITTED_DNS = permittedDns();
 
+    /**
+     * The wildcard domain the embedded DNS server answers ({@link EmbeddedDnsServer#DEFAULT_SUFFIX}), shared
+     * by every Floci emulator. The certificate names it and every name under it.
+     */
+    static final String WILDCARD_DOMAIN = EmbeddedDnsServer.DEFAULT_SUFFIX;
+
+    /**
+     * The wildcard domain earlier releases put in the certificate. Still named, next to {@link #WILDCARD_DOMAIN},
+     * so clients configured with it keep validating; drop it in the release after the switch.
+     */
+    static final String LEGACY_WILDCARD_DOMAIN = "localhost.floci-az.io";
+
     private static List<String> permittedDns() {
-        List<String> dns = new ArrayList<>(List.of("localhost", "floci-az.io", publicSuffix(CloudSuffix.KEYVAULT),
-                publicSuffix(CloudSuffix.MHSM), publicSuffix(CloudSuffix.ACR)));
+        List<String> dns = new ArrayList<>(List.of("localhost", WILDCARD_DOMAIN, "floci-az.io",
+                publicSuffix(CloudSuffix.KEYVAULT), publicSuffix(CloudSuffix.MHSM), publicSuffix(CloudSuffix.ACR)));
         // A Redis cache and an IoT hub are named in their own cloud (RedisCacheManager.azureHostName, a hub's
         // hostName), so the CA covers every cloud's suffix the catalog settles for them.
         CloudCatalog.all().forEach(cloud -> cloud.suffix(CloudSuffix.REDIS).ifPresent(dns::add));
@@ -134,7 +149,7 @@ public class TlsConfigSource implements ConfigSource {
     static final List<String> PERMITTED_IP_RANGES = List.of("127.0.0.0/8", "::1/128", "0.0.0.0/32",
             "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16");
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // Internal ports used when TLS proxy is active
     static final int HTTP_INTERNAL_PORT  = 4570;
@@ -323,7 +338,8 @@ public class TlsConfigSource implements ConfigSource {
         // host.docker.internal: how function containers reach floci-az when it runs on the host
         // (not in a container).
         all.addAll(List.of("localhost", "127.0.0.1", "0.0.0.0", "*.localhost",
-                "localhost.floci-az.io", "*.localhost.floci-az.io",
+                WILDCARD_DOMAIN, "*." + WILDCARD_DOMAIN,
+                LEGACY_WILDCARD_DOMAIN, "*." + LEGACY_WILDCARD_DOMAIN,
                 "*." + publicSuffix(CloudSuffix.KEYVAULT), "*." + publicSuffix(CloudSuffix.MHSM),
                 "*." + publicSuffix(CloudSuffix.ACR)));
         // A hub's service API answers on the hostName its own cloud gives it.
@@ -411,7 +427,7 @@ public class TlsConfigSource implements ConfigSource {
 
             LOG.infov("TLS: issued self-signed certificate {0}", certFile);
             persistMetadata(tlsDir, sans);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to write self-signed TLS certificate", e);
         }
     }
@@ -584,7 +600,7 @@ public class TlsConfigSource implements ConfigSource {
             String json = OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: failed to write certificate metadata (will regenerate on next restart): {0}", e.getMessage());
         }
     }
@@ -609,7 +625,7 @@ public class TlsConfigSource implements ConfigSource {
             }
             LOG.debugv("TLS: hostname configuration unchanged, reusing certificate");
             return false;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: failed to read metadata file (will regenerate certificate): {0}", e.getMessage());
             return true;
         }

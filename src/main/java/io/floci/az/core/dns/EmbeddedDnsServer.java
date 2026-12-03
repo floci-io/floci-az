@@ -91,17 +91,16 @@ public class EmbeddedDnsServer {
             }
 
             DatagramSocket socket = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
-            socket.listen(DNS_PORT, "0.0.0.0", ar -> {
-                if (ar.succeeded()) {
-                    serverIp = myIp;
-                    LOG.infov("Embedded DNS server started on {0}:53, resolving {1} → {0}", myIp, suffixes);
-                    socket.handler(packet -> handleQuery(
-                            vertx, socket, packet.data().getBytes(),
-                            packet.sender().host(), packet.sender().port(), myIp));
-                } else {
-                    LOG.warnv("Embedded DNS server failed to bind on port 53: {0}", ar.cause().getMessage());
-                }
-            });
+            socket.listen(DNS_PORT, "0.0.0.0")
+                    .onSuccess(bound -> {
+                        serverIp = myIp;
+                        LOG.infov("Embedded DNS server started on {0}:53, resolving {1} → {0}", myIp, suffixes);
+                        socket.handler(packet -> handleQuery(
+                                vertx, socket, packet.data().getBytes(),
+                                packet.sender().host(), packet.sender().port(), myIp));
+                    })
+                    .onFailure(cause ->
+                            LOG.warnv("Embedded DNS server failed to bind on port 53: {0}", cause.getMessage()));
         } catch (Exception e) {
             LOG.warnv("Failed to initialize embedded DNS server: {0}", e.getMessage());
         }
@@ -126,7 +125,7 @@ public class EmbeddedDnsServer {
 
             Optional<byte[]> answer = localAnswer(data, myIp);
             if (answer.isPresent()) {
-                socket.send(Buffer.buffer(answer.get()), senderPort, senderHost, v -> {});
+                socket.send(Buffer.buffer(answer.get()), senderPort, senderHost);
             } else {
                 forwardAsync(vertx, socket, data, senderHost, senderPort);
             }
@@ -262,7 +261,7 @@ public class EmbeddedDnsServer {
         }
         vertx.executeBlocking(() -> forwardToUpstreams(query, upstreams, DNS_PORT))
                 .onSuccess(response ->
-                        socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {}))
+                        socket.send(Buffer.buffer(response), senderPort, senderHost))
                 .onFailure(e ->
                         LOG.warnv("DNS forwarding failed on all upstreams {0}: {1}",
                                 upstreams, e.getMessage()));

@@ -1,10 +1,10 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.az.services.deployments.Expression.FunctionCall;
 import io.floci.az.services.deployments.Expression.IndexAccess;
 import io.floci.az.services.deployments.Expression.Literal;
 import io.floci.az.services.deployments.Expression.PropertyAccess;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -57,8 +57,8 @@ public final class ExpressionParser {
     /** {@code expression} written back in the template language, without the outer brackets. */
     static String format(Expression expression) {
         return switch (expression) {
-            case Literal literal -> literal.value().isTextual()
-                ? "'" + literal.value().asText().replace("'", "''") + "'" : literal.value().toString();
+            case Literal literal -> literal.value().isString()
+                ? "'" + literal.value().asString().replace("'", "''") + "'" : literal.value().toString();
             case FunctionCall call -> {
                 List<String> arguments = new ArrayList<>();
                 call.arguments().forEach(argument -> arguments.add(format(argument)));

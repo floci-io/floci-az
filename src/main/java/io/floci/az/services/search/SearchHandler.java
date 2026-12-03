@@ -122,7 +122,7 @@ public class SearchHandler implements AzureServiceHandler, Resettable, StoreInde
         return suffix == CloudSuffix.SEARCH && arm.holds(name, owner);
     }
 
-    /** Wipes the search services, their indexes and their synonym maps: {@code POST /_admin/reset}. */
+    /** Wipes the search services, their indexes and their synonym maps: {@code POST /_floci/state/reset}. */
     @Override
     public void clear() {
         arm.clear();

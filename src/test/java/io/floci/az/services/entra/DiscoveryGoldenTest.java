@@ -1,13 +1,14 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URL;
 import java.util.LinkedHashMap;
@@ -28,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 class DiscoveryGoldenTest {
 
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URL root;

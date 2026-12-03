@@ -48,7 +48,7 @@ class ResourceGroupDeleteOverrideTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     /** The cascade goes through each vault's own delete, so a vault in the group is soft-deleted, not lost. */

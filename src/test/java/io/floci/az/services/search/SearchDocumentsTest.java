@@ -67,7 +67,7 @@ class SearchDocumentsTest {
 
     @BeforeEach
     void createTheIndex() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body(HOTELS).when().post(BASE + "/indexes" + API)
             .then().statusCode(201);
     }
@@ -449,7 +449,7 @@ class SearchDocumentsTest {
         lookup("one").then().statusCode(404);
 
         batch("{\"id\": \"two\"}").then().statusCode(200);
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().when().get(BASE + "/indexes" + API).then().statusCode(200).body("value", hasSize(0));
         given().contentType("application/json").body(HOTELS).when().post(BASE + "/indexes" + API)
             .then().statusCode(201);

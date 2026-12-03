@@ -1,13 +1,14 @@
 package io.floci.az.services.containerapps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -27,7 +28,7 @@ import static org.hamcrest.Matchers.notNullValue;
 @DisplayName("Container Apps: the revision update azd deploy sends")
 class ContainerAppsAzdDeployTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String API = "?api-version=2025-07-01";
     private static final String PROVIDER = "/subscriptions/test-sub-aca-azd/resourceGroups/test-rg-aca-azd"
             + "/providers/Microsoft.App";
@@ -39,7 +40,7 @@ class ContainerAppsAzdDeployTest {
 
     @BeforeEach
     void setUp() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"location\":\"eastus\"}")
                 .put(ENVIRONMENT_ID + API).then().statusCode(201);
     }

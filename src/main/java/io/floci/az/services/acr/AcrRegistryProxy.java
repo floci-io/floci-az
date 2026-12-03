@@ -1,14 +1,14 @@
 package io.floci.az.services.acr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.net.URI;
@@ -37,7 +37,7 @@ import java.util.Set;
 public class AcrRegistryProxy {
 
     private static final Logger LOG = Logger.getLogger(AcrRegistryProxy.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Headers that belong to one hop and must not be forwarded; also the ones HttpClient rejects. */
     private static final Set<String> HOP_BY_HOP = Set.of(
@@ -122,7 +122,7 @@ public class AcrRegistryProxy {
         List<String> repositories = new ArrayList<>();
         try {
             for (JsonNode repository : MAPPER.readTree(body).path("repositories")) {
-                String name = repository.asText("");
+                String name = repository.asString("");
                 if (!name.startsWith(prefix)) {
                     break;
                 }
@@ -176,7 +176,7 @@ public class AcrRegistryProxy {
             if (!root.isObject()) {
                 return body;
             }
-            String name = root.path("name").asText("");
+            String name = root.path("name").asString("");
             String prefix = registryName + "/";
             if (!name.startsWith(prefix)) {
                 return body;
@@ -300,7 +300,7 @@ public class AcrRegistryProxy {
 
     /** One catalog page, carrying the cursor to the next only when this registry has more. */
     private static Response catalogPage(String catalogPath, List<String> repositories, boolean more,
-                                        int pageSize) throws JsonProcessingException {
+                                        int pageSize) {
         Response.ResponseBuilder page = Response
                 .ok(MAPPER.writeValueAsBytes(Map.of("repositories", repositories)))
                 .type(MediaType.APPLICATION_JSON);

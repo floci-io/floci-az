@@ -1,9 +1,8 @@
 package io.floci.az.services.graph;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.entra.DirectoryEntitySet;
@@ -14,6 +13,7 @@ import io.floci.az.services.entra.TenantResolver;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -53,9 +53,9 @@ class GraphGroupContextTest {
                     null, null, query, null, false);
             try (Response response = handler.handle(request)) {
                 assertEquals(200, response.getStatus());
-                JsonNode body = new ObjectMapper().readTree((String) response.getEntity());
+                JsonNode body = JacksonConfig.jsonMapper().readTree((String) response.getEntity());
                 assertEquals(endpoint + "/v1.0/$metadata#groups" + (expand ? "(members())" : ""),
-                        body.path("@odata.context").asText());
+                        body.path("@odata.context").asString());
             }
         }
     }

@@ -189,9 +189,10 @@ curl -s "http://localhost:4577/subscriptions/00000000-0000-0000-0000-00000000000
 - **`$select`** narrows each entry to the named properties.
 - **Paging**: `activity-log.page-size` entries per page (default 1000), the rest behind `nextLink`
   with an opaque `$skiptoken`. Entries are newest first.
-- **`Policy` entries**: services that evaluate policy can record
-  `Microsoft.Authorization/policies/{effect}/action` entries through `ActivityLog.recordPolicyEffect`,
-  with the `properties.policies` JSON the Policy category carries.
+- **`Policy` entries**: every policy effect that fires on a request (deny, denyAction, audit, append) is
+  recorded as a `Microsoft.Authorization/policies/{effect}/action` entry in the `Policy` category, with
+  the `properties.policies` JSON that category carries and the request's correlation id. See
+  [Inspecting what fired](policy.md#inspecting-what-fired).
 - Any `api-version` is accepted, the stable `2015-04-01` and the `2017-03-01-preview` alike.
 
 ## Diagnostic settings

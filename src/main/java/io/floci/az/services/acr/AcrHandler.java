@@ -1,12 +1,9 @@
 package io.floci.az.services.acr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -31,6 +28,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.security.SecureRandom;
@@ -93,9 +92,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static final Logger LOG = Logger.getLogger(AcrHandler.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private static final String TYPE = "Microsoft.ContainerRegistry/registries";
 
@@ -376,7 +373,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private Response handleCreateOrUpdate(String sub, String rg, String registryName, AzureRequest req) {
         try {
             JsonNode body = readBody(req.bodyStream());
-            String location = body.path("location").asText(defaults.defaultLocation(req.scope()));
+            String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode sku = body.path("sku");
             JsonNode props = body.path("properties");
 
@@ -388,10 +385,10 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     existing -> {
                         Registry current = existing.orElseGet(() -> newRegistry(sub, rg, registryName));
                         current.setLocation(location);
-                        current.setSkuName(sku.path("name").asText("Basic"));
+                        current.setSkuName(sku.path("name").asString("Basic"));
                         current.setAdminUserEnabled(props.path("adminUserEnabled").asBoolean(false));
-                        current.setRoleAssignmentMode(props.path("roleAssignmentMode").asText(null));
-                        current.setPublicNetworkAccess(props.path("publicNetworkAccess").asText(null));
+                        current.setRoleAssignmentMode(props.path("roleAssignmentMode").asString(null));
+                        current.setPublicNetworkAccess(props.path("publicNetworkAccess").asString(null));
                         current.setTags(parseStringMap(body.path("tags")));
                         current.setLoginServer(loginServer(registryName));
                         if (mocked) {
@@ -453,17 +450,17 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 registry.setTags(parseStringMap(body.path("tags")));
             }
             if (body.path("sku").has("name")) {
-                registry.setSkuName(body.path("sku").path("name").asText());
+                registry.setSkuName(body.path("sku").path("name").asString());
             }
             JsonNode props = body.path("properties");
             if (props.has("adminUserEnabled")) {
                 registry.setAdminUserEnabled(props.path("adminUserEnabled").asBoolean());
             }
             if (props.hasNonNull("roleAssignmentMode")) {
-                registry.setRoleAssignmentMode(props.path("roleAssignmentMode").asText());
+                registry.setRoleAssignmentMode(props.path("roleAssignmentMode").asString());
             }
             if (props.hasNonNull("publicNetworkAccess")) {
-                registry.setPublicNetworkAccess(props.path("publicNetworkAccess").asText());
+                registry.setPublicNetworkAccess(props.path("publicNetworkAccess").asString());
             }
             store.put(registry);
             return Response.ok(toArmResponse(registry)).type("application/json").build();
@@ -511,7 +508,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             return notFound("Registry '" + registryName + "' not found.");
         }
         Registry registry = found.get();
-        String name = readBody(req.bodyStream()).path("name").asText("password");
+        String name = readBody(req.bodyStream()).path("name").asString("password");
         if ("password2".equalsIgnoreCase(name)) {
             registry.setPassword2(generatePassword());
         } else {
@@ -537,7 +534,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     /** {@code Registries_CheckNameAvailability}: whether the name is owned in the caller's cloud. */
     private Response handleCheckNameAvailability(AzureRequest req) {
         JsonNode body = readBody(req.bodyStream());
-        String name = body.path("name").asText("");
+        String name = body.path("name").asString("");
         boolean taken = names.owner(cloud(req), CloudSuffix.ACR, name).isPresent();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("nameAvailable", !taken);
@@ -723,7 +720,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private static Map<String, String> parseStringMap(JsonNode node) {
         Map<String, String> map = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asString()));
         }
         return map;
     }
@@ -753,7 +750,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     }
 
     /**
-     * Removes the shared registry container, then wipes all ACR data. Used by {@code POST /_admin/reset}: the images
+     * Removes the shared registry container, then wipes all ACR data. Used by {@code POST /_floci/state/reset}: the images
      * pushed to any registry live in that one container, so keeping it would hand them to the next registry created.
      * The next create starts a fresh container. A poll already starting the container finishes first, so the
      * shutdown here removes what it started.

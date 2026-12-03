@@ -1,7 +1,6 @@
 package io.floci.az.services.aks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -36,7 +35,7 @@ class AksResourceStoreTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String cluster(String sub, String rg, String name) {
@@ -71,7 +70,7 @@ class AksResourceStoreTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("aks");
         String oldKey = "Sub-Legacy/RG-Legacy/legacycluster";
         backend.put(oldKey, new StoredObject(oldKey,
-            new ObjectMapper().registerModule(new JavaTimeModule()).writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
 
         given().when().get(cluster("sub-legacy", "rg-legacy", "legacycluster") + API).then().statusCode(200)

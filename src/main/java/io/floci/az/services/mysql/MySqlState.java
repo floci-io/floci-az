@@ -330,7 +330,7 @@ public class MySqlState {
             new ConcurrentHashMap<>(stored.databases() != null ? stored.databases() : Map.of()),
             new ConcurrentHashMap<>(stored.firewallRules() != null ? stored.firewallRules() : Map.of()),
             new ConcurrentHashMap<>(stored.configurations() != null ? stored.configurations() : Map.of()),
-            stored.createdAt());
+            stored.createdAt(), stored.settings());
     }
 
     // ── Key helper ───────────────────────────────────────────────────────────
@@ -360,8 +360,26 @@ public class MySqlState {
             Map<String, DatabaseEntry> databases,
             Map<String, FirewallRule> firewallRules,
             Map<String, String> configurations,
-            Instant createdAt
+            Instant createdAt,
+            MySqlServerSettings settings
     ) {
+        /** A record stored before settings were kept reads Azure's defaults. */
+        public ServerEntry {
+            settings = settings != null ? settings : MySqlServerSettings.DEFAULTS;
+        }
+
+        /** A server with Azure's default settings. */
+        public ServerEntry(String serverName, String subscriptionId, String resourceGroupName, String location,
+                           String version, String administratorLogin, String administratorLoginPassword,
+                           String skuName, String skuTier, int storageSizeGB, String containerId, int hostPort,
+                           String host, Map<String, String> tags, Map<String, DatabaseEntry> databases,
+                           Map<String, FirewallRule> firewallRules, Map<String, String> configurations,
+                           Instant createdAt) {
+            this(serverName, subscriptionId, resourceGroupName, location, version, administratorLogin,
+                administratorLoginPassword, skuName, skuTier, storageSizeGB, containerId, hostPort, host, tags,
+                databases, firewallRules, configurations, createdAt, MySqlServerSettings.DEFAULTS);
+        }
+
         public String armId() {
             return String.format(
                 "/subscriptions/%s/resourceGroups/%s/providers/Microsoft.DBforMySQL/flexibleServers/%s",
@@ -372,7 +390,7 @@ public class MySqlState {
             return new ServerEntry(serverName, subscriptionId, resourceGroupName,
                 location, version, administratorLogin, administratorLoginPassword,
                 skuName, skuTier, storageSizeGB,
-                id, port, reachableHost, tags, databases, firewallRules, configurations, createdAt);
+                id, port, reachableHost, tags, databases, firewallRules, configurations, createdAt, settings);
         }
 
         /** This server's own fields over the container and child resources of {@code stored}. */
@@ -381,7 +399,7 @@ public class MySqlState {
                 location, version, administratorLogin, administratorLoginPassword,
                 skuName, skuTier, storageSizeGB,
                 stored.containerId(), stored.hostPort(), stored.host(), tags,
-                stored.databases(), stored.firewallRules(), stored.configurations(), createdAt);
+                stored.databases(), stored.firewallRules(), stored.configurations(), createdAt, settings);
         }
 
         public String fullyQualifiedDomainName() {

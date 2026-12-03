@@ -10,9 +10,9 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * The policy effects that fired, newest last, kept in memory for inspection through
- * {@code GET /_admin/policy/evaluations} and, later, the Activity Log. Bounded so a long-running emulator
- * does not grow without limit.
+ * The policy effects that fired, newest last, kept in memory for the deprecated
+ * {@code GET /_admin/policy/evaluations}; the Activity Log is where they are read now. Bounded so a long-running
+ * emulator does not grow without limit. Removed with the {@code /_admin} prefix.
  */
 @ApplicationScoped
 public class PolicyEvaluationLog implements Resettable {

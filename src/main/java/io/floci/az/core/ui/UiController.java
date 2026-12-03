@@ -1,5 +1,6 @@
 package io.floci.az.core.ui;
 
+import io.floci.az.core.MediaTypes;
 import io.floci.az.core.docker.HostLiterals;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -68,7 +69,7 @@ public class UiController {
 
     @GET
     @Path("_floci/ui/status")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response status(@HeaderParam("Host") String host) {
         FlociUiManager.UiStatus status = manager.status();
         return Response.ok(statusBody(status, host)).build();

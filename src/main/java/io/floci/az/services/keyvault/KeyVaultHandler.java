@@ -1,11 +1,9 @@
 package io.floci.az.services.keyvault;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -17,8 +15,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -35,7 +35,7 @@ import java.util.stream.Collectors;
 public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOG = Logger.getLogger(KeyVaultHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String RECOVERY_LEVEL = "Purgeable";
     // Soft-delete retention (7 days in seconds)
     private static final long PURGE_RETENTION_SECONDS = 7L * 24 * 3600;
@@ -861,7 +861,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private Map<String, Object> parseStoredData(StoredObject obj) {
         try {
             return MAPPER.readValue(obj.data(), new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new LinkedHashMap<>();
         }
     }
@@ -873,7 +873,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private byte[] toBytes(Object obj) {
         try {
             return MAPPER.writeValueAsBytes(obj);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return new byte[0];
         }
     }
@@ -881,7 +881,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private String toJson(Object obj) {
         try {
             return MAPPER.writeValueAsString(obj);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{}";
         }
     }
@@ -904,7 +904,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    /** Wipes all Key Vault data — used by {@code POST /_admin/reset}. */
+    /** Wipes all Key Vault data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
     }

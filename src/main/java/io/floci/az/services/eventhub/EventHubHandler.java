@@ -1,10 +1,9 @@
 package io.floci.az.services.eventhub;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.docker.HostLiterals;
@@ -12,10 +11,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -63,7 +63,7 @@ public class EventHubHandler implements AzureServiceHandler, Resettable {
         this.config = config;
         this.namespaceManager = namespaceManager;
         this.kafkaManager = kafkaManager;
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = JacksonConfig.jsonMapper();
     }
 
     @Override
@@ -374,7 +374,7 @@ public class EventHubHandler implements AzureServiceHandler, Resettable {
 
     /**
      * Stops all Event Hubs sidecar containers (Artemis, Redpanda) and clears namespace state.
-     * Used by {@code POST /_admin/reset} for test isolation.
+     * Used by {@code POST /_floci/state/reset} for test isolation.
      */
     public void clear() {
         namespaceManager.shutdownAll();

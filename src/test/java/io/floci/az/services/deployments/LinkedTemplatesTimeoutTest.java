@@ -1,11 +1,12 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("LinkedTemplates: a download is bounded by its deadline, body included")
 class LinkedTemplatesTimeoutTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Released when the test ends, so the stalled handler returns. */
     private final CountDownLatch release = new CountDownLatch(1);

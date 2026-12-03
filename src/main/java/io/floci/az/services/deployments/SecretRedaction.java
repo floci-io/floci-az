@@ -1,9 +1,10 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Comparator;
 import java.util.List;
@@ -21,7 +22,7 @@ final class SecretRedaction {
 
     private static final Logger LOG = Logger.getLogger(SecretRedaction.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final List<String> secrets = new CopyOnWriteArrayList<>();
 
@@ -33,18 +34,18 @@ final class SecretRedaction {
         secrets.add(secret);
         try {
             JsonNode parsed = MAPPER.readTree(secret);
-            if (parsed != null && parsed.isContainerNode()) {
+            if (parsed != null && parsed.isContainer()) {
                 addTextValues(parsed);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             // Not JSON, so the secret is only ever redacted whole; the parser's message quotes it, so it is not logged.
             LOG.debug("A Key Vault secret of the deployment is plain text");
         }
     }
 
     private void addTextValues(JsonNode node) {
-        if (node.isTextual() && !node.asText().isEmpty()) {
-            secrets.add(node.asText());
+        if (node.isString() && !node.asString().isEmpty()) {
+            secrets.add(node.asString());
         }
         node.forEach(this::addTextValues);
     }

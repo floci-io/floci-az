@@ -1,8 +1,10 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,7 +14,7 @@ import java.util.Map;
 /** JSON request-body helpers shared by ARM-style handlers. */
 public final class ArmJson {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ArmJson() {
     }
@@ -39,7 +41,7 @@ public final class ArmJson {
                 return Map.of();
             }
             parsed = MAPPER.readValue(body, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return Map.of();
         }
         if (parsed == null) {
@@ -59,7 +61,7 @@ public final class ArmJson {
         }
         try {
             return MAPPER.readValue(body, new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new LinkedHashMap<>();
         }
     }
@@ -86,7 +88,7 @@ public final class ArmJson {
         Map<String, Object> parsed;
         try {
             parsed = MAPPER.readValue(bytes, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new InvalidBodyException(e);
         }
         if (parsed == null) {

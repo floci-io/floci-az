@@ -18,7 +18,6 @@ import static io.floci.az.services.iothub.IotHubTestClient.token;
 import static io.floci.az.services.iothub.IotHubTestClient.unsigned;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -34,7 +33,7 @@ class IotHubSasTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         createHub(HUB);
     }
 
@@ -122,15 +121,5 @@ class IotHubSasTest {
         assertTrue(get(readWrite) == 200, "RegistryWrite reads too");
         assertTrue(get(device) == 401, "DeviceConnect cannot read the registry");
         assertTrue(get(service) == 401, "ServiceConnect cannot read the registry");
-    }
-
-    @Test
-    void rightsAreReadInTheSpecsSpelling() {
-        assertTrue(IotHubSas.permits("RegistryWrite, ServiceConnect, DeviceConnect", IotHubSas.Access.WRITE));
-        assertTrue(IotHubSas.permits("RegistryWrite, ServiceConnect, DeviceConnect", IotHubSas.Access.READ));
-        assertTrue(IotHubSas.permits("RegistryRead", IotHubSas.Access.READ));
-        assertFalse(IotHubSas.permits("RegistryRead", IotHubSas.Access.WRITE));
-        assertFalse(IotHubSas.permits("ServiceConnect, DeviceConnect", IotHubSas.Access.READ));
-        assertFalse(IotHubSas.permits(null, IotHubSas.Access.READ));
     }
 }

@@ -98,7 +98,7 @@ class AciDockerTest {
     @Order(1)
     @DisplayName("PUT group returns 201 with provisioningState Creating/Succeeded")
     void createGroupReturns201() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         given().contentType("application/json").body(CREATE_BODY)
                 .when().put(GROUP_PATH + API)

@@ -1,12 +1,9 @@
 package io.floci.az.services.aks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -27,6 +24,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -68,9 +67,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static final Logger LOG = Logger.getLogger(AksHandler.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private static final String TYPE = "Microsoft.ContainerService/managedClusters";
     private static final String PROVIDER_PREFIX = "/providers/Microsoft.ContainerService/";
@@ -241,10 +238,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private Response handleCreateOrUpdate(String sub, String rg, String clusterName, AzureRequest req) {
         try {
             JsonNode body = readBody(req.bodyStream());
-            String location = body.path("location").asText(defaults.defaultLocation(req.scope()));
+            String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode props = body.path("properties");
-            String k8sVersion = props.path("kubernetesVersion").asText("1.29");
-            String dnsPrefix = props.path("dnsPrefix").asText(clusterName + "-dns");
+            String k8sVersion = props.path("kubernetesVersion").asString("1.29");
+            String dnsPrefix = props.path("dnsPrefix").asString(clusterName + "-dns");
             Map<String, String> tags = parseTags(body.path("tags"));
 
             List<AgentPoolProfile> pools = new ArrayList<>();
@@ -252,11 +249,11 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             if (poolsNode.isArray() && !poolsNode.isEmpty()) {
                 for (JsonNode p : poolsNode) {
                     AgentPoolProfile pool = new AgentPoolProfile();
-                    pool.setName(p.path("name").asText("nodepool1"));
+                    pool.setName(p.path("name").asString("nodepool1"));
                     pool.setCount(p.path("count").asInt(1));
-                    pool.setVmSize(p.path("vmSize").asText("Standard_DS2_v2"));
-                    pool.setOsType(p.path("osType").asText("Linux"));
-                    pool.setMode(p.path("mode").asText("System"));
+                    pool.setVmSize(p.path("vmSize").asString("Standard_DS2_v2"));
+                    pool.setOsType(p.path("osType").asString("Linux"));
+                    pool.setMode(p.path("mode").asString("System"));
                     pool.setProvisioningState("Succeeded");
                     pools.add(pool);
                 }
@@ -504,11 +501,11 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                             return np;
                         });
                 pool.setCount(props.path("count").asInt(pool.getCount() > 0 ? pool.getCount() : 1));
-                pool.setVmSize(props.path("vmSize").asText(
+                pool.setVmSize(props.path("vmSize").asString(
                         pool.getVmSize() != null ? pool.getVmSize() : "Standard_DS2_v2"));
-                pool.setOsType(props.path("osType").asText(
+                pool.setOsType(props.path("osType").asString(
                         pool.getOsType() != null ? pool.getOsType() : "Linux"));
-                pool.setMode(props.path("mode").asText(
+                pool.setMode(props.path("mode").asString(
                         pool.getMode() != null ? pool.getMode() : "System"));
                 pool.setProvisioningState("Succeeded");
                 store.put(cluster);
@@ -692,7 +689,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }
@@ -723,7 +720,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     /**
      * Removes every cluster's k3s container and data volume, then wipes all AKS data. Used by
-     * {@code POST /_admin/reset}: a record dropped without its container leaves the container running, and nothing
+     * {@code POST /_floci/state/reset}: a record dropped without its container leaves the container running, and nothing
      * removes it later. {@code keepRunningOnShutdown} does not apply, since no record is left to reach it.
      */
     public void clear() {

@@ -1,6 +1,5 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.ResourceGroups;
@@ -8,6 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -159,8 +159,8 @@ public class ResourceGroupRule implements ArmRequestRule {
         if (entity instanceof Map<?, ?> body && body.get("location") instanceof String location) {
             return location;
         }
-        if (entity instanceof JsonNode body && body.path("location").isTextual()) {
-            return body.path("location").asText();
+        if (entity instanceof JsonNode body && body.path("location").isString()) {
+            return body.path("location").asString();
         }
         return null;
     }

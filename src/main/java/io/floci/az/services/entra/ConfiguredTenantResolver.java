@@ -1,8 +1,9 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
-import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Reserve;
 import jakarta.inject.Inject;
 
 import java.util.Set;
@@ -13,8 +14,9 @@ import java.util.Set;
  * passed through as the tenant id, unregistered, with lookups served from the default tenant's
  * directory: tokens for an arbitrary tenant id work as they always have.
  */
-@DefaultBean
+@Reserve
 @ApplicationScoped
+@Priority(0)
 public class ConfiguredTenantResolver implements TenantResolver {
 
     private static final Set<String> ALIASES = Set.of("common", "organizations", "consumers");

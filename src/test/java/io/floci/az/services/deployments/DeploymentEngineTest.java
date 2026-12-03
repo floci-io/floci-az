@@ -1,10 +1,8 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmTypeRegistry;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
@@ -15,6 +13,9 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("DeploymentEngine: ordering, dispatch, outputs and failures through the internal dispatch seam")
 class DeploymentEngineTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SUB = "00000000-0000-0000-0000-0000000000e1";
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
     private static final String RG_ID = "/subscriptions/" + SUB + "/resourceGroups/rg1";
@@ -83,7 +84,7 @@ class DeploymentEngineTest {
     /** A handler that answers a PUT with its body plus an id and Succeeded, and a GET likewise. */
     private static JsonNode echo(Sent request) {
         ObjectNode body = request.body() == null
-            ? MAPPER.createObjectNode() : request.body().deepCopy();
+            ? MAPPER.createObjectNode() : (ObjectNode) request.body().deepCopy();
         body.put("id", request.path());
         body.withObjectProperty("properties").put("provisioningState", "Succeeded");
         if (request.path().endsWith("/sa1")) {
@@ -132,9 +133,9 @@ class DeploymentEngineTest {
     void outputsAreEvaluatedAfterTheResourcesExistAndReadThemLive() throws Exception {
         DeploymentEngine.Result result = engine.deploy(request(STORAGE_TEMPLATE));
 
-        assertEquals("https://sa1.blob.example/", result.outputs().path("blob").path("value").asText());
-        assertEquals("string", result.outputs().path("blob").path("type").asText());
-        assertEquals(SA_ID, result.outputs().path("id").path("value").asText());
+        assertEquals("https://sa1.blob.example/", result.outputs().path("blob").path("value").asString());
+        assertEquals("string", result.outputs().path("blob").path("type").asString());
+        assertEquals(SA_ID, result.outputs().path("id").path("value").asString());
         Sent read = sent.get(sent.size() - 1);
         assertEquals("GET", read.method());
         assertEquals(SA_ID, read.path());
@@ -145,14 +146,14 @@ class DeploymentEngineTest {
     void parametersAreEchoedWithAzuresTypeNamesAndSecureValuesLeftOut() throws Exception {
         DeploymentEngine.Result result = engine.deploy(request(STORAGE_TEMPLATE));
 
-        assertEquals("String", result.parameters().path("name").path("type").asText());
-        assertEquals("sa1", result.parameters().path("name").path("value").asText());
-        assertEquals("SecureString", result.parameters().path("secret").path("type").asText());
+        assertEquals("String", result.parameters().path("name").path("type").asString());
+        assertEquals("sa1", result.parameters().path("name").path("value").asString());
+        assertEquals("SecureString", result.parameters().path("secret").path("type").asString());
         assertFalse(result.parameters().path("secret").has("value"));
         assertNull(result.error());
-        assertEquals("Microsoft.Storage", result.providers().get(0).path("namespace").asText());
-        assertEquals(CONTAINER_ID, result.dependencies().get(0).path("id").asText());
-        assertEquals(SA_ID, result.dependencies().get(0).path("dependsOn").get(0).path("id").asText());
+        assertEquals("Microsoft.Storage", result.providers().get(0).path("namespace").asString());
+        assertEquals(CONTAINER_ID, result.dependencies().get(0).path("id").asString());
+        assertEquals(SA_ID, result.dependencies().get(0).path("dependsOn").get(0).path("id").asString());
     }
 
     @Test
@@ -164,12 +165,12 @@ class DeploymentEngineTest {
 
         assertEquals("Failed", result.provisioningState());
         assertEquals(1, sent.size(), "nothing after the failed resource is sent");
-        assertEquals("DeploymentFailed", result.error().path("code").asText());
-        assertEquals(RG_ID + "/providers/Microsoft.Resources/deployments/dep1", result.error().path("target").asText());
-        assertEquals(DeploymentEngine.DEPLOYMENT_FAILED_MESSAGE, result.error().path("message").asText());
+        assertEquals("DeploymentFailed", result.error().path("code").asString());
+        assertEquals(RG_ID + "/providers/Microsoft.Resources/deployments/dep1", result.error().path("target").asString());
+        assertEquals(DeploymentEngine.DEPLOYMENT_FAILED_MESSAGE, result.error().path("message").asString());
         JsonNode detail = result.error().path("details").get(0);
-        assertEquals("AccountNameInvalid", detail.path("code").asText());
-        assertEquals(SA_ID, detail.path("target").asText());
+        assertEquals("AccountNameInvalid", detail.path("code").asString());
+        assertEquals(SA_ID, detail.path("target").asString());
         assertTrue(result.outputs().isEmpty());
     }
 
@@ -201,9 +202,9 @@ class DeploymentEngineTest {
         DeploymentEngine.Result result = engine.deploy(request(STORAGE_TEMPLATE));
 
         JsonNode detail = result.error().path("details").get(0);
-        assertEquals("ResourceDeploymentFailure", detail.path("code").asText());
+        assertEquals("ResourceDeploymentFailure", detail.path("code").asString());
         assertEquals("The resource write operation failed to complete successfully, because it reached terminal "
-            + "provisioning state 'Failed'.", detail.path("message").asText());
+            + "provisioning state 'Failed'.", detail.path("message").asString());
     }
 
     @Test
@@ -234,7 +235,7 @@ class DeploymentEngineTest {
         assertEquals(SA_ID, sent.get(0).path());
         assertEquals("GET", sent.get(1).method());
         assertTrue(sent.get(2).path().endsWith("/Microsoft.Web/sites/app"));
-        assertEquals("https://sa1.blob.example/", sent.get(2).body().path("properties").path("blob").asText());
+        assertEquals("https://sa1.blob.example/", sent.get(2).body().path("properties").path("blob").asString());
     }
 
     @Test
@@ -288,7 +289,7 @@ class DeploymentEngineTest {
         assertEquals(1, result.operations().size());
         assertEquals("Failed", failed.provisioningState());
         assertEquals("Conflict", failed.statusCode());
-        assertEquals("StorageAccountAlreadyTaken", failed.error().path("code").asText());
+        assertEquals("StorageAccountAlreadyTaken", failed.error().path("code").asString());
     }
 
     private static final String LOOP_TEMPLATE = """
@@ -397,9 +398,9 @@ class DeploymentEngineTest {
         assertEquals("2022-09-01", inner.apiVersion());
         assertFalse(inner.body().has("resourceGroup"), "the target is in the id, not the body");
         assertEquals("[parameters('name')]",
-            inner.body().path("properties").path("template").path("resources").get(0).path("name").asText(),
+            inner.body().path("properties").path("template").path("resources").get(0).path("name").asString(),
             "an inner template is not evaluated by the parent");
-        assertEquals("[literal-v", inner.body().path("properties").path("parameters").path("name").path("value").asText());
+        assertEquals("[literal-v", inner.body().path("properties").path("parameters").path("name").path("value").asString());
     }
 
     @Test
@@ -410,9 +411,9 @@ class DeploymentEngineTest {
             .orElseThrow();
         assertEquals(RG_ID + "/providers/Microsoft.Resources/deployments/outer", outer.path());
         JsonNode template = outer.body().path("properties").path("template");
-        assertEquals("[[literal", template.path("parameters").path("prefix").path("defaultValue").asText());
-        assertEquals("[[literal-v", template.path("variables").path("suffix").asText());
-        assertEquals("[variables('suffix')]", template.path("resources").get(0).path("name").asText());
+        assertEquals("[[literal", template.path("parameters").path("prefix").path("defaultValue").asString());
+        assertEquals("[[literal-v", template.path("variables").path("suffix").asString());
+        assertEquals("[variables('suffix')]", template.path("resources").get(0).path("name").asString());
     }
 
     @Test
@@ -546,7 +547,7 @@ class DeploymentEngineTest {
 
         assertEquals("Succeeded", result.provisioningState(), String.valueOf(result.error()));
         assertEquals("https://store.example/t/children/child.json?sv=1&sig=SECRET",
-            sent.getFirst().body().path("properties").path("templateLink").path("uri").asText());
+            sent.getFirst().body().path("properties").path("templateLink").path("uri").asString());
     }
 
     @Test
@@ -557,7 +558,7 @@ class DeploymentEngineTest {
             DeploymentEngine.Result result = engine.deploy(request(linkedParent(escape)));
 
             assertEquals("Failed", result.provisioningState(), escape);
-            assertEquals("InvalidTemplate", result.error().path("details").get(0).path("code").asText(), escape);
+            assertEquals("InvalidTemplate", result.error().path("details").get(0).path("code").asString(), escape);
             assertTrue(sent.isEmpty(), escape + " sent " + sent);
         }
     }
@@ -618,10 +619,10 @@ class DeploymentEngineTest {
         ObjectNode suffixes = DeploymentEngine.armSuffixes(usGovernment);
 
         assertTrue(suffixes.has("azureFrontDoorEndpointSuffix"));
-        assertEquals("", suffixes.get("azureFrontDoorEndpointSuffix").asText());
-        assertEquals(".vault.usgovcloudapi.net", suffixes.get("keyvaultDns").asText());
-        assertEquals(".azurecr.us", suffixes.get("acrLoginServer").asText());
-        assertEquals("core.usgovcloudapi.net", suffixes.get("storage").asText());
+        assertEquals("", suffixes.get("azureFrontDoorEndpointSuffix").asString());
+        assertEquals(".vault.usgovcloudapi.net", suffixes.get("keyvaultDns").asString());
+        assertEquals(".azurecr.us", suffixes.get("acrLoginServer").asString());
+        assertEquals("core.usgovcloudapi.net", suffixes.get("storage").asString());
     }
 
     @Test
@@ -661,7 +662,7 @@ class DeploymentEngineTest {
         assertEquals(List.of(SA_ID, RG_ID + "/providers/Microsoft.Resources/deployments/module"), puts,
             "a reference in a key of an outer template orders the parent's resource first");
         JsonNode tags = sent.get(1).body().path("properties").path("template").path("resources").get(0).path("tags");
-        String key = tags.fieldNames().next();
+        String key = tags.propertyNames().iterator().next();
         assertTrue(key.contains(SA_ID), "the parent's name is rewritten to its id in the key: " + key);
     }
 
@@ -679,7 +680,7 @@ class DeploymentEngineTest {
         assertEquals("Succeeded", result.provisioningState(), String.valueOf(result.error()));
         JsonNode settings = sent.getFirst().body().path("properties").path("template").path("parameters")
             .path("settings").path("defaultValue");
-        assertEquals("literal", settings.path("[[add(1, 2)]").asText(),
+        assertEquals("literal", settings.path("[[add(1, 2)]").asString(),
             "a supplied key that reads as an expression is escaped, so the child keeps it literal: " + settings);
     }
 

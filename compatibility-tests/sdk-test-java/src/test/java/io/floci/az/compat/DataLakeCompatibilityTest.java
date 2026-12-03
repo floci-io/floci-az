@@ -33,6 +33,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -259,6 +260,29 @@ class DataLakeCompatibilityTest {
     }
 
     @Test
+    @DisplayName("path properties: creation time matches the blob endpoint")
+    void pathPropertiesReportCreationTime() {
+        String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        DataLakeFileSystemClient fileSystem = client.createFileSystem(name);
+        try {
+            DataLakeDirectoryClient directory = fileSystem.createDirectory("dir");
+            DataLakeFileClient file = fileSystem.createFile("dir/file.txt");
+            BlobContainerClient container = new BlobContainerClientBuilder()
+                    .endpoint(EmulatorConfig.httpBase() + "/" + EmulatorConfig.ACCOUNT)
+                    .credential(new StorageSharedKeyCredential(EmulatorConfig.ACCOUNT, EmulatorConfig.DEV_KEY))
+                    .containerName(name)
+                    .buildClient();
+
+            assertEquals(container.getBlobClient("dir").getProperties().getCreationTime(),
+                    directory.getProperties().getCreationTime());
+            assertEquals(container.getBlobClient("dir/file.txt").getProperties().getCreationTime(),
+                    file.getProperties().getCreationTime());
+        } finally {
+            client.deleteFileSystem(name);
+        }
+    }
+
+    @Test
     @DisplayName("rename: moves a directory tree through dfs endpoint")
     void renameDirectoryMovesDescendants() {
         String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -392,7 +416,7 @@ class DataLakeCompatibilityTest {
 
             List<PathItem> recursive = pathItems(fileSystem.listPaths(
                     new ListPathsOptions().setRecursive(true), null));
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt", "root.txt"), names(recursive));
+            assertEquals(List.of("dir", "dir/file.txt", "dir/sub", "dir/sub/leaf.txt", "root.txt"), names(recursive));
 
             List<PathItem> directory = pathItems(fileSystem.listPaths(
                     new ListPathsOptions().setPath("dir").setRecursive(false), null));
@@ -406,8 +430,36 @@ class DataLakeCompatibilityTest {
                 continuation = page.getContinuationToken();
                 break;
             }
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt"), firstPage);
+            assertEquals(List.of("dir", "dir/file.txt"), firstPage);
             assertNotNull(continuation);
+        } finally {
+            client.deleteFileSystem(name);
+        }
+    }
+
+    @Test
+    @DisplayName("listPaths: creation time parses to the path's creation time")
+    void listPathsReportsCreationTime() {
+        String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        DataLakeFileSystemClient fileSystem = client.createFileSystem(name);
+        try {
+            fileSystem.createDirectory("dir");
+            fileSystem.createFile("dir/file.txt");
+            BlobContainerClient container = new BlobContainerClientBuilder()
+                    .endpoint(EmulatorConfig.httpBase() + "/" + EmulatorConfig.ACCOUNT)
+                    .credential(new StorageSharedKeyCredential(EmulatorConfig.ACCOUNT, EmulatorConfig.DEV_KEY))
+                    .containerName(name)
+                    .buildClient();
+
+            List<PathItem> paths = pathItems(fileSystem.listPaths(new ListPathsOptions().setRecursive(true), null));
+
+            assertEquals(List.of("dir", "dir/file.txt"), names(paths));
+            for (PathItem path : paths) {
+                assertNotNull(path.getCreationTime(), path.getName());
+                // x-ms-creation-time is an RFC 1123 date, so it carries whole seconds only
+                assertEquals(container.getBlobClient(path.getName()).getProperties().getCreationTime(),
+                        path.getCreationTime().truncatedTo(ChronoUnit.SECONDS), path.getName());
+            }
         } finally {
             client.deleteFileSystem(name);
         }
@@ -469,7 +521,7 @@ class DataLakeCompatibilityTest {
                             new FileSystemSasPermission().setListPermission(true)).setStartTime(start),
                     key, EmulatorConfig.ACCOUNT, Context.NONE);
             DataLakeFileSystemClient sasFileSystem = sasClient(filesystemSas).getFileSystemClient(name);
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt", "root.txt"), names(pathItems(
+            assertEquals(List.of("dir", "dir/file.txt", "dir/sub", "dir/sub/leaf.txt", "root.txt"), names(pathItems(
                     sasFileSystem.listPaths(new ListPathsOptions().setRecursive(true), null))));
 
             String readOnlySas = fileSystem.generateUserDelegationSas(
@@ -487,7 +539,7 @@ class DataLakeCompatibilityTest {
                             new PathSasPermission().setListPermission(true)).setStartTime(start),
                     key, EmulatorConfig.ACCOUNT, Context.NONE);
             DataLakeFileSystemClient directorySasFileSystem = sasClient(directorySas).getFileSystemClient(name);
-            assertEquals(List.of("dir/file.txt", "dir/sub/leaf.txt"), names(pathItems(
+            assertEquals(List.of("dir/file.txt", "dir/sub", "dir/sub/leaf.txt"), names(pathItems(
                     directorySasFileSystem.listPaths(
                             new ListPathsOptions().setPath("dir").setRecursive(true), null))));
             DataLakeStorageException outsideScope = assertThrows(DataLakeStorageException.class,
@@ -533,7 +585,7 @@ class DataLakeCompatibilityTest {
             vendedFileSystem.createFile("vended/file.txt");
 
             assertTrue(vendedFileSystem.getFileClient("vended/file.txt").exists());
-            assertEquals(List.of("vended/file.txt"), names(pathItems(
+            assertEquals(List.of("vended", "vended/file.txt"), names(pathItems(
                     vendedFileSystem.listPaths(new ListPathsOptions().setRecursive(true), null))));
         } finally {
             client.deleteFileSystem(name);

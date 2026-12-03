@@ -1,8 +1,6 @@
 package io.floci.az.services.mysql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -13,6 +11,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Map;
@@ -39,7 +39,7 @@ class MySqlResourceStoreTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String server(String sub, String rg, String name) {
@@ -70,14 +70,20 @@ class MySqlResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create("mysql");
         String oldKey = "legacymy";
-        byte[] data = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).writeValueAsBytes(legacy);
+        JsonMapper mapper = JacksonConfig.isoDateMapper();
+        // A record of that age has no settings either.
+        ObjectNode old = mapper.valueToTree(legacy);
+        old.remove("settings");
+        byte[] data = mapper.writeValueAsBytes(old);
         backend.put(oldKey, new StoredObject(oldKey, data, Map.of("serverName", "LegacyMy"), Instant.now(), oldKey));
 
         given().when().get(server("sub-legacy", "rg-legacy", "legacymy") + API).then().statusCode(200)
             .body("name", equalTo("LegacyMy"))
             .body("properties.localPort", nullValue())
-            .body("properties.fullyQualifiedDomainName", equalTo("localhost"));
+            .body("properties.fullyQualifiedDomainName", equalTo("localhost"))
+            .body("properties.storage.autoGrow", equalTo("Disabled"))
+            .body("properties.backup.backupRetentionDays", equalTo(7))
+            .body("properties.highAvailability.mode", equalTo("Disabled"));
         given().when().get("/subscriptions/Sub-Legacy/providers/Microsoft.DBforMySQL/flexibleServers" + API)
             .then().statusCode(200).body("value", hasSize(1));
         // The account path finds a server by name through an index built when the state starts, as it does after a

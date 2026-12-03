@@ -84,7 +84,7 @@ class VmDockerTest {
     @Order(1)
     @DisplayName("PUT VM returns 201 with provisioningState Creating/Succeeded")
     void createVmReturns201() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         given().contentType("application/json").body(CREATE_BODY)
                 .when().put(VM_PATH + API)

@@ -1,7 +1,8 @@
 package io.floci.az.services.resourcegraph.kql;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -25,7 +26,7 @@ import java.util.regex.Pattern;
  */
 public final class KqlValues {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The units a timespan literal takes, singular or plural, the same list the parser accepts. */
     static final String TIMESPAN_UNITS = "d|h|m|s|ms|microsecond|microseconds|tick|ticks";
 
@@ -78,7 +79,7 @@ public final class KqlValues {
         }
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return String.valueOf(value);
         }
     }
@@ -233,7 +234,7 @@ public final class KqlValues {
                     || trimmed.matches("-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?")) {
                 try {
                     return normalize(MAPPER.readValue(trimmed, Object.class));
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     return s;
                 }
             }

@@ -1,6 +1,8 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -15,7 +17,7 @@ import java.util.Map;
  */
 public final class ArmRequestBody {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private byte[] bytes;
     private Map<String, Object> parsed;
@@ -58,7 +60,7 @@ public final class ArmRequestBody {
                 try {
                     Object value = MAPPER.readValue(bytes, Object.class);
                     parsed = value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
-                } catch (IOException e) {
+                } catch (JacksonException e) {
                     parsed = null;
                 }
             }
@@ -70,8 +72,8 @@ public final class ArmRequestBody {
     public synchronized void replace(Map<String, Object> content) {
         try {
             bytes = MAPPER.writeValueAsBytes(content);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not serialize the replacement request body", e);
         }
         parsed = content;
         parseAttempted = true;

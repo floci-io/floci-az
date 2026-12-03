@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,7 +32,7 @@ class DirectorySeedTest {
         assertFalse(user.props().path("accountEnabled").asBoolean());
         assertTrue(user.props().path("passwordProfile").path("forceChangePasswordNextSignIn").asBoolean());
         assertFalse(user.props().path("passwordProfile").has("password"));
-        SecretHasher.SecretHash hash = new ObjectMapper().treeToValue(user.props().path("passwordProfile")
+        SecretHasher.SecretHash hash = JacksonConfig.jsonMapper().treeToValue(user.props().path("passwordProfile")
                 .path("secretHash"), SecretHasher.SecretHash.class);
         assertTrue(SecretHasher.matches(hash, "local-user-test-password"));
         store.seed();
@@ -56,12 +56,12 @@ class DirectorySeedTest {
         DirectorySeed.load(file, "tenant", recreated);
 
         String first = original.get("tenant", DirectoryEntitySet.APPLICATIONS, "first").orElseThrow()
-                .props().path("passwordCredentials").get(0).path("keyId").asText();
+                .props().path("passwordCredentials").get(0).path("keyId").asString();
         assertEquals(first, UUID.fromString(first).toString());
         assertEquals(first, recreated.get("tenant", DirectoryEntitySet.APPLICATIONS, "first").orElseThrow()
-                .props().path("passwordCredentials").get(0).path("keyId").asText());
+                .props().path("passwordCredentials").get(0).path("keyId").asString());
         String second = original.get("tenant", DirectoryEntitySet.APPLICATIONS, "second").orElseThrow()
-                .props().path("passwordCredentials").get(0).path("keyId").asText();
+                .props().path("passwordCredentials").get(0).path("keyId").asString();
         assertEquals(second, UUID.fromString(second).toString());
         assertNotEquals(first, second);
     }

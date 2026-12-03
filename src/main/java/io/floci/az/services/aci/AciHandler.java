@@ -1,12 +1,9 @@
 package io.floci.az.services.aci;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -23,10 +20,11 @@ import io.floci.az.services.aci.AciModels.ContainerGroup;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.time.Instant;
@@ -84,9 +82,7 @@ public class AciHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static final Logger LOG = Logger.getLogger(AciHandler.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private static final String NAMESPACE = "Microsoft.ContainerInstance";
     private static final String API_VERSION = "2023-05-01";
@@ -324,7 +320,7 @@ public class AciHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 group.setName(name);
                 group.setTimeCreated(Instant.now());
             }
-            group.setLocation(body.path("location").asText(group.getLocation() == null ? defaults.defaultLocation(req.scope()) : group.getLocation()));
+            group.setLocation(body.path("location").asString(group.getLocation() == null ? defaults.defaultLocation(req.scope()) : group.getLocation()));
             Map<String, String> tags = parseTags(body.path("tags"));
             group.setTags(tags.isEmpty() ? null : tags);
             group.setProperties(properties);
@@ -877,7 +873,7 @@ public class AciHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private static Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }
@@ -917,7 +913,7 @@ public class AciHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         }
     }
 
-    /** Wipes all container-group data — used by {@code POST /_admin/reset}. */
+    /** Wipes all container-group data — used by {@code POST /_floci/state/reset}. */
     @Override
     public void clear() {
         // Container-backed groups own real containers, volumes and host ports. Clearing the ARM

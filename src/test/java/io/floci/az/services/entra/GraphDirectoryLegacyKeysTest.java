@@ -1,28 +1,21 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.InMemoryStorage;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
-import io.floci.az.services.entra.EntraModels.AppRegistration;
 import io.floci.az.services.entra.EntraModels.AuthorizationCode;
-import io.floci.az.services.entra.EntraModels.ClientSecret;
-import io.floci.az.services.entra.EntraModels.Group;
-import io.floci.az.services.entra.EntraModels.GroupMembership;
-import io.floci.az.services.entra.EntraModels.ServicePrincipal;
-import io.floci.az.services.entra.EntraModels.Tenant;
-import io.floci.az.services.entra.EntraModels.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,7 +39,8 @@ class GraphDirectoryLegacyKeysTest {
     private static final String APP_OBJECT_ID = "dddddddd-0000-0000-0000-000000000004";
     private static final String APP_SECRET = "legacy-app-secret";
 
-    private final ObjectMapper legacyMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private static final String FIXTURE = "/entra/legacy-directory-store-jackson2.json";
+    private static final ObjectMapper FIXTURE_MAPPER = JacksonConfig.jsonMapper();
     private StorageBackend<String, StoredObject> backend;
     private GraphDirectoryStore store;
     private DirectoryReader reader;
@@ -54,30 +48,25 @@ class GraphDirectoryLegacyKeysTest {
     @BeforeEach
     void seedLegacyStore() throws Exception {
         backend = new InMemoryStorage<>();
-        // Exactly what the pre-tenant EntraStore wrote for its dev seed...
-        legacyWrite("tenant:" + DEFAULT_TENANT, new Tenant(DEFAULT_TENANT, "floci-az default tenant"));
-        legacyWrite("app:" + EntraStore.DEV_CLIENT_ID, new AppRegistration(EntraStore.DEV_CLIENT_ID,
-                EntraStore.DEV_APP_OBJECT_ID, "floci-az dev app", DEFAULT_TENANT,
-                List.of(new ClientSecret("dev", EntraStore.DEV_CLIENT_SECRET, "flo"))));
-        legacyWrite("sp:" + EntraStore.DEV_CLIENT_ID, new ServicePrincipal(EntraStore.DEV_SP_OBJECT_ID,
-                EntraStore.DEV_CLIENT_ID, "floci-az dev app", DEFAULT_TENANT));
-        legacyWrite("user:" + EntraStore.DEV_USER_OBJECT_ID, new User(EntraStore.DEV_USER_OBJECT_ID,
-                EntraStore.DEV_USER_UPN, "floci-az dev user", EntraStore.DEV_USER_UPN, DEFAULT_TENANT));
-        legacyWrite("group:" + EntraStore.DEV_GROUP_OBJECT_ID, new Group(EntraStore.DEV_GROUP_OBJECT_ID,
-                EntraStore.DEV_GROUP_NAME, DEFAULT_TENANT, true));
-        legacyWrite("membership:" + EntraStore.DEV_GROUP_OBJECT_ID,
-                new GroupMembership(EntraStore.DEV_GROUP_OBJECT_ID, Set.of(EntraStore.DEV_USER_OBJECT_ID)));
-        // ...plus data a client added through it, and an authorization code in flight.
-        legacyWrite("user:" + ALICE_ID, new User(ALICE_ID, ALICE_UPN, "Alice", null, DEFAULT_TENANT));
-        legacyWrite("group:" + TEAM_ID, new Group(TEAM_ID, "team", DEFAULT_TENANT, false));
-        legacyWrite("membership:" + TEAM_ID, new GroupMembership(TEAM_ID, new LinkedHashSet<>(List.of(ALICE_ID))));
-        legacyWrite("app:" + APP_ID, new AppRegistration(APP_ID, APP_OBJECT_ID, "legacy app", DEFAULT_TENANT,
-                List.of(new ClientSecret("k1", APP_SECRET, "leg"))));
-        legacyWrite("authcode:abc", new AuthorizationCode("abc", DEFAULT_TENANT, APP_ID, "https://app/cb",
-                null, "plain", "openid", ALICE_ID, null, null, Instant.parse("2030-01-01T00:00:00Z")));
+        // The exact bytes the pre-tenant EntraStore wrote with Jackson 2 (floci-az 0.18.0): its dev seed, data a
+        // client added through it, and an authorization code in flight. Fixed bytes, so a change in how today's
+        // mapper reads them fails here instead of leaving existing stores unreadable.
+        Map<String, String> fixture = FIXTURE_MAPPER.readValue(
+                getClass().getResourceAsStream(FIXTURE), new TypeReference<TreeMap<String, String>>() { });
+        fixture.forEach(this::legacyWrite);
 
         store = new GraphDirectoryStore(backend, DEFAULT_TENANT);
         reader = new DirectoryReader(store);
+    }
+
+    @Test
+    void jackson2RecordsReadWithTodaysMapper() throws Exception {
+        // Jackson 2 wrote Instant as decimal epoch seconds; the authorization code must still read back.
+        AuthorizationCode code = FIXTURE_MAPPER.readValue(backend.get("authcode:abc").orElseThrow().data(),
+                AuthorizationCode.class);
+        assertEquals(Instant.parse("2030-01-01T00:00:00Z"), code.expiresAt());
+        assertEquals(ALICE_ID, code.userObjectId());
+        assertNull(code.codeChallenge());
     }
 
     @Test
@@ -224,8 +213,8 @@ class GraphDirectoryLegacyKeysTest {
         return snapshot;
     }
 
-    private void legacyWrite(String key, Object value) throws Exception {
-        byte[] data = legacyMapper.writeValueAsBytes(value);
+    private void legacyWrite(String key, String json) {
+        byte[] data = json.getBytes(StandardCharsets.UTF_8);
         backend.put(key, new StoredObject(key, data, Map.of(), Instant.now(),
                 Integer.toHexString(new String(data, StandardCharsets.UTF_8).hashCode())));
     }

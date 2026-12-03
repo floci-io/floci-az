@@ -14,6 +14,14 @@ quarkus:
       # AzureRoutingFilter or a JAX-RS resource.
       enabled: true
       origins: /.*/
+  jackson:
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
   native:
     resources:
       includes: artemis/**,azure/**,ui/**
@@ -258,7 +266,7 @@ floci-az:
       kafka-enabled: false
       kafka-port: 9093
       artemis-image: "apache/artemis:2.57.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
-      redpanda-image: "redpandadata/redpanda:latest"
+      redpanda-image: "redpandadata/redpanda:v26.3.1"
       consumer-groups: "$Default,my-consumer-group"
     sql:
       enabled: true
@@ -267,7 +275,7 @@ floci-az:
       #   provider: managed
       # mocked: false       # Deprecated alias: true = none, false = managed
       # accept-eula: "Y"     # Must be set to "Y" to accept the Microsoft SQL Server EULA
-      image: "mcr.microsoft.com/mssql/server:2025-latest"
+      image: "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04"
       sa-password: "FlociAz_Strong123!"
       startup-timeout-seconds: 60
       default-port: 0        # 0 = OS picks a free port per server (recommended)
@@ -312,7 +320,7 @@ floci-az:
     aks:
       enabled: true
       mocked: false
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.37.2-k3s1"
       api-server-base-port: 6443
       api-server-max-port: 7443
       keep-running-on-shutdown: false
@@ -370,6 +378,11 @@ floci-az:
         start-timeout-seconds: 120   # how long a query waits for the pull and start before answering 503
     iothub:
       enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
+      mqtt:
+        enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
+        port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)
+        artemis-image: "apache/artemis:2.57.0"
+        max-pending-bytes: 10485760   # telemetry a hub's broker holds before floci-az takes it; a full backlog disconnects the publisher
     arm:
       enabled: true       # central management plane (/providers, /subscriptions, resource groups). Disabling turns OFF all ARM-based services.
       default-subscription-id: "00000000-0000-0000-0000-000000000001"   # always exists; listed first by GET /subscriptions (what az login selects)

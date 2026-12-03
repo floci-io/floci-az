@@ -1,12 +1,9 @@
 package io.floci.az.services.redis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
@@ -31,6 +28,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.security.SecureRandom;
@@ -78,9 +77,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
 
     private static final Logger LOG = Logger.getLogger(RedisHandler.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private static final String TYPE = "Microsoft.Cache/Redis";
 
@@ -239,7 +236,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
     private Response handleCreateOrUpdate(String sub, String rg, String cacheName, AzureRequest req) {
         try {
             JsonNode body = readBody(req.bodyStream());
-            String location = body.path("location").asText(defaults.defaultLocation(req.scope()));
+            String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode props = body.path("properties");
             JsonNode sku = props.path("sku");
 
@@ -251,15 +248,15 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
             ArmResourceStore.Written<RedisCache> written = store.createOrUpdate(id, existing -> {
                 RedisCache current = existing.orElseGet(() -> newCache(sub, rg, cacheName));
                 current.setLocation(location);
-                current.setSkuName(sku.path("name").asText("Basic"));
-                current.setSkuFamily(sku.path("family").asText("C"));
+                current.setSkuName(sku.path("name").asString("Basic"));
+                current.setSkuFamily(sku.path("family").asString("C"));
                 current.setSkuCapacity(sku.path("capacity").asInt(0));
                 current.setRedisVersion("7.0");
                 // With TLS served, absent means false, the spec default; without it, true, because
                 // the plain port is then the only one served. The plain port is served either way.
                 current.setEnableNonSslPort(props.path("enableNonSslPort")
                         .asBoolean(!config.services().redis().tlsEnabled()));
-                current.setMinimumTlsVersion(props.path("minimumTlsVersion").asText("1.2"));
+                current.setMinimumTlsVersion(props.path("minimumTlsVersion").asString("1.2"));
                 current.setRedisConfiguration(parseStringMap(props.path("redisConfiguration")));
                 current.setTags(parseStringMap(body.path("tags")));
                 if (mocked) {
@@ -334,7 +331,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
                 cache.setRedisConfiguration(parseStringMap(props.path("redisConfiguration")));
             }
             if (props.has("minimumTlsVersion")) {
-                cache.setMinimumTlsVersion(props.path("minimumTlsVersion").asText());
+                cache.setMinimumTlsVersion(props.path("minimumTlsVersion").asString());
             }
             if (props.has("enableNonSslPort")) {
                 cache.setEnableNonSslPort(props.path("enableNonSslPort").asBoolean());
@@ -383,7 +380,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
      * taken name is answered with the create conflict, an emulator choice: Azure's answer for it is not recorded.
      */
     private Response handleCheckNameAvailability(AzureRequest req) {
-        String name = readBody(req.bodyStream()).path("name").asText("");
+        String name = readBody(req.bodyStream()).path("name").asString("");
         if (names.owner(cloud(req), CloudSuffix.REDIS, name).isEmpty()) {
             return Response.ok().build();
         }
@@ -420,7 +417,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
         // The old primary key still authenticates on the running container, so use it to apply
         // the rotated keys before they take effect.
         String authKey = cache.getPrimaryKey();
-        String keyType = readBody(req.bodyStream()).path("keyType").asText("Primary");
+        String keyType = readBody(req.bodyStream()).path("keyType").asString("Primary");
         if ("Secondary".equalsIgnoreCase(keyType)) {
             cache.setSecondaryKey(generateAccessKey());
         } else {
@@ -587,7 +584,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
     private static Map<String, String> parseStringMap(JsonNode node) {
         Map<String, String> map = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asString()));
         }
         return map;
     }
@@ -617,7 +614,7 @@ public class RedisHandler implements AzureServiceHandler, Resettable, StoreIndex
     }
 
     /**
-     * Removes every cache's container, then wipes all Redis data. Used by {@code POST /_admin/reset}: a record
+     * Removes every cache's container, then wipes all Redis data. Used by {@code POST /_floci/state/reset}: a record
      * dropped without its container leaves the container running, and nothing removes it later.
      */
     public void clear() {

@@ -86,6 +86,22 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void aWildcardNameUnderTheDefaultDomainIsAnsweredWithTheEmulatorsAddress() {
+        EmbeddedDnsServer noExtraSuffixes = new EmbeddedDnsServer(List.of());
+        byte[] response = noExtraSuffixes.localAnswer(
+                buildQuery("mystorageaccount." + EmbeddedDnsServer.DEFAULT_SUFFIX, (short) 0x2468), "172.19.0.2")
+            .orElseThrow(() -> new AssertionError("a name under the default domain must not be forwarded upstream"));
+
+        ByteBuffer buf = ByteBuffer.wrap(response);
+        assertEquals((short) 0x2468, buf.getShort(0));
+        assertEquals(1, buf.getShort(6), "one answer record");
+        byte[] address = new byte[4];
+        buf.position(response.length - 4);
+        buf.get(address);
+        assertArrayEquals(new byte[] {(byte) 172, 19, 0, 2}, address);
+    }
+
+    @Test
     void resolveARecord_noMatchIsEmpty() {
         assertTrue(dns.resolveARecord("example.com", "172.19.0.2").isEmpty());
     }

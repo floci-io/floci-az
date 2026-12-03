@@ -1,12 +1,13 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
 
@@ -17,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("UserFunctions: a template's own namespace.member() functions")
 class UserFunctionsTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The documented contoso.uniqueName, plus members that break each documented restriction. */
     private static final String TEMPLATE = """
@@ -45,8 +46,8 @@ class UserFunctionsTest {
 
     @Test
     void aFunctionEvaluatesItsOutputOverItsOwnParametersAndTheScopeFunctions() throws Exception {
-        assertEquals("storerg1", eval("[contoso.uniqueName('Store')]").asText());
-        assertEquals("storerg1", eval("[CONTOSO.UNIQUENAME(parameters('prefix'))]").asText());
+        assertEquals("storerg1", eval("[contoso.uniqueName('Store')]").asString());
+        assertEquals("storerg1", eval("[CONTOSO.UNIQUENAME(parameters('prefix'))]").asString());
         assertEquals("[1,2]", eval("[contoso.pair(1, 2)]").toString());
     }
 

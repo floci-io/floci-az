@@ -31,11 +31,11 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
- * {@code POST /_admin/reset} drops every record, so it must also remove the containers behind them: nothing else
+ * {@code POST /_floci/state/reset} drops every record, so it must also remove the containers behind them: nothing else
  * would, and a test suite resetting between tests left one container per cache behind on every run.
  */
 @QuarkusTest
-@DisplayName("/_admin/reset removes the sidecar containers of the resources it drops")
+@DisplayName("/_floci/state/reset removes the sidecar containers of the resources it drops")
 class AdminResetContainersTest {
 
     private static final String RG = "/subscriptions/sub-reset/resourceGroups/rg-reset/providers";
@@ -51,7 +51,7 @@ class AdminResetContainersTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         clearInvocations(cacheManager, clusterManager, registryManager);
     }
 
@@ -65,7 +65,7 @@ class AdminResetContainersTest {
                     .then().statusCode(201);
         }
 
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         ArgumentCaptor<RedisCache> stopped = ArgumentCaptor.forClass(RedisCache.class);
         verify(cacheManager, times(2)).stopCache(stopped.capture());
@@ -86,7 +86,7 @@ class AdminResetContainersTest {
                     .then().statusCode(201);
         }
 
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         ArgumentCaptor<ManagedCluster> removed = ArgumentCaptor.forClass(ManagedCluster.class);
         verify(clusterManager, times(2)).removeCluster(removed.capture());
@@ -101,7 +101,7 @@ class AdminResetContainersTest {
                 .when().put(RG + "/Microsoft.ContainerRegistry/registries/resetacr?api-version=2025-11-01")
                 .then().statusCode(201);
 
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
 
         verify(registryManager).shutdown();
     }
@@ -141,12 +141,12 @@ class AdminResetContainersTest {
         assertTrue(pollHeld.await(10, TimeUnit.SECONDS), "the readiness poller never polled a registry");
 
         CompletableFuture<Integer> reset = CompletableFuture.supplyAsync(
-                () -> given().post("/_admin/reset").then().extract().statusCode());
+                () -> given().post("/_floci/state/reset").then().extract().statusCode());
         assertThrows(TimeoutException.class, () -> reset.get(500, TimeUnit.MILLISECONDS),
                 "the reset must wait for the poll in progress");
         releasePoll.countDown();
 
-        assertEquals(204, reset.get(10, TimeUnit.SECONDS));
+        assertEquals(200, reset.get(10, TimeUnit.SECONDS));
         assertEquals("reset removes the registry", order.get(order.size() - 1),
                 "nothing may start the registry after the reset removed it: " + order);
     }

@@ -1,8 +1,7 @@
 package io.floci.az.services.eventgrid;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.services.eventgrid.EventGridModels.EventSubscription;
 import io.floci.az.services.eventgrid.EventGridModels.Filter;
@@ -11,6 +10,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,7 +29,7 @@ import java.util.Optional;
 public class EventGridPublisher {
 
     private static final Logger LOG = Logger.getLogger(EventGridPublisher.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final EventGridService service;
     private final EventGridDelivery delivery;
@@ -177,7 +178,7 @@ public class EventGridPublisher {
 
     private static String text(JsonNode node, String field) {
         JsonNode v = node.get(field);
-        return v != null && v.isValueNode() ? v.asText() : null;
+        return v != null && v.isValueNode() ? v.asString() : null;
     }
 
     private static String textOr(JsonNode node, String field, String fallback) {

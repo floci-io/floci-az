@@ -38,7 +38,7 @@ class MySqlHandlerMockedTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private void createServer(String name) {
@@ -97,6 +97,91 @@ class MySqlHandlerMockedTest {
             .then().statusCode(200)
             .body("sku.name", equalTo("Standard_B2s"))
             .body("properties.administratorLogin", equalTo("mysqladmin"));
+    }
+
+    @Test
+    @DisplayName("GET returns every property block with Azure's defaults when the create names none")
+    void unsetPropertiesReadDefaults() {
+        createServer("defaults");
+        given().when().get(BASE + "/flexibleServers/defaults" + API)
+            .then().statusCode(200)
+            .body("properties.storage.storageSizeGB", equalTo(20))
+            .body("properties.storage.autoGrow", equalTo("Disabled"))
+            .body("properties.storage.autoIoScaling", equalTo("Enabled"))
+            .body("properties.storage.logOnDisk", equalTo("Disabled"))
+            .body("properties.storage", not(hasKey("iops")))
+            .body("properties.backup.backupRetentionDays", equalTo(7))
+            .body("properties.backup.geoRedundantBackup", equalTo("Disabled"))
+            .body("properties.backup.earliestRestoreDate", notNullValue())
+            .body("properties.highAvailability.mode", equalTo("Disabled"))
+            .body("properties.highAvailability.state", equalTo("NotEnabled"))
+            .body("properties.maintenanceWindow.customWindow", equalTo("Disabled"))
+            .body("properties.replicationRole", equalTo("None"));
+    }
+
+    @Test
+    @DisplayName("PUT settings read back, and a PATCH changes only the fields it names")
+    void settingsReadBackAndPatchMerges() {
+        String url = BASE + "/flexibleServers/settings" + API;
+        given().contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{
+                  "administratorLogin":"mysqladmin","administratorLoginPassword":"FlociAz_Strong123!",
+                  "storage":{"storageSizeGB":64,"iops":600,"autoGrow":"Enabled","autoIoScaling":"Disabled",
+                             "logOnDisk":"Enabled"},
+                  "backup":{"backupRetentionDays":1,"backupIntervalHours":24,"geoRedundantBackup":"Enabled"},
+                  "highAvailability":{"mode":"ZoneRedundant","standbyAvailabilityZone":"3"},
+                  "maintenanceWindow":{"customWindow":"Enabled","dayOfWeek":5}}}""")
+            .when().put(url).then().statusCode(201)
+            .body("properties.maintenanceWindow.customWindow", equalTo("Disabled"));
+
+        given().contentType("application/json")
+            .body("""
+                {"properties":{"storage":{"autoGrow":"Disabled"},"backup":{"backupRetentionDays":14},
+                  "maintenanceWindow":{"customWindow":"Enabled","dayOfWeek":3,"startHour":2,"startMinute":30}}}""")
+            .when().patch(url).then().statusCode(200);
+
+        given().when().get(url).then().statusCode(200)
+            .body("properties.storage.storageSizeGB", equalTo(64))
+            .body("properties.storage.iops", equalTo(600))
+            .body("properties.storage.autoGrow", equalTo("Disabled"))
+            .body("properties.storage.autoIoScaling", equalTo("Disabled"))
+            .body("properties.storage.logOnDisk", equalTo("Enabled"))
+            .body("properties.backup.backupRetentionDays", equalTo(14))
+            .body("properties.backup.backupIntervalHours", equalTo(24))
+            .body("properties.backup.geoRedundantBackup", equalTo("Enabled"))
+            .body("properties.highAvailability.mode", equalTo("ZoneRedundant"))
+            .body("properties.highAvailability.state", equalTo("Healthy"))
+            .body("properties.highAvailability.standbyAvailabilityZone", equalTo("3"))
+            .body("properties.maintenanceWindow.customWindow", equalTo("Enabled"))
+            .body("properties.maintenanceWindow.dayOfWeek", equalTo(3))
+            .body("properties.maintenanceWindow.startHour", equalTo(2))
+            .body("properties.maintenanceWindow.startMinute", equalTo(30));
+    }
+
+    @Test
+    @DisplayName("turning high availability and the maintenance window off clears their details")
+    void disablingClearsDetails() {
+        createServer("disabling");
+        String url = BASE + "/flexibleServers/disabling" + API;
+        given().contentType("application/json")
+            .body("""
+                {"properties":{"highAvailability":{"mode":"ZoneRedundant","standbyAvailabilityZone":"2"},
+                  "maintenanceWindow":{"customWindow":"Enabled","dayOfWeek":3,"startHour":2}}}""")
+            .when().patch(url).then().statusCode(200);
+        given().contentType("application/json")
+            .body("""
+                {"properties":{"highAvailability":{"mode":"Disabled"},
+                  "maintenanceWindow":{"customWindow":"Disabled"}}}""")
+            .when().patch(url).then().statusCode(200)
+            .body("properties.highAvailability.state", equalTo("NotEnabled"))
+            .body("properties.highAvailability", not(hasKey("standbyAvailabilityZone")))
+            .body("properties.maintenanceWindow.customWindow", equalTo("Disabled"))
+            .body("properties.maintenanceWindow.startHour", equalTo(0));
+        given().contentType("application/json")
+            .body("{\"properties\":{\"highAvailability\":{\"mode\":\"SameZone\"}}}")
+            .when().patch(url).then().statusCode(200)
+            .body("properties.highAvailability", not(hasKey("standbyAvailabilityZone")));
     }
 
     @Test

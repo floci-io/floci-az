@@ -1,16 +1,16 @@
 package io.floci.az.services.keyvault;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
 final class KeyVaultKeys {
 
     private static final Logger LOG = Logger.getLogger(KeyVaultKeys.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Base64.Encoder URL = Base64.getUrlEncoder().withoutPadding();
     private static final String RECOVERY_LEVEL = "Purgeable";
     private static final long PURGE_RETENTION_SECONDS = 7L * 24 * 3600;
@@ -907,7 +907,7 @@ final class KeyVaultKeys {
     private Map<String, Object> parseStoredData(StoredObject obj) {
         try {
             return MAPPER.readValue(obj.data(), new TypeReference<>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new LinkedHashMap<>();
         }
     }
@@ -919,7 +919,7 @@ final class KeyVaultKeys {
     private byte[] toBytes(Object obj) {
         try {
             return MAPPER.writeValueAsBytes(obj);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return new byte[0];
         }
     }
@@ -927,7 +927,7 @@ final class KeyVaultKeys {
     private String toJson(Object obj) {
         try {
             return MAPPER.writeValueAsString(obj);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{}";
         }
     }

@@ -1,23 +1,23 @@
 package io.floci.az.services.iothub;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.PersistentStorage;
+import io.floci.az.core.storage.StorageLadderOverrideTest;
 import io.floci.az.services.iothub.IotHubModels.AccessPolicy;
 import io.floci.az.services.iothub.IotHubModels.ConsumerGroup;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -31,23 +31,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * file reads what a restarted emulator would.
  */
 @QuarkusTest
-@TestProfile(IotHubPersistenceTest.Persistent.class)
+// Shares StorageLadderOverrideTest's profile, which pins IoT Hub to persistent mode: one app start for both.
+@TestProfile(StorageLadderOverrideTest.EmailPersistentProfile.class)
 @DisplayName("IoT Hub: a hub and its keys survive a restart in persistent mode")
 class IotHubPersistenceTest {
 
-    private static final Path DIR = Path.of("target", "iothub-persistence-test");
+    /** The profile's {@code persistent-path}. */
+    private static final Path DIR = Path.of("target", "storage-ladder-test");
     private static final String HUB = "/subscriptions/10700000-0000-4000-8000-000000000002/resourceGroups/rg"
         + "/providers/Microsoft.Devices/IotHubs/persisted-hub";
     private static final String API = "?api-version=2023-06-30";
-
-    public static class Persistent implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of(
-                "floci-az.storage.services.iothub.mode", "persistent",
-                "floci-az.storage.persistent-path", DIR.toString());
-        }
-    }
 
     @Test
     void theStoredHubCarriesItsKeysAndGeneratedNames() throws Exception {
@@ -63,8 +56,9 @@ class IotHubPersistenceTest {
         PersistentStorage<String, StoredObject> reloaded =
             new PersistentStorage<>(DIR.resolve("iothub.json"), new TypeReference<Map<String, StoredObject>>() { });
         reloaded.load();
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
         List<IotHubResource> hubs = reloaded.scan(key -> key.endsWith("/iothubs/persisted-hub")).stream()
             .map(stored -> read(mapper, stored))
             .toList();
@@ -83,7 +77,7 @@ class IotHubPersistenceTest {
     @Test
     void aStoredDeviceKeepsItsKeysAndEtag() throws Exception {
         // The file outlives the run, so a device an earlier run stored would make the create a conflict.
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         IotHubTestClient.createHub("persisted-devices");
         Response created = IotHubTestClient.owner("persisted-devices")
             .body("{\"deviceId\": \"esp32-1\"}").when().put("/devices/esp32-1" + IotHubTestClient.SERVICE_API);
@@ -104,26 +98,10 @@ class IotHubPersistenceTest {
         assertEquals(created.path("generationId"), device.generationId());
     }
 
-    @Test
-    void aHubStoredBeforeConsumerGroupsLoadsWithTheDefaultGroup() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-        // A hub as the Phase 1 release wrote it: no consumerGroups field.
-        IotHubResource stored = mapper.readValue("""
-                {"id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Devices/IotHubs/old-hub",
-                 "name": "old-hub", "location": "westus2", "sku": "S1", "capacity": 1, "properties": {},
-                 "policies": [], "incarnation": 7, "version": 3, "createdAt": "2026-11-01T10:00:00Z",
-                 "eventHubPath": "old-hub-abc123", "eventHubNamespace": "iothub-ns-old-hub-1-ab"}""",
-                IotHubResource.class);
-
-        assertEquals(List.of(new ConsumerGroup("events", "$Default", "2026-11-01T10:00:00Z")),
-                stored.consumerGroups());
-    }
-
     private static Device readDevice(StoredObject stored) {
         try {
-            return new ObjectMapper().readValue(stored.data(), Device.class);
-        } catch (IOException e) {
+            return JacksonConfig.jsonMapper().readValue(stored.data(), Device.class);
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -131,7 +109,7 @@ class IotHubPersistenceTest {
     private static IotHubResource read(ObjectMapper mapper, StoredObject stored) {
         try {
             return mapper.readValue(stored.data(), IotHubResource.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

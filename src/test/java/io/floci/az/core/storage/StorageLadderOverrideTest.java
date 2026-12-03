@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 @TestProfile(StorageLadderOverrideTest.EmailPersistentProfile.class)
 @DisplayName("StorageFactory — a per-service mode override overrides only that service")
-class StorageLadderOverrideTest {
+public class StorageLadderOverrideTest {
 
     /**
      * Email, search and IoT Hub are pinned to {@code persistent} while the global mode stays {@code memory}.

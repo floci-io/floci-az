@@ -2,6 +2,7 @@ package io.floci.az.services.iothub;
 
 import io.floci.az.core.AzureRequest;
 import io.floci.az.services.iothub.IotHubModels.AccessPolicy;
+import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
 
 import javax.crypto.Mac;
@@ -28,10 +29,13 @@ import java.util.stream.Collectors;
  * HMAC-SHA256 of the URL-encoded, lower-case resource URI, a newline and the expiry, keyed with a policy key decoded
  * from base64.
  *
+ * <p>A device signs the token it connects with the same way, with one of its own symmetric keys, for
+ * {@code sr={host}/devices/{deviceId}} and without {@code skn}: see {@link #checkDevice}.
+ *
  * <p>Every registry request is checked, whatever the parity overrides: the hub's keys are what tell its callers
  * apart. Nothing here logs the token, its signature or a key.
  */
-final class IotHubSas {
+public final class IotHubSas {
 
     private static final String SCHEME = "SharedAccessSignature ";
     private static final String HMAC = "HmacSHA256";
@@ -44,7 +48,109 @@ final class IotHubSas {
         WRITE
     }
 
+    /** Which of a device's two keys signed its token. */
+    public enum DeviceKey {
+        PRIMARY,
+        SECONDARY
+    }
+
+    /**
+     * What checking a device's token found: why the device may not connect, or, when it may, until when and with
+     * which key. A session signed with a key stays valid while that key does, and ends at the expiry.
+     *
+     * @param refusal   why the token is refused, or empty when it is good
+     * @param expiresAt the token's {@code se}, in seconds since the epoch; 0 when refused
+     * @param key       the key that signed the token; null when refused
+     */
+    public record DeviceCheck(Optional<String> refusal, long expiresAt, DeviceKey key) {
+
+        static DeviceCheck refused(String reason) {
+            return new DeviceCheck(Optional.of(reason), 0, null);
+        }
+
+        public boolean accepted() {
+            return refusal.isEmpty();
+        }
+    }
+
     private IotHubSas() {
+    }
+
+    /**
+     * Checks the token a device connects with, as the MQTT password carries it: a shared access signature for
+     * {@code {hostName}/devices/{deviceId}}, signed with the device's primary or secondary key, unexpired, and with
+     * no {@code skn}. The device ID in the resource matches case-sensitively, as device IDs do; the host name
+     * ignores case. The device must be enabled and authenticate with symmetric keys.
+     *
+     * <p>A token signed with a policy's key ({@code skn} set, a policy with {@code DeviceConnect}) is refused:
+     * floci-az accepts device keys only.
+     *
+     * @param token    the token, {@code SharedAccessSignature sr=...&sig=...&se=...}
+     * @param hostName the hub's host name, such as {@code my-hub.azure-devices.net}
+     * @param device   the device the connection names, as the registry holds it now
+     */
+    public static DeviceCheck checkDevice(String token, String hostName, Device device, Instant now) {
+        if (token == null || !token.regionMatches(true, 0, SCHEME, 0, SCHEME.length())) {
+            return DeviceCheck.refused("The password is not a shared access signature.");
+        }
+        Map<String, String> raw = fields(token.substring(SCHEME.length()));
+        Map<String, String> fields = new HashMap<>();
+        for (Map.Entry<String, String> field : raw.entrySet()) {
+            Optional<String> decoded = decode(field.getValue());
+            if (decoded.isEmpty()) {
+                return DeviceCheck.refused("The shared access signature is malformed.");
+            }
+            fields.put(field.getKey(), decoded.get());
+        }
+        String resource = fields.get("sr");
+        String signature = fields.get("sig");
+        String expiry = fields.get("se");
+        if (resource == null || signature == null || expiry == null) {
+            return DeviceCheck.refused("The shared access signature is malformed.");
+        }
+        if (fields.containsKey("skn")) {
+            return DeviceCheck.refused("A token signed with a shared access policy cannot connect a device:"
+                    + " sign it with the device's own key.");
+        }
+        if (!namesDevice(resource, hostName, device.deviceId())) {
+            return DeviceCheck.refused("The shared access signature is for another resource.");
+        }
+        long expiresAt;
+        try {
+            expiresAt = Long.parseLong(expiry);
+        } catch (NumberFormatException malformed) {
+            return DeviceCheck.refused("The shared access signature's expiry is malformed.");
+        }
+        if (expiresAt <= now.getEpochSecond()) {
+            return DeviceCheck.refused("The shared access signature has expired.");
+        }
+        if (!"sas".equals(device.authType())) {
+            return DeviceCheck.refused("The device does not authenticate with symmetric keys.");
+        }
+        Optional<DeviceKey> key = signedBy(device.primaryKey(), device.secondaryKey(), raw.get("sr"), expiry,
+                signature).map(primary -> primary ? DeviceKey.PRIMARY : DeviceKey.SECONDARY);
+        if (key.isEmpty()) {
+            return DeviceCheck.refused("The shared access signature is not valid for this device.");
+        }
+        if (!device.enabled()) {
+            return DeviceCheck.refused("The device is disabled.");
+        }
+        return new DeviceCheck(Optional.empty(), expiresAt, key.get());
+    }
+
+    /** Whether {@code resource} is exactly {@code {hostName}/devices/{deviceId}}, the host ignoring case. */
+    private static boolean namesDevice(String resource, String hostName, String deviceId) {
+        String rest = resource;
+        int scheme = rest.indexOf("://");
+        if (scheme >= 0) {
+            rest = rest.substring(scheme + 3);
+        }
+        int slash = rest.indexOf('/');
+        if (slash < 0) {
+            return false;
+        }
+        String host = withoutPort(rest.substring(0, slash).toLowerCase(Locale.ROOT));
+        return host.equals(hostName.toLowerCase(Locale.ROOT)) && rest.substring(slash).equals("/devices/" + deviceId);
     }
 
     /**
@@ -95,7 +201,8 @@ final class IotHubSas {
                 // Policy names match ignoring case, as the ARM side matches them.
                 .filter(candidate -> candidate.keyName().equalsIgnoreCase(keyName))
                 .findFirst();
-        if (policy.isEmpty() || !signedBy(policy.get(), raw.get("sr"), expiry, signature)) {
+        if (policy.isEmpty() || signedBy(policy.get().primaryKey(), policy.get().secondaryKey(), raw.get("sr"),
+                expiry, signature).isEmpty()) {
             return Optional.of("The shared access signature is not valid for this hub.");
         }
         if (!permits(policy.get().rights(), access)) {
@@ -164,23 +271,29 @@ final class IotHubSas {
     }
 
     /**
-     * Whether {@code signature} is the policy's primary or secondary key signing the resource until the expiry. The
-     * resource is signed as the token carries it, URL-encoded: the documentation asks for it in lower case, and the
-     * az CLI signs the host name as the hub answers it, so both forms pass.
+     * Which key signed the resource until the expiry with {@code signature}: true for the primary, false for the
+     * secondary, empty for neither. The resource is signed as the token carries it, URL-encoded: the documentation
+     * asks for it in lower case, and the az CLI signs the host name as the hub answers it, so both forms pass.
      */
-    private static boolean signedBy(AccessPolicy policy, String encodedResource, String expiry, String signature) {
+    private static Optional<Boolean> signedBy(String primaryKey, String secondaryKey, String encodedResource,
+                                              String expiry, String signature) {
         byte[] sent;
         try {
             sent = Base64.getDecoder().decode(signature);
         } catch (IllegalArgumentException notBase64) {
-            return false;
+            return Optional.empty();
         }
         // The caller has decoded sr already, so it decodes here too.
         String decoded = decode(encodedResource).orElseThrow();
         List<String> signed = List.of(encodedResource + "\n" + expiry,
                 URLEncoder.encode(decoded.toLowerCase(Locale.ROOT), StandardCharsets.UTF_8) + "\n" + expiry);
-        return signed.stream().anyMatch(toSign -> matches(policy.primaryKey(), toSign, sent)
-                || matches(policy.secondaryKey(), toSign, sent));
+        if (signed.stream().anyMatch(toSign -> matches(primaryKey, toSign, sent))) {
+            return Optional.of(true);
+        }
+        if (signed.stream().anyMatch(toSign -> matches(secondaryKey, toSign, sent))) {
+            return Optional.of(false);
+        }
+        return Optional.empty();
     }
 
     private static boolean matches(String base64Key, String toSign, byte[] sent) {

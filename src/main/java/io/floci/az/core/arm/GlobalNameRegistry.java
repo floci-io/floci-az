@@ -39,7 +39,7 @@ import java.util.stream.Collectors;
  * stored the resource cannot lose it to another resource.
  *
  * <p>Nothing is persisted: the registry rebuilds from every {@link GlobalNameSource} on first use, and again after
- * {@code POST /_admin/reset}, so it cannot drift from the stores it mirrors.
+ * {@code POST /_floci/state/reset}, so it cannot drift from the stores it mirrors.
  */
 @ApplicationScoped
 public class GlobalNameRegistry implements Resettable {
@@ -192,7 +192,7 @@ public class GlobalNameRegistry implements Resettable {
         return Optional.ofNullable(names.get(key(cloud, suffix, name))).map(Entry::owner);
     }
 
-    /** {@code POST /_admin/reset}: the stores are cleared too, so the next use rebuilds from them. */
+    /** {@code POST /_floci/state/reset}: the stores are cleared too, so the next use rebuilds from them. */
     @Override
     public synchronized void clear() {
         names.clear();

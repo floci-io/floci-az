@@ -1,11 +1,9 @@
 package io.floci.az.services.servicebus;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
@@ -17,6 +15,8 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -86,9 +86,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
     private static final String SB_COUNT_NS = "http://schemas.microsoft.com/netservices/2011/06/servicebus";
     private static final DateTimeFormatter ISO8601 = ServiceBusModels.ISO8601;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private final EmulatorConfig config;
     private final ServiceBusNamespaceManager namespaceManager;
@@ -1707,7 +1705,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
             if (is == null) return "";
             byte[] bytes = is.readAllBytes();
             return new String(bytes, StandardCharsets.UTF_8);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return "";
         }
     }
@@ -1813,7 +1811,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         return errorAtom(404, message);
     }
 
-    /** Wipes all Service Bus data — used by {@code POST /_admin/reset}. */
+    /** Wipes all Service Bus data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
     }

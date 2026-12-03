@@ -1,9 +1,8 @@
 package io.floci.az.services.apim;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmPaths;
@@ -24,8 +23,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -43,7 +43,7 @@ import java.util.UUID;
 public class ApiManagementService implements GlobalNameSource {
 
     private static final Logger LOG = Logger.getLogger(ApiManagementService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Every service, keyed by its canonical id. Services were kept in memory before this store, so no entry was ever
@@ -563,15 +563,15 @@ public class ApiManagementService implements GlobalNameSource {
         try {
             JsonNode document = MAPPER.readTree(value);
             JsonNode info = document.path("info");
-            if (!apiProperties.containsKey("displayName") && info.path("title").isTextual()) {
-                apiProperties.put("displayName", info.path("title").asText());
+            if (!apiProperties.containsKey("displayName") && info.path("title").isString()) {
+                apiProperties.put("displayName", info.path("title").asString());
             }
             JsonNode paths = document.path("paths");
             if (!paths.isObject()) {
                 return;
             }
             operations.keySet().removeIf(k -> k.startsWith(apiKey(sub, rg, serviceName, apiId) + "/operations/"));
-            paths.fields().forEachRemaining(pathEntry -> importOpenApiPath(sub, rg, serviceName, apiId,
+            paths.properties().iterator().forEachRemaining(pathEntry -> importOpenApiPath(sub, rg, serviceName, apiId,
                     pathEntry.getKey(), pathEntry.getValue()));
         } catch (Exception e) {
             LOG.warnf("Ignoring unsupported OpenAPI import for API %s: %s", apiId, e.getMessage());
@@ -583,14 +583,14 @@ public class ApiManagementService implements GlobalNameSource {
         if (!pathItem.isObject()) {
             return;
         }
-        pathItem.fields().forEachRemaining(methodEntry -> {
+        pathItem.properties().iterator().forEachRemaining(methodEntry -> {
             String method = methodEntry.getKey().toUpperCase();
             if (!isOpenApiHttpMethod(method)) {
                 return;
             }
             JsonNode operation = methodEntry.getValue();
-            String operationId = operation.path("operationId").isTextual()
-                    ? operation.path("operationId").asText()
+            String operationId = operation.path("operationId").isString()
+                    ? operation.path("operationId").asString()
                     : generatedOperationId(method, path);
             Map<String, Object> properties = new LinkedHashMap<>();
             properties.put("displayName", firstNonBlank(textValue(operation.path("summary")), operationId));
@@ -1020,7 +1020,7 @@ public class ApiManagementService implements GlobalNameSource {
     }
 
     private static String textValue(JsonNode node) {
-        return node != null && node.isTextual() ? node.asText() : null;
+        return node != null && node.isString() ? node.asString() : null;
     }
 
     private static boolean isOpenApiHttpMethod(String method) {
