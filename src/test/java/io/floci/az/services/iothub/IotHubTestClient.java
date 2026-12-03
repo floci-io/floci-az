@@ -39,6 +39,13 @@ public final class IotHubTestClient {
         given().contentType("application/json").body(HUB_BODY).when().put(hubPath(name) + API).then().statusCode(201);
     }
 
+    /** Creates {@code name} with the SKU {@code sku} and {@code capacity} units. */
+    static void createHub(String name, String sku, int capacity) {
+        given().contentType("application/json")
+            .body("{\"location\": \"westus2\", \"sku\": {\"name\": \"" + sku + "\", \"capacity\": " + capacity + "}}")
+            .when().put(hubPath(name) + API).then().statusCode(201);
+    }
+
     static void deleteHub(String name) {
         given().when().delete(hubPath(name) + API).then().statusCode(200);
     }

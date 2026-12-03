@@ -5,13 +5,16 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.iothub.IotHubModels.Device;
+import io.floci.az.services.iothub.mqtt.IotHubMqttSessions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,9 +66,13 @@ public class IotHubDevices {
     /** Guards a read of a device followed by its write, so the ETag conditions and the write are one step. */
     private final Object writeLock = new Object();
 
+    /** The devices connected over MQTT: a write that revokes what authorized one ends its session. */
+    private final IotHubMqttSessions sessions;
+
     @Inject
-    public IotHubDevices(StorageFactory storageFactory) {
+    public IotHubDevices(StorageFactory storageFactory, IotHubMqttSessions sessions) {
         this.storage = storageFactory.create(STORE);
+        this.sessions = sessions;
     }
 
     /** The lock a check-then-write of a device takes. */
@@ -87,11 +94,37 @@ public class IotHubDevices {
         } catch (JacksonException e) {
             throw new IllegalStateException("A device identity could not be written as JSON", e);
         }
+        sessions.deviceChanged(registry.hub(), registry.incarnation(), device.deviceId(), Optional.of(device));
+    }
+
+    /**
+     * Stores {@code updated} in {@code registry} in one batch, so a persistent backend saves once rather than once
+     * per device, as {@code devices/keys/regenerate} renews many devices at a time.
+     */
+    void putAll(Registry registry, Collection<Device> updated) {
+        if (updated.isEmpty()) {
+            return;
+        }
+        Map<String, StoredObject> puts = new LinkedHashMap<>();
+        for (Device device : updated) {
+            String key = key(registry, device.deviceId());
+            try {
+                puts.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(device), Map.of(), Instant.now(),
+                        device.etag()));
+            } catch (JacksonException e) {
+                throw new IllegalStateException("A device identity could not be written as JSON", e);
+            }
+        }
+        storage.applyBatch(puts, Set.of());
+        for (Device device : updated) {
+            sessions.deviceChanged(registry.hub(), registry.incarnation(), device.deviceId(), Optional.of(device));
+        }
     }
 
     /** Removes the device {@code deviceId} of {@code registry}. */
     void delete(Registry registry, String deviceId) {
         storage.delete(key(registry, deviceId));
+        sessions.deviceChanged(registry.hub(), registry.incarnation(), deviceId, Optional.empty());
     }
 
     /** The devices of {@code registry}, by device ID, in ordinal order so that paging is stable. */
@@ -100,6 +133,28 @@ public class IotHubDevices {
         return storage.scan(key -> key.startsWith(prefix)).stream()
                 .map(IotHubDevices::decode)
                 .sorted(Comparator.comparing(Device::deviceId))
+                .toList();
+    }
+
+    /** The device IDs of {@code registry}, in the order {@link #list} gives, read from the keys alone. */
+    public List<String> ids(Registry registry) {
+        String prefix = prefix(registry);
+        return storage.keys().stream()
+                .filter(key -> key.startsWith(prefix))
+                .map(key -> key.substring(prefix.length()))
+                .sorted()
+                .toList();
+    }
+
+    /**
+     * The devices of {@code registry} from the {@code offset}th, at most {@code limit} of them, in the order
+     * {@link #list} gives: only those are read, so a page costs its own size rather than the registry's.
+     */
+    public List<Device> page(Registry registry, List<String> ids, int offset, int limit) {
+        int start = Math.min(offset, ids.size());
+        int end = start + Math.min(limit, ids.size() - start);
+        return ids.subList(start, end).stream()
+                .flatMap(id -> get(registry, id).stream())
                 .toList();
     }
 
@@ -116,11 +171,13 @@ public class IotHubDevices {
      */
     public void deleteAll(String cloud, String hub) {
         deleteKeysStartingWith(namePrefix(cloud, hub));
+        sessions.hubDeleted(hub);
     }
 
     /** Forgets every device: {@code POST /_floci/state/reset}. */
     public void clear() {
         deleteKeysStartingWith(KEY_PREFIX);
+        sessions.closeAll();
     }
 
     /** Deletes in one batch, so a persistent backend saves once rather than once per device. */

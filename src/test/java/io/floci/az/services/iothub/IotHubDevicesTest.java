@@ -2,6 +2,8 @@ package io.floci.az.services.iothub;
 
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.services.iothub.IotHubModels.Device;
+import io.floci.az.services.iothub.mqtt.IotHubMqttSessions;
+import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.Response;
@@ -17,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.az.services.iothub.IotHubTestClient.API;
 import static io.floci.az.services.iothub.IotHubTestClient.SERVICE_API;
@@ -56,6 +59,12 @@ class IotHubDevicesTest {
 
     @Inject
     IotHubDevices devices;
+
+    @Inject
+    IotHubArmService arm;
+
+    @Inject
+    IotHubMqttSessions sessions;
 
     @BeforeEach
     void reset() {
@@ -401,6 +410,10 @@ class IotHubDevicesTest {
     @Test
     void theHubsViewsCountTheRegistry() {
         createHub("devhub-stats");
+        given().when().get(hubPath("devhub-stats") + "/IotHubStats" + API).then().statusCode(200)
+            .body("totalDeviceCount", equalTo(0))
+            .body("enabledDeviceCount", equalTo(0))
+            .body("disabledDeviceCount", equalTo(0));
         create("devhub-stats", "on").then().statusCode(200);
         create("devhub-stats", "off").then().statusCode(200);
         owner("devhub-stats").header("If-Match", "\"*\"").body("{\"deviceId\": \"off\", \"status\": \"disabled\"}")
@@ -412,19 +425,6 @@ class IotHubDevicesTest {
             .body("disabledDeviceCount", equalTo(1));
         given().when().get(hubPath("devhub-stats") + "/quotaMetrics" + API).then().statusCode(200)
             .body("value.find { it.name == 'TotalDeviceCount' }.currentValue", equalTo(2));
-    }
-
-    @Test
-    void deletingAHubDeletesItsDevices() {
-        createHub("devhub-cascade");
-        create("devhub-cascade", "d1").then().statusCode(200);
-
-        deleteHub("devhub-cascade");
-        createHub("devhub-cascade");
-
-        owner("devhub-cascade").when().get("/devices/d1" + SERVICE_API).then().statusCode(404);
-        given().when().get(hubPath("devhub-cascade") + "/IotHubStats" + API).then().statusCode(200)
-            .body("totalDeviceCount", equalTo(0));
     }
 
     @Test
@@ -464,21 +464,72 @@ class IotHubDevicesTest {
     }
 
     @Test
-    void aHubCreatedAgainNeverSeesTheDevicesAnEarlierHubLeft() {
+    void deletingAHubDeletesItsDevicesAndAHubCreatedAgainSeesNone() {
         // The devices of an earlier hub of the name whose cleanup a restart interrupted: they stay under its
         // incarnation, which the new hub does not share (a random int, so a clash is a 1 in 2^32 chance).
-        devices.put(new IotHubDevices.Registry(CloudCatalog.PUBLIC_CLOUD, "devhub-again", 12345),
-                new Device("left", "1", 1, "enabled", null, "0001-01-01T00:00:00Z", "sas", null, null, null, null,
-                        false, null, List.of()));
+        IotHubDevices.Registry earlier = new IotHubDevices.Registry(CloudCatalog.PUBLIC_CLOUD, "devhub-again", 12345);
+        devices.put(earlier, new Device("left", "1", 1, "enabled", null, "0001-01-01T00:00:00Z", "sas", null, null,
+                null, null, false, null, List.of()));
         createHub("devhub-again");
-
         owner("devhub-again").when().get("/devices/left" + SERVICE_API).then().statusCode(404);
+        create("devhub-again", "d1").then().statusCode(200);
         given().when().get(hubPath("devhub-again") + "/IotHubStats" + API).then().statusCode(200)
-            .body("totalDeviceCount", equalTo(0));
+            .body("totalDeviceCount", equalTo(1));
+        IotHubRef hub = arm.findByHost("devhub-again.azure-devices.net").orElseThrow();
+        IotHubDevices.Registry current = new IotHubDevices.Registry(hub.cloud(), hub.name(), hub.incarnation());
+        assertEquals(1, devices.list(current).size());
 
         // Deleting the hub clears every incarnation's devices under the name.
         deleteHub("devhub-again");
-        assertTrue(devices.list(new IotHubDevices.Registry(CloudCatalog.PUBLIC_CLOUD, "devhub-again", 12345))
-                .isEmpty());
+        assertTrue(devices.list(current).isEmpty());
+        assertTrue(devices.list(earlier).isEmpty());
+
+        createHub("devhub-again");
+        owner("devhub-again").when().get("/devices/d1" + SERVICE_API).then().statusCode(404);
+        given().when().get(hubPath("devhub-again") + "/IotHubStats" + API).then().statusCode(200)
+            .body("totalDeviceCount", equalTo(0));
+    }
+
+    /**
+     * The registry writes that end a device's MQTT session. Which change revokes a session is
+     * {@code IotHubMqttSessionsTest}'s; this checks the data plane's writes reach the session table.
+     */
+    @Test
+    void registryWritesEndTheMqttSessionsTheyRevoke() {
+        createHub("devhub-revoke");
+        IotHubRef hub = arm.findByHost("devhub-revoke.azure-devices.net").orElseThrow();
+        AtomicInteger closed = new AtomicInteger();
+        Runnable open = () -> {
+            Response device = owner("devhub-revoke").when().get("/devices/d1" + SERVICE_API);
+            sessions.open(new IotHubMqttSessions.Session(hub, "d1", device.path("generationId"), true,
+                    device.path("authentication.symmetricKey.primaryKey"), closed::incrementAndGet));
+        };
+
+        create("devhub-revoke", "d1").then().statusCode(200);
+        open.run();
+        regenerate("devhub-revoke", "secondaryKey");
+        assertEquals(0, closed.get(), "a new secondary key leaves a primary-signed session alone");
+        regenerate("devhub-revoke", "primaryKey");
+        assertEquals(1, closed.get(), "renewing the signing key");
+
+        open.run();
+        owner("devhub-revoke").header("If-Match", "\"*\"").body("{\"deviceId\": \"d1\", \"status\": \"disabled\"}")
+            .when().put("/devices/d1" + SERVICE_API).then().statusCode(200);
+        assertEquals(2, closed.get(), "disabling the device");
+
+        open.run();
+        owner("devhub-revoke").header("If-Match", "\"*\"").when().delete("/devices/d1" + SERVICE_API)
+            .then().statusCode(204);
+        assertEquals(3, closed.get(), "deleting the device");
+
+        create("devhub-revoke", "d1").then().statusCode(200);
+        open.run();
+        deleteHub("devhub-revoke");
+        assertEquals(4, closed.get(), "deleting the hub");
+    }
+
+    private static void regenerate(String hub, String which) {
+        owner(hub).body("{\"policyKey\": \"" + which + "\", \"devices\": [{\"id\": \"d1\"}]}")
+            .when().post("/devices/keys/regenerate" + SERVICE_API).then().statusCode(200);
     }
 }

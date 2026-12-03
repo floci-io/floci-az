@@ -159,6 +159,13 @@
             <version>${artemis.version}</version>
             <scope>provided</scope>
         </dependency>
+        <!-- The IoT Hub broker extension's MQTT interceptor; the image ships this jar. -->
+        <dependency>
+            <groupId>org.apache.artemis</groupId>
+            <artifactId>artemis-mqtt-protocol</artifactId>
+            <version>${artemis.version}</version>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-junit</artifactId>
@@ -167,6 +174,13 @@
         <dependency>
             <groupId>io.rest-assured</groupId>
             <artifactId>rest-assured</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- An unmodified MQTT 3.1.1 client for the IoT Hub MQTT tests -->
+        <dependency>
+            <groupId>org.eclipse.paho</groupId>
+            <artifactId>org.eclipse.paho.client.mqttv3</artifactId>
+            <version>1.2.5</version>
             <scope>test</scope>
         </dependency>
         <dependency>

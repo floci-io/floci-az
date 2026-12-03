@@ -227,7 +227,10 @@ public class BannerLogger {
                     : String.format("     %-10s [disabled]\n", "queries"));
         }
         if (config.services().iothub().enabled()) {
-            sb.append(serviceStatus("iothub", true, getStorageMode("iothub")));
+            sb.append(config.services().iothub().mqtt().enabled()
+                    ? serviceStatusDocker("iothub", true, "mqtt:" + config.services().iothub().mqtt().port()
+                            + "  (broker per hub)  storage:" + getStorageMode("iothub"))
+                    : serviceStatus("iothub", true, getStorageMode("iothub")));
         }
         LOGGER.info(sb.toString());
         LOGGER.info(webConsoleLine(config));

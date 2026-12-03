@@ -374,6 +374,11 @@ floci-az:
         start-timeout-seconds: 120   # how long a query waits for the pull and start before answering 503
     iothub:
       enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
+      mqtt:
+        enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
+        port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)
+        artemis-image: "apache/artemis:2.57.0"
+        max-pending-bytes: 10485760   # telemetry a hub's broker holds before floci-az takes it; a full backlog disconnects the publisher
     arm:
       enabled: true       # central management plane (/providers, /subscriptions, resource groups). Disabling turns OFF all ARM-based services.
       default-subscription-id: "00000000-0000-0000-0000-000000000001"   # always exists; listed first by GET /subscriptions (what az login selects)

@@ -52,7 +52,8 @@ SUITE_ENV_PYTHON = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_HOST=floci-az-servicebus-default \
 	-e SERVICEBUS_AMQP_PORT=5672 \
 	-e SERVICEBUS_NAMESPACE=default \
-	-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true
+	-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true \
+	-e IOTHUB_MQTT_HOST=floci-az
 SUITE_ENV_JAVA   = $(POD_IDENTITY_ENV) \
 	--add-host devstoreaccount1.dfs.core.windows.net:127.0.0.1 \
 	-e FLOCI_AZ_ABFS_LOOPBACK=true \
@@ -86,7 +87,9 @@ AZD_EMULATOR_ENV = -e FLOCI_AZ_TLS_PUBLIC_HOSTS=true \
 	-e FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE=true
 # test_redis.py checks the cache's SSL port against floci-az's CA, so the python emulator serves Redis TLS.
 REDIS_TLS_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true
-PYTHON_EMULATOR_ENV = $(SERVICEBUS_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV)
+# test_iothub_mqtt.py connects a device with azure-iot-device, which needs the MQTT front door and a broker per hub.
+IOTHUB_MQTT_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true
+PYTHON_EMULATOR_ENV = $(SERVICEBUS_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV) $(IOTHUB_MQTT_EMULATOR_ENV)
 
 # PARITY=azure (or strict) starts the emulator of any Docker compat session at that floci-az.parity
 # level: `make test-terraform-compat PARITY=azure`. Empty keeps the default level. The nightly parity
@@ -471,7 +474,7 @@ test-azd:
 
 compat-docker:
 	$(MAKE) compat-build
-	$(MAKE) compat-run FLOCI_AZ_COMPAT_EXTRA_ENV="$(JAVA_EMULATOR_ENV) $(AZD_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV)"
+	$(MAKE) compat-run FLOCI_AZ_COMPAT_EXTRA_ENV="$(JAVA_EMULATOR_ENV) $(AZD_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV) $(IOTHUB_MQTT_EMULATOR_ENV)"
 	@mkdir -p $(COMPAT_RESULTS)/azd $(COMPAT_RESULTS)/python $(COMPAT_RESULTS)/node $(COMPAT_RESULTS)/java $(COMPAT_RESULTS)/dotnet $(COMPAT_RESULTS)/cpp $(COMPAT_RESULTS)/terraform $(COMPAT_RESULTS)/opentofu $(COMPAT_RESULTS)/azcli
 	@EXIT=0; \
 	$(MAKE) compat-python-image || EXIT=$$?; \
