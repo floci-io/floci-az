@@ -2219,6 +2219,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         ? DATALAKE_DIRECTORY_PERMISSIONS
                         : DATALAKE_FILE_PERMISSIONS))
                 .header("x-ms-request-server-encrypted", "true");
+        if (!implicitDirectory) {
+            // An implicit directory has no stored object, so no creation time to report
+            builder.header("x-ms-creation-time", RFC1123_DATE_TIME.format(creationTime(source)));
+        }
         if (customerProvidedKeySha256 != null) {
             builder.header("x-ms-encryption-key-sha256", customerProvidedKeySha256);
         }

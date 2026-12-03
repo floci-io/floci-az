@@ -260,6 +260,29 @@ class DataLakeCompatibilityTest {
     }
 
     @Test
+    @DisplayName("path properties: creation time matches the blob endpoint")
+    void pathPropertiesReportCreationTime() {
+        String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        DataLakeFileSystemClient fileSystem = client.createFileSystem(name);
+        try {
+            DataLakeDirectoryClient directory = fileSystem.createDirectory("dir");
+            DataLakeFileClient file = fileSystem.createFile("dir/file.txt");
+            BlobContainerClient container = new BlobContainerClientBuilder()
+                    .endpoint(EmulatorConfig.httpBase() + "/" + EmulatorConfig.ACCOUNT)
+                    .credential(new StorageSharedKeyCredential(EmulatorConfig.ACCOUNT, EmulatorConfig.DEV_KEY))
+                    .containerName(name)
+                    .buildClient();
+
+            assertEquals(container.getBlobClient("dir").getProperties().getCreationTime(),
+                    directory.getProperties().getCreationTime());
+            assertEquals(container.getBlobClient("dir/file.txt").getProperties().getCreationTime(),
+                    file.getProperties().getCreationTime());
+        } finally {
+            client.deleteFileSystem(name);
+        }
+    }
+
+    @Test
     @DisplayName("rename: moves a directory tree through dfs endpoint")
     void renameDirectoryMovesDescendants() {
         String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);

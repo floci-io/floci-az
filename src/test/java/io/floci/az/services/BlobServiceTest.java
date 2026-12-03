@@ -3042,6 +3042,42 @@ public class BlobServiceTest {
     }
 
     @Test
+    void dataLakePathStatusReportsTheCreationTimeOfStoredPaths() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.core.windows.net";
+        given().header("Host", dfsHost)
+            .when().put("/{container}/dir?resource=directory", CONTAINER)
+            .then().statusCode(201);
+        given().header("Host", dfsHost)
+            .when().put("/{container}/dir/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+        // A blob written through the Blob endpoint leaves its directory implicit
+        given().header("x-ms-blob-type", "BlockBlob")
+            .body("data")
+            .when().put("/{account}/{container}/implicit/file.txt", ACCOUNT, CONTAINER)
+            .then().statusCode(201);
+
+        for (String path : new String[] {"dir", "dir/file.txt"}) {
+            String blobCreationTime = given()
+                .when().head("/{account}/{container}/" + path, ACCOUNT, CONTAINER)
+                .then().statusCode(200)
+                .extract().header("x-ms-creation-time");
+            given().header("Host", dfsHost)
+                .when().head("/{container}/" + path, CONTAINER)
+                .then()
+                .statusCode(200)
+                .header("x-ms-creation-time", equalTo(blobCreationTime));
+        }
+
+        given().header("Host", dfsHost)
+            .when().head("/{container}/implicit", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("x-ms-resource-type", "directory")
+            .header("x-ms-creation-time", nullValue());
+    }
+
+    @Test
     void dataLakeListMissingFilesystemReturnsNotFound() {
         given()
             .header("Host", ACCOUNT + ".dfs.core.windows.net")
