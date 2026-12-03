@@ -14,6 +14,7 @@ import com.azure.messaging.servicebus.administration.models.CreateTopicOptions;
 import com.azure.messaging.servicebus.administration.models.QueueProperties;
 import com.azure.messaging.servicebus.models.AbandonOptions;
 import com.azure.messaging.servicebus.models.DeadLetterOptions;
+import com.azure.messaging.servicebus.models.ServiceBusMessageState;
 import com.azure.messaging.servicebus.models.ServiceBusReceiveMode;
 import com.azure.messaging.servicebus.models.SubQueue;
 import org.junit.jupiter.api.Assumptions;
@@ -882,6 +883,10 @@ class ServiceBusCompatibilityTest {
         }
 
         try (ServiceBusReceiverClient receiver = peekLockReceiver(queue)) {
+            ServiceBusReceivedMessage peeked = receiver.peekMessage();
+            assertNotNull(peeked, "peek returns a scheduled message");
+            assertEquals(ServiceBusMessageState.SCHEDULED, peeked.getState());
+            assertEquals(sequenceNumber, peeked.getSequenceNumber());
             assertEquals(0, receiver.receiveMessages(1, Duration.ofSeconds(1)).stream().count(),
                     "a scheduled message is not delivered before its time");
             ServiceBusReceivedMessage msg = receiver.receiveMessages(1, RECV_TIMEOUT).stream()
@@ -889,7 +894,6 @@ class ServiceBusCompatibilityTest {
             assertNotNull(msg, "the scheduled message is delivered after its time");
             assertFalse(OffsetDateTime.now().isBefore(scheduledTime.minus(Duration.ofMillis(500))),
                     "received before its scheduled time " + scheduledTime);
-            assertEquals(sequenceNumber, msg.getSequenceNumber());
             assertEquals("scheduled", msg.getBody().toString());
             receiver.complete(msg);
         }

@@ -260,13 +260,23 @@ Manage subscription rules through the management plane instead, as
 
 `ScheduleMessageAsync` and `ScheduleMessagesAsync` (and their counterparts in the other SDKs) return the
 messages' sequence numbers, and a scheduled message is not received before its scheduled enqueue time.
-`CancelScheduledMessageAsync` removes it; on a topic, it is removed from every subscription. A sequence
-number that names no scheduled message, including one already enqueued, is ignored. A message sent with
-`ScheduledEnqueueTime` set is held the same way. Three differences from Azure remain: on a topic, each
-subscription receives the message under a sequence number of its own rather than the one the schedule
-call returned (cancelling with the returned number still works), a scheduled message is not returned
-by peek until it is enqueued, and a `txn-id` on a schedule request is ignored: the
-messages are scheduled at once, outside the transaction.
+A message sent with `ScheduledEnqueueTime` set is held the same way. As in
+[Azure](https://learn.microsoft.com/azure/service-bus-messaging/message-browsing), peek on a queue
+returns its scheduled messages with the `Scheduled` state, in sequence order with the active ones, and
+peek on a subscription returns none, because a topic holds its scheduled messages.
+
+`CancelScheduledMessageAsync` removes a scheduled message; on a topic, it is removed from every
+subscription. As Azure answers, a sequence number that names no message still scheduled (unknown,
+already cancelled, or already enqueued) fails the whole request with `MessageNotFound`, and nothing in it
+is cancelled.
+
+Three differences from Azure remain. Azure gives a scheduled message a new sequence number when it is
+enqueued; floci-az keeps the scheduled one on a queue, while each subscription of a topic receives its
+own. Azure holds a topic's scheduled message in the topic and delivers it to the subscriptions that
+exist when it is enqueued; floci-az delivers it to the subscriptions that exist and match when it is
+scheduled, so with none it is dropped, and cancelling it fails with `MessageNotFound`. A `txn-id` on a
+schedule request is ignored, as floci-az does not support message transactions: the messages are
+scheduled at once.
 
 ## Connection String
 

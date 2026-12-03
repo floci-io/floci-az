@@ -12,6 +12,7 @@ import org.apache.activemq.artemis.core.server.RoutingContext;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPMessage;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPStandardMessage;
+import org.apache.activemq.artemis.utils.collections.LinkedListIterator;
 import org.apache.qpid.proton.Proton;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.Symbol;
@@ -25,6 +26,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -129,8 +131,8 @@ class ServiceBusManagementPluginTest {
 
     /**
      * A topic reaches each subscription through diverts, which copy the message under a new id;
-     * the copies carry the stamp of the sequence number the schedule reply gave. A message that is
-     * already enqueued, an unknown number, a dead-letter queue and another entity are left alone.
+     * the copies carry the stamp of the sequence number the schedule reply gave. Another scheduled
+     * message, a dead-letter queue and another entity are left alone.
      */
     @Test
     void cancelRemovesTheScheduledCopyFromEverySubscriptionOfATopic() throws Exception {
@@ -142,8 +144,7 @@ class ServiceBusManagementPluginTest {
         List<Binding> bindings = List.of(binding(first), binding(second), binding(deadLetters), binding(other));
         when(server.getPostOffice().getAllBindings()).thenAnswer(invocation -> bindings.stream());
 
-        List<Message> routed = route(server, request("com.microsoft:cancel-scheduled-message",
-                Map.of("sequence-numbers", new Long[]{7L, 99L})));
+        List<Message> routed = route(server, cancel(7L));
 
         verify(first).deleteReference(101L);
         verify(second).deleteReference(201L);
@@ -151,21 +152,88 @@ class ServiceBusManagementPluginTest {
         verify(deadLetters, never()).deleteReference(anyLong());
         verify(other, never()).deleteReference(anyLong());
         assertEquals(Map.of("statusCode", 200, "statusDescription", "OK"),
-                propertiesOnTheWire((AMQPMessage) routed.get(0)));
+                propertiesOnTheWire((AMQPMessage) routed.getLast()));
     }
 
+    /** A message sent with a scheduled enqueue time carries no stamp: its broker id is its sequence number. */
     @Test
-    void cancelRemovesTheScheduledMessageFromAQueue() throws Exception {
+    void cancelRemovesAMessageSentWithAScheduledEnqueueTime() throws Exception {
         ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
-        Queue orders = queue("orders", scheduled(7L, 7L), scheduled(8L, null));
+        Queue orders = queue("orders", scheduled(8L, null));
         List<Binding> bindings = List.of(binding(orders));
         when(server.getPostOffice().getAllBindings()).thenAnswer(invocation -> bindings.stream());
 
-        route(server, request("com.microsoft:cancel-scheduled-message",
-                Map.of("sequence-numbers", new Long[]{7L, 8L})));
+        List<Message> routed = route(server, cancel(8L));
 
-        verify(orders).deleteReference(7L);
         verify(orders).deleteReference(8L);
+        assertEquals(200, propertiesOnTheWire((AMQPMessage) routed.getLast()).get("statusCode"));
+    }
+
+    /**
+     * As Azure answers: a number that names no message still scheduled (unknown, cancelled, or
+     * already enqueued) fails the whole request with MessageNotFound, and the scheduled numbers
+     * beside it are not cancelled.
+     */
+    @Test
+    void cancellingANumberNotScheduledIsMessageNotFoundAndCancelsNothing() throws Exception {
+        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        Queue orders = queue("orders", scheduled(7L, 7L));
+        List<Binding> bindings = List.of(binding(orders));
+        when(server.getPostOffice().getAllBindings()).thenAnswer(invocation -> bindings.stream());
+
+        List<Message> routed = route(server, cancel(7L, 99L));
+
+        verify(orders, never()).deleteReference(anyLong());
+        assertEquals(Map.of("statusCode", 404,
+                        "statusDescription", "Messages not found. One or more sequence numbers missing.",
+                        "errorCondition", Symbol.valueOf("com.microsoft:message-not-found")),
+                propertiesOnTheWire((AMQPMessage) routed.getLast()));
+    }
+
+    /** Azure peeks a scheduled message in sequence order with the active ones, marked as scheduled. */
+    @Test
+    void peekReturnsScheduledMessagesInSequenceOrderMarkedAsScheduled() throws Exception {
+        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        Queue orders = queue("orders", pending(2L));
+        LinkedListIterator<MessageReference> iterator = mock(LinkedListIterator.class);
+        MessageReference first = active(1L);
+        MessageReference third = active(3L);
+        when(iterator.hasNext()).thenReturn(true, true, false);
+        when(iterator.next()).thenReturn(first, third);
+        when(orders.browserIterator()).thenReturn(iterator);
+        when(server.locateQueue(SimpleString.of("orders"))).thenReturn(orders);
+
+        AMQPMessage response = (AMQPMessage) route(server, request("com.microsoft:peek-message",
+                Map.of("from-sequence-number", 0L, "message-count", 10))).getLast();
+
+        List<?> messages = (List<?>) ((Map<?, ?>) ((AmqpValue) response.getBody()).getValue()).get("messages");
+        List<Map<Symbol, Object>> peeked = messages.stream()
+                .map(entry -> decode((Binary) ((Map<?, ?>) entry).get("message")).getMessageAnnotations().getValue())
+                .toList();
+        assertEquals(List.of(1L, 2L, 3L),
+                peeked.stream().map(annotations -> annotations.get(Symbol.valueOf("x-opt-sequence-number"))).toList());
+        assertEquals(Arrays.asList(null, 2, null),
+                peeked.stream().map(annotations -> annotations.get(Symbol.valueOf("x-opt-message-state"))).toList());
+    }
+
+    /** A topic holds its scheduled messages, so Azure shows none when a subscription is peeked. */
+    @Test
+    void peekOnASubscriptionLeavesScheduledMessagesOut() throws Exception {
+        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        Queue subscription = queue("orders/Subscriptions/first", pending(2L));
+        LinkedListIterator<MessageReference> iterator = mock(LinkedListIterator.class);
+        MessageReference first = active(1L);
+        when(iterator.hasNext()).thenReturn(true, false);
+        when(iterator.next()).thenReturn(first);
+        when(subscription.browserIterator()).thenReturn(iterator);
+        when(server.locateQueue(SimpleString.of("orders/Subscriptions/first"))).thenReturn(subscription);
+        AMQPMessage peek = request("com.microsoft:peek-message", Map.of("from-sequence-number", 0L, "message-count", 10));
+        peek.setAddress("orders/Subscriptions/first/$management");
+
+        AMQPMessage response = (AMQPMessage) route(server, peek).getLast();
+
+        List<?> messages = (List<?>) ((Map<?, ?>) ((AmqpValue) response.getBody()).getValue()).get("messages");
+        assertEquals(1, messages.size());
     }
 
     @Test
@@ -199,6 +267,34 @@ class ServiceBusManagementPluginTest {
         return reference;
     }
 
+    /** A message reference as the broker holds it in a queue, active or scheduled. */
+    private static MessageReference active(long messageId) {
+        AMQPStandardMessage message = AMQPStandardMessage.createMessage(messageId, 0, null, null, null, null, null,
+                null, null, new AmqpValue("body"));
+        message.setIngressTimestamp();
+        MessageReference reference = mock(MessageReference.class);
+        when(reference.getMessageID()).thenReturn(messageId);
+        when(reference.getMessage()).thenReturn(message);
+        return reference;
+    }
+
+    /** A reference the broker holds until its scheduled delivery time. */
+    private static MessageReference pending(long messageId) {
+        MessageReference reference = active(messageId);
+        when(reference.getScheduledDeliveryTime()).thenReturn(System.currentTimeMillis() + 60_000);
+        return reference;
+    }
+
+    private static org.apache.qpid.proton.message.Message decode(Binary encoded) {
+        org.apache.qpid.proton.message.Message message = Proton.message();
+        message.decode(encoded.getArray(), encoded.getArrayOffset(), encoded.getLength());
+        return message;
+    }
+
+    private static AMQPMessage cancel(Long... sequenceNumbers) {
+        return request("com.microsoft:cancel-scheduled-message", Map.of("sequence-numbers", sequenceNumbers));
+    }
+
     private static Binding binding(Queue queue) {
         QueueBinding binding = mock(QueueBinding.class);
         when(binding.getQueue()).thenReturn(queue);
@@ -219,19 +315,22 @@ class ServiceBusManagementPluginTest {
         return new Binary(buffer, 0, length);
     }
 
-    /** Runs the plugin on one request and returns every message it routes, the response last. */
-    private List<Message> route(ActiveMQServer server, AMQPMessage request) throws Exception {
-        return route(server, request, mock(RoutingContext.class));
+    /** Runs one plugin on the requests in turn and returns every message it routes, the last response last. */
+    private List<Message> route(ActiveMQServer server, AMQPMessage... requests) throws Exception {
+        return route(server, mock(RoutingContext.class), requests);
     }
 
-    private List<Message> route(ActiveMQServer server, AMQPMessage request, RoutingContext context) throws Exception {
+    private List<Message> route(ActiveMQServer server, RoutingContext context, AMQPMessage... requests)
+            throws Exception {
         try (URLClassLoader loader = jarLoader()) {
             ActiveMQServerPlugin plugin = (ActiveMQServerPlugin) Class.forName(
                     "io.floci.az.artemis.ServiceBusManagementPlugin", true, loader)
                     .getDeclaredConstructor().newInstance();
             plugin.registered(server);
 
-            plugin.beforeMessageRoute(request, context, false, false);
+            for (AMQPMessage request : requests) {
+                plugin.beforeMessageRoute(request, context, false, false);
+            }
         }
 
         ArgumentCaptor<Message> routed = ArgumentCaptor.forClass(Message.class);
@@ -243,7 +342,7 @@ class ServiceBusManagementPluginTest {
     private AMQPMessage answer(AMQPMessage request, RoutingContext context) throws Exception {
         ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
         when(server.locateQueue(any(SimpleString.class))).thenReturn(null);
-        return (AMQPMessage) route(server, request, context).getLast();
+        return (AMQPMessage) route(server, context, request).getLast();
     }
 
     /** A request as the broker holds it: the AMQP layer has stamped it already. */

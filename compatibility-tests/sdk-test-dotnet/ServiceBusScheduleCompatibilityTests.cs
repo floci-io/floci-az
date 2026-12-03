@@ -28,6 +28,18 @@ public sealed class ServiceBusScheduleCompatibilityTests
         List<ServiceBusReceiver> receivers = entity.Receivers().ToList();
         foreach (ServiceBusReceiver receiver in receivers)
         {
+            // A queue peeks its scheduled messages; a topic holds them, so a subscription shows none.
+            IReadOnlyList<ServiceBusReceivedMessage> peeked = await receiver.PeekMessagesAsync(10, cancellationToken: cancellationToken);
+            if (topic)
+            {
+                await Assert.That(peeked.Count).IsEqualTo(0);
+            }
+            else
+            {
+                await Assert.That(peeked.Select(message => message.State).Distinct()).IsEquivalentTo([ServiceBusMessageState.Scheduled]);
+                await Assert.That(peeked.Select(message => message.SequenceNumber).Order())
+                    .IsEquivalentTo(batch.Append(sequenceNumber).Order());
+            }
             await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), cancellationToken)).IsNull();
         }
         foreach (ServiceBusReceiver receiver in receivers)
@@ -46,13 +58,6 @@ public sealed class ServiceBusScheduleCompatibilityTests
                 }
                 ServiceBusReceivedMessage first = received.Single(message => message.MessageId == "scheduled");
                 await Assert.That(first.Body.ToString()).IsEqualTo("scheduled");
-                // floci-az gives a subscription's copy a sequence number of its own (see docs/services/service-bus.md).
-                if (!topic)
-                {
-                    await Assert.That(first.SequenceNumber).IsEqualTo(sequenceNumber);
-                    await Assert.That(received.Select(message => message.SequenceNumber).Order())
-                        .IsEquivalentTo(batch.Append(sequenceNumber).Order());
-                }
             }
         }
     }
@@ -72,8 +77,10 @@ public sealed class ServiceBusScheduleCompatibilityTests
         long kept = await sender.ScheduleMessageAsync(
             new ServiceBusMessage("kept") { MessageId = "kept" }, scheduledTime, cancellationToken);
         await sender.CancelScheduledMessageAsync(cancelled, cancellationToken);
-        // A sequence number that names no scheduled message is ignored.
-        await sender.CancelScheduledMessagesAsync([cancelled, long.MaxValue], cancellationToken);
+        // As in Azure: a number no longer scheduled fails the whole request, and the scheduled one beside it stays scheduled.
+        ServiceBusException notFound = await Assert.ThrowsAsync<ServiceBusException>(
+            () => sender.CancelScheduledMessagesAsync([kept, cancelled], cancellationToken));
+        await Assert.That(notFound.Reason).IsEqualTo(ServiceBusFailureReason.MessageNotFound);
 
         foreach (ServiceBusReceiver receiver in entity.Receivers())
         {
@@ -83,10 +90,6 @@ public sealed class ServiceBusScheduleCompatibilityTests
                     await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), cancellationToken);
                 await Assert.That(message).IsNotNull();
                 await Assert.That(message!.MessageId).IsEqualTo("kept");
-                if (!topic)
-                {
-                    await Assert.That(message.SequenceNumber).IsEqualTo(kept);
-                }
                 await receiver.CompleteMessageAsync(message, cancellationToken);
                 await Assert.That(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), cancellationToken)).IsNull();
             }
