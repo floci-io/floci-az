@@ -48,6 +48,14 @@ public class NetworkService {
     private static final String PROVIDER = "/providers/Microsoft.Network/";
     private static final String SUBNET_TYPE = "Microsoft.Network/virtualNetworks/subnets";
 
+    /**
+     * The type of a public DNS zone as Azure returns it. The live service answers with a lowercase {@code dnszones}
+     * segment in the {@code type} and {@code id} of zones and record sets, whatever casing the request used (the REST
+     * reference's examples show {@code dnsZones}, the service does not). Clients compare it verbatim: external-dns
+     * strips {@code Microsoft.Network/dnszones/} from a record set's type to get the record type.
+     */
+    private static final String DNS_ZONE_TYPE = "Microsoft.Network/dnszones";
+
     private final ArmResourceStore<Map<String, Object>> store;
 
     /**
@@ -753,11 +761,16 @@ public class NetworkService {
 
     /** The subscription's DNS zones, or one resource group's when {@code rg} is non-null. */
     private List<Map<String, Object>> listDnsZones(String sub, String rg) {
-        return listResources(sub, rg, "Microsoft.Network/dnsZones");
+        return listResources(sub, rg, DNS_ZONE_TYPE);
     }
 
     private static String dnsZoneId(String sub, String rg, String zoneName) {
-        return resourceId(sub, rg, "dnsZones/" + zoneName);
+        return resourceId(sub, rg, "dnszones/" + zoneName);
+    }
+
+    /** A record set's type, as Azure returns it: the zone type and the upper-case record type. */
+    private static String recordSetType(String recordType) {
+        return DNS_ZONE_TYPE + "/" + recordType.toUpperCase(Locale.ROOT);
     }
 
     private Response getDnsZone(String sub, String rg, String zoneName) {
@@ -786,7 +799,7 @@ public class NetworkService {
             Map<String, Object> zone = new LinkedHashMap<>();
             zone.put("id", firstCasing(existing, "id", dnsZoneId(sub, rg, zoneName)));
             zone.put("name", firstCasing(existing, "name", zoneName));
-            zone.put("type", "Microsoft.Network/dnsZones");
+            zone.put("type", DNS_ZONE_TYPE);
             zone.put("location", bodyString(body, "location", "global"));
             if (body.get("tags") instanceof Map<?, ?> tags && !tags.isEmpty()) {
                 zone.put("tags", tags);
@@ -822,7 +835,7 @@ public class NetworkService {
         Map<String, Object> soa = new LinkedHashMap<>();
         soa.put("id", zoneId + "/SOA/@");
         soa.put("name", "@");
-        soa.put("type", "Microsoft.Network/dnsZones/SOA");
+        soa.put("type", recordSetType("SOA"));
         soa.put("etag", "\"" + UUID.randomUUID() + "\"");
         soa.put("properties", soaProperties);
         store.put(soa);
@@ -839,7 +852,7 @@ public class NetworkService {
         Map<String, Object> ns = new LinkedHashMap<>();
         ns.put("id", zoneId + "/NS/@");
         ns.put("name", "@");
-        ns.put("type", "Microsoft.Network/dnsZones/NS");
+        ns.put("type", recordSetType("NS"));
         ns.put("etag", "\"" + UUID.randomUUID() + "\"");
         ns.put("properties", nsProperties);
         store.put(ns);
@@ -862,9 +875,10 @@ public class NetworkService {
         return children(sub, rg, dnsZoneId(sub, rg, zoneName) + "/" + recordType);
     }
 
+    /** A record set's id, as Azure returns it: the record type in upper case, whatever casing the request used. */
     private static String recordSetId(String sub, String rg, String zoneName, String recordType,
                                       String relativeRecordSetName) {
-        return dnsZoneId(sub, rg, zoneName) + "/" + recordType + "/" + relativeRecordSetName;
+        return dnsZoneId(sub, rg, zoneName) + "/" + recordType.toUpperCase(Locale.ROOT) + "/" + relativeRecordSetName;
     }
 
     private Response getRecordSet(String sub, String rg, String zoneName, String recordType, String relativeRecordSetName) {
@@ -912,7 +926,7 @@ public class NetworkService {
             Map<String, Object> recordSet = new LinkedHashMap<>();
             recordSet.put("id", firstCasing(existing, "id", id.id()));
             recordSet.put("name", firstCasing(existing, "name", relativeRecordSetName));
-            recordSet.put("type", firstCasing(existing, "type", "Microsoft.Network/dnsZones/" + recordType));
+            recordSet.put("type", recordSetType(recordType));
             recordSet.put("etag", "\"" + UUID.randomUUID() + "\"");
             recordSet.put("properties", properties);
             return recordSet;

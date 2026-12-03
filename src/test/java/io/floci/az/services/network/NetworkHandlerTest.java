@@ -134,7 +134,7 @@ class NetworkHandlerTest {
                 .when().put(BASE + "/dnsZones/example.com" + API)
                 .then().statusCode(201)
                 .body("name", equalTo("example.com"))
-                .body("type", equalTo("Microsoft.Network/dnsZones"))
+                .body("type", equalTo("Microsoft.Network/dnszones"))
                 .body("location", equalTo("global"))
                 .body("tags.project", equalTo("floci"))
                 .body("properties.zoneType", equalTo("Public"))
@@ -145,14 +145,14 @@ class NetworkHandlerTest {
         given().when().get(BASE + "/dnsZones/example.com/SOA/@" + API)
                 .then().statusCode(200)
                 .body("name", equalTo("@"))
-                .body("type", equalTo("Microsoft.Network/dnsZones/SOA"))
+                .body("type", equalTo("Microsoft.Network/dnszones/SOA"))
                 .body("properties.fqdn", equalTo("example.com."))
                 .body("properties.SOARecord.host", equalTo("ns1-01.azure-dns.com."));
 
         given().when().get(BASE + "/dnsZones/example.com/NS/@" + API)
                 .then().statusCode(200)
                 .body("name", equalTo("@"))
-                .body("type", equalTo("Microsoft.Network/dnsZones/NS"))
+                .body("type", equalTo("Microsoft.Network/dnszones/NS"))
                 .body("properties.fqdn", equalTo("example.com."))
                 .body("properties.NSRecords[0].nsdname", equalTo("ns1-01.azure-dns.com."));
 
@@ -172,7 +172,7 @@ class NetworkHandlerTest {
                 .when().put(BASE + "/dnsZones/example.com/A/www" + API)
                 .then().statusCode(201)
                 .body("name", equalTo("www"))
-                .body("type", equalTo("Microsoft.Network/dnsZones/A"))
+                .body("type", equalTo("Microsoft.Network/dnszones/A"))
                 .body("properties.fqdn", equalTo("www.example.com."))
                 .body("properties.TTL", equalTo(600))
                 .body("properties.ARecords[0].ipv4Address", equalTo("192.168.1.1"))
@@ -824,6 +824,74 @@ class NetworkHandlerTest {
 
         given().when().get(BASE + "/virtualNetworks/vnet2/subnets/default" + API)
                 .then().statusCode(404);
+    }
+
+    /**
+     * Azure answers with a lowercase {@code dnszones} segment in the type and id of public DNS zones and their record
+     * sets, whatever casing the request used, and with the record type in upper case. Clients rely on it: external-dns
+     * strips {@code Microsoft.Network/dnszones/} from a record set's type to get the record type.
+     */
+    @Test
+    void publicDnsZonesAndRecordSetsAnswerWithAzuresLowerCaseDnszonesType() {
+        String zone = BASE + "/dnsZones/types.example";
+        String zoneId = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+                + "/providers/Microsoft.Network/dnszones/types.example";
+
+        given().contentType("application/json").body("{\"location\":\"global\"}")
+                .when().put(zone + API)
+                .then().statusCode(201)
+                .body("type", equalTo("Microsoft.Network/dnszones"))
+                .body("id", equalTo(zoneId));
+        given().when().get(zone + API)
+                .then().statusCode(200)
+                .body("type", equalTo("Microsoft.Network/dnszones"))
+                .body("id", equalTo(zoneId));
+        given().when().get(BASE + "/dnsZones" + API)
+                .then().statusCode(200)
+                .body("value.find { it.name == 'types.example' }.type", equalTo("Microsoft.Network/dnszones"))
+                .body("value.find { it.name == 'types.example' }.id", equalTo(zoneId));
+
+        // the returned id addresses the zone, as clients reuse it
+        given().when().get(zoneId + API)
+                .then().statusCode(200)
+                .body("type", equalTo("Microsoft.Network/dnszones"));
+
+        // a record type in lower case in the path still answers with the upper-case record type
+        String recordBody = "{\"properties\":{\"TTL\":300,\"ARecords\":[{\"ipv4Address\":\"192.0.2.10\"}]}}";
+        given().contentType("application/json").body(recordBody)
+                .when().put(zone + "/a/www" + API)
+                .then().statusCode(201)
+                .body("type", equalTo("Microsoft.Network/dnszones/A"))
+                .body("id", equalTo(zoneId + "/A/www"));
+        given().contentType("application/json").body(recordBody)
+                .when().put(zone + "/A/www" + API)
+                .then().statusCode(200)
+                .body("type", equalTo("Microsoft.Network/dnszones/A"))
+                .body("id", equalTo(zoneId + "/A/www"));
+        given().when().get(zoneId + "/A/www" + API)
+                .then().statusCode(200)
+                .body("type", equalTo("Microsoft.Network/dnszones/A"));
+        given().contentType("application/json")
+                .body("{\"properties\":{\"TTL\":300,\"TXTRecords\":[{\"value\":[\"owner=test\"]}]}}")
+                .when().put(zone + "/TXT/www" + API)
+                .then().statusCode(201)
+                .body("type", equalTo("Microsoft.Network/dnszones/TXT"));
+
+        for (String list : new String[] {"/all", "/recordsets"}) {
+            given().when().get(zone + list + API)
+                    .then().statusCode(200)
+                    .body("value.type", containsInAnyOrder("Microsoft.Network/dnszones/SOA",
+                            "Microsoft.Network/dnszones/NS", "Microsoft.Network/dnszones/A",
+                            "Microsoft.Network/dnszones/TXT"))
+                    .body("value.find { it.type == 'Microsoft.Network/dnszones/SOA' }.id",
+                            equalTo(zoneId + "/SOA/@"));
+        }
+        given().when().get(zone + "/A" + API)
+                .then().statusCode(200)
+                .body("value.type", contains("Microsoft.Network/dnszones/A"));
+        given().when().get("/subscriptions/" + SUB + "/resourceGroups/" + RG + "/resources" + API)
+                .then().statusCode(200)
+                .body("value.find { it.name == 'types.example' }.type", equalTo("Microsoft.Network/dnszones"));
     }
 
     @Test
