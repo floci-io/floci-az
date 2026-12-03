@@ -801,3 +801,18 @@ resource "azurerm_eventgrid_system_topic" "st" {
     type = "SystemAssigned"
   }
 }
+
+# An event subscription on the system topic, delivering blob-created events to the Service Bus topic. floci-az
+# raises no events, so nothing is delivered; azurerm still writes it, reads it back (with getFullUrl, which answers
+# 400 for a destination other than a WebHook) and a plan after apply checks it.
+resource "azurerm_eventgrid_system_topic_event_subscription" "sts" {
+  name                          = "floci-test-systopic-sub"
+  system_topic                  = azurerm_eventgrid_system_topic.st.name
+  resource_group_name           = azurerm_resource_group.rg.name
+  service_bus_topic_endpoint_id = azurerm_servicebus_topic.sb.id
+  included_event_types          = ["Microsoft.Storage.BlobCreated"]
+
+  subject_filter {
+    subject_begins_with = "/blobServices/default/containers/uploads/"
+  }
+}

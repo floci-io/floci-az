@@ -54,6 +54,7 @@ public class EventGridService {
     private static final String TOPIC_TYPE = "Microsoft.EventGrid/topics";
     private static final String SUBSCRIPTION_TYPE = "Microsoft.EventGrid/eventSubscriptions";
     private static final String SYSTEM_TOPIC_TYPE = "Microsoft.EventGrid/systemTopics";
+    private static final String SYSTEM_TOPIC_SUBSCRIPTION_TYPE = SYSTEM_TOPIC_TYPE + "/eventSubscriptions";
     private static final String ES_MARKER = "/providers/Microsoft.EventGrid/eventSubscriptions";
     private static final String EG_MARKER = "/providers/Microsoft.EventGrid/";
     private static final String ENDPOINT_TYPE_WEBHOOK = "WebHook";
@@ -67,10 +68,13 @@ public class EventGridService {
     private final ArmResourceStore<Topic> topics;
     private final ArmResourceStore<EventSubscription> subscriptions;
     private final ArmResourceStore<Map<String, Object>> systemTopics;
+    private final ArmResourceStore<Map<String, Object>> systemTopicSubscriptions;
 
     /**
      * Held by a system topic PUT, which reads the stored topic to refuse a change of its {@code source} or
-     * {@code topicType} and then writes, so a concurrent PUT cannot change either between the check and the write.
+     * {@code topicType} and then writes, so a concurrent PUT cannot change either between the check and the write;
+     * by a system topic DELETE, which removes the topic's event subscriptions with it; and by an event subscription
+     * PUT, so none is written under a topic a DELETE has just removed.
      */
     private final Object systemTopicWrites = new Object();
     private final EmulatorConfig config;
@@ -87,6 +91,8 @@ public class EventGridService {
                 EventSubscription::resourceId, key -> key.startsWith(LEGACY_SUB_PREFIX));
         this.systemTopics = ArmResourceStore.create(factory, "eventgrid", SYSTEM_TOPIC_TYPE, documentType(),
                 document -> String.valueOf(document.get("id")), key -> false);
+        this.systemTopicSubscriptions = ArmResourceStore.create(factory, "eventgrid", SYSTEM_TOPIC_SUBSCRIPTION_TYPE,
+                documentType(), document -> String.valueOf(document.get("id")), key -> false);
         this.config = config;
         this.delivery = delivery;
         this.defaults = defaults;
@@ -265,7 +271,7 @@ public class EventGridService {
      * PUT creates (201) or updates (200) it, GET reads it, PATCH replaces its tags or identity
      * ({@code SystemTopics_Update}), DELETE removes it (200, or 204 when there is none), and a resource group or
      * subscription lists them. A system topic has no publish endpoint, and floci-az raises no events from the
-     * resources it emulates, so nothing is delivered through one; its event subscriptions are not served yet.
+     * resources it emulates, so nothing is delivered through one or through its event subscriptions.
      */
     private Response handleSystemTopics(AzureRequest req, String method, String sub, String rg, String[] seg) {
         if (seg.length == 1) {
@@ -275,6 +281,9 @@ public class EventGridService {
             List<Map<String, Object>> value = systemTopics.list(new ArmScope(sub, rg)).stream()
                     .map(Stored::value).toList();
             return Response.ok(Map.of("value", value)).build();
+        }
+        if (rg != null && seg.length >= 3 && "eventSubscriptions".equalsIgnoreCase(seg[2])) {
+            return handleSystemTopicSubscriptions(req, method, systemTopicId(sub, rg, seg[1]), seg);
         }
         if (rg == null || seg.length > 2) {
             return notFound("systemTopics/" + String.join("/", List.of(seg).subList(1, seg.length)));
@@ -295,11 +304,106 @@ public class EventGridService {
     /**
      * Takes the lock a PUT holds, so a delete cannot fall between a PUT's check that the topic exists (which lets an
      * update omit {@code source} and {@code topicType}) and its write, which would then create a topic without them.
+     * The topic's event subscriptions go with it, as in Azure.
      */
     private Response deleteSystemTopic(ArmResourceId id) {
         synchronized (systemTopicWrites) {
-            return systemTopics.delete(id).isPresent() ? Response.ok().build() : Response.noContent().build();
+            if (systemTopics.delete(id).isEmpty()) {
+                return Response.noContent().build();
+            }
+            systemTopicSubscriptions.under(id).forEach(s -> systemTopicSubscriptions.delete(s.id()));
+            return Response.ok().build();
         }
+    }
+
+    /**
+     * {@code systemTopics/{name}/eventSubscriptions[/{subscription}[/getFullUrl]]}
+     * ({@code SystemTopicEventSubscriptions_*}). A subscription's {@code properties} are kept as sent and answered back, with {@code provisioningState} and
+     * {@code topic} (the system topic's source). Any destination type is accepted, unlike a custom topic's
+     * subscriptions, which take only a WebHook: no events reach a system topic in floci-az, so there is nothing a
+     * subscription could fail to deliver, and no WebHook validation handshake is made. {@code getFullUrl} answers a
+     * WebHook destination's URL and 400 for any other, as Azure does.
+     */
+    private Response handleSystemTopicSubscriptions(AzureRequest req, String method, ArmResourceId topicId,
+                                                    String[] seg) {
+        Optional<Map<String, Object>> topic = systemTopics.get(topicId).map(Stored::value);
+        if (topic.isEmpty()) {
+            return notFound("systemTopics/" + topicId.name());
+        }
+        String topicStoredId = String.valueOf(topic.get().get("id"));
+        if (seg.length == 3) {
+            if (!"GET".equals(method)) {
+                return Response.status(405).build();
+            }
+            List<Map<String, Object>> value = systemTopicSubscriptions.under(topicId).stream()
+                    .map(Stored::value).toList();
+            return Response.ok(Map.of("value", value)).build();
+        }
+        String name = seg[3];
+        ArmResourceId id = armId(topicStoredId + "/eventSubscriptions/" + name);
+        if (seg.length == 5 && "getFullUrl".equalsIgnoreCase(seg[4])) {
+            return "POST".equals(method) ? systemTopicSubscriptionFullUrl(id, name) : Response.status(405).build();
+        }
+        if (seg.length != 4) {
+            return notFound("systemTopics/" + String.join("/", List.of(seg).subList(1, seg.length)));
+        }
+        return switch (method) {
+            case "PUT" -> createOrUpdateSystemTopicSubscription(req, id, name, topicId);
+            case "GET" -> systemTopicSubscriptions.get(id)
+                    .<Response>map(stored -> Response.ok(stored.value()).build())
+                    .orElseGet(() -> notFound("eventSubscriptions/" + name));
+            case "DELETE" -> systemTopicSubscriptions.delete(id).isPresent()
+                    ? Response.ok().build()
+                    : Response.noContent().build();
+            default -> Response.status(405).build();
+        };
+    }
+
+    /** {@code SystemTopicEventSubscriptions_CreateOrUpdate}: 201 with the subscription, for a create or an update. */
+    private Response createOrUpdateSystemTopicSubscription(AzureRequest req, ArmResourceId id, String name,
+                                                           ArmResourceId topicId) {
+        Map<String, Object> sent = new LinkedHashMap<>(cast(parseBody(req).get("properties")));
+        Map<String, Object> document;
+        synchronized (systemTopicWrites) {
+            Optional<Map<String, Object>> topic = systemTopics.get(topicId).map(Stored::value);
+            if (topic.isEmpty()) {
+                return notFound("systemTopics/" + topicId.name());
+            }
+            sent.put("provisioningState", "Succeeded");
+            sent.put("topic", stringOr(cast(topic.get().get("properties")).get("source"),
+                    String.valueOf(topic.get().get("id"))));
+            document = systemTopicSubscriptions.createOrUpdate(id, existing -> {
+                Map<String, Object> resource = new LinkedHashMap<>();
+                resource.put("id", existing.map(e -> String.valueOf(e.get("id"))).orElse(id.id()));
+                resource.put("name", existing.map(e -> String.valueOf(e.get("name"))).orElse(name));
+                resource.put("type", SYSTEM_TOPIC_SUBSCRIPTION_TYPE);
+                resource.put("properties", sent);
+                return resource;
+            }).stored().value();
+        }
+        LOG.infov("ARM: wrote Event Grid system topic event subscription {0}", document.get("id"));
+        return Response.status(201).entity(document).build();
+    }
+
+    /**
+     * {@code SystemTopicEventSubscriptions_GetFullUrl}: the WebHook's URL, or 400 for any other destination, which
+     * azurerm reads as "no full URL" (it accepts no other error on a read).
+     */
+    private Response systemTopicSubscriptionFullUrl(ArmResourceId id, String name) {
+        return systemTopicSubscriptions.get(id).<Response>map(stored -> {
+            Map<String, Object> properties = cast(stored.value().get("properties"));
+            Map<String, Object> destination = cast(properties.get("destination"));
+            if (destination.isEmpty()) {
+                destination = cast(cast(properties.get("deliveryWithResourceIdentity")).get("destination"));
+            }
+            if (!ENDPOINT_TYPE_WEBHOOK.equalsIgnoreCase(stringOr(destination.get("endpointType"), ""))) {
+                return badRequest("Destination type of the event subscription " + name + " is "
+                        + destination.get("endpointType") + " which doesn't support full URL. Only webhook "
+                        + "destination type supports full URL.");
+            }
+            return Response.ok(Map.of("endpointUrl",
+                    stringOr(cast(destination.get("properties")).get("endpointUrl"), ""))).build();
+        }).orElseGet(() -> notFound("eventSubscriptions/" + name));
     }
 
     /**
@@ -573,6 +677,7 @@ public class EventGridService {
         topics.clear();
         subscriptions.clear();
         systemTopics.clear();
+        systemTopicSubscriptions.clear();
     }
 
     // ── JSON projection ─────────────────────────────────────────────────────────
