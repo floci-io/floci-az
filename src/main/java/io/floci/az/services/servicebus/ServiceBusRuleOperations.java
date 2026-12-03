@@ -135,10 +135,9 @@ public class ServiceBusRuleOperations {
         if (!(body.get("rule-description") instanceof Map<?, ?> description)) {
             throw new IllegalArgumentException("The add-rule request is missing 'rule-description'.");
         }
-        if (entities.rule(namespace, subscription.topicName(), subscription.name(), name).isPresent()) {
+        if (!entities.addRule(namespace, toRule(subscription, name, description))) {
             return error(request, 409, "The messaging entity '" + name + "' already exists.", ALREADY_EXISTS);
         }
-        entities.putRule(namespace, toRule(subscription, name, description));
         return AmqpManagementReply.toEntityRequest(request, 200, "OK", null);
     }
 

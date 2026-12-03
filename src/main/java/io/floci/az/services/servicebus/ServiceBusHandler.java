@@ -1030,8 +1030,9 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     /**
      * A create (a PUT without {@code If-Match}) of an entity that already exists answers 409, which every SDK maps to
-     * MessagingEntityAlreadyExists from the status alone. Only the Atom requests go through here: the topology loader
-     * and the ARM plane call the create methods directly and keep their 200 for an existing entity. The check and the
+     * MessagingEntityAlreadyExists from the status alone. Only the Atom requests and the AMQP add-rule go through
+     * here: the topology loader and the ARM plane call the create methods directly and keep their 200 for an existing
+     * entity. The check and the
      * create run under the handler's lock, the one the create methods take, so two concurrent creates cannot both pass.
      * The existence check matches names ignoring case under that lock too, so a create of {@code JOBS} racing one of
      * {@code jobs} cannot store both.
@@ -1204,6 +1205,12 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         }
 
         return atomEntry(previous.isPresent() ? 200 : 201, ruleEntryXml(namespace, rule));
+    }
+
+    /** Stores a new rule as {@link #putRule} does; 409 when the subscription has one of that name, in any case. */
+    Response createRule(String account, String namespace, ServiceBusModels.RuleEntity rule) {
+        return createUnlessExists(rulePrefix(account, namespace, rule.topicName(), rule.subscriptionName()),
+                rule.name(), rule.name(), () -> putRule(account, namespace, rule));
     }
 
     synchronized Response handleDeleteRule(String account, String namespace,

@@ -12,10 +12,16 @@ import org.apache.qpid.proton.message.Message;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -113,6 +119,26 @@ class ServiceBusRuleOperationsTest {
 
         given().get(RULES + API).then().statusCode(200).body("value.size()", equalTo(0));
         assertEquals(204, status(send(ServiceBusRuleOperations.ENUMERATE_RULES, NODE, Map.of("top", 100))));
+    }
+
+    /** The name check and the write run as one step, so of two racing adds of one name, in any case, one fails. */
+    @Test
+    void concurrentAddsOfOneNameLetOnlyOneSucceed() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int attempt = 0; attempt < 5; attempt++) {
+                String name = "racing-" + attempt;
+                List<Integer> statuses = new ArrayList<>();
+                for (Future<Message> reply : executor.invokeAll(List.<Callable<Message>>of(
+                        () -> add(name, "a = 1"), () -> add(name.toUpperCase(Locale.ROOT), "a = 2")))) {
+                    statuses.add(status(reply.get()));
+                }
+                assertEquals(List.of(200, 409), statuses.stream().sorted().toList());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        given().get(RULES + API).then().statusCode(200).body("value.size()", equalTo(6));
     }
 
     @Test
