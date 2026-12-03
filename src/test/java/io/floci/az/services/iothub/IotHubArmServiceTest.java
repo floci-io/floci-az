@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.ParameterizedTest;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.allOf;
@@ -389,6 +390,116 @@ class IotHubArmServiceTest {
             .body("properties.routing.endpoints.cosmosDBSqlContainers[0].id", equalTo(id))
             .body("properties.routing.endpoints.cosmosDBSqlContainers[1].id", allOf(notNullValue(),
                 not(equalTo(id))));
+    }
+
+    private static final String COSMOS_ENDPOINT = """
+            {"name": "%s", "endpointUri": "https://acct.documents.azure.com", "databaseName": "db",
+             "containerName": "msgs", "primaryKey": "cHJpbWFyeQ=="}""";
+
+    private static String route(String name, String condition, String endpoint, boolean enabled) {
+        return """
+                {"name": "%s", "source": "DeviceMessages", "condition": "%s", "endpointNames": ["%s"],
+                 "isEnabled": %s}""".formatted(name, condition, endpoint, enabled);
+    }
+
+    private static String routingBody(String sku, String routing) {
+        return """
+                {"location": "westus2", "sku": {"name": "%s"}, "tags": {"changed": "yes"},
+                 "properties": {"routing": %s}}""".formatted(sku, routing);
+    }
+
+    @Test
+    void routesAndTheirEndpointsAreStoredAndReadBack() {
+        put("rg", "hub-routes", routingBody("S1", """
+                {"endpoints": {"cosmosDBSqlContainers": [%s],
+                               "serviceBusQueues": [{"name": "alerts", "authenticationType": "identityBased",
+                                                     "endpointUri": "sb://ns.servicebus.windows.net",
+                                                     "entityPath": "alerts"}]},
+                 "routes": [%s, %s],
+                 "fallbackRoute": {"name": "$fallback", "source": "DeviceMessages", "condition": "true",
+                                   "endpointNames": ["events"], "isEnabled": true}}"""
+                .formatted(COSMOS_ENDPOINT.formatted("store"),
+                        route("hot", "$body.temperature > 30 AND $contentType = 'application/json'", "store", true),
+                        route("off", "true", "nowhere", false))))
+            .then().statusCode(201)
+            .body("properties.routing.routes.name", contains("hot", "off"))
+            .body("properties.routing.routes[0].condition",
+                    equalTo("$body.temperature > 30 AND $contentType = 'application/json'"))
+            .body("properties.routing.routes[0].endpointNames", contains("store"))
+            .body("properties.routing.fallbackRoute.endpointNames", contains("events"));
+        given().when().get(hub("rg", "hub-routes") + API).then().statusCode(200)
+            .body("properties.routing.routes", hasSize(2))
+            .body("properties.routing.endpoints.cosmosDBSqlContainers[0].name", equalTo("store"))
+            .body("properties.routing.endpoints.serviceBusQueues[0].entityPath", equalTo("alerts"));
+    }
+
+    @Test
+    void routingThatBreaksTheSpecsRulesIsRefusedAndChangesNothing() {
+        put("rg", "hub-bad-routing", MINIMAL_BODY).then().statusCode(201);
+        String cosmos = COSMOS_ENDPOINT.formatted("store");
+        String fallbackFromTwins = """
+                {"source": "TwinChangeEvents", "endpointNames": ["events"], "isEnabled": true}""";
+        String elevenEndpoints = String.join(", ", IntStream.range(0, 11)
+                .mapToObj(i -> COSMOS_ENDPOINT.formatted("c" + i)).toList());
+        List<List<String>> cases = List.of(
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s]}}"
+                        .formatted(COSMOS_ENDPOINT.formatted("events")), "is reserved"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s], \"serviceBusQueues\": [{\"name\": \"STORE\", \"connectionString\": \"x\"}]}}"
+                        .formatted(cosmos), "unique across endpoint types"),
+                List.of("S1", "{\"endpoints\": {\"serviceBusQueues\": [{\"name\": \"a b\"}]}}", "is invalid"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"containerName\": \"m\"}]}}",
+                        "needs a 'databaseName'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s]}}".formatted(elevenEndpoints),
+                        "at most 10 custom endpoints"),
+                List.of("F1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s, %s]}}"
+                        .formatted(cosmos, COSMOS_ENDPOINT.formatted("other")), "at most 1 custom endpoint"),
+                List.of("S1", "{\"routes\": [%s]}".formatted(route("bad name", "true", "events", true)),
+                        "route name 'bad name' is invalid"),
+                List.of("S1", "{\"routes\": [%s, %s]}".formatted(route("r", "true", "events", true),
+                        route("R", "true", "events", true)), "route names must be unique"),
+                List.of("S1", "{\"routes\": [%s]}".formatted(route("r", "true", "missing", true)),
+                        "which the hub does not have"),
+                List.of("S1", "{\"routes\": [%s]}".formatted(route("r", "level =", "events", true)),
+                        "is not valid routing query syntax"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"DeviceMessages\", \"endpointNames\": [\"events\", \"events\"], \"isEnabled\": true}]}",
+                        "exactly one endpoint"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"Telemetry\", \"endpointNames\": [\"events\"], \"isEnabled\": true}]}",
+                        "source 'Telemetry'"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"Invalid\", \"endpointNames\": [\"events\"], \"isEnabled\": true}]}",
+                        "source 'Invalid'"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"DeviceMessages\", \"endpointNames\": [\"events\"]}]}",
+                        "needs 'isEnabled'"),
+                List.of("F1", "{\"routes\": [%s]}".formatted(String.join(", ", IntStream.range(0, 6)
+                        .mapToObj(i -> route("r" + i, "true", "events", true)).toList())), "at most 5 routes"),
+                List.of("S1", "{\"fallbackRoute\": %s}".formatted(fallbackFromTwins), "source 'TwinChangeEvents'"),
+                List.of("S1", "[]", "must be an object"),
+                List.of("S1", "{\"endpoints\": {\"serviceBusQueues\": [{\"name\": \"q\"}]}}",
+                        "needs a 'connectionString'"),
+                List.of("S1", "{\"endpoints\": {\"eventHubs\": [{\"name\": \"e\", \"authenticationType\": \"identityBased\", \"endpointUri\": \"sb://ns.servicebus.windows.net\"}]}}",
+                        "needs a 'entityPath'"),
+                List.of("S1", "{\"endpoints\": {\"serviceBusTopics\": [{\"name\": \"t\", \"authenticationType\": \"identityBased\", \"entityPath\": \"t\"}]}}",
+                        "needs a 'endpointUri'"),
+                List.of("S1", "{\"endpoints\": {\"eventHubs\": [{\"name\": \"e\", \"connectionString\": \"x\", \"endpointUri\": \"https://ns.servicebus.windows.net\"}]}}",
+                        "includes the protocol sb://"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"acct.documents.azure.com\", \"databaseName\": \"d\", \"containerName\": \"m\", \"primaryKey\": \"k\"}]}}",
+                        "includes the protocol https://"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"containerName\": \"m\"}]}}",
+                        "needs a 'primaryKey' or 'secondaryKey'"),
+                List.of("S1", "{\"endpoints\": {\"storageContainers\": [{\"name\": \"s\", \"containerName\": \"m\", \"connectionString\": \"x\", \"authenticationType\": \"password\"}]}}",
+                        "must be keyBased or identityBased"),
+                List.of("S1", "{\"endpoints\": {\"eventHubs\": [{\"name\": \"stream\", \"connectionString\": \"x\", \"endpointUri\": 123}]}}",
+                        "'endpointUri' of the endpoint 'stream' in 'routing.endpoints.eventHubs' must be a string"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"containerName\": \"m\", \"primaryKey\": true}]}}",
+                        "'primaryKey' of the endpoint 'c'"));
+        for (List<String> refused : cases) {
+            put("rg", "hub-bad-routing", routingBody(refused.get(0), refused.get(1)))
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequestContent"))
+                .body("error.message", containsString(refused.get(2)));
+        }
+        given().when().get(hub("rg", "hub-bad-routing") + API).then().statusCode(200)
+            .body("tags", anEmptyMap())
+            .body("properties.routing.routes", empty());
     }
 
     @ParameterizedTest

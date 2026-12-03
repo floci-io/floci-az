@@ -1,6 +1,5 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.services.iothub.mqtt.DiscardingIotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubBrokerManager;
 import io.floci.az.services.iothub.mqtt.IotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubMqttFrontDoor;
@@ -43,10 +42,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.az.services.iothub.IotHubTestClient.SERVICE_API;
 import static io.floci.az.services.iothub.IotHubTestClient.createHub;
@@ -59,7 +55,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -95,29 +90,6 @@ class IotHubMqttDockerTest {
     private static final String HUB2 = "mqtthub2";
     private static final Duration START = Duration.ofSeconds(180);
     private static final String BAG = "$.ct=application%2Fjson&$.ce=utf-8&room=lab%201";
-
-    /** Records what it is given; told to, it refuses messages instead. QuarkusMock needs the bean class. */
-    static final class RecordingIngress extends DiscardingIotHubIngress {
-        final BlockingQueue<IotHubTelemetry> received = new LinkedBlockingQueue<>();
-        final AtomicInteger offered = new AtomicInteger();
-        final AtomicInteger refuseNext = new AtomicInteger();
-        volatile boolean refuseAll;
-
-        @Override
-        public void accept(IotHubTelemetry telemetry) {
-            offered.incrementAndGet();
-            if (refuseAll || refuseNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
-                throw new IllegalStateException("refused by the test");
-            }
-            received.add(telemetry);
-        }
-
-        IotHubTelemetry next() throws InterruptedException {
-            IotHubTelemetry telemetry = received.poll(20, TimeUnit.SECONDS);
-            assertNotNull(telemetry, "no telemetry reached the ingress");
-            return telemetry;
-        }
-    }
 
     @Inject
     IotHubBrokerManager brokers;
@@ -357,8 +329,13 @@ class IotHubMqttDockerTest {
     void refusedMessagesAreOfferedAgain() throws Exception {
         ingress.refuseNext.set(1);
         connect(HUB1, "d1").publish(events("d1"), bytes("retry me"), 1, false);
-        assertArrayEquals(bytes("retry me"), ingress.next().body());
+        Instant published = Instant.now();
+        IotHubTelemetry retried = ingress.next();
+        assertArrayEquals(bytes("retry me"), retried.body());
         assertEquals(2, ingress.offered.get());
+        // The broker's receipt time, not the retry's a second later.
+        assertTrue(retried.enqueuedTime().isBefore(published.plusMillis(500)),
+                retried.enqueuedTime() + " is after the publish at " + published);
     }
 
     @Test

@@ -91,6 +91,10 @@ public class IotHubBrokerConfigGenerator {
                   .startAttr("address-setting", "match", "devices.#")
                     .elem("auto-create-addresses", false)
                     .elem("auto-create-queues", false)
+                    // Stamps when the broker took the publish (x-opt-ingress-time over AMQP), which the divert's
+                    // copy keeps: the message's enqueued time, which a backlog or a redelivery must not move. The
+                    // broker stamps by the address a publish arrives on, not the queue it is diverted to.
+                    .elem("enable-ingress-timestamp", true)
                   .end("address-setting")
                   .startAttr("address-setting", "match", TELEMETRY_QUEUE)
                     .elem("max-size-bytes", maxPendingBytes)

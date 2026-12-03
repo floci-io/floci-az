@@ -293,6 +293,8 @@ setup() {
     assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
     assert_equal "$(echo "$output" | jq -r '.properties.state')" "Active"
     assert_equal "$(echo "$output" | jq -r '.properties.hostName')" "${IOTHUB_NAME}.azure-devices.net"
+    assert_equal "$(echo "$output" | jq -r '.properties.routing.routes[0].name')" "floci-route"
+    assert_equal "$(echo "$output" | jq -r '.properties.routing.routes[0].condition')" '$body.temperature > 30'
 
     run tofu -chdir="$TOFU_DIR" output -raw iothub_hostname
     assert_success

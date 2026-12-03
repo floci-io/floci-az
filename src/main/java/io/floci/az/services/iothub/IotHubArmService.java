@@ -23,6 +23,9 @@ import io.floci.az.services.iothub.IotHubModels.ConsumerGroup;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
 import io.floci.az.services.iothub.mqtt.IotHubBrokerManager;
 import io.floci.az.services.iothub.mqtt.IotHubRef;
+import io.floci.az.services.iothub.routing.IotHubRouter;
+import io.floci.az.services.iothub.routing.IotHubRouter.StoredRouting;
+import io.floci.az.services.iothub.routing.RoutingRules;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import io.floci.az.services.managedidentity.ManagedIdentityStore;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -157,11 +160,12 @@ public class IotHubArmService {
     private final IotHubDevices devices;
     private final AzureDirectory directory;
     private final IotHubBrokerManager brokers;
+    private final IotHubRouter router;
 
     @Inject
     public IotHubArmService(StorageFactory storageFactory, GlobalNameRegistry names, CloudDefaults defaults,
                             ManagedIdentityStore identities, IotHubDevices devices, AzureDirectory directory,
-                            IotHubBrokerManager brokers) {
+                            IotHubBrokerManager brokers, IotHubRouter router) {
         this.hubs = ArmResourceStore.create(storageFactory, STORE, IotHubModels.IOT_HUBS, IotHubResource.class,
                 IotHubResource::id, key -> false);
         this.names = names;
@@ -170,6 +174,7 @@ public class IotHubArmService {
         this.devices = devices;
         this.directory = directory;
         this.brokers = brokers;
+        this.router = router;
     }
 
     /** Serves one request under {@code /providers/Microsoft.Devices/}. */
@@ -351,6 +356,10 @@ public class IotHubArmService {
         if (refused.isPresent()) {
             return refused.get();
         }
+        Optional<String> badRouting = RoutingRules.problem(sent.get("routing"), FREE_SKU.equals(sku.get()));
+        if (badRouting.isPresent()) {
+            return invalid(badRouting.get());
+        }
         Optional<Response> malformed = malformedPolicies(sent.get("authorizationPolicies"));
         if (malformed.isPresent()) {
             return malformed.get();
@@ -460,7 +469,10 @@ public class IotHubArmService {
                     }
                 }
                 removed = hubs.delete(id);
-                removed.ifPresent(hub -> brokers.hubDeleted(hub.value().name()));
+                removed.ifPresent(hub -> {
+                    brokers.hubDeleted(hub.value().name());
+                    router.forget(hub.value().name());
+                });
             }
             if (removed.isEmpty()) {
                 return Response.noContent().build();
@@ -714,6 +726,7 @@ public class IotHubArmService {
         synchronized (hubs) {
             hubs.clear();
             brokers.allHubsDeleted();
+            router.forgetAll();
         }
         devices.clear();
     }
@@ -730,6 +743,22 @@ public class IotHubArmService {
                         stored.value().name(), stored.value().incarnation()));
             }
         }
+    }
+
+    /**
+     * The routing of the hub incarnation {@code ref}, for the router; empty once the hub is deleted or replaced by
+     * another of its name.
+     */
+    public Optional<StoredRouting> routing(IotHubRef ref) {
+        Optional<CloudProfile> cloud = CloudCatalog.forName(ref.cloud());
+        if (cloud.isEmpty()) {
+            return Optional.empty();
+        }
+        return names.owner(cloud.get(), CloudSuffix.IOTHUB, ref.name())
+                .flatMap(hubs::get)
+                .map(ArmResourceStore.Stored::value)
+                .filter(hub -> hub.incarnation() == ref.incarnation())
+                .map(hub -> new StoredRouting(hub.version(), ArmJson.cast(hub.properties().get("routing"))));
     }
 
     /**

@@ -13,7 +13,7 @@ import java.util.Map;
  *                              prefix: {@code ct} (content type), {@code ce} (content encoding), {@code mid},
  *                              {@code cid}, ...
  * @param applicationProperties the other properties of the bag, decoded
- * @param enqueuedTime          when floci-az took the message from the hub's broker
+ * @param enqueuedTime          when the hub took the message: the broker's receipt over MQTT, the request over HTTPS
  */
 public record IotHubTelemetry(
         IotHubRef hub,

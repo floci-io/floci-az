@@ -2,10 +2,12 @@ package io.floci.az.services.iothub.mqtt;
 
 import org.apache.qpid.proton.Proton;
 import org.apache.qpid.proton.amqp.Binary;
+import org.apache.qpid.proton.amqp.Symbol;
 import org.apache.qpid.proton.amqp.messaging.Accepted;
 import org.apache.qpid.proton.amqp.messaging.AmqpValue;
 import org.apache.qpid.proton.amqp.messaging.ApplicationProperties;
 import org.apache.qpid.proton.amqp.messaging.Data;
+import org.apache.qpid.proton.amqp.messaging.MessageAnnotations;
 import org.apache.qpid.proton.amqp.messaging.Modified;
 import org.apache.qpid.proton.amqp.messaging.Section;
 import org.apache.qpid.proton.amqp.messaging.Source;
@@ -45,6 +47,8 @@ public class IotHubTelemetryConsumer {
      * that fails is offered one message a second rather than a window of them as fast as they come back.
      */
     private static final int CREDIT = 1;
+    /** The annotation Artemis stamps with the broker's receipt time when {@code enable-ingress-timestamp} is on. */
+    static final Symbol INGRESS_TIME = Symbol.valueOf("x-opt-ingress-time");
 
     static final String DEVICE_ID_PROPERTY = "floci_iothub_device_id";
     static final String PROPERTIES_PROPERTY = "floci_iothub_properties";
@@ -163,7 +167,18 @@ public class IotHubTelemetryConsumer {
             application.put(RETAIN_APPLICATION_PROPERTY, "true");
         }
         return Optional.of(new IotHubTelemetry(hub, device, body(message.getBody()), decoded.system(),
-                application, now));
+                application, enqueuedTime(message, now)));
+    }
+
+    /**
+     * When the broker took the message, from the ingress timestamp it stamps on the telemetry queue; {@code now} for a
+     * message without one, such as one enqueued before the broker stamped them.
+     */
+    private static Instant enqueuedTime(Message message, Instant now) {
+        MessageAnnotations annotations = message.getMessageAnnotations();
+        Object stamped = annotations == null || annotations.getValue() == null ? null
+                : annotations.getValue().get(INGRESS_TIME);
+        return stamped instanceof Long millis && millis > 0 ? Instant.ofEpochMilli(millis) : now;
     }
 
     private static byte[] body(Section body) {
