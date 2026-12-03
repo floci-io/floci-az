@@ -26,10 +26,18 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,6 +51,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -188,6 +197,54 @@ class ServiceBusManagementPluginTest {
                         "statusDescription", "Messages not found. One or more sequence numbers missing.",
                         "errorCondition", Symbol.valueOf("com.microsoft:message-not-found")),
                 propertiesOnTheWire((AMQPMessage) routed.getLast()));
+    }
+
+    /**
+     * Two cancels of one number that overlap: the first holds its check open until the second has
+     * arrived, so without a shared lock both would find the message and both would succeed.
+     */
+    @Test
+    void overlappingCancelsOfOneNumberLetOnlyOneSucceed() throws Exception {
+        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        MessageReference reference = scheduled(7L, 7L);
+        List<MessageReference> scheduledReferences = new CopyOnWriteArrayList<>(List.of(reference));
+        CountDownLatch bothArrived = new CountDownLatch(2);
+        Queue orders = mock(Queue.class);
+        when(orders.getName()).thenReturn(SimpleString.of("orders"));
+        when(orders.getScheduledMessages()).thenAnswer(invocation -> {
+            bothArrived.countDown();
+            bothArrived.await(500, TimeUnit.MILLISECONDS);
+            return new ArrayList<>(scheduledReferences);
+        });
+        when(orders.deleteReference(7L)).thenAnswer(invocation -> scheduledReferences.remove(reference));
+        List<Binding> bindings = List.of(binding(orders));
+        when(server.getPostOffice().getAllBindings()).thenAnswer(invocation -> bindings.stream());
+
+        try (URLClassLoader loader = jarLoader()) {
+            ActiveMQServerPlugin plugin = (ActiveMQServerPlugin) Class.forName(
+                    "io.floci.az.artemis.ServiceBusManagementPlugin", true, loader)
+                    .getDeclaredConstructor().newInstance();
+            plugin.registered(server);
+            Callable<Void> cancel = () -> {
+                plugin.beforeMessageRoute(cancel(7L), mock(RoutingContext.class), false, false);
+                return null;
+            };
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                for (Future<Void> done : executor.invokeAll(List.of(cancel, cancel))) {
+                    done.get();
+                }
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+
+        ArgumentCaptor<Message> routed = ArgumentCaptor.forClass(Message.class);
+        verify(server.getPostOffice(), times(2)).route(routed.capture(), eq(false));
+        assertEquals(List.of(200, 404), routed.getAllValues().stream()
+                .map(response -> (Integer) propertiesOnTheWire((AMQPMessage) response).get("statusCode"))
+                .sorted().toList());
+        verify(orders, times(1)).deleteReference(7L);
     }
 
     /** Azure peeks a scheduled message in sequence order with the active ones, marked as scheduled. */

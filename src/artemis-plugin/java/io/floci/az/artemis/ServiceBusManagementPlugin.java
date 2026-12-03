@@ -81,6 +81,8 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
     private static final Symbol MESSAGE_NOT_FOUND = Symbol.valueOf("com.microsoft:message-not-found");
 
     private volatile ActiveMQServer server;
+    /** Makes each cancel check and delete its numbers as one step, so two cancels of one number cannot both succeed. */
+    private final Object cancelLock = new Object();
     @Override
     public void registered(ActiveMQServer registeredServer) {
         server = registeredServer;
@@ -243,6 +245,13 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
                             || name.startsWith(subscriptions) && !name.endsWith(DEAD_LETTER_QUEUE_SUFFIX);
                 })
                 .toList();
+        synchronized (cancelLock) {
+            cancelScheduled(request, queues, sequenceNumbers);
+        }
+    }
+
+    private void cancelScheduled(AMQPMessage request, List<Queue> queues, List<Long> sequenceNumbers)
+            throws Exception {
         Set<Long> found = new HashSet<>();
         for (Queue queue : queues) {
             for (MessageReference reference : queue.getScheduledMessages()) {
