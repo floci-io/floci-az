@@ -49,7 +49,9 @@ class SearchSuggestTest {
     @Test
     void eachModeCompletesItsPartOfTheQuery() {
         assertThat(SearchSuggest.completion("very Po", "oneTerm", false).orElseThrow(),
-                equalTo(new Completion("_ac_", "po", SearchSuggest.termPattern("po", false), "very ")));
+                equalTo(new Completion("_ac_", "po", "", "very ")));
+        assertThat(SearchSuggest.completion("very Po", "oneTerm", true).orElseThrow().pattern(),
+                equalTo(SearchSuggest.termPattern("po", false)));
         assertThat(SearchSuggest.completion("very po", "twoTerms", false).orElseThrow().field(), equalTo("_ac2_"));
         Completion context = SearchSuggest.completion("looking for very po", "oneTermWithContext", false)
                 .orElseThrow();
@@ -60,6 +62,12 @@ class SearchSuggestTest {
         assertThat(SearchSuggest.completion("po", "oneTermWithContext", false).orElseThrow().field(),
                 equalTo("_ac_"));
         assertThat(SearchSuggest.completion("  ?! ", "oneTerm", false).isPresent(), equalTo(false));
+        // A term longer than the index can hold completes to nothing, and its fuzzy pattern is never built.
+        String longest = "a".repeat(SearchSuggest.MAX_TERM);
+        assertThat(SearchSuggest.completion("x " + longest, "oneTerm", true).isPresent(), equalTo(true));
+        assertThat(SearchSuggest.completion("x " + longest + "a", "oneTerm", true).isPresent(), equalTo(false));
+        assertThat(SearchSuggest.completion(longest + "a po", "oneTermWithContext", true).isPresent(),
+                equalTo(false));
     }
 
     @Test

@@ -691,7 +691,8 @@ fields, as written and lower-cased, stopwords included, in alphabetical order, a
 
 `queryPlusText` is the search text with the completion in place of what it completes; with the
 highlight tags, the completion is marked in it (`<b>pool</b>`). `$filter`, `searchFields`, `top`
-and `minimumCoverage` apply as on suggest.
+and `minimumCoverage` apply as on suggest. A last term longer than 255 characters, longer than any
+term of the index, completes to nothing.
 
 **`fuzzy: true`** also matches a last term one edit (a substitution, insertion, deletion or swap)
 away from the text's, as a whole term: `hitel` suggests the documents with `hotel`, and `hotal`

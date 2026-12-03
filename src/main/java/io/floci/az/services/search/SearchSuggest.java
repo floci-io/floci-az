@@ -66,6 +66,8 @@ public class SearchSuggest {
     static final int MAX_TOP = 100;
     /** The spec: the search text of a suggestion "must be at least 1 character, and no more than 100 characters". */
     static final int MAX_SUGGEST_TEXT = 100;
+    /** The longest term of a term field: Lucene's standard tokenizer splits a longer token. */
+    static final int MAX_TERM = 255;
 
     private static final String STRING = "Edm.String";
     private static final String BOOLEAN = "Edm.Boolean";
@@ -131,7 +133,7 @@ public class SearchSuggest {
      * @param field   the prefix of the Solr fields faceted: {@link SearchSolrSchema#TERMS_PREFIX} or
      *                {@link SearchSolrSchema#SHINGLES_PREFIX}
      * @param prefix  the start every completion has, lower-cased, when not fuzzy
-     * @param pattern the pattern every completion matches, when fuzzy
+     * @param pattern the pattern every completion matches, when fuzzy; empty otherwise
      * @param before  the query's text before what the completion replaces
      */
     record Completion(String field, String prefix, String pattern, String before) {
@@ -354,7 +356,9 @@ public class SearchSuggest {
     /**
      * What a query completes: the last term ({@code oneTerm}), the last term and the one after it
      * ({@code twoTerms}), or the last two terms as a pair ({@code oneTermWithContext}; with only one term, the term
-     * alone). Empty for a query with no term.
+     * alone). Empty for a query with no term, or whose last term is longer than a term of the index can be: the
+     * standard tokenizer splits a token at {@value #MAX_TERM} characters, so nothing completes it, and the fuzzy
+     * pattern, which grows with the square of the term's length, is never built for it.
      */
     static Optional<Completion> completion(String search, String mode, boolean fuzzy) {
         List<int[]> spans = new ArrayList<>();
@@ -366,16 +370,23 @@ public class SearchSuggest {
             return Optional.empty();
         }
         int[] lastSpan = spans.getLast();
+        if (lastSpan[1] - lastSpan[0] > MAX_TERM) {
+            return Optional.empty();
+        }
         String last = search.substring(lastSpan[0], lastSpan[1]).toLowerCase(Locale.ROOT);
         if (ONE_TERM_WITH_CONTEXT.equals(mode) && spans.size() > 1) {
             int[] previous = spans.get(spans.size() - 2);
+            if (previous[1] - previous[0] > MAX_TERM) {
+                return Optional.empty();
+            }
             String context = search.substring(previous[0], previous[1]).toLowerCase(Locale.ROOT) + " ";
             return Optional.of(new Completion(SearchSolrSchema.SHINGLES_PREFIX, context + last,
-                    Pattern.quote(context) + termPattern(last, false), search.substring(0, previous[0])));
+                    fuzzy ? Pattern.quote(context) + termPattern(last, false) : "",
+                    search.substring(0, previous[0])));
         }
         boolean pairs = TWO_TERMS.equals(mode);
         return Optional.of(new Completion(pairs ? SearchSolrSchema.SHINGLES_PREFIX : SearchSolrSchema.TERMS_PREFIX,
-                last, termPattern(last, pairs), search.substring(0, lastSpan[0])));
+                last, fuzzy ? termPattern(last, pairs) : "", search.substring(0, lastSpan[0])));
     }
 
     /**
