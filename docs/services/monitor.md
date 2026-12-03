@@ -226,7 +226,7 @@ floci-az:
 
 | Env var | Default | Description |
 |---|---|---|
-| `FLOCI_AZ_SERVICES_MONITOR_ENABLED` | `true` | Enable/disable the service |
+| `FLOCI_AZ_SERVICES_MONITOR_ENABLED` | `true` | Enable/disable the service. Disabled, its ARM types, diagnostic settings on any resource included, answer `404 ResourceNotFound` in ARM's error envelope |
 | `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_ENABLED` | `true` | Records `Administrative` Activity Log entries for every ARM write, delete and action and serves the list operation |
 | `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_CAPACITY` | `10000` | Activity Log entries kept in memory; the oldest are dropped beyond it |
 | `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_PAGE_SIZE` | `1000` | Entries per page of the Activity Log list operation |

@@ -30,6 +30,7 @@ class MonitorDisabledTest {
     }
 
     private static final String API = "?api-version=2022-10-01";
+    private static final String DIAGNOSTIC_API = "?api-version=2021-05-01-preview";
     private static final String GROUP = "/subscriptions/sub-monoff/resourceGroups/rg-monoff/providers/";
 
     @BeforeEach
@@ -44,6 +45,26 @@ class MonitorDisabledTest {
         given().contentType(ContentType.JSON).body("{\"location\":\"eastus\",\"properties\":{}}")
             .when().put(GROUP + type + "/off" + API)
             .then().statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/subscriptions/sub-monoff/resourceGroups/rg-monoff/providers/Microsoft.KeyVault/vaults/kv",
+        "/subscriptions/sub-monoff"})
+    void aDiagnosticSettingAnswersNotFoundInTheArmEnvelope(String resourceUri) {
+        String setting = resourceUri + "/providers/Microsoft.Insights/diagnosticSettings/off" + DIAGNOSTIC_API;
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"logs\":[]}}")
+            .when().put(setting)
+            .then().statusCode(404)
+            .contentType(ContentType.JSON)
+            .body("error.code", equalTo("ResourceNotFound"));
+        given().when().get(setting)
+            .then().statusCode(404)
+            .contentType(ContentType.JSON)
+            .body("error.code", equalTo("ResourceNotFound"));
+        given().when().get(resourceUri + "/providers/Microsoft.Insights/diagnosticSettings" + DIAGNOSTIC_API)
+            .then().statusCode(404)
+            .contentType(ContentType.JSON)
             .body("error.code", equalTo("ResourceNotFound"));
     }
 
