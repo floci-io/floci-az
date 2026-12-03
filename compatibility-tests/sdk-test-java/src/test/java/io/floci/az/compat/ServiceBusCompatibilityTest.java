@@ -887,6 +887,8 @@ class ServiceBusCompatibilityTest {
             ServiceBusReceivedMessage msg = receiver.receiveMessages(1, RECV_TIMEOUT).stream()
                     .findFirst().orElse(null);
             assertNotNull(msg, "the scheduled message is delivered after its time");
+            assertFalse(OffsetDateTime.now().isBefore(scheduledTime.minus(Duration.ofMillis(500))),
+                    "received before its scheduled time " + scheduledTime);
             assertEquals(sequenceNumber, msg.getSequenceNumber());
             assertEquals("scheduled", msg.getBody().toString());
             receiver.complete(msg);

@@ -40,10 +40,10 @@ public sealed class ServiceBusScheduleCompatibilityTests
                     ServiceBusReceivedMessage? message =
                         await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), cancellationToken);
                     await Assert.That(message).IsNotNull();
+                    await Assert.That(DateTimeOffset.UtcNow >= scheduledTime.AddMilliseconds(-500)).IsTrue();
                     received.Add(message!);
                     await receiver.CompleteMessageAsync(message!, cancellationToken);
                 }
-                await Assert.That(DateTimeOffset.UtcNow >= scheduledTime.AddMilliseconds(-500)).IsTrue();
                 ServiceBusReceivedMessage first = received.Single(message => message.MessageId == "scheduled");
                 await Assert.That(first.Body.ToString()).IsEqualTo("scheduled");
                 // floci-az gives a subscription's copy a sequence number of its own (see docs/services/service-bus.md).

@@ -170,9 +170,9 @@ class AmqpReplyRoutingCompatibilityTest {
                 AMQP_MANAGEMENT_REPLY, 501);
     }
 
-    /** Scheduling a message is a management operation floci-az does not implement. */
+    /** Reading session state is a management operation floci-az does not implement. */
     @Test
-    @DisplayName("Service Bus: each connection receives only the 501 to its own schedule-message")
+    @DisplayName("Service Bus: each connection receives only the 501 to its own get-session-state")
     void serviceBusUnimplementedOperation() throws Exception {
         Broker broker = serviceBusBroker();
         String queue = "replies-" + UUID.randomUUID().toString().substring(0, 8);
@@ -180,8 +180,8 @@ class AmqpReplyRoutingCompatibilityTest {
 
         assertEachConnectionGetsOnlyItsOwnReply(broker, queue + "/$management",
                 requestId -> request(requestId,
-                        Map.of("operation", "com.microsoft:schedule-message"),
-                        Map.of("messages", List.of())),
+                        Map.of("operation", "com.microsoft:get-session-state"),
+                        Map.of("session-id", "session")),
                 ENTITY_MANAGEMENT_REPLY, 501);
     }
 
