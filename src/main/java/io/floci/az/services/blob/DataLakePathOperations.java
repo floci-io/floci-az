@@ -3,6 +3,7 @@ package io.floci.az.services.blob;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -30,6 +31,8 @@ public class DataLakePathOperations {
     static final String PROPERTIES_KEY = "DataLakeProperties";
     private static final String BLOCK_PREFIX = "__blk__:";
     private static final String NAMESPACE_PREFIX = "__ns__:";
+    // Seconds from the Windows file-time epoch (1601-01-01) to the Unix epoch.
+    private static final long FILE_TIME_EPOCH_OFFSET_SECONDS = 11_644_473_600L;
 
     private final StorageBackend<String, StoredObject> store;
 
@@ -79,7 +82,14 @@ public class DataLakePathOperations {
             if (!recursive && slash >= 0) {
                 String directoryName = joinPath(normalizedDirectory, relativeName.substring(0, slash));
                 if (emittedNames.add(directoryName)) {
-                    entries.add(directoryEntry(directoryName, object));
+                    // The scan can reach a descendant before the directory's own object, and the
+                    // descendant may be a directory itself: describe the directory by its own
+                    // object when it has one, and as implicit otherwise
+                    Optional<StoredObject> stored = store.get(account + "/" + filesystem + "/" + directoryName)
+                            .filter(candidate -> "directory".equals(candidate.metadata().get(RESOURCE_TYPE)));
+                    entries.add(stored.isPresent()
+                            ? directoryEntry(directoryName, stored.get(), true)
+                            : directoryEntry(directoryName, object, false));
                 }
                 return;
             }
@@ -214,7 +224,7 @@ public class DataLakePathOperations {
 
     private static DataLakePathListResponse.PathEntry fileEntry(String name, StoredObject object) {
         if ("directory".equals(object.metadata().get(RESOURCE_TYPE))) {
-            return directoryEntry(name, object);
+            return directoryEntry(name, object, true);
         }
         return new DataLakePathListResponse.PathEntry(
                 name,
@@ -224,12 +234,17 @@ public class DataLakePathOperations {
                 object.metadata().getOrDefault(OWNER_KEY, DEFAULT_OWNER),
                 object.metadata().getOrDefault(GROUP_KEY, DEFAULT_GROUP),
                 object.metadata().getOrDefault(PERMISSIONS_KEY, DEFAULT_FILE_PERMISSIONS),
-                quoteEtag(object.etag())
+                quoteEtag(object.etag()),
+                windowsFileTime(BlobServiceHandler.creationTime(object))
         );
     }
 
-    private static DataLakePathListResponse.PathEntry directoryEntry(String name, StoredObject source) {
-        boolean explicitDirectory = "directory".equals(source.metadata().get(RESOURCE_TYPE));
+    /**
+     * A directory entry. An explicit directory is described by its own stored object; an implicit one
+     * takes only its last-modified time from {@code source}, a descendant, and defaults for the rest.
+     */
+    private static DataLakePathListResponse.PathEntry directoryEntry(
+            String name, StoredObject source, boolean explicitDirectory) {
         return new DataLakePathListResponse.PathEntry(
                 name,
                 true,
@@ -240,8 +255,17 @@ public class DataLakePathOperations {
                 explicitDirectory ? source.metadata().getOrDefault(PERMISSIONS_KEY, DEFAULT_DIRECTORY_PERMISSIONS)
                         : DEFAULT_DIRECTORY_PERMISSIONS,
                 explicitDirectory ? quoteEtag(source.etag())
-                        : quoteEtag("implicit-" + Integer.toHexString(name.hashCode()))
+                        : quoteEtag("implicit-" + Integer.toHexString(name.hashCode())),
+                explicitDirectory ? windowsFileTime(BlobServiceHandler.creationTime(source)) : null
         );
+    }
+
+    /** List Paths sends times as Windows file times: 100-nanosecond ticks since 1601-01-01 UTC. */
+    static String windowsFileTime(Instant instant) {
+        long ticks = Math.addExact(
+                Math.multiplyExact(instant.getEpochSecond() + FILE_TIME_EPOCH_OFFSET_SECONDS, 10_000_000L),
+                instant.getNano() / 100);
+        return Long.toString(ticks);
     }
 
     private static String objectPrefix(String account, String filesystem, String directory) {

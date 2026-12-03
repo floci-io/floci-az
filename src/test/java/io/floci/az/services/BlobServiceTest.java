@@ -20,12 +20,14 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
+import static java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
@@ -2341,6 +2343,110 @@ public class BlobServiceTest {
             .body("paths[0].name", equalTo("file.csv"))
             .body("paths[0].isDirectory", equalTo(false))
             .body("paths[0].contentLength", equalTo(6));
+    }
+
+    @Test
+    void dataLakeListPathsReportsCreationTimeAsWindowsFileTime() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.core.windows.net";
+        given().header("Host", dfsHost)
+            .when().put("/{container}/dir?resource=directory", CONTAINER)
+            .then().statusCode(201);
+        given().header("Host", dfsHost)
+            .when().put("/{container}/dir/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        Response listing = given().header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.find { it.name == 'dir' }.creationTime", matchesPattern("\\d+"))
+            .body("paths.find { it.name == 'dir/file.txt' }.creationTime", matchesPattern("\\d+"))
+            .extract().response();
+
+        for (String path : new String[] {"dir", "dir/file.txt"}) {
+            String fileTime = listing.path("paths.find { it.name == '" + path + "' }.creationTime");
+            Instant listed = fromWindowsFileTime(Long.parseLong(fileTime));
+            String blobCreationTime = given()
+                .when().head("/{account}/{container}/" + path, ACCOUNT, CONTAINER)
+                .then().statusCode(200)
+                .extract().header("x-ms-creation-time");
+            assertThat(path, listed.getEpochSecond(),
+                equalTo(OffsetDateTime.parse(blobCreationTime, RFC_1123_DATE_TIME).toEpochSecond()));
+        }
+    }
+
+    @Test
+    void dataLakeListPathsOmitsCreationTimeForImplicitDirectories() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        // A blob written through the Blob endpoint leaves its directory implicit
+        given().header("x-ms-blob-type", "BlockBlob")
+            .body("data")
+            .when().put("/{account}/{container}/implicit/file.txt", ACCOUNT, CONTAINER)
+            .then().statusCode(201);
+
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .when().get("/{container}?resource=filesystem&recursive=false", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.find { it.name == 'implicit' }.isDirectory", equalTo(true))
+            .body("paths.find { it.name == 'implicit' }", not(hasKey("creationTime")));
+    }
+
+    @Test
+    void nonRecursiveListingDescribesAStoredDirectoryByItsOwnObject() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.core.windows.net";
+        Map<String, String> etags = new HashMap<>();
+        // Ten directories, so that the scan reaches some file before its directory
+        for (int i = 0; i < 10; i++) {
+            String directory = "dir" + i;
+            etags.put(directory, given().header("Host", dfsHost)
+                .header("x-ms-permissions", "0700")
+                .when().put("/{container}/" + directory + "?resource=directory", CONTAINER)
+                .then().statusCode(201)
+                .extract().header("ETag"));
+            given().header("Host", dfsHost)
+                .when().put("/{container}/" + directory + "/file.txt?resource=file", CONTAINER)
+                .then().statusCode(201);
+        }
+
+        Response listing = given().header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=false", CONTAINER)
+            .then().statusCode(200)
+            .extract().response();
+
+        etags.forEach((directory, etag) -> {
+            String entry = "paths.find { it.name == '" + directory + "' }";
+            assertThat(directory, listing.path(entry + ".etag"), equalTo(etag));
+            assertThat(directory, listing.path(entry + ".permissions"), equalTo("rwx------"));
+            assertThat(directory, listing.path(entry + ".creationTime"), matchesPattern("\\d+"));
+        });
+    }
+
+    @Test
+    void nonRecursiveListingDoesNotDescribeAnImplicitDirectoryByAChildDirectory() {
+        // A flat-namespace account, so that creating parent/child leaves parent implicit
+        String account = "flataccount";
+        given().put("/{account}/{container}?restype=container", account, CONTAINER);
+        given().header("Host", account + ".dfs.core.windows.net")
+            .header("x-ms-permissions", "0700")
+            .when().put("/{container}/parent/child?resource=directory", CONTAINER)
+            .then().statusCode(201);
+
+        given().header("Host", account + ".dfs.core.windows.net")
+            .when().get("/{container}?resource=filesystem&recursive=false", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.name", contains("parent"))
+            .body("paths[0].isDirectory", equalTo(true))
+            .body("paths[0].etag", containsString("implicit-"))
+            .body("paths[0].permissions", equalTo("rwxr-x---"))
+            .body("paths[0]", not(hasKey("creationTime")));
+    }
+
+    private static Instant fromWindowsFileTime(long ticks) {
+        return Instant.ofEpochSecond(ticks / 10_000_000L - 11_644_473_600L, ticks % 10_000_000L * 100);
     }
 
     @Test

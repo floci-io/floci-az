@@ -1,5 +1,6 @@
 package io.floci.az.services.blob;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -18,7 +19,9 @@ public record DataLakePathListResponse(
             String owner,
             String group,
             String permissions,
-            String etag
+            String etag,
+            // A Windows file time in a string, as Azure sends it; absent for implicit directories
+            @JsonInclude(JsonInclude.Include.NON_NULL) String creationTime
     ) {
     }
 }

@@ -4549,7 +4549,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * Creation time of a stored blob. Falls back to last-modified for blobs persisted
      * before {@code CreationTime} was recorded (reloaded from a persistent backend).
      */
-    private static Instant creationTime(StoredObject so) {
+    static Instant creationTime(StoredObject so) {
         String stored = so.metadata().get(CREATION_TIME_KEY);
         return stored == null ? so.lastModified() : Instant.parse(stored);
     }

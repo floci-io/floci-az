@@ -47,7 +47,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   resolve `getFileStatus("/")` without forcing `fs.azure.account.hns.enabled=true`.
 - **ADLS Path - List** - supports Java DataLake SDK `listPaths` and Hadoop `listStatus`, including
   recursive/non-recursive listing, directory filters, exact-file singleton results, server pagination,
-  and Hadoop 3.3.4's Base64 HNS `startFrom` continuation token.
+  and Hadoop 3.3.4's Base64 HNS `startFrom` continuation token. Each file and explicit directory carries
+  `creationTime` as Azure sends it: a Windows file time (100-nanosecond ticks since 1601-01-01 UTC) in a
+  string. Implicit directories, which have no stored object, omit it.
 - **ADLS AppendBlob mode** - recognizes Hadoop's `blobType=AppendBlob` create mode and enforces
   sequential append positions, including append requests carrying `flush=true` / `close=true`.
 - **Range download**: `Range: bytes=…` returns `206 Partial Content`
