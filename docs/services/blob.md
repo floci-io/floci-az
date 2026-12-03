@@ -79,7 +79,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   are the request's `x-ms-tags`, never the source's, except that Copy Blob From URL with
   `x-ms-copy-source-tag-option: COPY` keeps the source's.
   A SAS on the source URL is checked as a read of the source, as Azurite checks it, and a failed check
-  is `CannotVerifyCopySource` with the status the read got. The `x-ms-source-if-match`,
+  is `CannotVerifyCopySource` with the status the read got; a SAS outside its start and expiry times
+  (`st`, `se`) is `403 CannotVerifyCopySource`. The `x-ms-source-if-match`,
   `-if-none-match`, `-if-modified-since` and `-if-unmodified-since` conditions are checked against the
   source (`412 SourceConditionNotMet`). Both answer `202` with `x-ms-copy-status: success`
 - **Put Blob From URL and Put Block From URL**: `PUT` with `x-ms-copy-source` and

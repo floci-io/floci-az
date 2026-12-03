@@ -8,7 +8,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.Optional;
 
 /**
@@ -33,18 +32,7 @@ public class SasTokenVerifier implements AuthVerifier {
     public Optional<AuthContext> verify(AzureRequest request) {
         return StorageSasToken.from(request.queryParams())
             .map(sas -> {
-                Instant now = Instant.now();
-                boolean valid = true;
-                if (sas.startTime() != null) {
-                    valid = sas.parsedStartTime().map(OffsetDateTime::toInstant)
-                            .filter(start -> !start.isAfter(now))
-                            .isPresent();
-                }
-                if (sas.expiryTime() != null) {
-                    valid = valid && sas.parsedExpiryTime().map(OffsetDateTime::toInstant)
-                            .filter(expiry -> expiry.isAfter(now))
-                            .isPresent();
-                }
+                boolean valid = sas.isValidAt(Instant.now());
                 if (!sas.isAccountSas() || !SharedKeyAuthVerifier.STORAGE_SERVICES.contains(request.serviceType())
                         || request.accountName() == null) {
                     return new AuthContext(request.accountName(), AuthType.SAS, valid, Optional.of(sas));

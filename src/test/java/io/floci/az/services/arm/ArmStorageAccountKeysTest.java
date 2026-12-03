@@ -17,8 +17,10 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -27,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -303,6 +306,45 @@ class ArmStorageAccountKeysTest {
                 .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
     }
 
+    @Test
+    void aCopySourceSasOutsideItsStartAndExpiryIsRefused() throws Exception {
+        String account = "copywindowacct";
+        createAccount(account);
+        given().put("/" + account + "/window?restype=container");
+        given().header("x-ms-blob-type", "BlockBlob").body("windowed").put("/" + account + "/window/source")
+                .then().statusCode(201);
+        String key = listKeys(account).getString("keys[0].value");
+        Instant now = Instant.now();
+        String source = "http://localhost:8081/" + account + "/window/source?";
+        Map<String, Map<String, String>> refused = new LinkedHashMap<>();
+        refused.put("expired-account", accountSas(account, key, "b", "o", "r",
+                now.minusSeconds(7200), now.minusSeconds(3600)));
+        refused.put("future-account", accountSas(account, key, "b", "o", "r",
+                now.plusSeconds(3600), now.plusSeconds(7200)));
+        refused.put("expired-service", blobSas(account, "/window/source", key,
+                now.minusSeconds(7200), now.minusSeconds(3600)));
+        refused.put("future-service", blobSas(account, "/window/source", key,
+                now.plusSeconds(3600), now.plusSeconds(7200)));
+
+        for (Map.Entry<String, Map<String, String>> sas : refused.entrySet()) {
+            String destination = "/" + account + "/window/" + sas.getKey();
+            given().header("x-ms-copy-source", source + encoded(sas.getValue())).put(destination)
+                    .then().statusCode(403).header("x-ms-error-code", "CannotVerifyCopySource");
+            given().get(destination).then().statusCode(404);
+        }
+        Map<String, Map<String, String>> accepted = new LinkedHashMap<>();
+        accepted.put("current-account", accountSas(account, key, "b", "o", "r",
+                now.minusSeconds(300), now.plusSeconds(3600)));
+        accepted.put("current-service", blobSas(account, "/window/source", key,
+                now.minusSeconds(300), now.plusSeconds(3600)));
+        for (Map.Entry<String, Map<String, String>> sas : accepted.entrySet()) {
+            String destination = "/" + account + "/window/" + sas.getKey();
+            given().header("x-ms-copy-source", source + encoded(sas.getValue())).put(destination)
+                    .then().statusCode(202);
+            given().get(destination).then().statusCode(200).body(equalTo("windowed"));
+        }
+    }
+
     private static void createAccount(String account) {
         given()
             .contentType("application/json")
@@ -331,6 +373,21 @@ class ArmStorageAccountKeysTest {
         return query;
     }
 
+    /** A blob service SAS valid from {@code start} to {@code expiry}. */
+    private static Map<String, String> blobSas(String account, String path, String key, Instant start,
+                                               Instant expiry) throws Exception {
+        String version = "2020-12-06";
+        String st = seconds(start);
+        String se = seconds(expiry);
+        String canonical = "/blob/" + account + path;
+        String fields = "r\n" + st + "\n" + se + "\n" + canonical + "\n\n\n\n" + version
+                + "\nb\n\n\n\n\n\n\n";
+        Map<String, String> query = new LinkedHashMap<>(Map.of("sv", version, "sp", "r", "sr", "b", "st", st,
+                "se", se));
+        query.put("sig", hmac(key, fields));
+        return query;
+    }
+
     /** An account SAS as Create an account SAS signs it at 2020-12-06 and later. */
     private static Map<String, String> accountSas(String account, String key, String services, String types,
                                                   String permissions) throws Exception {
@@ -342,6 +399,32 @@ class ArmStorageAccountKeysTest {
                 "sp", permissions, "se", expiry, "spr", "https,http"));
         query.put("sig", hmac(key, fields));
         return query;
+    }
+
+    /** An account SAS valid from {@code start} to {@code expiry}. */
+    private static Map<String, String> accountSas(String account, String key, String services, String types,
+                                                  String permissions, Instant start, Instant expiry)
+            throws Exception {
+        String version = "2022-11-02";
+        String st = seconds(start);
+        String se = seconds(expiry);
+        String fields = account + "\n" + permissions + "\n" + services + "\n" + types + "\n" + st + "\n" + se
+                + "\n\nhttps,http\n" + version + "\n\n";
+        Map<String, String> query = new LinkedHashMap<>(Map.of("sv", version, "ss", services, "srt", types,
+                "sp", permissions, "st", st, "se", se, "spr", "https,http"));
+        query.put("sig", hmac(key, fields));
+        return query;
+    }
+
+    private static String seconds(Instant time) {
+        return time.truncatedTo(ChronoUnit.SECONDS).toString();
+    }
+
+    /** The query of a source URL, each value percent-encoded as a client builds it. */
+    private static String encoded(Map<String, String> query) {
+        return query.entrySet().stream()
+                .map(e -> e.getKey() + "=" + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
     }
 
     private static String hmac(String key, String fields) throws Exception {

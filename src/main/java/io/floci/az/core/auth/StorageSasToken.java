@@ -1,5 +1,6 @@
 package io.floci.az.core.auth;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Map;
@@ -88,6 +89,18 @@ public record StorageSasToken(
 
     public Optional<OffsetDateTime> parsedExpiryTime() {
         return parseDate(expiryTime);
+    }
+
+    /**
+     * Whether {@code now} is within the SAS's start ({@code st}) and expiry ({@code se}) times. Either may be
+     * absent; one that does not parse fails.
+     */
+    public boolean isValidAt(Instant now) {
+        boolean started = startTime == null || parsedStartTime()
+                .filter(start -> !start.toInstant().isAfter(now)).isPresent();
+        boolean unexpired = expiryTime == null || parsedExpiryTime()
+                .filter(expiry -> expiry.toInstant().isAfter(now)).isPresent();
+        return started && unexpired;
     }
 
     public Optional<OffsetDateTime> parsedSignedKeyStart() {
