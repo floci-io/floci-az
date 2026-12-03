@@ -52,6 +52,8 @@ public class IotHubTelemetryConsumer {
 
     static final String DEVICE_ID_PROPERTY = "floci_iothub_device_id";
     static final String PROPERTIES_PROPERTY = "floci_iothub_properties";
+    /** Must match {@code IotHubTelemetryPlugin.GENERATION_ID_PROPERTY}. */
+    static final String GENERATION_ID_PROPERTY = "floci_iothub_generation_id";
     static final String RETAIN_PROPERTY = "mqtt.message.retain";
     /** What IoT Hub adds to a message a device published with RETAIN set; it keeps no retained message. */
     static final String RETAIN_APPLICATION_PROPERTY = "mqtt-retain";
@@ -166,7 +168,9 @@ public class IotHubTelemetryConsumer {
         if (Boolean.TRUE.equals(properties.get(RETAIN_PROPERTY))) {
             application.put(RETAIN_APPLICATION_PROPERTY, "true");
         }
-        return Optional.of(new IotHubTelemetry(hub, device, body(message.getBody()), decoded.system(),
+        String generation = properties.get(GENERATION_ID_PROPERTY) instanceof String text && !text.isEmpty()
+                ? text : null;
+        return Optional.of(new IotHubTelemetry(hub, device, generation, body(message.getBody()), decoded.system(),
                 application, enqueuedTime(message, now)));
     }
 

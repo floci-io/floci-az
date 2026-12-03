@@ -54,7 +54,7 @@ class IotHubTelemetryPluginTest {
 
     private static final String SECRET = "s3cret";
     /** The user name floci-az forwards: the broker's secret, then the device's user name. */
-    private static final String USER = SECRET + ":hub1.azure-devices.net/d1/?api-version=2021-04-12";
+    private static final String USER = SECRET + ":638700000000000001:hub1.azure-devices.net/d1/?api-version=2021-04-12";
 
     private static URLClassLoader loader;
     private static ActiveMQServerPlugin plugin;
@@ -157,6 +157,8 @@ class IotHubTelemetryPluginTest {
     void aPublishToTheDevicesOwnTopicIsStampedWithTheDeviceAndItsBag() throws Exception {
         Message message = send("devices.d1.messages.events.$\\.ct=application%2Fjson&$\\.ce=utf-8");
         assertEquals("d1", message.getStringProperty("floci_iothub_device_id"));
+        assertEquals("638700000000000001", message.getStringProperty("floci_iothub_generation_id"),
+                "the generation of the device floci-az authenticated goes with the message");
         assertEquals("$.ct=application%2Fjson&$.ce=utf-8", message.getStringProperty("floci_iothub_properties"));
     }
 
@@ -168,7 +170,7 @@ class IotHubTelemetryPluginTest {
 
     @Test
     void aDeviceIdWithADotIsOneWord() throws Exception {
-        Message message = send(SECRET + ":hub1.azure-devices.net/a.b/?api-version=2021-04-12",
+        Message message = send(SECRET + ":638700000000000001:hub1.azure-devices.net/a.b/?api-version=2021-04-12",
                 "devices.a\\.b.messages.events.k=v");
         assertEquals("a.b", message.getStringProperty("floci_iothub_device_id"));
         assertEquals("k=v", message.getStringProperty("floci_iothub_properties"));
@@ -199,7 +201,8 @@ class IotHubTelemetryPluginTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"s3cret:nobody", "hub1.azure-devices.net/d1/?api-version=2021-04-12",
+    @ValueSource(strings = {"s3cret:nobody", "s3cret:1:nobody", "hub1.azure-devices.net/d1/?api-version=2021-04-12",
+            "s3cret:hub1.azure-devices.net/d1/?api-version=2021-04-12", "s3cret::hub1.azure-devices.net/d1/",
             "guess:hub1.azure-devices.net/d1/?api-version=2021-04-12"})
     void aSessionWithoutTheSecretAndADeviceInItsUserNameCannotPublish(String user) {
         assertThrows(ActiveMQSecurityException.class, () -> send(user, "devices.d1.messages.events."));
@@ -243,7 +246,7 @@ class IotHubTelemetryPluginTest {
 
     @Test
     void charactersArtemisEscapesComeBackAsTheDeviceSentThem() throws Exception {
-        Message message = send(SECRET + ":hub1.azure-devices.net/d*.1/?api-version=2021-04-12",
+        Message message = send(SECRET + ":638700000000000001:hub1.azure-devices.net/d*.1/?api-version=2021-04-12",
                 coreAddress("devices/d*.1/messages/events/k=a*b&p=c%5Cd\\e"));
         assertEquals("d*.1", message.getStringProperty("floci_iothub_device_id"));
         assertEquals("k=a*b&p=c%5Cd\\e", message.getStringProperty("floci_iothub_properties"));

@@ -2,8 +2,6 @@ package io.floci.az.services.iothub.routing;
 
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.iothub.IotHubArmService;
-import io.floci.az.services.iothub.IotHubDevices;
-import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.mqtt.IotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
@@ -22,7 +20,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -42,34 +39,19 @@ public class IotHubRouter implements IotHubIngress {
     private static final String DEVICE_MESSAGES = "DeviceMessages";
 
     private final Function<IotHubRef, Optional<StoredRouting>> lookup;
-    private final BiFunction<IotHubRef, String, Optional<String>> generationIds;
     private final Map<String, IotHubRouteDestination> destinations = new HashMap<>();
     /** Each hub's compiled routes, by hub name: one entry per hub, whatever its incarnations and versions. */
     private final Map<String, Compiled> compiled = new ConcurrentHashMap<>();
 
     @Inject
-    public IotHubRouter(IotHubArmService arm, IotHubDevices devices,
-                        @Any Instance<IotHubRouteDestination> destinations) {
-        this(arm::routing, (hub, deviceId) -> devices.get(
-                new IotHubDevices.Registry(hub.cloud(), hub.name(), hub.incarnation()), deviceId)
-                .map(Device::generationId), destinations);
+    public IotHubRouter(IotHubArmService arm, @Any Instance<IotHubRouteDestination> destinations) {
+        this(arm::routing, destinations);
     }
 
     /** A router over {@code lookup}'s routing, for tests that give it their own destinations. */
     protected IotHubRouter(Function<IotHubRef, Optional<StoredRouting>> lookup,
                            Iterable<IotHubRouteDestination> destinations) {
-        this(lookup, (hub, deviceId) -> Optional.empty(), destinations);
-    }
-
-    /**
-     * A router over {@code lookup}'s routing that reads a device's {@code generationId}, for
-     * {@code $connectionDeviceGenerationId}, from {@code generationIds}.
-     */
-    protected IotHubRouter(Function<IotHubRef, Optional<StoredRouting>> lookup,
-                           BiFunction<IotHubRef, String, Optional<String>> generationIds,
-                           Iterable<IotHubRouteDestination> destinations) {
         this.lookup = lookup;
-        this.generationIds = generationIds;
         if (destinations != null) {
             destinations.forEach(destination -> this.destinations.put(destination.endpointType(), destination));
         }
@@ -99,8 +81,7 @@ public class IotHubRouter implements IotHubIngress {
             routes = compile(hub, stored.get());
             compiled.merge(hub.name(), routes, IotHubRouter::newer);
         }
-        RoutingMessage message = RoutingMessage.of(telemetry,
-                generationIds.apply(hub, telemetry.deviceId()).orElse(null));
+        RoutingMessage message = RoutingMessage.of(telemetry);
         Set<String> matched = new LinkedHashSet<>();
         for (Route route : routes.routes()) {
             if (route.condition().matches(message)) {

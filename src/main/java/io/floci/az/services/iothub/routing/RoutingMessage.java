@@ -70,15 +70,15 @@ public final class RoutingMessage {
     }
 
     /**
-     * {@code telemetry} with the properties IoT Hub stamps on every message: the device ID, its generation ID
-     * ({@code generationId}, null when the device is gone), how it authenticated, and the enqueued time.
+     * {@code telemetry} with the properties IoT Hub stamps on every message: the device ID, the generation ID of the
+     * device that sent it, how it authenticated, and the enqueued time.
      */
-    public static RoutingMessage of(IotHubTelemetry telemetry, String generationId) {
+    public static RoutingMessage of(IotHubTelemetry telemetry) {
         Map<String, String> system = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         telemetry.systemProperties().forEach((key, value) -> system.put(BAG_KEYWORDS.getOrDefault(key, key), value));
         system.put("connectionDeviceId", telemetry.deviceId());
-        if (generationId != null) {
-            system.put("connectionDeviceGenerationId", generationId);
+        if (telemetry.generationId() != null) {
+            system.put("connectionDeviceGenerationId", telemetry.generationId());
         }
         system.put("connectionAuthMethod", DEVICE_SAS_AUTH_METHOD);
         system.put("enqueuedTime", telemetry.enqueuedTime().toString());

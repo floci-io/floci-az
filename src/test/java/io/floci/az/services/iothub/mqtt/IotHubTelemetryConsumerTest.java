@@ -38,10 +38,12 @@ class IotHubTelemetryConsumerTest {
                 IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
                 IotHubTelemetryConsumer.PROPERTIES_PROPERTY, "$.ct=application%2Fjson&$.ce=utf-8&room=lab",
                 IotHubTelemetryConsumer.RETAIN_PROPERTY, false,
+                IotHubTelemetryConsumer.GENERATION_ID_PROPERTY, "638700000000000001",
                 "__AMQ_CID", "d1"), payload), NOW).orElseThrow();
 
         assertEquals(HUB, telemetry.hub());
         assertEquals("d1", telemetry.deviceId());
+        assertEquals("638700000000000001", telemetry.generationId());
         assertArrayEquals(payload, telemetry.body());
         assertEquals("application/json", telemetry.contentType());
         assertEquals("utf-8", telemetry.contentEncoding());

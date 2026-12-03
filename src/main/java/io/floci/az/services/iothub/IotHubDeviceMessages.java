@@ -129,8 +129,8 @@ public class IotHubDeviceMessages {
         IotHubRef ref = new IotHubRef(IotHubArmService.cloudName(req), hub.name(), hub.incarnation());
         List<IotHubTelemetry> messages;
         try {
-            messages = isBatch(header(req, "Content-Type")) ? batch(ref, deviceId, body)
-                    : List.of(single(req, ref, deviceId, body));
+            messages = isBatch(header(req, "Content-Type")) ? batch(ref, device.get(), body)
+                    : List.of(single(req, ref, device.get(), body));
         } catch (Malformed malformed) {
             return malformed.response();
         }
@@ -146,7 +146,7 @@ public class IotHubDeviceMessages {
         return Response.noContent().build();
     }
 
-    private static IotHubTelemetry single(AzureRequest req, IotHubRef hub, String deviceId, byte[] body)
+    private static IotHubTelemetry single(AzureRequest req, IotHubRef hub, Device device, byte[] body)
             throws Malformed {
         Map<String, String> system = new HashMap<>();
         Map<String, String> application = new LinkedHashMap<>();
@@ -157,10 +157,10 @@ public class IotHubDeviceMessages {
                 }
             }
         }
-        return telemetry(hub, deviceId, body, system, application);
+        return telemetry(hub, device, body, system, application);
     }
 
-    private static List<IotHubTelemetry> batch(IotHubRef hub, String deviceId, byte[] body) throws Malformed {
+    private static List<IotHubTelemetry> batch(IotHubRef hub, Device device, byte[] body) throws Malformed {
         JsonNode items;
         try {
             items = JSON.readTree(body);
@@ -176,7 +176,7 @@ public class IotHubDeviceMessages {
         List<IotHubTelemetry> messages = new ArrayList<>();
         long total = 0;
         for (JsonNode item : items) {
-            IotHubTelemetry message = batchItem(hub, deviceId, item);
+            IotHubTelemetry message = batchItem(hub, device, item);
             total += size(message) + BATCH_MESSAGE_OVERHEAD + (long) BATCH_PROPERTY_OVERHEAD
                     * (message.systemProperties().size() + message.applicationProperties().size());
             if (total > MAX_MESSAGE_BYTES) {
@@ -187,7 +187,7 @@ public class IotHubDeviceMessages {
         return messages;
     }
 
-    private static IotHubTelemetry batchItem(IotHubRef hub, String deviceId, JsonNode item) throws Malformed {
+    private static IotHubTelemetry batchItem(IotHubRef hub, Device device, JsonNode item) throws Malformed {
         if (!item.isObject() || item.get("body") == null || !item.get("body").isString()) {
             throw new Malformed(badBatch("Every message of a batch is an object with a string 'body'."));
         }
@@ -219,7 +219,7 @@ public class IotHubDeviceMessages {
                 property(property.getKey(), property.getValue().asString(), system, application);
             }
         }
-        return telemetry(hub, deviceId, body, system, application);
+        return telemetry(hub, device, body, system, application);
     }
 
     /**
@@ -246,10 +246,11 @@ public class IotHubDeviceMessages {
         }
     }
 
-    private static IotHubTelemetry telemetry(IotHubRef hub, String deviceId, byte[] body,
+    private static IotHubTelemetry telemetry(IotHubRef hub, Device device, byte[] body,
                                              Map<String, String> system, Map<String, String> application)
             throws Malformed {
-        IotHubTelemetry message = new IotHubTelemetry(hub, deviceId, body, system, application, Instant.now());
+        IotHubTelemetry message = new IotHubTelemetry(hub, device.deviceId(), device.generationId(), body, system,
+                application, Instant.now());
         if (size(message) > MAX_MESSAGE_BYTES) {
             throw new Malformed(tooLarge());
         }

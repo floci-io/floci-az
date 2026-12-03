@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -168,6 +169,22 @@ class RouteConditionTest {
     }
 
     @Test
+    void everyStringFunctionKeepsItsResultWithinTheCap() throws Exception {
+        String over = "x".repeat(RouteCondition.MAX_STRING + 1);
+        RoutingMessage message = message("application/json", "utf-8", "{\"s\": \"" + over + "\"}");
+        for (String function : List.of("LOWER($body.s)", "UPPER($body.s)", "SUBSTRING($body.s, 0)")) {
+            assertFalse(RouteCondition.parse("IS_DEFINED(" + function + ")").matches(message), function);
+        }
+        // UPPER can lengthen a string: its result, not its input, is measured.
+        String eszett = "ß".repeat(RouteCondition.MAX_STRING / 2 + 1);
+        RoutingMessage german = message("application/json", "utf-8", "{\"s\": \"" + eszett + "\"}");
+        assertFalse(RouteCondition.parse("IS_DEFINED(UPPER($body.s))").matches(german));
+        assertTrue(RouteCondition.parse("IS_DEFINED(LOWER($body.s))").matches(german));
+        // A condition cannot carry a string longer than the cap.
+        assertThrows(RouteCondition.InvalidCondition.class, () -> RouteCondition.parse("LOWER('" + over + "') = 'x'"));
+    }
+
+    @Test
     void concatTakesTwoArgumentsOrMoreAndANumberMustBeFinite() throws Exception {
         assertThrows(RouteCondition.InvalidCondition.class, () -> RouteCondition.parse("CONCAT('a') = 'a'"));
         assertTrue(matches("CONCAT('a', 'b') = 'ab'"));
@@ -185,13 +202,15 @@ class RouteConditionTest {
 
     @Test
     void theHubStampsTheDeviceGenerationAuthMethodAndCreationTime() throws Exception {
-        IotHubTelemetry telemetry = new IotHubTelemetry(new IotHubRef("AzureCloud", "hub", 1), "d1", new byte[0],
+        IotHubRef hub = new IotHubRef("AzureCloud", "hub", 1);
+        IotHubTelemetry telemetry = new IotHubTelemetry(hub, "d1", "638700000000000000", new byte[0],
                 Map.of("ctime", "2026-12-03T10:00:00Z"), Map.of(), Instant.now());
-        RoutingMessage message = RoutingMessage.of(telemetry, "638700000000000000");
+        RoutingMessage message = RoutingMessage.of(telemetry);
         assertTrue(RouteCondition.parse("$connectionDeviceGenerationId = '638700000000000000'").matches(message));
         assertTrue(RouteCondition.parse("STARTS_WITH($connectionAuthMethod, '{\"scope\":\"device\"')").matches(message));
         assertTrue(RouteCondition.parse("$creation-time-utc = '2026-12-03T10:00:00Z'").matches(message));
         assertFalse(RouteCondition.parse("IS_DEFINED($connectionDeviceGenerationId)")
-                .matches(RoutingMessage.of(telemetry, null)), "a device that is gone has no generation");
+                .matches(RoutingMessage.of(new IotHubTelemetry(hub, "d1", null, new byte[0], Map.of(), Map.of(),
+                        Instant.now()))), "a message whose generation is not known has none");
     }
 }

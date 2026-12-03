@@ -8,6 +8,8 @@ import java.util.Map;
  *
  * @param hub                   the hub that accepted it
  * @param deviceId              the device that sent it, as its connection was authenticated
+ * @param generationId          the {@code generationId} of that device when it was authenticated, or null when not
+ *                              known; a device deleted and created again under the ID has another
  * @param body                  the payload as the device sent it
  * @param systemProperties      the system properties of the topic's property bag, without their {@code $.}
  *                              prefix: {@code ct} (content type), {@code ce} (content encoding), {@code mid},
@@ -18,6 +20,7 @@ import java.util.Map;
 public record IotHubTelemetry(
         IotHubRef hub,
         String deviceId,
+        String generationId,
         byte[] body,
         Map<String, String> systemProperties,
         Map<String, String> applicationProperties,

@@ -81,7 +81,7 @@ class IotHubRouterTest {
     }
 
     private static IotHubTelemetry telemetry(String device, Map<String, String> properties) {
-        return new IotHubTelemetry(HUB, device, "{\"t\": 40}".getBytes(StandardCharsets.UTF_8),
+        return new IotHubTelemetry(HUB, device, "gen-" + device, "{\"t\": 40}".getBytes(StandardCharsets.UTF_8),
                 Map.of("ct", "application/json", "ce", "utf-8"), properties, Instant.now());
     }
 
@@ -188,18 +188,16 @@ class IotHubRouterTest {
 
         IotHubRef again = new IotHubRef(HUB.cloud(), HUB.name(), HUB.incarnation() + 1);
         hubs.put(again, new StoredRouting(1, Map.of("fallbackRoute", fallback(true))));
-        router.accept(new IotHubTelemetry(again, "d3", new byte[0], Map.of(), Map.of(), Instant.now()));
+        router.accept(new IotHubTelemetry(again, "d3", null, new byte[0], Map.of(), Map.of(), Instant.now()));
         assertEquals(1, router.compiledHubs(), "a hub created again under the name replaces the old entry");
         assertEquals(List.of("cosmosDBSqlContainers:store:d1", "events:events:d2", "events:events:d3"), delivered);
     }
 
     @Test
-    void routesReadTheDevicesGenerationId() throws Exception {
-        IotHubRouter withDevices = new IotHubRouter(ref -> Optional.ofNullable(hubs.get(ref)),
-                (hub, device) -> "d1".equals(device) ? Optional.of("g-1") : Optional.empty(), List.of(events, cosmos));
-        routing(1, List.of(route("gen", "$connectionDeviceGenerationId = 'g-1'", "store", true)), fallback(true));
-        withDevices.accept(telemetry("d1", Map.of()));
-        withDevices.accept(telemetry("d2", Map.of()));
+    void routesReadTheGenerationOfTheDeviceThatSentTheMessage() throws Exception {
+        routing(1, List.of(route("gen", "$connectionDeviceGenerationId = 'gen-d1'", "store", true)), fallback(true));
+        router.accept(telemetry("d1", Map.of()));
+        router.accept(telemetry("d2", Map.of()));
         assertEquals(List.of("cosmosDBSqlContainers:store:d1", "events:events:d2"), delivered);
     }
 }

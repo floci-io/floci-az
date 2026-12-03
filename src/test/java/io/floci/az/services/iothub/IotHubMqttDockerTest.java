@@ -249,6 +249,8 @@ class IotHubMqttDockerTest {
         IotHubTelemetry first = ingress.next();
         assertEquals(HUB1, first.hub().name());
         assertEquals("d1", first.deviceId());
+        assertTrue(first.generationId() != null && first.generationId().matches("\\d+"),
+                "the broker stamps the generation the front door authenticated: " + first.generationId());
         assertArrayEquals(bytes("{\"t\":21.5}"), first.body());
         assertEquals("application/json", first.contentType());
         assertEquals("utf-8", first.contentEncoding());

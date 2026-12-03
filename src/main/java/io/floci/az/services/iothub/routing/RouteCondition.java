@@ -296,10 +296,8 @@ public final class RouteCondition {
                 case AS_NUMBER -> asNumber(first);
                 case CONCAT -> concat(args, message);
                 case LENGTH -> first instanceof String text ? (Object) (double) text.length() : Undefined.VALUE;
-                case LOWER -> first instanceof String text && message.spend(text.length())
-                        ? text.toLowerCase(Locale.ROOT) : Undefined.VALUE;
-                case UPPER -> first instanceof String text && message.spend(text.length())
-                        ? text.toUpperCase(Locale.ROOT) : Undefined.VALUE;
+                case LOWER -> first instanceof String text ? changeCase(text, false, message) : Undefined.VALUE;
+                case UPPER -> first instanceof String text ? changeCase(text, true, message) : Undefined.VALUE;
                 case SUBSTRING -> substring(args, message);
                 case INDEX_OF -> first instanceof String text && args.get(1) instanceof String fragment
                         ? (Object) (double) text.indexOf(fragment) : Undefined.VALUE;
@@ -352,7 +350,7 @@ public final class RouteCondition {
                 }
                 length += text.length();
             }
-            if (length > MAX_STRING || !message.spend(length)) {
+            if (!built(length, message)) {
                 return Undefined.VALUE;
             }
             StringBuilder joined = new StringBuilder((int) length);
@@ -372,7 +370,27 @@ public final class RouteCondition {
                 }
                 to = (int) Math.max(from, Math.min(text.length(), from + length));
             }
-            return message.spend(to - from) ? text.substring(from, to) : Undefined.VALUE;
+            return built(to - from, message) ? text.substring(from, to) : Undefined.VALUE;
+        }
+
+        /**
+         * {@code text} in upper or lower case, within the limits; the result's own length is charged, since a case
+         * change can lengthen a string ({@code ß} becomes {@code SS}).
+         */
+        private static Object changeCase(String text, boolean upper, RoutingMessage message) {
+            if (text.length() > MAX_STRING) {
+                return Undefined.VALUE;
+            }
+            String changed = upper ? text.toUpperCase(Locale.ROOT) : text.toLowerCase(Locale.ROOT);
+            return built(changed.length(), message) ? changed : Undefined.VALUE;
+        }
+
+        /**
+         * Whether a function may build a string of {@code length} characters: at most {@link #MAX_STRING}, and
+         * taken from the message's budget.
+         */
+        private static boolean built(long length, RoutingMessage message) {
+            return length <= MAX_STRING && message.spend(length);
         }
     }
 
@@ -658,6 +676,9 @@ public final class RouteCondition {
             while (at < text.length()) {
                 char c = text.charAt(at++);
                 if (c == quote) {
+                    if (value.length() > MAX_STRING) {
+                        throw error("a string literal holds more than " + MAX_STRING + " characters");
+                    }
                     return value.toString();
                 }
                 if (c != '\\') {

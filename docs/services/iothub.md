@@ -468,7 +468,8 @@ route took. A hub's new routes apply from the next message. Conditions support:
 - system properties by their routing keyword: `$contentType`, `$contentEncoding`, `$messageId`,
   `$correlationId`, `$userId`, `$creation-time-utc` (from the MQTT property bag's `$.ct`, `$.ce`, `$.mid`,
   `$.cid`, `$.uid` and `$.ctime`, or the HTTPS `iothub-*` headers), and the ones the hub stamps:
-  `$connectionDeviceId`, `$connectionDeviceGenerationId` (the device's `generationId`),
+  `$connectionDeviceId`, `$connectionDeviceGenerationId` (the `generationId` of the device that sent it,
+  even when the device has since been created again under its ID),
   `$connectionAuthMethod` (always `{"scope":"device","type":"sas","issuer":"iothub","acceptingIpFilterRule":null}`,
   as floci-az accepts devices' own SAS tokens only) and `$enqueuedTime`: when the hub's broker received an MQTT
   publish, or when the HTTPS request arrived. Another `$name` reads the system property of that name, and then

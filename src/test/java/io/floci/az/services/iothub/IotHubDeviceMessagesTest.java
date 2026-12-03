@@ -91,6 +91,7 @@ class IotHubDeviceMessagesTest {
         IotHubTelemetry message = ingress.next();
         assertEquals(HUB, message.hub().name());
         assertEquals("d1", message.deviceId());
+        assertTrue(message.generationId() != null && message.generationId().matches("\\d+"), message.generationId());
         assertEquals("{\"temperature\": 21.5}", new String(message.body(), StandardCharsets.UTF_8));
         assertEquals(Map.of("ct", "application/json", "ce", "utf-8", "mid", "m-1", "cid", "c-1", "uid", "u-1",
                 "ctime", "2026-12-03T10:00:00.000Z"), message.systemProperties());
