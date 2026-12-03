@@ -39,9 +39,8 @@ import java.util.stream.Stream;
 /**
  * ARM (management-plane) handler for {@code Microsoft.EventGrid/topics}, the classic scoped
  * {@code eventSubscriptions} and {@code systemTopics}. All are kept in {@link ArmResourceStore}s over the
- * {@code eventgrid} backend, keyed by canonical id; the ARM resource JSON returned to clients for topics and event
- * subscriptions is projected from the stored {@link EventGridModels} records, and a system topic is stored as the
- * ARM document it answers with.
+ * {@code eventgrid} backend, keyed by canonical id; the ARM resource JSON returned to clients is projected from the
+ * stored {@link EventGridModels} records.
  */
 @ApplicationScoped
 public class EventGridService {
