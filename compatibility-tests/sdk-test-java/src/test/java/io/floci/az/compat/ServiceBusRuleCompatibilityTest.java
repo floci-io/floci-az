@@ -3,7 +3,12 @@ package io.floci.az.compat;
 import com.azure.messaging.servicebus.ServiceBusMessage;
 import com.azure.messaging.servicebus.ServiceBusReceivedMessage;
 import com.azure.messaging.servicebus.ServiceBusReceiverClient;
+import com.azure.messaging.servicebus.ServiceBusRuleManagerClient;
 import com.azure.messaging.servicebus.ServiceBusSenderClient;
+import com.azure.messaging.servicebus.administration.models.CorrelationRuleFilter;
+import com.azure.messaging.servicebus.administration.models.CreateRuleOptions;
+import com.azure.messaging.servicebus.administration.models.RuleProperties;
+import com.azure.messaging.servicebus.administration.models.TrueRuleFilter;
 import com.azure.messaging.servicebus.models.ServiceBusReceiveMode;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -16,6 +21,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -174,6 +180,40 @@ class ServiceBusRuleCompatibilityTest {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /** Azure SDK flow: add the new rule first, then delete the implicit $Default. */
+    @Test
+    @DisplayName("rule manager lists, adds and removes the rules the management plane serves")
+    void ruleManagerManagesTheSubscriptionRules() throws Exception {
+        String topic = uniqueName("rules-amqp");
+        EmulatorConfig.ensureServiceBusTopic(topic);
+        EmulatorConfig.ensureServiceBusSubscription(topic, "amqp-sub");
+
+        try (ServiceBusRuleManagerClient rules = EmulatorConfig.serviceBusClientBuilder().ruleManager()
+                .topicName(topic).subscriptionName("amqp-sub").buildClient()) {
+            List<RuleProperties> initial = rules.listRules().stream().toList();
+            assertEquals(List.of("$Default"), initial.stream().map(RuleProperties::getName).toList());
+            assertInstanceOf(TrueRuleFilter.class, initial.getFirst().getFilter());
+
+            CorrelationRuleFilter correlation = new CorrelationRuleFilter().setLabel("red");
+            correlation.getProperties().put("color", "red");
+            rules.createRule("only-red", new CreateRuleOptions(correlation));
+            rules.deleteRule("$Default");
+
+            List<RuleProperties> listed = rules.listRules().stream().toList();
+            assertEquals(List.of("only-red"), listed.stream().map(RuleProperties::getName).toList());
+            CorrelationRuleFilter read = assertInstanceOf(CorrelationRuleFilter.class, listed.getFirst().getFilter());
+            assertEquals("red", read.getLabel());
+            assertEquals(Map.of("color", "red"), read.getProperties());
+            assertEquals(List.of("only-red"), EmulatorConfig.serviceBusAdministrationClient()
+                    .listRules(topic, "amqp-sub").stream().map(RuleProperties::getName).toList());
+        }
+
+        try (ServiceBusSenderClient sender = topicSender(topic)) {
+            sender.sendMessage(withProps("m-red", "red", "red", 1));
+            sender.sendMessage(withProps("m-blue", "red", "blue", 1));
+        }
+        assertEquals(List.of("m-red"), drain(topic, "amqp-sub", 1));
+    }
+
     private static void replaceDefaultRule(String topic, String sub, String ruleName,
                                             String ruleXml) throws Exception {
         EmulatorConfig.ensureServiceBusRule(topic, sub, ruleName, ruleXml);

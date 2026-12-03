@@ -38,7 +38,9 @@ import java.util.Set;
  *
  * <p>It implements non-destructive peek, and scheduling and cancelling scheduled messages. Lock renewal, receive-by-sequence-number and
  * update-disposition are answered before routing, in the AMQP layer, so they never reach this
- * plugin. Every other operation gets 501 (Not Implemented),
+ * plugin. The rule operations of a subscription change the rules floci-az keeps, so they go on to
+ * the rule responder in floci-az, which reads them from {@value #RULE_INTERCEPT_ADDRESS} and
+ * replies on the request address. Every other operation gets 501 (Not Implemented),
  * which names the operation: a request that reached routing unanswered would otherwise reach no
  * one, and the client would wait for a reply until it timed out.
  */
@@ -54,6 +56,15 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
     private static final SimpleString SCHEDULED_SEQUENCE_NUMBER = SimpleString.of("floci_scheduled_sequence_number");
     private static final String SUBSCRIPTIONS_SEGMENT = "/Subscriptions/";
     private static final String DEAD_LETTER_QUEUE_SUFFIX = "/$DeadLetterQueue";
+    private static final Set<String> RULE_OPERATIONS = Set.of(
+            "com.microsoft:add-rule", "com.microsoft:remove-rule", "com.microsoft:enumerate-rules");
+    /**
+     * The queue the rule responder in floci-az reads rule requests from. The name is duplicated in
+     * {@code ServiceBusConfigGenerator}, which declares it, and in {@code ServiceBusRuleResponder}.
+     */
+    static final String RULE_INTERCEPT_ADDRESS = "$rules-intercept";
+    /** The address a forwarded rule request came to, which its reply goes back to. */
+    private static final String REPLY_ADDRESS_PROPERTY = "floci_reply_address";
     private static final String OPERATION = "operation";
     private static final String FROM_SEQUENCE_NUMBER = "from-sequence-number";
     private static final String MESSAGE_COUNT = "message-count";
@@ -111,6 +122,8 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
                 sendScheduleResponse(request);
             } else if (CANCEL_SCHEDULED_OPERATION.equals(operation)) {
                 sendCancelScheduledResponse(request);
+            } else if (RULE_OPERATIONS.contains(operation)) {
+                forwardRuleRequest(request);
             } else {
                 sendResponse(request, NOT_IMPLEMENTED,
                         "floci-az does not implement the operation '" + operation + "'", Map.of());
@@ -122,6 +135,21 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
             LOG.log(System.Logger.Level.ERROR, "Could not process Service Bus management request", e);
             sendErrorResponse(request, 500, "Internal Server Error");
         }
+    }
+
+    /**
+     * Sends a rule request on to the rule responder, with the address its reply goes back to. The
+     * copy keeps the stamp of the requesting connection, which the responder copies onto its reply.
+     */
+    private void forwardRuleRequest(AMQPMessage request) throws Exception {
+        ActiveMQServer activeServer = requireServer();
+        AMQPMessage forwarded = (AMQPMessage) request.copy(activeServer.getStorageManager().generateID());
+        forwarded.putStringProperty(REPLY_ADDRESS_PROPERTY, request.getAddress());
+        // An AMQP message is sent from its encoded form, so the responder would not see the
+        // property unless the message is encoded again.
+        forwarded.reencode();
+        forwarded.setAddress(RULE_INTERCEPT_ADDRESS);
+        activeServer.getPostOffice().route(forwarded, false);
     }
 
     private void sendErrorResponse(AMQPMessage request, int statusCode, String description) {
