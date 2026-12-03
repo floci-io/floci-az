@@ -236,8 +236,9 @@ when needed to keep the AMQP response bounded. Empty entities return an empty re
 ## Management requests
 
 Each entity's `$management` node answers peek (`com.microsoft:peek-message`), lock renewal
-(`com.microsoft:renew-lock`, `com.microsoft:renew-session-lock`) and message deferral
-(`com.microsoft:receive-by-sequence-number`, `com.microsoft:update-disposition`), and the `$cbs` node answers
+(`com.microsoft:renew-lock`, `com.microsoft:renew-session-lock`), message deferral
+(`com.microsoft:receive-by-sequence-number`, `com.microsoft:update-disposition`) and scheduled messages
+(`com.microsoft:schedule-message`, `com.microsoft:cancel-scheduled-message`), and the `$cbs` node answers
 `put-token`. Every other request gets status `501` (Not Implemented), with a status description
 that names the operation, and the SDK call fails with that status. Azure implements these
 [operations](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-request-response),
@@ -245,8 +246,6 @@ so a call that works against Azure fails against floci-az:
 
 | Operation | What the SDKs use it for |
 |---|---|
-| `com.microsoft:schedule-message` | Schedule messages |
-| `com.microsoft:cancel-scheduled-message` | Cancel scheduled messages |
 | `com.microsoft:set-session-state` | Set a session's state |
 | `com.microsoft:get-session-state` | Get a session's state |
 | `com.microsoft:get-message-sessions` | List sessions |
@@ -256,6 +255,28 @@ so a call that works against Azure fails against floci-az:
 
 Manage subscription rules through the management plane instead, as
 [Subscription rules and filters](#subscription-rules-and-filters) describes.
+
+## Scheduled messages
+
+`ScheduleMessageAsync` and `ScheduleMessagesAsync` (and their counterparts in the other SDKs) return the
+messages' sequence numbers, and a scheduled message is not received before its scheduled enqueue time.
+A message sent with `ScheduledEnqueueTime` set is held the same way. As in
+[Azure](https://learn.microsoft.com/azure/service-bus-messaging/message-browsing), peek on a queue
+returns its scheduled messages with the `Scheduled` state, in sequence order with the active ones, and
+peek on a subscription returns none, because a topic holds its scheduled messages.
+
+`CancelScheduledMessageAsync` removes a scheduled message; on a topic, it is removed from every
+subscription. As Azure answers, a sequence number that names no message still scheduled (unknown,
+already cancelled, or already enqueued) fails the whole request with `MessageNotFound`, and nothing in it
+is cancelled.
+
+Three differences from Azure remain. Azure gives a scheduled message a new sequence number when it is
+enqueued; floci-az keeps the scheduled one on a queue, while each subscription of a topic receives its
+own. Azure holds a topic's scheduled message in the topic and delivers it to the subscriptions that
+exist when it is enqueued; floci-az delivers it to the subscriptions that exist and match when it is
+scheduled, so with none it is dropped, and cancelling it fails with `MessageNotFound`. A `txn-id` on a
+schedule request is ignored, as floci-az does not support message transactions: the messages are
+scheduled at once.
 
 ## Connection String
 

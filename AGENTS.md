@@ -266,7 +266,7 @@ compatibility-tests/
                           keyvault, eventhub, servicebus, managed identity, search (indexes)
   sdk-test-dotnet/      : Azure SDK for .NET (TUnit): blob service SAS, cosmos (+ bracket properties,
                           point partition, transactional batch), keyvault (+ certificates, timestamps),
-                          servicebus (+ lock renewal, metadata, peek-lock), search (indexes), signalr. The only suite
+                          servicebus (+ lock renewal, metadata, peek-lock, scheduling), search (indexes), signalr. The only suite
                           covering SignalR
   sdk-test-cpp/         : Azure SDK for C++ (GoogleTest via vcpkg): blob, queue. Built from source, so ~6 min cold
   compat-terraform/     : hashicorp/azurerm Terraform provider (BATS)
