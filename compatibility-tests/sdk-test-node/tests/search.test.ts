@@ -295,6 +295,20 @@ describe("queries", () => {
     expect(faceted.facets?.rating.map((b) => [b.from, b.to, b.count])).toEqual([[undefined, 3, 1], [3, undefined, 2]]);
     expect(faceted.facets?.opened.map((b) => b.count)).toEqual([1, 1, 1]);
   });
+
+  test("suggest and autocomplete use the index's suggester", async () => {
+    const docs = client.getSearchClient<Hotel>("hotels-query");
+    const suggested = await docs.suggest("fancy se", "sg", { highlightPreTag: "<b>", highlightPostTag: "</b>" });
+    expect(suggested.results.map((r) => [r.text, r.document.hotelId])).toEqual([
+      ["<b>Fancy</b> <b>seaside</b> hotel", "1"]]);
+    const filtered = await docs.suggest("fancy", "sg", { filter: "rating ge 5" });
+    expect(filtered.results.map((r) => r.document.hotelId)).toEqual(["3"]);
+
+    const completed = await docs.autocomplete("fa", "sg");
+    expect(completed.results.map((r) => [r.text, r.queryPlusText])).toEqual([["fancy", "fancy"]]);
+    const pairs = await docs.autocomplete("fancy", "sg", { autocompleteMode: "twoTerms" });
+    expect(pairs.results.map((r) => r.text)).toEqual(["fancy resort", "fancy seaside"]);
+  });
 });
 
 test("a synonym map expands searches, and analysis breaks a text into tokens", async () => {

@@ -8,10 +8,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -812,9 +814,6 @@ class SearchIndexesTest {
 
         given().when().get(BASE + "/indexers" + API).then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
-        // Suggestions come in a later phase.
-        given().contentType("application/json").body("{}")
-            .when().post(BASE + "/indexes('later')/docs/search.post.suggest" + API).then().statusCode(404);
         given().when().patch(BASE + "/indexes('later')" + API).then().statusCode(405);
         given().when().get(BASE + "/servicestats/x" + API).then().statusCode(404);
         given().when().get(BASE + "/servicestats('x')" + API).then().statusCode(404);
@@ -881,6 +880,84 @@ class SearchIndexesTest {
         post(withComponent("tokenFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternReplaceTokenFilter\","
                 + " \"name\": \"ok\", \"pattern\": \"(a)(?<rest>b)\", \"replacement\": \"$1${rest}\\\\$\"}"))
             .then().statusCode(201);
+    }
+
+    // ── Suggesters ───────────────────────────────────────────────────────────
+
+    /** An index with a key, searchable strings, and the suggesters given. */
+    private static String withSuggesters(String suggesters) {
+        return "{\"name\": \"sugg\", \"fields\": [{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true},"
+                + " {\"name\": \"name\", \"type\": \"Edm.String\"},"
+                + " {\"name\": \"french\", \"type\": \"Edm.String\", \"analyzer\": \"fr.microsoft\"},"
+                + " {\"name\": \"code\", \"type\": \"Edm.String\", \"searchable\": false},"
+                + " {\"name\": \"tags\", \"type\": \"Collection(Edm.String)\"},"
+                + " {\"name\": \"exact\", \"type\": \"Edm.String\", \"analyzer\": \"keyword\"},"
+                + " {\"name\": \"custom\", \"type\": \"Edm.String\", \"analyzer\": \"mine\"},"
+                + " {\"name\": \"address\", \"type\": \"Edm.ComplexType\", \"fields\": ["
+                + "{\"name\": \"city\", \"type\": \"Edm.String\"}]}],"
+                + " \"analyzers\": [{\"@odata.type\": \"#Microsoft.Azure.Search.CustomAnalyzer\", \"name\": \"mine\","
+                + " \"tokenizer\": \"whitespace\"}],"
+                + " \"suggesters\": [" + suggesters + "]}";
+    }
+
+    private static String suggester(String name, String sourceFields) {
+        return "{\"name\": \"" + name + "\", \"searchMode\": \"analyzingInfixMatching\", \"sourceFields\": ["
+                + sourceFields + "]}";
+    }
+
+    @Test
+    void aSuggesterMayNameSearchableStringsReadByTheStandardOrALanguageAnalyzer() {
+        post(withSuggesters(suggester("sg", "\"name\", \"french\", \"address/city\""))).then().statusCode(201)
+            .body("suggesters[0].name", equalTo("sg"))
+            .body("suggesters[0].searchMode", equalTo("analyzingInfixMatching"))
+            .body("suggesters[0].sourceFields", contains("name", "french", "address/city"));
+    }
+
+    @Test
+    void aSuggesterBreakingLearnsRulesIsRefused() {
+        Map<String, String> refused = new LinkedHashMap<>();
+        refused.put(suggester("a", "\"name\"") + ", " + suggester("b", "\"french\""), "only one suggester");
+        refused.put("{\"searchMode\": \"analyzingInfixMatching\", \"sourceFields\": [\"name\"]}", "needs a 'name'");
+        refused.put("{\"name\": \"sg\", \"sourceFields\": [\"name\"]}", "needs a 'searchMode'");
+        refused.put("{\"name\": \"sg\", \"searchMode\": \"prefix\", \"sourceFields\": [\"name\"]}",
+                "Requested value 'prefix' was not found.");
+        refused.put(suggester("sg", ""), "needs 'sourceFields'");
+        refused.put(suggester("sg", "\"nosuch\""), "which the index does not have");
+        refused.put(suggester("sg", "\"code\""), "must be a searchable field of type Edm.String");
+        refused.put(suggester("sg", "\"tags\""), "must be a searchable field of type Edm.String");
+        refused.put(suggester("sg", "\"exact\""), "uses the analyzer 'keyword'");
+        refused.put(suggester("sg", "\"custom\""), "uses the analyzer 'mine'");
+        refused.put(suggester("sg", "3"), "Cannot convert the literal '3'");
+        for (Map.Entry<String, String> entry : refused.entrySet()) {
+            String message = post(withSuggesters(entry.getKey())).then().statusCode(400)
+                .extract().jsonPath().getString("error.message");
+            assertThat(entry.getKey(), message, containsString(entry.getValue()));
+        }
+    }
+
+    @Test
+    void aNewSuggesterOnAFieldTheIndexAlreadyHadIsRefusedAsRecorded() {
+        String fields = "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true},"
+                + " {\"name\": \"name\", \"type\": \"Edm.String\"}, {\"name\": \"category\", \"type\": \"Edm.String\"}";
+        post("{\"name\": \"grown\", \"fields\": [" + fields + "], \"suggesters\": ["
+                + suggester("fancy", "\"name\"") + "]}").then().statusCode(201);
+
+        String message = "Fields that were already present in an index (category) cannot be referenced by a new"
+                + " suggester. Only new fields added in the same index update operation are allowed.";
+        put("grown", "{\"name\": \"grown\", \"fields\": [" + fields + "], \"suggesters\": ["
+                + suggester("suggestion", "\"category\"") + "]}").then().statusCode(400)
+            .body("error.code", equalTo("OperationNotAllowed"))
+            .body("error.message", equalTo(message))
+            .body("error.details[0].code", equalTo("InvalidSuggesterUpdate"))
+            .body("error.details[0].message", equalTo(message));
+        // Nor can the suggester that exists take it on.
+        put("grown", "{\"name\": \"grown\", \"fields\": [" + fields + "], \"suggesters\": ["
+                + suggester("fancy", "\"name\", \"category\"") + "]}").then().statusCode(400)
+            .body("error.details[0].code", equalTo("InvalidSuggesterUpdate"));
+        // A field added in the same update can be named, and the suggester that exists kept.
+        put("grown", "{\"name\": \"grown\", \"fields\": [" + fields + ", {\"name\": \"notes\", \"type\":"
+                + " \"Edm.String\"}], \"suggesters\": [" + suggester("fancy", "\"name\", \"notes\"") + "]}")
+            .then().statusCode(200).body("suggesters[0].sourceFields", contains("name", "notes"));
     }
 }
 

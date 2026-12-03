@@ -10,7 +10,8 @@ served yet: see [Notes & limitations](#notes-limitations).
 
 > **Full-text search, filters, sorting and facets.** A search runs the simple or full Lucene syntax
 > with Azure's analyzers, an index's custom analyzers and synonym maps, BM25 scores, highlights,
-> scoring profiles and paging, and takes `$filter`, `$orderby` and facets. Suggestions, autocomplete, vector and semantic queries are not served yet.
+> scoring profiles and paging, and takes `$filter`, `$orderby` and facets. Suggestions and
+> autocomplete are served too. Vector and semantic queries are not served yet.
 
 > **Queries run in a Solr sidecar.** The first search service pulls and starts one shared
 > `solr:10.1.0-slim` container, `floci-az-search-default`, and deleting the last one removes it.
@@ -38,11 +39,17 @@ served yet: see [Notes & limitations](#notes-limitations).
 - **Indexes**: create (`POST` and `PUT`), update, get, list with `$select`, and delete, with
   `@odata.etag` and the `If-Match` / `If-None-Match` conditions. Field definitions are validated and
   answered with Azure's attribute defaults; custom analyzers, tokenizers, token filters, char filters
-  and normalizers apply (see [Analysis](#analysis)), and scoring profiles, suggesters, and the
-  semantic and vector configuration are stored and answered as they were sent
+  and normalizers apply (see [Analysis](#analysis)), suggesters are checked and serve suggestions
+  and autocomplete, and scoring profiles and the semantic and vector configuration are stored and
+  answered as they were sent
 - **Synonym maps**: create (`POST` and `PUT`), update, get, list with `$select`, and delete, with
   `@odata.etag` and the `If-Match` / `If-None-Match` conditions. Rules are checked as Solr's parser
   reads them, and searches of the fields that name a map expand it. See [Synonym maps](#synonym-maps)
+- **Aliases**: create (`POST` and `PUT`), update, get, list and delete. An alias stands for its
+  index on the document operations. See [Aliases](#aliases)
+- **Suggestions and autocomplete**: `search.suggest` and `search.autocomplete`, in their `GET` and
+  `POST` forms, with filters, ordering, highlights and fuzzy matching. See
+  [Suggestions and autocomplete](#suggestions-and-autocomplete)
 - **Analysis**: `search.analyze` with an analyzer, a tokenizer with token and char filters, or a
   normalizer. See [Analysis](#analysis)
 - **Documents**: a batch of `upload`, `merge`, `mergeOrUpload` and `delete` actions, a lookup by key
@@ -86,6 +93,12 @@ PUT    /{name}-search/synonymmaps('{map}')           # If-Match, If-None-Match
 GET    /{name}-search/synonymmaps('{map}')
 DELETE /{name}-search/synonymmaps('{map}')           # If-Match, If-None-Match
 
+POST   /{name}-search/aliases
+GET    /{name}-search/aliases
+PUT    /{name}-search/aliases('{alias}')             # If-Match, If-None-Match
+GET    /{name}-search/aliases('{alias}')
+DELETE /{name}-search/aliases('{alias}')             # If-Match, If-None-Match
+
 POST   /{name}-search/indexes('{index}')/search.analyze
 
 POST   /{name}-search/indexes('{index}')/docs/search.index   # allowUnsafeKeys
@@ -94,9 +107,15 @@ GET    /{name}-search/indexes('{index}')/docs/$count
 
 POST   /{name}-search/indexes('{index}')/docs/search.post.search
 GET    /{name}-search/indexes('{index}')/docs        # search, $top, $skip, ... as query parameters
+
+POST   /{name}-search/indexes('{index}')/docs/search.post.suggest
+GET    /{name}-search/indexes('{index}')/docs/search.suggest       # search, suggesterName, ...
+POST   /{name}-search/indexes('{index}')/docs/search.post.autocomplete
+GET    /{name}-search/indexes('{index}')/docs/search.autocomplete  # search, suggesterName, ...
 ```
 
-`indexes/{index}` is accepted for `indexes('{index}')`, `synonymmaps/{map}` for `synonymmaps('{map}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
+`indexes/{index}` is accepted for `indexes('{index}')`, `synonymmaps/{map}` for `synonymmaps('{map}')`,
+`aliases/{alias}` for `aliases('{alias}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
 api-version is served the same way.
 
 The shapes below follow `2025-09-01`, but the SDKs send newer versions by default: Python
@@ -362,6 +381,34 @@ reindexing. The rules run after the analyzer's lower-casing, so they match whate
 
 ---
 
+## Aliases
+
+An alias maps its name to one index (`indexes` holds exactly one name, as the spec allows) and can
+be used in place of the index name on the document operations: lookup, `$count`, `search.index`,
+search, suggest and autocomplete. Pointing the alias at another index with a `PUT` moves those
+operations at once. Aliases are stable from api-version `2026-04-01`; every api-version is served the
+same way. The answers, codes and messages are Azure's, from the SDK test recordings:
+
+- An alias is answered as `name` and `indexes` only: no `@odata.etag` and no `ETag` header, in the
+  body or on any operation. `If-Match` and `If-None-Match` are honoured, but as no tag is ever
+  answered, only `*` can match
+- A name must be lowercase letters, digits and dashes, not starting or ending with a dash, and at
+  most 128 characters: `400 InvalidName` with the detail `InvalidIndexAliasName`
+- An alias of a missing index, or of more than one, answers `400 InvalidRequestParameter`
+  (`Index alias was not valid for creation.`) with the detail `InvalidIndexAliasMapping`. A `POST` of
+  a name that is taken answers `400 ResourceNameAlreadyInUse` with the detail
+  `CannotCreateExistingIndexAlias`
+- A `GET` or `DELETE` of a missing alias answers `404 OperationNotAllowed` with the detail
+  `IndexAliasNotFoundInService`
+- An index that an alias maps to cannot be deleted: `400 OperationNotAllowed` with the detail
+  `CannotDeleteIndex`, naming the aliases. Move or delete them first
+- An alias is not an index: `GET /indexes('{alias}')` and the index's statistics and analysis answer
+  `404` for it. An index and an alias of the same name can both exist; the index is served first
+- `servicestats` counts the aliases in `aliasesCount` where the api-version has it (see
+  [Notes & limitations](#notes-limitations)), with no quota
+
+---
+
 ## Analysis
 
 An index's `analyzers`, `tokenizers`, `tokenFilters`, `charFilters` and `normalizers` apply as Azure
@@ -605,6 +652,55 @@ contributes `boost - 1` times that. `functionAggregation` combines the contribut
 result. A document without a value keeps its score. `scoringParameters` are `name-value`, a point
 `here--122.1,47.6` as longitude and latitude.
 
+### Suggestions and autocomplete
+
+Both need a suggester on the index. An index has at most one, as Microsoft Learn says, and its
+definition is checked:
+
+- `name`, `searchMode` and `sourceFields` are required, and `searchMode` is `analyzingInfixMatching`,
+  the only mode
+- each source field is a searchable `Edm.String` field, or a sub-field such as `address/city`, whose
+  analyzer is the standard Lucene one (`null`) or a language analyzer (`en.lucene`,
+  `fr.microsoft`, ...). Learn disallows the other analyzers and the index's custom ones
+- an update cannot add a suggester, or a source field of one, that names a field the index already
+  had: Azure's `400 OperationNotAllowed` with the detail `InvalidSuggesterUpdate`. A field added in
+  the same update can be named
+
+The refusals of the first two rules carry floci-az's words, as no recording shows Azure's. A request
+naming no suggester, or one the index does not have, answers Azure's `400 MissingRequiredParameter`
+with the detail `MissingSuggesterName`.
+
+**`search.suggest`** answers up to `top` documents (5 by default, 1 to 100) whose source fields
+match the search text, 1 to 100 characters. As Learn describes `analyzingInfixMatching`, the terms
+of the text match consecutive terms of a field, each the start of one: `quick br` matches
+`quick brown` and `quick bread`, and `amazing pool` does not match `amazing infinity pool`.
+`@search.text` is the whole value of the first source field, in the suggester's order, that matched.
+With `highlightPreTag` and `highlightPostTag` the matching words are marked in it, whole words, as
+recorded (`<b>hotel</b>` and `<b>hotels</b>` for `hotel`). The document carries its key, or the fields
+`$select` names. `$filter`, `$orderby`, `searchFields` (source fields of the suggester only) and
+`minimumCoverage` apply as on a search. Without `$orderby` the best match comes first.
+
+**`search.autocomplete`** completes the last term of the search text from the terms of the source
+fields, as written and lower-cased, stopwords included, in alphabetical order, as recorded:
+
+| `autocompleteMode` | `po` | `looking for very po` |
+|---|---|---|
+| `oneTerm` (the default) | `point`, `police`, `pool`, ... | `point`, `police`, ...; `queryPlusText` is `looking for very point`, ... |
+| `twoTerms` | `point motel`, `police station`, `pool a`, `pool and`, ... | the last term and the one after it |
+| `oneTermWithContext` | as `oneTerm` | the last two terms as a pair of the text: `very police`, `very popular` |
+
+`queryPlusText` is the search text with the completion in place of what it completes; with the
+highlight tags, the completion is marked in it (`<b>pool</b>`). `$filter`, `searchFields`, `top`
+and `minimumCoverage` apply as on suggest.
+
+**`fuzzy: true`** also matches a last term one edit (a substitution, insertion, deletion or swap)
+away from the text's, as a whole term: `hitel` suggests the documents with `hotel`, and `hotal`
+completes to `hotel`. The edit distance of 1 is Learn's; how Azure applies it to the start of a
+term is not documented, and the recordings show that it does not complete `mod` with `motel`, so
+floci-az applies it to whole terms only.
+
+Synonym maps do not apply to suggestions or autocomplete (Learn is silent; floci-az's choice).
+
 ### The Solr sidecar
 
 Searches run in [Apache Solr](https://solr.apache.org/), Lucene's search server. floci-az keeps the
@@ -688,9 +784,19 @@ its data, but its resource group answers `404`.
 
 ## Notes & limitations
 
-- **Not served yet:** suggestions, autocomplete, indexers, data sources, skillsets, vector and
-  semantic queries. Index aliases, a stable operation from api-version `2026-04-01`, are not served
-  either.
+- **Not served yet:** indexers, data sources, skillsets, vector and semantic queries.
+- **Suggestions and autocomplete are close to Azure's, not equal.** `twoTerms` answers every pair
+  that starts with the term, in alphabetical order; the recordings show Azure answering one pair per
+  completed term, by a rule it does not document. Fuzzy matching is approximate (see
+  [Suggestions and autocomplete](#suggestions-and-autocomplete)). A source field whose language has
+  no written-out chain here (Estonian, and the languages Lucene has no analyzer for) suggests with
+  the standard analyzer.
+- **The Python SDK sends some suggestion options as lists.** `azure-search-documents` 12.1.0 sends
+  `select`, `searchFields` and `orderBy` of `suggest`, and `searchFields` of `autocomplete`, as JSON
+  arrays, where the spec has comma-separated strings in every api-version (its `search` joins them,
+  as the spec says). floci-az follows the spec and answers `400`, as for any value of the wrong type.
+  No recording shows what Azure answers. To use these options from Python, leave them out of the call
+  or send the request body yourself with the strings joined by commas.
 - **Searches need Docker.** They run in the Solr sidecar and answer `503` without it. The `503` and its
   message are floci-az's: Azure has no equivalent.
 - **Scores are close to Azure's, not equal.** Both are Lucene BM25, but how Azure combines the
@@ -726,17 +832,17 @@ its data, but its resource group answers `404`.
   leading underscore is not documented; floci-az keeps that rule.
 - **A key holding `/` or `?` cannot be looked up.** With `allowUnsafeKeys` a key may hold either, but
   a lookup reads the path after decoding it, so such a key is not found.
-- **Index sections are stored, not checked.** Scoring profiles, analyzers, tokenizers, suggesters, CORS
-  options, and the semantic and vector configuration come back as they were sent. Only their JSON type
-  is checked: a suggester that names a field the index does not have is accepted, where Azure refuses
-  it, and so are an analyzer name that is not defined and a vector profile whose algorithm is not.
+- **Index sections are stored, not checked.** Scoring profiles, CORS options, and the semantic and
+  vector configuration come back as they were sent; suggesters are checked (see
+  [Suggestions and autocomplete](#suggestions-and-autocomplete)). Only their JSON type
+  is checked: an analyzer name that is not defined is accepted, and so is a vector profile whose
+  algorithm is not.
   The one reference checked is a vector field's profile. A property a newer api-version adds is kept
   and answered too. These rules of the spec are not enforced either, and wait for the phases that use
   the sections:
   - `analyzer` only on a searchable field, never together with `searchAnalyzer` or `indexAnalyzer`
   - `searchAnalyzer` and `indexAnalyzer` set together, and neither naming a language analyzer
   - `synonymMaps` only on a searchable field, with at most one map
-  - a suggester's required `searchMode` and `sourceFields`, and its source fields being searchable
   - the required `allowedOrigins` of `corsOptions`
   - the required `algorithm` of a vector profile
 - **`allowIndexDowntime` takes nothing offline.** With the parameter, a new analysis component is
