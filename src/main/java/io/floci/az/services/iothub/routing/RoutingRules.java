@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 
 /**
  * The checks a hub's {@code properties.routing} must pass before it is stored, from the {@code Microsoft.Devices}
- * resource-manager spec (2023-06-30):
+ * resource-manager spec (2023-06-30), also accepting what the 2022-04-30-preview version azurerm pins sends:
  * <ul>
  *   <li>Endpoint and route names match {@code ^[A-Za-z0-9-._]{1,64}$}. "The following names are reserved: events,
  *       fileNotifications, $default. Endpoint names must be unique across endpoint types." A route name "must be
@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
  *   <li>A route needs {@code name}, {@code source}, {@code endpointNames} (one endpoint: "Currently only one endpoint
  *       is allowed") and {@code isEnabled}; the fallback route the same but {@code name}, with {@code DeviceMessages}
  *       its only source. A Cosmos DB endpoint needs {@code endpointUri}, {@code databaseName} and
- *       {@code containerName}; a storage endpoint {@code containerName}.</li>
+ *       {@code containerName}, or {@code collectionName} as 2022-04-30-preview names it; a storage endpoint
+ *       {@code containerName}.</li>
  *   <li>An endpoint reaches its target one way: {@code authenticationType} is {@code keyBased} (the default) or
  *       {@code identityBased}. Key-based needs the {@code connectionString}, or a Cosmos DB key; identity-based needs
  *       the {@code endpointUri}, and for Service Bus and Event Hubs the {@code entityPath}. An {@code endpointUri}
@@ -43,24 +44,27 @@ public final class RoutingRules {
             "storageContainers", "cosmosDBSqlContainers");
 
     /**
-     * {@code RoutingSource} (2023-06-30) without its {@code Invalid} sentinel, which names no source a route could
-     * read.
+     * {@code RoutingSource} (2023-06-30, plus {@code DigitalTwinChangeEvents} and {@code MqttBrokerMessages} from
+     * 2022-04-30-preview) without its {@code Invalid} sentinel, which names no source a route could read.
      */
     public static final List<String> SOURCES = List.of("DeviceMessages", "TwinChangeEvents",
-            "DeviceLifecycleEvents", "DeviceJobLifecycleEvents", "DeviceConnectionStateEvents");
+            "DeviceLifecycleEvents", "DeviceJobLifecycleEvents", "DigitalTwinChangeEvents",
+            "DeviceConnectionStateEvents", "MqttBrokerMessages");
 
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9-._]{1,64}$");
     private static final Set<String> RESERVED = Set.of("events", "filenotifications", "$default");
-    private static final Map<String, List<String>> REQUIRED_FIELDS = Map.of(
-            "cosmosDBSqlContainers", List.of("endpointUri", "databaseName", "containerName"),
-            "storageContainers", List.of("containerName"));
+    /** The fields each endpoint type needs; an inner list names alternatives, one of which must be present. */
+    private static final Map<String, List<List<String>>> REQUIRED_FIELDS = Map.of(
+            "cosmosDBSqlContainers", List.of(List.of("endpointUri"), List.of("databaseName"),
+                    List.of("containerName", "collectionName")),
+            "storageContainers", List.of(List.of("containerName")));
     /** The protocol each endpoint type's {@code endpointUri} "must include" (2023-06-30). */
     private static final Map<String, String> URI_SCHEMES = Map.of("serviceBusQueues", "sb", "serviceBusTopics", "sb",
             "eventHubs", "sb", "storageContainers", "https", "cosmosDBSqlContainers", "https");
     /** The endpoint fields the spec types as strings: a value of another type is refused, not skipped. */
     private static final List<String> STRING_FIELDS = List.of("connectionString", "endpointUri", "entityPath",
-            "authenticationType", "subscriptionId", "resourceGroup", "containerName", "databaseName", "primaryKey",
-            "secondaryKey", "partitionKeyName", "partitionKeyTemplate", "fileNameFormat", "encoding");
+            "authenticationType", "subscriptionId", "resourceGroup", "containerName", "collectionName", "databaseName",
+            "primaryKey", "secondaryKey", "partitionKeyName", "partitionKeyTemplate", "fileNameFormat", "encoding");
     private static final Set<String> ENTITY_PATH_TYPES = Set.of("serviceBusQueues", "serviceBusTopics", "eventHubs");
     private static final int MAX_ENDPOINTS = 10;
     private static final int MAX_FREE_ENDPOINTS = 1;
@@ -148,9 +152,9 @@ public final class RoutingRules {
                         + "' must be a string.");
             }
         }
-        for (String field : REQUIRED_FIELDS.getOrDefault(type, List.of())) {
-            if (!present(endpoint, field)) {
-                return missing(type, name, field);
+        for (List<String> fields : REQUIRED_FIELDS.getOrDefault(type, List.of())) {
+            if (fields.stream().noneMatch(field -> present(endpoint, field))) {
+                return missing(type, name, String.join("' or '", fields));
             }
         }
         return targetProblem(type, name, endpoint);

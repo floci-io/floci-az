@@ -410,6 +410,11 @@ Azure IoT device SDKs' HTTP transports do. It needs no Docker and no `mqtt.enabl
 floci-az as for the [device registry](#device-registry). The request is signed with a SAS token for
 `{hub host}/devices/{deviceId}` made with the device's primary or secondary key, in the `Authorization` header.
 
+The Java device SDK's HTTPS transport (`IotHubClientProtocol.HTTPS`, `iot-device-client` 2.5.1) is tested against it,
+sending one message, a batch, and a token signed with the wrong key. The SDK always connects to
+`{hub}.azure-devices.net:443`; without a DNS entry, give it an HTTP proxy through `ClientOptions.proxySettings` that
+tunnels that host to floci-az, and floci-az's CA through `ClientOptions.sslContext`, as the compatibility test does.
+
 - **One message**: the request body is the message body. Application properties are `iothub-app-{name}`
   headers. The system properties are the `iothub-messageid`, `iothub-correlationid`, `iothub-userid`,
   `iothub-contenttype`, `iothub-contentencoding` and `iothub-creation-time-utc` headers; the request's own
@@ -440,16 +445,19 @@ Azure, which accepts a message durably and routes it afterwards, floci-az routes
 
 ### Message routing
 
-`properties.routing` is stored as sent, after these checks from the `Microsoft.Devices` spec (2023-06-30). A
-request that fails one is refused with `400 InvalidRequestContent` and changes nothing:
+`properties.routing` is stored as sent, after these checks from the `Microsoft.Devices` spec (2023-06-30). What
+2022-04-30-preview, the version azurerm pins, sends is accepted too. A request that fails a check is refused with
+`400 InvalidRequestContent` and changes nothing:
 
 - Endpoint and route names are 1 to 64 letters, digits, periods, underscores and hyphens. Endpoint names are
   unique across endpoint types, and `events`, `fileNotifications` and `$default` are reserved. Route names
   are unique. Names are compared ignoring case.
 - A hub has at most 10 custom endpoints across all types and 100 routes, or 1 and 5 on `F1`.
-- A route has a `name`, a `source` from `RoutingSource` (other than its `Invalid` placeholder), `isEnabled`, and exactly one endpoint in
-  `endpointNames`. The fallback route's only source is `DeviceMessages`. A Cosmos DB endpoint needs
-  `endpointUri`, `databaseName` and `containerName`, and a storage endpoint `containerName`.
+- A route has a `name`, a `source` from `RoutingSource` (other than its `Invalid` placeholder, and including
+  2022-04-30-preview's `DigitalTwinChangeEvents` and `MqttBrokerMessages`), `isEnabled`, and exactly one
+  endpoint in `endpointNames`. The fallback route's only source is `DeviceMessages`. A Cosmos DB endpoint needs
+  `endpointUri`, `databaseName` and `containerName`, or `collectionName` as 2022-04-30-preview calls it, and a
+  storage endpoint `containerName`.
 - An endpoint's `authenticationType` is `keyBased`, the default, or `identityBased`. A key-based endpoint needs
   its `connectionString`, or for Cosmos DB a `primaryKey` or `secondaryKey`. An identity-based one needs its
   `endpointUri`, and for Service Bus and Event Hubs its `entityPath`. An `endpointUri` includes the protocol the

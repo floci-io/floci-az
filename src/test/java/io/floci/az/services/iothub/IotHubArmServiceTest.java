@@ -434,6 +434,22 @@ class IotHubArmServiceTest {
     }
 
     @Test
+    void routingSentAtThePreviewVersionAzurermPinsIsStored() {
+        String body = routingBody("S1", """
+                {"endpoints": {"cosmosDBSqlContainers": [{"name": "store",
+                                 "endpointUri": "https://acct.documents.azure.com", "databaseName": "db",
+                                 "collectionName": "msgs", "primaryKey": "cHJpbWFyeQ=="}]},
+                 "routes": [%s, %s]}"""
+                .formatted(route("twins", "true", "store", true).replace("DeviceMessages", "DigitalTwinChangeEvents"),
+                        route("broker", "true", "events", true).replace("DeviceMessages", "MqttBrokerMessages")));
+        given().contentType("application/json").body(body)
+            .when().put(hub("rg", "hub-preview-routing") + "?api-version=2022-04-30-preview")
+            .then().statusCode(201)
+            .body("properties.routing.endpoints.cosmosDBSqlContainers[0].collectionName", equalTo("msgs"))
+            .body("properties.routing.routes.source", contains("DigitalTwinChangeEvents", "MqttBrokerMessages"));
+    }
+
+    @Test
     void routingThatBreaksTheSpecsRulesIsRefusedAndChangesNothing() {
         put("rg", "hub-bad-routing", MINIMAL_BODY).then().statusCode(201);
         String cosmos = COSMOS_ENDPOINT.formatted("store");
@@ -449,6 +465,8 @@ class IotHubArmServiceTest {
                 List.of("S1", "{\"endpoints\": {\"serviceBusQueues\": [{\"name\": \"a b\"}]}}", "is invalid"),
                 List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"containerName\": \"m\"}]}}",
                         "needs a 'databaseName'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"primaryKey\": \"k\"}]}}",
+                        "needs a 'containerName' or 'collectionName'"),
                 List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s]}}".formatted(elevenEndpoints),
                         "at most 10 custom endpoints"),
                 List.of("F1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s, %s]}}"

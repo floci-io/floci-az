@@ -174,6 +174,13 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- IoT Hub device client: telemetry over the HTTPS transport -->
+        <dependency>
+            <groupId>com.microsoft.azure.sdk.iot</groupId>
+            <artifactId>iot-device-client</artifactId>
+            <version>2.5.1</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-nop</artifactId>
