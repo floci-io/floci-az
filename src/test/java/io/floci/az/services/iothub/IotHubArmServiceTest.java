@@ -436,7 +436,7 @@ class IotHubArmServiceTest {
     @Test
     void routingSentAtThePreviewVersionAzurermPinsIsStored() {
         String body = routingBody("S1", """
-                {"endpoints": {"cosmosDBSqlContainers": [{"name": "store",
+                {"endpoints": {"cosmosDBSqlCollections": [{"name": "store",
                                  "endpointUri": "https://acct.documents.azure.com", "databaseName": "db",
                                  "collectionName": "msgs", "primaryKey": "cHJpbWFyeQ=="}]},
                  "routes": [%s, %s]}"""
@@ -445,7 +445,9 @@ class IotHubArmServiceTest {
         given().contentType("application/json").body(body)
             .when().put(hub("rg", "hub-preview-routing") + "?api-version=2022-04-30-preview")
             .then().statusCode(201)
-            .body("properties.routing.endpoints.cosmosDBSqlContainers[0].collectionName", equalTo("msgs"))
+            .body("properties.routing.endpoints.cosmosDBSqlCollections[0].collectionName", equalTo("msgs"))
+            .body("properties.routing.endpoints.cosmosDBSqlCollections[0].id", notNullValue())
+            .body("properties.routing.endpoints.cosmosDBSqlCollections[0].primaryKey", equalTo("****"))
             .body("properties.routing.routes.source", contains("DigitalTwinChangeEvents", "MqttBrokerMessages"));
     }
 
@@ -465,8 +467,10 @@ class IotHubArmServiceTest {
                 List.of("S1", "{\"endpoints\": {\"serviceBusQueues\": [{\"name\": \"a b\"}]}}", "is invalid"),
                 List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"containerName\": \"m\"}]}}",
                         "needs a 'databaseName'"),
-                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"primaryKey\": \"k\"}]}}",
-                        "needs a 'containerName' or 'collectionName'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"collectionName\": \"m\", \"primaryKey\": \"k\"}]}}",
+                        "'routing.endpoints.cosmosDBSqlContainers' needs a 'containerName'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlCollections\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"collectionName\": \"m\"}]}}",
+                        "needs a 'primaryKey' or 'secondaryKey'"),
                 List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s]}}".formatted(elevenEndpoints),
                         "at most 10 custom endpoints"),
                 List.of("F1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s, %s]}}"

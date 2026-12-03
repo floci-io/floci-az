@@ -445,19 +445,16 @@ Azure, which accepts a message durably and routes it afterwards, floci-az routes
 
 ### Message routing
 
-`properties.routing` is stored as sent, after these checks from the `Microsoft.Devices` spec (2023-06-30). What
-2022-04-30-preview, the version azurerm pins, sends is accepted too. A request that fails a check is refused with
-`400 InvalidRequestContent` and changes nothing:
+`properties.routing` is stored as sent, after these checks from the `Microsoft.Devices` spec (2023-06-30). A
+request that fails a check is refused with `400 InvalidRequestContent` and changes nothing:
 
 - Endpoint and route names are 1 to 64 letters, digits, periods, underscores and hyphens. Endpoint names are
   unique across endpoint types, and `events`, `fileNotifications` and `$default` are reserved. Route names
   are unique. Names are compared ignoring case.
 - A hub has at most 10 custom endpoints across all types and 100 routes, or 1 and 5 on `F1`.
-- A route has a `name`, a `source` from `RoutingSource` (other than its `Invalid` placeholder, and including
-  2022-04-30-preview's `DigitalTwinChangeEvents` and `MqttBrokerMessages`), `isEnabled`, and exactly one
-  endpoint in `endpointNames`. The fallback route's only source is `DeviceMessages`. A Cosmos DB endpoint needs
-  `endpointUri`, `databaseName` and `containerName`, or `collectionName` as 2022-04-30-preview calls it, and a
-  storage endpoint `containerName`.
+- A route has a `name`, a `source` from `RoutingSource` (other than its `Invalid` placeholder), `isEnabled`, and
+  exactly one endpoint in `endpointNames`. The fallback route's only source is `DeviceMessages`. A Cosmos DB
+  endpoint needs `endpointUri`, `databaseName` and `containerName`, and a storage endpoint `containerName`.
 - An endpoint's `authenticationType` is `keyBased`, the default, or `identityBased`. A key-based endpoint needs
   its `connectionString`, or for Cosmos DB a `primaryKey` or `secondaryKey`. An identity-based one needs its
   `endpointUri`, and for Service Bus and Event Hubs its `entityPath`. An `endpointUri` includes the protocol the
@@ -468,6 +465,15 @@ Azure, which accepts a message durably and routes it afterwards, floci-az routes
 - A condition is valid [routing query syntax](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-routing-query-syntax),
   as Learn requires for a route to be saved. It nests at most 100 levels (parentheses, `NOT`, function
   arguments) and holds at most 500 values: Learn states no limit for route conditions, so these are floci-az's.
+
+The spec's versions differ in what routing holds, but floci-az applies the same checks at every `api-version`:
+
+- Both shapes of Cosmos DB endpoint are accepted: `cosmosDBSqlContainers` with `containerName` (2023-06-30-preview
+  and later) and `cosmosDBSqlCollections` with `collectionName` (2022-04-30-preview and 2022-11-15-preview, which
+  azurerm sends). Each is stored and read back in the list it was sent in, whatever version reads it; floci-az does
+  not convert one into the other.
+- Route sources include `DigitalTwinChangeEvents` and `MqttBrokerMessages`, which only the preview versions define.
+- A request that uses a field or source its own version does not define is accepted, where Azure may refuse it.
 
 Each telemetry message goes to the endpoint of every enabled `DeviceMessages` route whose condition holds,
 once per endpoint even when several routes name it. The fallback route, when it is enabled, takes a message no

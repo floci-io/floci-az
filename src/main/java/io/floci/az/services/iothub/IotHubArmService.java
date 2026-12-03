@@ -919,9 +919,9 @@ public class IotHubArmService {
     }
 
     /**
-     * Gives each Cosmos DB routing endpoint the {@code id} the spec marks read-only: the one the endpoint of that
-     * name already had, or a new one. An {@code id} the request sends is ignored. Azure's format for it is
-     * unrecorded; a UUID is floci-az's choice.
+     * Gives each Cosmos DB routing endpoint, in either of the lists {@link RoutingRules#COSMOS_ENDPOINT_TYPES} names,
+     * the {@code id} the spec marks read-only: the one the endpoint of that name already had, or a new one. An
+     * {@code id} the request sends is ignored. Azure's format for it is unrecorded; a UUID is floci-az's choice.
      */
     private static void cosmosEndpointIds(Map<String, Object> properties, Map<String, Object> before) {
         if (!(properties.get("routing") instanceof Map<?, ?> routingValue)) {
@@ -932,37 +932,44 @@ public class IotHubArmService {
             return;
         }
         Map<String, Object> endpoints = new LinkedHashMap<>(ArmJson.cast(endpointsValue));
-        if (!(endpoints.get(COSMOS_ENDPOINTS) instanceof List<?> sent)) {
-            return;
-        }
         Map<Object, Object> kept = new LinkedHashMap<>();
         for (Map<String, Object> endpoint : cosmosEndpoints(before)) {
             kept.putIfAbsent(endpoint.get("name"), endpoint.get("id"));
         }
-        List<Object> withIds = new ArrayList<>();
-        for (Object entry : sent) {
-            if (!(entry instanceof Map<?, ?> endpointValue)) {
-                withIds.add(entry);
+        for (String type : RoutingRules.COSMOS_ENDPOINT_TYPES) {
+            if (!(endpoints.get(type) instanceof List<?> sent)) {
                 continue;
             }
-            Map<String, Object> endpoint = new LinkedHashMap<>(ArmJson.cast(endpointValue));
-            Object id = kept.get(endpoint.get("name"));
-            endpoint.put("id", id != null ? id : UUID.randomUUID().toString());
-            withIds.add(endpoint);
+            List<Object> withIds = new ArrayList<>();
+            for (Object entry : sent) {
+                if (!(entry instanceof Map<?, ?> endpointValue)) {
+                    withIds.add(entry);
+                    continue;
+                }
+                Map<String, Object> endpoint = new LinkedHashMap<>(ArmJson.cast(endpointValue));
+                Object id = kept.get(endpoint.get("name"));
+                endpoint.put("id", id != null ? id : UUID.randomUUID().toString());
+                withIds.add(endpoint);
+            }
+            endpoints.put(type, withIds);
         }
-        endpoints.put(COSMOS_ENDPOINTS, withIds);
         routing.put("endpoints", endpoints);
         properties.put("routing", routing);
     }
 
-    /** The Cosmos DB routing endpoints of stored {@code properties}, or none. */
+    /** The Cosmos DB routing endpoints of stored {@code properties}, from both lists, or none. */
     private static List<Map<String, Object>> cosmosEndpoints(Map<String, Object> properties) {
-        if (properties.get("routing") instanceof Map<?, ?> routing
-                && ArmJson.cast(routing).get("endpoints") instanceof Map<?, ?> endpoints
-                && ArmJson.cast(endpoints).get(COSMOS_ENDPOINTS) instanceof List<?> list) {
-            return list.stream().filter(Map.class::isInstance).map(ArmJson::cast).toList();
+        if (!(properties.get("routing") instanceof Map<?, ?> routing
+                && ArmJson.cast(routing).get("endpoints") instanceof Map<?, ?> endpoints)) {
+            return List.of();
         }
-        return List.of();
+        List<Map<String, Object>> found = new ArrayList<>();
+        for (String type : RoutingRules.COSMOS_ENDPOINT_TYPES) {
+            if (ArmJson.cast(endpoints).get(type) instanceof List<?> list) {
+                list.stream().filter(Map.class::isInstance).map(ArmJson::cast).forEach(found::add);
+            }
+        }
+        return found;
     }
 
     /** The sent endpoints without their read-only fields, each with the defaults it leaves out. */

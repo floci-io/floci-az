@@ -12,7 +12,8 @@ import java.util.regex.Pattern;
 
 /**
  * The checks a hub's {@code properties.routing} must pass before it is stored, from the {@code Microsoft.Devices}
- * resource-manager spec (2023-06-30), also accepting what the 2022-04-30-preview version azurerm pins sends:
+ * resource-manager spec (2023-06-30). The checks do not depend on the request's {@code api-version}: they also accept
+ * what 2022-04-30-preview, the version azurerm pins, sends (see {@link #COSMOS_ENDPOINT_TYPES} and {@link #SOURCES}).
  * <ul>
  *   <li>Endpoint and route names match {@code ^[A-Za-z0-9-._]{1,64}$}. "The following names are reserved: events,
  *       fileNotifications, $default. Endpoint names must be unique across endpoint types." A route name "must be
@@ -23,8 +24,8 @@ import java.util.regex.Pattern;
  *   <li>A route needs {@code name}, {@code source}, {@code endpointNames} (one endpoint: "Currently only one endpoint
  *       is allowed") and {@code isEnabled}; the fallback route the same but {@code name}, with {@code DeviceMessages}
  *       its only source. A Cosmos DB endpoint needs {@code endpointUri}, {@code databaseName} and
- *       {@code containerName}, or {@code collectionName} as 2022-04-30-preview names it; a storage endpoint
- *       {@code containerName}.</li>
+ *       {@code containerName} in {@code cosmosDBSqlContainers}, or {@code collectionName} in
+ *       {@code cosmosDBSqlCollections}; a storage endpoint {@code containerName}.</li>
  *   <li>An endpoint reaches its target one way: {@code authenticationType} is {@code keyBased} (the default) or
  *       {@code identityBased}. Key-based needs the {@code connectionString}, or a Cosmos DB key; identity-based needs
  *       the {@code endpointUri}, and for Service Bus and Event Hubs the {@code entityPath}. An {@code endpointUri}
@@ -41,11 +42,19 @@ public final class RoutingRules {
 
     /** The custom endpoint lists of {@code RoutingEndpoints}. */
     public static final List<String> ENDPOINT_TYPES = List.of("serviceBusQueues", "serviceBusTopics", "eventHubs",
-            "storageContainers", "cosmosDBSqlContainers");
+            "storageContainers", "cosmosDBSqlContainers", "cosmosDBSqlCollections");
 
     /**
-     * {@code RoutingSource} (2023-06-30, plus {@code DigitalTwinChangeEvents} and {@code MqttBrokerMessages} from
-     * 2022-04-30-preview) without its {@code Invalid} sentinel, which names no source a route could read.
+     * The Cosmos DB endpoint lists: {@code cosmosDBSqlContainers} with {@code containerName} (2023-06-30-preview and
+     * later), and {@code cosmosDBSqlCollections} with {@code collectionName} (2022-04-30-preview and
+     * 2022-11-15-preview, which azurerm sends). Either is accepted at any {@code api-version} and stored as sent.
+     */
+    public static final List<String> COSMOS_ENDPOINT_TYPES = List.of("cosmosDBSqlContainers", "cosmosDBSqlCollections");
+
+    /**
+     * {@code RoutingSource} without its {@code Invalid} sentinel, which names no source a route could read: 2023-06-30's
+     * values plus {@code DigitalTwinChangeEvents} and {@code MqttBrokerMessages}, which the preview versions (azurerm's
+     * 2022-04-30-preview among them) add. Accepted at any {@code api-version}.
      */
     public static final List<String> SOURCES = List.of("DeviceMessages", "TwinChangeEvents",
             "DeviceLifecycleEvents", "DeviceJobLifecycleEvents", "DigitalTwinChangeEvents",
@@ -53,14 +62,14 @@ public final class RoutingRules {
 
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9-._]{1,64}$");
     private static final Set<String> RESERVED = Set.of("events", "filenotifications", "$default");
-    /** The fields each endpoint type needs; an inner list names alternatives, one of which must be present. */
-    private static final Map<String, List<List<String>>> REQUIRED_FIELDS = Map.of(
-            "cosmosDBSqlContainers", List.of(List.of("endpointUri"), List.of("databaseName"),
-                    List.of("containerName", "collectionName")),
-            "storageContainers", List.of(List.of("containerName")));
+    private static final Map<String, List<String>> REQUIRED_FIELDS = Map.of(
+            "cosmosDBSqlContainers", List.of("endpointUri", "databaseName", "containerName"),
+            "cosmosDBSqlCollections", List.of("endpointUri", "databaseName", "collectionName"),
+            "storageContainers", List.of("containerName"));
     /** The protocol each endpoint type's {@code endpointUri} "must include" (2023-06-30). */
     private static final Map<String, String> URI_SCHEMES = Map.of("serviceBusQueues", "sb", "serviceBusTopics", "sb",
-            "eventHubs", "sb", "storageContainers", "https", "cosmosDBSqlContainers", "https");
+            "eventHubs", "sb", "storageContainers", "https", "cosmosDBSqlContainers", "https",
+            "cosmosDBSqlCollections", "https");
     /** The endpoint fields the spec types as strings: a value of another type is refused, not skipped. */
     private static final List<String> STRING_FIELDS = List.of("connectionString", "endpointUri", "entityPath",
             "authenticationType", "subscriptionId", "resourceGroup", "containerName", "collectionName", "databaseName",
@@ -152,9 +161,9 @@ public final class RoutingRules {
                         + "' must be a string.");
             }
         }
-        for (List<String> fields : REQUIRED_FIELDS.getOrDefault(type, List.of())) {
-            if (fields.stream().noneMatch(field -> present(endpoint, field))) {
-                return missing(type, name, String.join("' or '", fields));
+        for (String field : REQUIRED_FIELDS.getOrDefault(type, List.of())) {
+            if (!present(endpoint, field)) {
+                return missing(type, name, field);
             }
         }
         return targetProblem(type, name, endpoint);
@@ -184,7 +193,7 @@ public final class RoutingRules {
             if (ENTITY_PATH_TYPES.contains(type) && !present(endpoint, "entityPath")) {
                 return missing(type, name, "entityPath");
             }
-        } else if ("cosmosDBSqlContainers".equals(type)) {
+        } else if (COSMOS_ENDPOINT_TYPES.contains(type)) {
             if (!present(endpoint, "primaryKey") && !present(endpoint, "secondaryKey")) {
                 return Optional.of("The endpoint '" + name + "' in 'routing.endpoints." + type + "' is key-based, so it"
                         + " needs a 'primaryKey' or 'secondaryKey'; or set 'authenticationType' to identityBased.");
