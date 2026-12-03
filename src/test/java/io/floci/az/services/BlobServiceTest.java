@@ -2196,7 +2196,7 @@ public class BlobServiceTest {
             .then()
             .statusCode(200)
             .contentType(containsString("json"))
-            .body("paths.name", containsInAnyOrder("dir/file.txt", "dir/sub/leaf.txt", "root.txt"))
+            .body("paths.name", containsInAnyOrder("dir", "dir/file.txt", "dir/sub", "dir/sub/leaf.txt", "root.txt"))
             .body("paths.find { it.name == 'dir/file.txt' }.isDirectory", equalTo(false));
     }
 
@@ -2236,7 +2236,80 @@ public class BlobServiceTest {
             .when().get("/{container}?resource=filesystem&recursive=true&directory=dir", CONTAINER)
             .then()
             .statusCode(200)
-            .body("paths.name", containsInAnyOrder("dir/file.txt", "dir/sub/leaf.txt"));
+            .body("paths.name", containsInAnyOrder("dir/file.txt", "dir/sub", "dir/sub/leaf.txt"));
+    }
+
+    @Test
+    void creatingAPathOnAHierarchicalNamespaceAccountCreatesItsMissingParents() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.core.windows.net";
+        given().header("Host", dfsHost)
+            .when().put("/{container}/a/b/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        for (String parent : new String[] {"a", "a/b"}) {
+            given().header("Host", dfsHost)
+                .when().head("/{container}/" + parent, CONTAINER)
+                .then()
+                .statusCode(200)
+                .header("x-ms-resource-type", "directory")
+                .header("ETag", not(containsString("implicit-")));
+        }
+
+        given().header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.name", contains("a", "a/b", "a/b/file.txt"))
+            .body("paths.find { it.name == 'a/b' }.isDirectory", equalTo(true));
+
+        given().header("Host", dfsHost)
+            .when().delete("/{container}/a/b/file.txt", CONTAINER)
+            .then().statusCode(202);
+
+        given().header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.name", contains("a", "a/b"));
+    }
+
+    @Test
+    void creatingAPathKeepsAnExistingParentDirectory() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String dfsHost = ACCOUNT + ".dfs.core.windows.net";
+        String etag = given().header("Host", dfsHost)
+            .header("x-ms-permissions", "0700")
+            .when().put("/{container}/dir?resource=directory", CONTAINER)
+            .then().statusCode(201)
+            .extract().header("ETag");
+
+        given().header("Host", dfsHost)
+            .when().put("/{container}/dir/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        given().header("Host", dfsHost)
+            .when().head("/{container}/dir", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("ETag", etag)
+            .header("x-ms-permissions", "rwx------");
+    }
+
+    @Test
+    void creatingAPathOnAFlatNamespaceAccountCreatesNoParents() {
+        String account = "flataccount";
+        given().put("/{account}/{container}?restype=container", account, CONTAINER);
+        String dfsHost = account + ".dfs.core.windows.net";
+        given().header("Host", dfsHost)
+            .when().put("/{container}/a/b/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        given().header("Host", dfsHost)
+            .when().get("/{container}?resource=filesystem&recursive=true", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body("paths.name", contains("a/b/file.txt"));
     }
 
     @Test
@@ -2470,7 +2543,17 @@ public class BlobServiceTest {
             .when().get("/{container}?resource=filesystem&recursive=true&maxResults=2", CONTAINER)
             .then()
             .statusCode(200)
-            .body("paths.name", contains("dir/file.txt", "dir/sub/leaf.txt"))
+            .body("paths.name", contains("dir", "dir/file.txt"))
+            .header("x-ms-continuation", not(isEmptyOrNullString()))
+            .extract().header("x-ms-continuation");
+
+        continuation = given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .when().get("/{container}?resource=filesystem&recursive=true&maxResults=2&continuation={continuation}",
+                    CONTAINER, continuation)
+            .then()
+            .statusCode(200)
+            .body("paths.name", contains("dir/sub", "dir/sub/leaf.txt"))
             .header("x-ms-continuation", not(isEmptyOrNullString()))
             .extract().header("x-ms-continuation");
 
@@ -2986,7 +3069,7 @@ public class BlobServiceTest {
                     CONTAINER, sas("l", "c", CONTAINER, null))
             .then()
             .statusCode(200)
-            .body("paths.name", containsInAnyOrder("dir/file.txt", "dir/sub/leaf.txt", "root.txt"));
+            .body("paths.name", containsInAnyOrder("dir", "dir/file.txt", "dir/sub", "dir/sub/leaf.txt", "root.txt"));
     }
 
     @Test
@@ -3000,7 +3083,7 @@ public class BlobServiceTest {
                     CONTAINER, directorySas)
             .then()
             .statusCode(200)
-            .body("paths.name", containsInAnyOrder("dir/file.txt", "dir/sub/leaf.txt"));
+            .body("paths.name", containsInAnyOrder("dir/file.txt", "dir/sub", "dir/sub/leaf.txt"));
 
         given()
             .header("Host", ACCOUNT + ".dfs.core.windows.net")
