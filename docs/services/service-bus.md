@@ -236,8 +236,9 @@ when needed to keep the AMQP response bounded. Empty entities return an empty re
 ## Management requests
 
 Each entity's `$management` node answers peek (`com.microsoft:peek-message`), lock renewal
-(`com.microsoft:renew-lock`, `com.microsoft:renew-session-lock`) and message deferral
-(`com.microsoft:receive-by-sequence-number`, `com.microsoft:update-disposition`), and the `$cbs` node answers
+(`com.microsoft:renew-lock`, `com.microsoft:renew-session-lock`), message deferral
+(`com.microsoft:receive-by-sequence-number`, `com.microsoft:update-disposition`) and scheduled messages
+(`com.microsoft:schedule-message`, `com.microsoft:cancel-scheduled-message`), and the `$cbs` node answers
 `put-token`. Every other request gets status `501` (Not Implemented), with a status description
 that names the operation, and the SDK call fails with that status. Azure implements these
 [operations](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-request-response),
@@ -245,8 +246,6 @@ so a call that works against Azure fails against floci-az:
 
 | Operation | What the SDKs use it for |
 |---|---|
-| `com.microsoft:schedule-message` | Schedule messages |
-| `com.microsoft:cancel-scheduled-message` | Cancel scheduled messages |
 | `com.microsoft:set-session-state` | Set a session's state |
 | `com.microsoft:get-session-state` | Get a session's state |
 | `com.microsoft:get-message-sessions` | List sessions |
@@ -256,6 +255,18 @@ so a call that works against Azure fails against floci-az:
 
 Manage subscription rules through the management plane instead, as
 [Subscription rules and filters](#subscription-rules-and-filters) describes.
+
+## Scheduled messages
+
+`ScheduleMessageAsync` and `ScheduleMessagesAsync` (and their counterparts in the other SDKs) return the
+messages' sequence numbers, and a scheduled message is not received before its scheduled enqueue time.
+`CancelScheduledMessageAsync` removes it; on a topic, it is removed from every subscription. A sequence
+number that names no scheduled message, including one already enqueued, is ignored. A message sent with
+`ScheduledEnqueueTime` set is held the same way. Three differences from Azure remain: on a topic, each
+subscription receives the message under a sequence number of its own rather than the one the schedule
+call returned (cancelling with the returned number still works), a scheduled message is not returned
+by peek until it is enqueued, and a `txn-id` on a schedule request is ignored: the
+messages are scheduled at once, outside the transaction.
 
 ## Connection String
 

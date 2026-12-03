@@ -2,6 +2,7 @@ package io.floci.az.artemis;
 
 import org.apache.activemq.artemis.api.core.Message;
 import org.apache.activemq.artemis.api.core.SimpleString;
+import org.apache.activemq.artemis.core.postoffice.QueueBinding;
 import org.apache.activemq.artemis.core.server.ActiveMQServer;
 import org.apache.activemq.artemis.core.server.MessageReference;
 import org.apache.activemq.artemis.core.server.Queue;
@@ -22,6 +23,7 @@ import org.apache.qpid.proton.amqp.messaging.Properties;
 
 import java.nio.BufferOverflowException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -31,7 +33,7 @@ import java.util.Map;
 /**
  * Answers the requests on Service Bus entity management nodes ({@code {entity}/$management}).
  *
- * <p>It implements non-destructive peek. Lock renewal, receive-by-sequence-number and
+ * <p>It implements non-destructive peek, and scheduling and cancelling scheduled messages. Lock renewal, receive-by-sequence-number and
  * update-disposition are answered before routing, in the AMQP layer, so they never reach this
  * plugin. Every other operation gets 501 (Not Implemented),
  * which names the operation: a request that reached routing unanswered would otherwise reach no
@@ -43,6 +45,12 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
             System.getLogger(ServiceBusManagementPlugin.class.getName());
     private static final String MANAGEMENT_SUFFIX = "/$management";
     private static final String PEEK_OPERATION = "com.microsoft:peek-message";
+    private static final String SCHEDULE_OPERATION = "com.microsoft:schedule-message";
+    private static final String CANCEL_SCHEDULED_OPERATION = "com.microsoft:cancel-scheduled-message";
+    private static final String SEQUENCE_NUMBERS = "sequence-numbers";
+    private static final SimpleString SCHEDULED_SEQUENCE_NUMBER = SimpleString.of("floci_scheduled_sequence_number");
+    private static final String SUBSCRIPTIONS_SEGMENT = "/Subscriptions/";
+    private static final String DEAD_LETTER_QUEUE_SUFFIX = "/$DeadLetterQueue";
     private static final String OPERATION = "operation";
     private static final String FROM_SEQUENCE_NUMBER = "from-sequence-number";
     private static final String MESSAGE_COUNT = "message-count";
@@ -90,6 +98,10 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
         try {
             if (PEEK_OPERATION.equals(operation)) {
                 sendPeekResponse(request);
+            } else if (SCHEDULE_OPERATION.equals(operation)) {
+                sendScheduleResponse(request);
+            } else if (CANCEL_SCHEDULED_OPERATION.equals(operation)) {
+                sendCancelScheduledResponse(request);
             } else {
                 sendResponse(request, NOT_IMPLEMENTED,
                         "floci-az does not implement the operation '" + operation + "'", Map.of());
@@ -134,9 +146,7 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
         }
         int messageCount = Math.min(requestedMessageCount, MAX_MESSAGE_COUNT);
 
-        String entityPath = normalizeEntityPath(
-                request.getAddress().substring(0,
-                        request.getAddress().length() - MANAGEMENT_SUFFIX.length()));
+        String entityPath = entityPath(request);
         ActiveMQServer activeServer = requireServer();
         Queue queue = activeServer.locateQueue(SimpleString.of(entityPath));
         if (queue == null) {
@@ -155,11 +165,133 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
         sendResponse(request, 200, "OK", Map.of(MESSAGES, messages));
     }
 
+    /**
+     * Routes each message to the entity as a send would, and replies with the sequence numbers.
+     * The message carries its scheduled enqueue time, which the broker holds it until. The
+     * sequence number is the broker message id, so it is assigned here rather than by a session.
+     */
+    private void sendScheduleResponse(AMQPMessage request) throws Exception {
+        ActiveMQServer activeServer = requireServer();
+        SimpleString entity = SimpleString.of(entityPath(request));
+        if (activeServer.getPostOffice().getAddressInfo(entity) == null) {
+            sendResponse(request, 404, "Not Found", Map.of());
+            return;
+        }
+        List<AMQPStandardMessage> messages = new ArrayList<>();
+        for (Object entry : list(requestBody(request).get(MESSAGES))) {
+            if (!(entry instanceof Map<?, ?> map) || !(map.get(MESSAGE) instanceof Binary encoded)
+                    || encoded.getLength() == 0) {
+                throw new IllegalArgumentException("Each scheduled message must carry its encoded 'message'");
+            }
+            int start = encoded.getArrayOffset();
+            messages.add(new AMQPStandardMessage(AMQPMessage.DEFAULT_MESSAGE_FORMAT,
+                    Arrays.copyOfRange(encoded.getArray(), start, start + encoded.getLength()), null));
+        }
+        if (messages.isEmpty()) {
+            throw new IllegalArgumentException("Schedule request has no messages");
+        }
+        boolean ingressTimestamp = activeServer.getAddressSettingsRepository()
+                .getMatch(entity.toString()).isEnableIngressTimestamp();
+        // Boxed: Proton encodes an Object[] as an AMQP array, and a long[] not at all.
+        Long[] sequenceNumbers = new Long[messages.size()];
+        for (int i = 0; i < messages.size(); i++) {
+            AMQPStandardMessage message = messages.get(i);
+            long sequenceNumber = activeServer.getStorageManager().generateID();
+            message.setMessageID(sequenceNumber);
+            // A broker property: diverts copy it onto every subscription's copy, and it is never sent.
+            message.createExtraProperties().putLongProperty(SCHEDULED_SEQUENCE_NUMBER, sequenceNumber);
+            message.setAddress(entity);
+            if (ingressTimestamp) {
+                message.setIngressTimestamp();
+                message.reencode();
+            }
+            activeServer.getPostOffice().route(message, false);
+            sequenceNumbers[i] = sequenceNumber;
+        }
+        sendResponse(request, 200, "OK", Map.of(SEQUENCE_NUMBERS, sequenceNumbers));
+    }
+
+    /**
+     * Removes each scheduled message from the queue, or from every subscription of the topic. A
+     * topic reaches its subscriptions through diverts, which copy the message under new ids, so a
+     * copy is found by the stamp it inherits. A sequence number that names no scheduled message is
+     * ignored, and a message that is already active is left alone.
+     */
+    private void sendCancelScheduledResponse(AMQPMessage request) throws Exception {
+        List<Long> sequenceNumbers = sequenceNumbers(requestBody(request).get(SEQUENCE_NUMBERS));
+        ActiveMQServer activeServer = requireServer();
+        String entity = entityPath(request);
+        if (activeServer.getPostOffice().getAddressInfo(SimpleString.of(entity)) == null) {
+            sendResponse(request, 404, "Not Found", Map.of());
+            return;
+        }
+        String subscriptions = entity + SUBSCRIPTIONS_SEGMENT;
+        List<Queue> queues = activeServer.getPostOffice().getAllBindings()
+                .filter(QueueBinding.class::isInstance)
+                .map(binding -> ((QueueBinding) binding).getQueue())
+                .filter(queue -> {
+                    String name = queue.getName().toString();
+                    return name.equals(entity)
+                            || name.startsWith(subscriptions) && !name.endsWith(DEAD_LETTER_QUEUE_SUFFIX);
+                })
+                .toList();
+        for (Queue queue : queues) {
+            // deleteReference also deletes an active message. Artemis releases a scheduled message
+            // into the queue under the queue's own lock, so under it a message is either still
+            // scheduled or not found, never active.
+            synchronized (queue) {
+                for (MessageReference reference : queue.getScheduledMessages()) {
+                    if (sequenceNumbers.contains(scheduledSequenceNumber(reference))) {
+                        queue.deleteReference(reference.getMessageID());
+                    }
+                }
+            }
+        }
+        sendResponse(request, 200, "OK", Map.of());
+    }
+
+    private static long scheduledSequenceNumber(MessageReference reference) {
+        if (reference.getMessage() instanceof AMQPMessage message && message.getExtraProperties() != null
+                && message.getExtraProperties().getProperty(SCHEDULED_SEQUENCE_NUMBER) instanceof Long stamp) {
+            return stamp;
+        }
+        return reference.getMessageID();
+    }
+
+    private static List<Long> sequenceNumbers(Object value) {
+        List<Long> numbers = new ArrayList<>();
+        if (value instanceof long[] array) {
+            for (long number : array) {
+                numbers.add(number);
+            }
+        } else {
+            for (Object number : list(value)) {
+                if (!(number instanceof Number numeric)) {
+                    throw new IllegalArgumentException("sequence-numbers must contain longs");
+                }
+                numbers.add(numeric.longValue());
+            }
+        }
+        if (numbers.isEmpty()) {
+            throw new IllegalArgumentException("sequence-numbers is required");
+        }
+        return numbers;
+    }
+
+    private static List<?> list(Object value) {
+        return value instanceof Object[] array ? List.of(array) : value instanceof List<?> items ? items : List.of();
+    }
+
+    private static String entityPath(AMQPMessage request) {
+        String address = request.getAddress();
+        return normalizeEntityPath(address.substring(0, address.length() - MANAGEMENT_SUFFIX.length()));
+    }
+
     private static Map<?, ?> requestBody(AMQPMessage request) {
         if (request.getBody() instanceof AmqpValue value && value.getValue() instanceof Map<?, ?> map) {
             return map;
         }
-        throw new IllegalArgumentException("Peek request body must be an AMQP map");
+        throw new IllegalArgumentException("Management request body must be an AMQP map");
     }
 
     private static Number number(Map<?, ?> body, String key) {
