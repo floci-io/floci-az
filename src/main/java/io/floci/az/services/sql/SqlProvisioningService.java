@@ -119,6 +119,8 @@ public class SqlProvisioningService {
                 if (!superseded) {
                     state.putDatabase(desired.serverName(),
                         SqlState.SqlDatabaseEntry.master(desired.serverName()));
+                    // Before Succeeded, so a client that connects as soon as the poll says so finds them.
+                    createStoredDatabases(ready);
                     complete(operationId, "Succeeded", null, null);
                 }
             }
@@ -132,6 +134,24 @@ public class SqlProvisioningService {
         } finally {
             futures.remove(operationId);
         }
+    }
+
+    /**
+     * Creates, in the server that just started, the databases its state holds: those PUT while it was starting, and
+     * a restored server's, whose container comes back empty. A failure is logged, not thrown: the server itself is
+     * up, and a later PUT of the database creates it.
+     */
+    private void createStoredDatabases(SqlState.SqlServerEntry started) {
+        state.getServer(started.serverName()).ifPresent(current -> {
+            for (SqlState.SqlDatabaseEntry database : current.databases().values()) {
+                try {
+                    serverManager.createDatabase(started, database.databaseName());
+                } catch (RuntimeException e) {
+                    LOG.errorf(e, "Could not create database %s on SQL server %s", database.databaseName(),
+                        started.serverName());
+                }
+            }
+        });
     }
 
     private void stopSupersededServer(

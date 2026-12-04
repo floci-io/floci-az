@@ -224,15 +224,11 @@ class SqlCompatibilityTest {
     void jdbcDdlAndDml() throws Exception {
         assumeTrue(appJdbcUrl != null, "createDatabase test did not set appJdbcUrl — skipping");
 
-        // The emulator registers the database in state but does NOT execute CREATE DATABASE
-        // inside the SQL Server container — that is the responsibility of the application
-        // (Flyway, Liquibase, EF Core migrations, etc.).  We create it here to simulate
-        // what a migration tool would do on first deploy.
+        // The ARM PUT created the database inside SQL Server, as Azure does: connect to it straight away.
         try (Connection master = DriverManager.getConnection(masterJdbcUrl);
-             Statement init = master.createStatement()) {
-            master.setAutoCommit(true);
-            init.execute("IF DB_ID('" + DB + "') IS NULL "
-                + "CREATE DATABASE [" + DB + "] COLLATE SQL_Latin1_General_CP1_CI_AS");
+             Statement st = master.createStatement();
+             ResultSet rs = st.executeQuery("SELECT DB_ID('" + DB + "')")) {
+            assertTrue(rs.next() && rs.getObject(1) != null, "the ARM PUT should have created database " + DB);
         }
 
         try (Connection conn = DriverManager.getConnection(appJdbcUrl)) {
@@ -361,6 +357,12 @@ class SqlCompatibilityTest {
             ARM_BASE + "/servers/" + SERVER + "/databases/" + DB + "?api-version=2021-11-01",
             null);
         assertEquals(404, getResp.statusCode());
+
+        try (Connection master = DriverManager.getConnection(masterJdbcUrl);
+             Statement st = master.createStatement();
+             ResultSet rs = st.executeQuery("SELECT DB_ID('" + DB + "')")) {
+            assertTrue(rs.next() && rs.getObject(1) == null, "the ARM DELETE should have dropped database " + DB);
+        }
     }
 
     @Test

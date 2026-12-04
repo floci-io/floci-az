@@ -10,7 +10,8 @@ against a real SQL Server 2025 container.
 
 - **Servers**: create, get, list, delete; immediate ARM state by default; `minimalTlsVersion`,
   `publicNetworkAccess` and `restrictOutboundNetworkAccess` are stored and read back
-- **Databases**: create, update (`PUT` and `PATCH`), get, list, delete; guarded against dropping `master`;
+- **Databases**: create, update (`PUT` and `PATCH`), get, list, delete; guarded against dropping `master`; in
+  managed mode the create runs `CREATE DATABASE` in SQL Server and the delete drops it;
   the SKU, `maxSizeBytes`, `requestedBackupStorageRedundancy`, `zoneRedundant` and tags are stored and read back
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Settings**: the connection policy and Express vulnerability assessment of a server, and the transparent data
@@ -268,6 +269,17 @@ try (Connection conn = DriverManager.getConnection(jdbcUrl);
             + "User Id=sa;Password=YourStrong!Passw0rd;"
             + "Encrypt=True;TrustServerCertificate=True;"));
     ```
+
+---
+
+## Databases
+
+In managed mode a database `PUT` creates the database in SQL Server before it answers, so a connection to it by
+name works as soon as the `PUT` completes, as in Azure. A database created while the server is still starting is
+created when it becomes `Ready`, before the operation reports `Succeeded`. A `DELETE` rolls back the database's open
+connections and drops it. The SKU, collation and other settings are kept as sent and read back, but do not change
+the database SQL Server creates. The container keeps no data volume, so when a server's container starts again (a
+restored server's first `PUT`), its databases are created again, empty.
 
 ---
 
