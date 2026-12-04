@@ -68,6 +68,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private static final String K_COLL = "|coll|";
     private static final String K_DOC  = "|doc|";
     private static final String K_SCRIPT = "|script|";
+    /** A container's change feed position: the LSN of its last item write. */
+    private static final String K_LSN = "|lsn|";
 
     /**
      * Configuration advertised by the Cosmos DB gateway for the SDK's client-side query planner.
@@ -192,7 +194,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         boolean batch = "true".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-is-batch-request"));
 
         if (segs.length == 5) return switch (m) {
-            case "GET"  -> listDocuments(req, dbId, collId);
+            case "GET"  -> CosmosChangeFeed.isChangeFeedRequest(req.headers().getHeaderString("A-IM"))
+                         ? changeFeed(req, dbId, collId)
+                         : listDocuments(req, dbId, collId);
             case "POST" -> planRequest ? getQueryPlan(req, dbId, collId)
                          : batch       ? executeBatch(req, dbId, collId)
                          : query       ? queryDocuments(req, dbId, collId)
@@ -325,6 +329,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         // Cascade: remove all containers and documents under this database
         store.scan(k -> k.startsWith(req.accountName() + K_COLL + dbId + "|")).forEach(o -> store.delete(o.key()));
         store.scan(k -> k.startsWith(req.accountName() + K_DOC  + dbId + "|")).forEach(o -> store.delete(o.key()));
+        store.scan(k -> k.startsWith(req.accountName() + K_LSN  + dbId + "|")).forEach(o -> store.delete(o.key()));
         String scriptPrefix = scriptPrefix(req.accountName(), dbId);
         store.scan(k -> k.startsWith(scriptPrefix)).forEach(o -> store.delete(o.key()));
         store.delete(key);
@@ -621,6 +626,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 .forEach(o -> store.delete(o.key()));
         String scriptPrefix = scriptPrefix(req.accountName(), dbId, collId);
         store.scan(k -> k.startsWith(scriptPrefix)).forEach(o -> store.delete(o.key()));
+        store.delete(lsnKey(req.accountName(), dbId, collId));
         store.delete(key);
         return Response.noContent().build();
     }
@@ -628,6 +634,113 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     // -----------------------------------------------------------------------
     // Documents
     // -----------------------------------------------------------------------
+
+    /**
+     * {@code GET .../docs} with {@code A-IM: Incremental Feed}: the container's change feed, see
+     * {@link CosmosChangeFeed}. The container may be named by id or by resource id, as the SDK follows the
+     * {@code _rid} links the gateway hands out.
+     */
+    private Response changeFeed(AzureRequest req, String dbId, String collId) {
+        Optional<StoredObject> collFound = findContainer(req.accountName(), dbId, collId);
+        if (collFound.isEmpty()) return notFound(collId);
+        Map<String, Object> collMeta = parseData(collFound.get());
+        String collKeyPrefix = req.accountName() + K_COLL;
+        String names = collFound.get().key().substring(collKeyPrefix.length());
+        String dbName = names.substring(0, names.indexOf('|'));
+        String collName = names.substring(names.indexOf('|') + 1);
+
+        Predicate<Map<String, Object>> partition;
+        try {
+            partition = CosmosQueryPartition.parse(
+                    req.headers().getHeaderString("x-ms-documentdb-partitionkey"), collMeta);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(400, "BadRequest", e.getMessage());
+        }
+        String prefix = req.accountName() + K_DOC + dbName + "|" + collName + "|";
+        Object defaultTtl = collMeta.get("defaultTtl");
+        long now = Instant.now().getEpochSecond();
+        List<CosmosChangeFeed.Change> changes = new ArrayList<>();
+        for (StoredObject obj : store.scan(k -> k.startsWith(prefix))) {
+            Map<String, Object> doc = parseData(obj);
+            if (CosmosTtl.isExpired(doc, defaultTtl, now)) {
+                store.delete(obj.key());
+                continue;
+            }
+            Map<String, String> meta = obj.metadata() == null ? Map.of() : obj.metadata();
+            long lsn = parseLong(meta.get(CosmosChangeFeed.META_LSN));
+            String operation = meta.getOrDefault(CosmosChangeFeed.META_OPERATION, CosmosChangeFeed.OPERATION_CREATE);
+            changes.add(new CosmosChangeFeed.Change(doc, lsn, operation));
+        }
+
+        CosmosChangeFeed.Page page = CosmosChangeFeed.select(changes, currentLsn(req.accountName(), dbName, collName),
+                req.headers().getHeaderString("If-None-Match"),
+                req.headers().getHeaderString("If-Modified-Since"),
+                partition,
+                parseMaxItemCount(req.headers().getHeaderString("x-ms-max-item-count")),
+                req.headers().getHeaderString(CosmosChangeFeed.WIRE_FORMAT_HEADER) != null);
+        String etag = CosmosChangeFeed.etag(page.continuationLsn());
+        if (page.notModified()) {
+            return Response.notModified()
+                    .header("etag", etag)
+                    .header("x-ms-item-count", "0")
+                    .header("x-ms-request-charge", "1")
+                    .header("x-ms-activity-id", UUID.randomUUID().toString())
+                    .header("x-ms-version", "2018-12-31")
+                    .build();
+        }
+        Response feed = listResponse("Documents", page.items(), String.valueOf(collMeta.getOrDefault("_rid", "")));
+        return Response.fromResponse(feed).header("etag", etag).build();
+    }
+
+    /** Writes one item stamped with its container's next LSN, and the new position, in one batch. */
+    private void putDocument(String account, String dbId, String collId, StoredObject document, boolean created) {
+        Map<String, StoredObject> puts = new LinkedHashMap<>();
+        puts.put(document.key(), document);
+        Set<String> previouslyStored = created ? Set.of() : Set.of(document.key());
+        store.applyBatch(withLsns(account, dbId, collId, puts, previouslyStored), Set.of());
+    }
+
+    /**
+     * Stamps each written item with the container's next LSN, in write order, and adds the container's new position
+     * to the same batch, so a position is never handed out twice, even across a restart. An item whose key held one
+     * before is a replace, anything else a create.
+     */
+    private Map<String, StoredObject> withLsns(String account, String dbId, String collId,
+                                               Map<String, StoredObject> puts, Set<String> previouslyStored) {
+        if (puts.isEmpty()) {
+            return puts;
+        }
+        long lsn = currentLsn(account, dbId, collId);
+        Map<String, StoredObject> stamped = new LinkedHashMap<>();
+        for (StoredObject document : puts.values()) {
+            lsn++;
+            String operation = previouslyStored.contains(document.key())
+                    ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE;
+            stamped.put(document.key(), new StoredObject(document.key(), document.data(),
+                    Map.of(CosmosChangeFeed.META_LSN, Long.toString(lsn), CosmosChangeFeed.META_OPERATION, operation),
+                    document.lastModified(), document.etag()));
+        }
+        String key = lsnKey(account, dbId, collId);
+        stamped.put(key, new StoredObject(key, Long.toString(lsn).getBytes(StandardCharsets.UTF_8), Map.of(),
+                Instant.now(), Long.toString(lsn)));
+        return stamped;
+    }
+
+    private long currentLsn(String account, String dbId, String collId) {
+        return store.get(lsnKey(account, dbId, collId))
+                .map(o -> parseLong(new String(o.data(), StandardCharsets.UTF_8)))
+                .orElse(0L);
+    }
+
+    private static String lsnKey(String account, String dbId, String collId) {
+        return account + K_LSN + dbId + "|" + collId;
+    }
+
+    private static long parseLong(String value) {
+        if (value == null) return 0;
+        try { return Long.parseLong(value.trim()); }
+        catch (NumberFormatException e) { return 0; }
+    }
 
     private Response listDocuments(AzureRequest req, String dbId, String collId) {
         Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
@@ -673,7 +786,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         body.put("_ts",          now.getEpochSecond());
         body.put("_attachments", "attachments/");
 
-        store.put(docKey, stored(docKey, body, now, etag));
+        putDocument(req.accountName(), dbId, collId, stored(docKey, body, now, etag), existing.isEmpty());
         // x-ms-alt-content-path = parent container path (required by the Java SDK's SessionContainer)
         return cosmosResponse(body, Response.Status.CREATED, etag, "dbs/" + dbId + "/colls/" + collId);
     }
@@ -716,7 +829,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         body.put("_ts",          now.getEpochSecond());
         body.put("_attachments", "attachments/");
 
-        store.put(docKey, stored(docKey, body, now, etag));
+        putDocument(req.accountName(), dbId, collId, stored(docKey, body, now, etag), false);
         return cosmosResponse(body, Response.Status.OK, etag, "dbs/" + dbId + "/colls/" + collId);
     }
 
@@ -769,7 +882,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         doc.put("_etag", quoted(etag));
         doc.put("_ts",   now.getEpochSecond());
 
-        store.put(obj.key(), stored(obj.key(), doc, now, etag));
+        putDocument(req.accountName(), dbId, collId, stored(obj.key(), doc, now, etag), false);
         return cosmosResponse(doc, Response.Status.OK, etag,
                 "dbs/" + dbId + "/colls/" + collId);
     }
@@ -1177,7 +1290,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Map<String, StoredObject> original = store.scan(k -> k.startsWith(partitionPrefix)).stream()
                 .collect(Collectors.toMap(StoredObject::key, object -> object,
                         (left, right) -> left, LinkedHashMap::new));
-        Map<String, StoredObject> staged = new LinkedHashMap<>(original);
+        // Ordered by last write, so the change feed stamps the batch's writes in operation order.
+        Map<String, StoredObject> staged = new WriteOrderedMap<>(original);
 
         List<Map<String, Object>> results = new ArrayList<>();
         boolean failed = false;
@@ -1238,7 +1352,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .filter(entry -> !entry.getValue().equals(original.get(entry.getKey())))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
-            store.applyBatch(puts, deletes);
+            store.applyBatch(withLsns(req.accountName(), dbId, collId, puts, original.keySet()), deletes);
         }
 
         try {
@@ -1910,6 +2024,20 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     // -----------------------------------------------------------------------
     // Utilities
     // -----------------------------------------------------------------------
+
+    /** A map that iterates in the order of each key's last {@code put}: a re-put moves the key to the end. */
+    private static final class WriteOrderedMap<K, V> extends LinkedHashMap<K, V> {
+        WriteOrderedMap(Map<K, V> initial) {
+            super(initial);
+        }
+
+        @Override
+        public V put(K key, V value) {
+            V previous = remove(key);
+            super.put(key, value);
+            return previous;
+        }
+    }
 
     private StoredObject stored(String key, Map<String, Object> data, Instant now, String etag) {
         return new StoredObject(key, toBytes(data), Map.of(), now, etag);
