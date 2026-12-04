@@ -415,7 +415,7 @@ public class IotHubMqttFrontDoor implements ServiceHealth {
                 broker.exceptionHandler(e -> broker.close());
                 device.exceptionHandler(e -> device.close());
 
-                broker.write(Buffer.buffer(connect.forBroker(verdict.broker().secret())));
+                broker.write(Buffer.buffer(connect.forBroker(verdict.broker().secret(), verdict.device().generationId())));
                 if (rest.length() > 0) {
                     broker.write(rest);
                 }

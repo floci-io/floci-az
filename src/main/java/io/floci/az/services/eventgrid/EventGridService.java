@@ -18,6 +18,7 @@ import io.floci.az.services.eventgrid.EventGridModels.DeadLetterWithResourceIden
 import io.floci.az.services.eventgrid.EventGridModels.EventSubscription;
 import io.floci.az.services.eventgrid.EventGridModels.Filter;
 import io.floci.az.services.eventgrid.EventGridModels.RetryPolicy;
+import io.floci.az.services.eventgrid.EventGridModels.SystemTopic;
 import io.floci.az.services.eventgrid.EventGridModels.Topic;
 import io.floci.az.services.managedidentity.ArmIdentities;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,9 +39,8 @@ import java.util.stream.Stream;
 /**
  * ARM (management-plane) handler for {@code Microsoft.EventGrid/topics}, the classic scoped
  * {@code eventSubscriptions} and {@code systemTopics}. All are kept in {@link ArmResourceStore}s over the
- * {@code eventgrid} backend, keyed by canonical id; the ARM resource JSON returned to clients for topics and event
- * subscriptions is projected from the stored {@link EventGridModels} records, and a system topic is stored as the
- * ARM document it answers with.
+ * {@code eventgrid} backend, keyed by canonical id; the ARM resource JSON returned to clients is projected from the
+ * stored {@link EventGridModels} records.
  */
 @ApplicationScoped
 public class EventGridService {
@@ -66,7 +66,7 @@ public class EventGridService {
      */
     private final ArmResourceStore<Topic> topics;
     private final ArmResourceStore<EventSubscription> subscriptions;
-    private final ArmResourceStore<Map<String, Object>> systemTopics;
+    private final ArmResourceStore<SystemTopic> systemTopics;
 
     /**
      * Held by a system topic PUT, which reads the stored topic to refuse a change of its {@code source} or
@@ -85,8 +85,8 @@ public class EventGridService {
                 key -> key.startsWith(LEGACY_TOPIC_PREFIX));
         this.subscriptions = ArmResourceStore.create(factory, "eventgrid", SUBSCRIPTION_TYPE, EventSubscription.class,
                 EventSubscription::resourceId, key -> key.startsWith(LEGACY_SUB_PREFIX));
-        this.systemTopics = ArmResourceStore.create(factory, "eventgrid", SYSTEM_TOPIC_TYPE, documentType(),
-                document -> String.valueOf(document.get("id")), key -> false);
+        this.systemTopics = ArmResourceStore.create(factory, "eventgrid", SYSTEM_TOPIC_TYPE, SystemTopic.class,
+                SystemTopic::resourceId, key -> false);
         this.config = config;
         this.delivery = delivery;
         this.defaults = defaults;
@@ -273,7 +273,7 @@ public class EventGridService {
                 return Response.status(405).build();
             }
             List<Map<String, Object>> value = systemTopics.list(new ArmScope(sub, rg)).stream()
-                    .map(Stored::value).toList();
+                    .map(Stored::value).map(EventGridService::systemTopicJson).toList();
             return Response.ok(Map.of("value", value)).build();
         }
         if (rg == null || seg.length > 2) {
@@ -284,7 +284,7 @@ public class EventGridService {
         return switch (method) {
             case "PUT" -> createOrUpdateSystemTopic(req, id);
             case "GET" -> systemTopics.get(id)
-                    .<Response>map(t -> Response.ok(t.value()).build())
+                    .<Response>map(t -> Response.ok(systemTopicJson(t.value())).build())
                     .orElseGet(() -> notFound("systemTopics/" + name));
             case "PATCH" -> updateSystemTopic(req, id);
             case "DELETE" -> deleteSystemTopic(id);
@@ -320,55 +320,44 @@ public class EventGridService {
         String location = stringOr(body.get("location"), config.services().eventGrid().defaultRegion()
                 .orElseGet(() -> defaults.defaultLocation(req.scope())));
 
-        Map<String, Object> topic;
+        SystemTopic topic;
         boolean created;
         synchronized (systemTopicWrites) {
-            Map<String, Object> existing = systemTopics.get(id).map(Stored::value).orElse(null);
+            SystemTopic existing = systemTopics.get(id).map(Stored::value).orElse(null);
             created = existing == null;
-            Map<String, Object> kept = created ? Map.of() : cast(existing.get("properties"));
             if (created && (source == null || topicType == null)) {
                 return badRequest("System topic '" + id.name() + "' requires properties.source and "
                         + "properties.topicType");
             }
-            if (!created && source != null && !source.equalsIgnoreCase(stringOr(kept.get("source"), ""))) {
+            if (!created && source != null && !source.equalsIgnoreCase(existing.source())) {
                 return badRequest("The source of system topic '" + id.name() + "' cannot be changed");
             }
-            if (!created && topicType != null && !topicType.equalsIgnoreCase(stringOr(kept.get("topicType"), ""))) {
+            if (!created && topicType != null && !topicType.equalsIgnoreCase(existing.topicType())) {
                 return badRequest("The topicType of system topic '" + id.name() + "' cannot be changed");
             }
-            topic = systemTopics.createOrUpdate(id, stored -> systemTopicDocument(req, id, body, location,
+            topic = systemTopics.createOrUpdate(id, stored -> writtenSystemTopic(req, id, body, location,
                     stored.orElse(null), source, topicType)).stored().value();
         }
         LOG.infov("ARM: {0} Event Grid system topic {1} (source={2})", created ? "created" : "updated",
-                topic.get("name"), cast(topic.get("properties")).get("source"));
-        return Response.status(created ? 201 : 200).entity(topic).build();
+                topic.name(), topic.source());
+        return Response.status(created ? 201 : 200).entity(systemTopicJson(topic)).build();
     }
 
-    private Map<String, Object> systemTopicDocument(AzureRequest req, ArmResourceId id, Map<String, Object> body,
-                                                    String location, Map<String, Object> existing, String source,
-                                                    String topicType) {
-        Map<String, Object> kept = existing == null ? Map.of() : cast(existing.get("properties"));
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("provisioningState", "Succeeded");
-        properties.put("source", stringOr(kept.get("source"), source));
-        properties.put("topicType", stringOr(kept.get("topicType"), topicType));
-        properties.put("metricResourceId", stringOr(kept.get("metricResourceId"), UUID.randomUUID().toString()));
-
-        Map<String, Object> topic = new LinkedHashMap<>();
-        topic.put("id", existing == null ? id.id() : String.valueOf(existing.get("id")));
-        topic.put("name", existing == null ? id.name() : String.valueOf(existing.get("name")));
-        topic.put("type", SYSTEM_TOPIC_TYPE);
-        topic.put("location", location);
-        if (body.get("tags") instanceof Map<?, ?> tags) {
-            topic.put("tags", new LinkedHashMap<>(cast(tags)));
-        }
+    /**
+     * The system topic a PUT leaves: its name, {@code source}, {@code topicType} and {@code metricResourceId} kept
+     * from the stored one, if any; its location, tags and identity from the PUT, which replaces them.
+     */
+    private SystemTopic writtenSystemTopic(AzureRequest req, ArmResourceId id, Map<String, Object> body,
+                                           String location, SystemTopic existing, String source, String topicType) {
+        Map<String, Object> tags = body.get("tags") instanceof Map<?, ?> sent ? new LinkedHashMap<>(cast(sent)) : null;
         Map<String, Object> identity = identities.resolve(body.get("identity"),
-                existing == null ? null : identityOf(existing), req.scope());
-        if (identity != null) {
-            topic.put("identity", identity);
+                existing == null ? null : existing.identity(), req.scope());
+        if (existing == null) {
+            return new SystemTopic(id.subscriptionId(), id.resourceGroup(), id.name(), location, source, topicType,
+                    UUID.randomUUID().toString(), tags, identity);
         }
-        topic.put("properties", properties);
-        return topic;
+        return new SystemTopic(existing.subscriptionId(), existing.resourceGroup(), existing.name(), location,
+                existing.source(), existing.topicType(), existing.metricResourceId(), tags, identity);
     }
 
     /** {@code SystemTopics_Update}: the tags and identity it sends replace the stored ones; the rest is kept. */
@@ -378,24 +367,13 @@ public class EventGridService {
         if (badIdentity.isPresent()) {
             return badIdentity.get();
         }
-        Optional<Stored<Map<String, Object>>> updated = systemTopics.update(id, existing -> {
-            Map<String, Object> topic = new LinkedHashMap<>(existing);
-            if (body.get("tags") instanceof Map<?, ?> tags) {
-                topic.put("tags", new LinkedHashMap<>(cast(tags)));
-            }
-            if (body.containsKey("identity")) {
-                Map<String, Object> identity = identities.resolve(body.get("identity"), identityOf(existing),
-                        req.scope());
-                if (identity == null) {
-                    topic.remove("identity");
-                } else {
-                    topic.put("identity", identity);
-                }
-            }
-            return topic;
-        });
+        Optional<Stored<SystemTopic>> updated = systemTopics.update(id, existing -> existing.with(
+                body.get("tags") instanceof Map<?, ?> tags ? new LinkedHashMap<>(cast(tags)) : existing.tags(),
+                body.containsKey("identity")
+                        ? identities.resolve(body.get("identity"), existing.identity(), req.scope())
+                        : existing.identity()));
         return updated
-                .<Response>map(t -> Response.ok(t.value()).build())
+                .<Response>map(t -> Response.ok(systemTopicJson(t.value())).build())
                 .orElseGet(() -> notFound("systemTopics/" + id.name()));
     }
 
@@ -404,8 +382,27 @@ public class EventGridService {
                 .map(EventGridService::badRequest);
     }
 
-    private static Map<String, Object> identityOf(Map<String, Object> document) {
-        return document.get("identity") instanceof Map<?, ?> identity ? cast(identity) : null;
+    /** The ARM resource JSON of a system topic. */
+    private static Map<String, Object> systemTopicJson(SystemTopic t) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("provisioningState", "Succeeded");
+        properties.put("source", t.source());
+        properties.put("topicType", t.topicType());
+        properties.put("metricResourceId", t.metricResourceId());
+
+        Map<String, Object> topic = new LinkedHashMap<>();
+        topic.put("id", t.resourceId());
+        topic.put("name", t.name());
+        topic.put("type", SYSTEM_TOPIC_TYPE);
+        topic.put("location", t.location());
+        if (t.tags() != null) {
+            topic.put("tags", t.tags());
+        }
+        if (t.identity() != null) {
+            topic.put("identity", t.identity());
+        }
+        topic.put("properties", properties);
+        return topic;
     }
 
     // ── Event subscriptions ─────────────────────────────────────────────────────
@@ -540,7 +537,8 @@ public class EventGridService {
                 .map(t -> ArmResources.indexEntry(t.resourceId(), t.name(), TOPIC_TYPE, t.location(), indexTags(t.tags())));
         Stream<Map<String, Object>> systemTopicEntries = systemTopics.list(new ArmScope(sub, rg)).stream()
                 .map(Stored::value)
-                .map(ArmResources::indexEntry);
+                .map(t -> ArmResources.indexEntry(t.resourceId(), t.name(), SYSTEM_TOPIC_TYPE, t.location(),
+                        indexTags(t.tags())));
         return Stream.concat(customTopics, systemTopicEntries).toList();
     }
 
@@ -725,11 +723,6 @@ public class EventGridService {
 
     private static Map<String, Object> cast(Object value) {
         return ArmJson.cast(value);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Class<Map<String, Object>> documentType() {
-        return (Class<Map<String, Object>>) (Class<?>) Map.class;
     }
 
     private static String stringOr(Object value, String fallback) {

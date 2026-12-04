@@ -306,6 +306,26 @@ teardown() {
     assert_output --partial "DeviceNotFound"
 }
 
+# Message routing: the CLI reads the hub and writes it back whole, so this checks a routing edit keeps the rest of
+# the hub. Updates, deletes and refusals are covered by IotHubArmServiceTest, where they cost no CLI round trips.
+@test "az iot hub message-endpoint and message-route: a Cosmos DB endpoint and a route to it are stored" {
+    key_before="$(owner_key)"
+    run az iot hub message-endpoint create cosmosdb-container -n "$IOTHUB_NAME" -g "$RG_NAME" \
+        --en floci-store --db telemetry --container readings \
+        -c "AccountEndpoint=https://floci-routing.documents.azure.com:443/;AccountKey=Y29zbW9zLWtleQ==;" -o none
+    assert_success
+    run az iot hub message-route create -n "$IOTHUB_NAME" -g "$RG_NAME" --rn floci-hot --en floci-store \
+        --source DeviceMessages --condition "\$body.temperature > 30" -o none
+    assert_success
+
+    run az_json iot hub show -n "$IOTHUB_NAME" -g "$RG_NAME"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.routing.endpoints.cosmosDBSqlContainers[0].primaryKey')" "****"
+    assert_equal "$(echo "$output" | jq -r '.properties.routing.routes[0].condition')" "\$body.temperature > 30"
+    assert_equal "$(echo "$output" | jq -r '.properties.routing.routes[0].endpointNames[0]')" "floci-store"
+    assert_equal "$(owner_key)" "$key_before"
+}
+
 @test "az iot hub: delete removes the hub" {
     run az iot hub delete -n "$IOTHUB_NAME" -g "$RG_NAME" -o none
     assert_success

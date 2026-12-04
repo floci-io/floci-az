@@ -25,7 +25,8 @@ import java.util.Map;
  * Binds an IoT Hub broker's MQTT clients to their own topics, and stamps each telemetry message with who sent it.
  *
  * <p>Only floci-az connects to the broker, and it proves it with the secret it wrote into this plugin's
- * {@code secret} property: an MQTT session's user name is {@code {secret}:{device user name}}, and the AMQP session
+ * {@code secret} property: an MQTT session's user name is {@code {secret}:{generationId}:{device user name}}, the
+ * generation being that of the device floci-az authenticated, and the AMQP session
  * that reads the telemetry logs in (SASL PLAIN) as the secret. Any other session is refused, so a client that
  * reaches the broker's ports past floci-az cannot pose as a device.
  *
@@ -46,6 +47,11 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
     public static final String DEVICE_ID_PROPERTY = "floci_iothub_device_id";
     /** The property bag of the topic a telemetry message was published to, URL-encoded; empty when none. */
     public static final String PROPERTIES_PROPERTY = "floci_iothub_properties";
+    /**
+     * The {@code generationId} of the device that sent a telemetry message when its connection was authenticated, so
+     * a message still queued when the device is deleted and created again keeps the generation that sent it.
+     */
+    public static final String GENERATION_ID_PROPERTY = "floci_iothub_generation_id";
 
     /** The plugin property that holds the broker's secret. */
     public static final String SECRET_PROPERTY = "secret";
@@ -97,16 +103,31 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
         }
     }
 
-    /** The device user name of an MQTT session's user name {@code {secret}:{device user name}}, or null. */
+    /**
+     * The device user name of an MQTT session's user name {@code {secret}:{generationId}:{device user name}}, or null.
+     */
     String deviceUserName(String username) {
+        int generationEnd = generationEnd(username);
+        return generationEnd < 0 ? null : username.substring(generationEnd + 1);
+    }
+
+    /** The device generation of an MQTT session's user name, or null. */
+    String generationOf(String username) {
+        int generationEnd = generationEnd(username);
+        return generationEnd < 0 ? null : username.substring(username.indexOf(':') + 1, generationEnd);
+    }
+
+    /** Where the generation of a user name with the right secret ends (its second colon), or -1. */
+    private int generationEnd(String username) {
         if (secret == null || username == null) {
-            return null;
+            return -1;
         }
         int colon = username.indexOf(':');
         if (colon < 0 || !same(username.substring(0, colon), secret)) {
-            return null;
+            return -1;
         }
-        return username.substring(colon + 1);
+        int end = username.indexOf(':', colon + 1);
+        return end > colon + 1 ? end : -1;
     }
 
     private static boolean same(String a, String b) {
@@ -131,6 +152,7 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
             throw new ActiveMQSecurityException("A device-to-cloud message may be at most 256 KB");
         }
         message.putStringProperty(DEVICE_ID_PROPERTY, deviceId);
+        message.putStringProperty(GENERATION_ID_PROPERTY, generationOf(session.getUsername()));
         message.putStringProperty(PROPERTIES_PROPERTY, bag);
     }
 

@@ -722,6 +722,16 @@ resource "azurerm_iothub" "iothub" {
     name     = "S1"
     capacity = 1
   }
+
+  # Inline, so the route adds no hub write: azurerm waits about two minutes after each one, and the separate
+  # azurerm_iothub_route resource would write the hub again.
+  route {
+    name           = "floci-route"
+    source         = "DeviceMessages"
+    condition      = "$body.temperature > 30"
+    endpoint_names = ["events"]
+    enabled        = true
+  }
 }
 
 output "iothub_id" {

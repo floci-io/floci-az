@@ -8,16 +8,19 @@ import java.util.Map;
  *
  * @param hub                   the hub that accepted it
  * @param deviceId              the device that sent it, as its connection was authenticated
+ * @param generationId          the {@code generationId} of that device when it was authenticated, or null when not
+ *                              known; a device deleted and created again under the ID has another
  * @param body                  the payload as the device sent it
  * @param systemProperties      the system properties of the topic's property bag, without their {@code $.}
  *                              prefix: {@code ct} (content type), {@code ce} (content encoding), {@code mid},
  *                              {@code cid}, ...
  * @param applicationProperties the other properties of the bag, decoded
- * @param enqueuedTime          when floci-az took the message from the hub's broker
+ * @param enqueuedTime          when the hub took the message: the broker's receipt over MQTT, the request over HTTPS
  */
 public record IotHubTelemetry(
         IotHubRef hub,
         String deviceId,
+        String generationId,
         byte[] body,
         Map<String, String> systemProperties,
         Map<String, String> applicationProperties,

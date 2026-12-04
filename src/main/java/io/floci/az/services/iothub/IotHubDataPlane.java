@@ -32,8 +32,8 @@ import java.util.regex.Pattern;
 /**
  * The service API a hub serves on {@code https://{hub}.azure-devices.net}: its device identity registry, as
  * {@code az iot hub device-identity} and the service SDKs manage it, and the bulk key regeneration
- * {@code device-identity renew-key} calls. Twins, modules, jobs, configurations and the
- * device endpoints are not served yet and answer {@code 404}.
+ * {@code device-identity renew-key} calls, and device-to-cloud telemetry over HTTPS ({@link IotHubDeviceMessages}).
+ * Twins, modules, jobs, configurations and the other device endpoints are not served yet and answer {@code 404}.
  *
  * <p>Every request is checked against the hub's shared access policies ({@link IotHubSas}). Errors are answered in
  * the shape the IoT Hub service SDKs parse, {@code {"Message": "ErrorCode:{code};{text}", "ExceptionMessage":
@@ -87,11 +87,13 @@ public class IotHubDataPlane {
     private final SecureRandom random = new SecureRandom();
     private final IotHubArmService arm;
     private final IotHubDevices devices;
+    private final IotHubDeviceMessages deviceMessages;
 
     @Inject
-    public IotHubDataPlane(IotHubArmService arm, IotHubDevices devices) {
+    public IotHubDataPlane(IotHubArmService arm, IotHubDevices devices, IotHubDeviceMessages deviceMessages) {
         this.arm = arm;
         this.devices = devices;
+        this.deviceMessages = deviceMessages;
     }
 
     /** A request refused part way, with the answer to send. */
@@ -122,6 +124,10 @@ public class IotHubDataPlane {
         } catch (IllegalArgumentException malformed) {
             // The HTTP server refuses such a path first; this answers one that reaches the registry another way.
             return error(400, "ArgumentInvalid", "The request path holds a malformed percent escape.");
+        }
+        if (IotHubDeviceMessages.addresses(segments)) {
+            // A device endpoint: the device signs it with its own key, not with a policy.
+            return deviceMessages.send(req, hub.get(), segments.get(1));
         }
         String method = req.method().toUpperCase(Locale.ROOT);
         boolean regenerate = segments.equals(List.of("devices", "keys", "regenerate"));

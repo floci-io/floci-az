@@ -40,8 +40,8 @@ class IotHubMqttConnectTest {
         byte[] withWill = connect(4, 0xC0 | 0x04 | 0x08 | 0x02, "d1", "devices/d1/messages/events/", USER, TOKEN);
         IotHubMqttConnect connect = IotHubMqttConnect.parse(withWill);
         assertArrayEquals(connect(4, 0x80 | 0x04 | 0x08 | 0x02, "d1", "devices/d1/messages/events/",
-                "s3cret:" + USER, null), connect.forBroker("s3cret"));
-        assertNull(IotHubMqttConnect.parse(connect.forBroker("s3cret")).password());
+                "s3cret:638700000000000001:" + USER, null), connect.forBroker("s3cret", "638700000000000001"));
+        assertNull(IotHubMqttConnect.parse(connect.forBroker("s3cret", "638700000000000001")).password());
     }
 
     @Test
@@ -52,7 +52,7 @@ class IotHubMqttConnectTest {
         assertEquals(-1, IotHubMqttConnect.packetLength(packet, 2), "the length's second byte has not arrived");
         IotHubMqttConnect connect = IotHubMqttConnect.parse(packet);
         assertEquals(token, connect.passwordText());
-        byte[] forwarded = connect.forBroker("s3cret");
+        byte[] forwarded = connect.forBroker("s3cret", "638700000000000001");
         assertEquals(forwarded.length, IotHubMqttConnect.packetLength(forwarded, forwarded.length));
     }
 
