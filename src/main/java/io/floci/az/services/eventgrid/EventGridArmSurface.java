@@ -34,8 +34,9 @@ public class EventGridArmSurface implements ArmSurfaceProvider {
         "The resource name '%s' is invalid: an event subscription name is 3 to 64 letters, digits and hyphens.");
 
     /**
-     * {@code resource-name-rules.md}: 3 to 128 alphanumerics and hyphens; azurerm validates the same
-     * ({@code ^[-a-zA-Z0-9]{3,128}$}). The spec declares no pattern for {@code systemTopicName}.
+     * azurerm's {@code azurerm_eventgrid_system_topic} validation: 3 to 128 letters, digits and hyphens
+     * ({@code ^[-a-zA-Z0-9]{3,128}$}). {@code resource-name-rules.md} has no row for system topics, and the spec
+     * declares no pattern for {@code systemTopicName}.
      */
     static final NameRule SYSTEM_TOPIC_NAME = new NameRule(3, 128, Pattern.compile("[A-Za-z0-9-]+"),
         "InvalidResourceName",
