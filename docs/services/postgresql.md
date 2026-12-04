@@ -45,14 +45,15 @@ is a deliberate local-only difference; your production connection string still u
 
 ---
 
-## Databases are metadata-only
+## Databases
 
-Creating a `Microsoft.DBforPostgreSQL/flexibleServers/databases` resource records the
-database in the management plane but does **not** run `CREATE DATABASE` inside the
-container (the same model floci-az uses for Azure SQL). Create the real database/schema
-from your application or migration tooling (Flyway, Liquibase, EF Core, `psql`, etc.) using
-the connection details from the `/connect` endpoint. The default `postgres` database is
-always available.
+Creating a `Microsoft.DBforPostgreSQL/flexibleServers/databases` resource runs `CREATE DATABASE` inside the
+server's container, so the database accepts connections as soon as the `PUT` completes, as on Azure. Deleting it
+runs `DROP DATABASE ... WITH (FORCE)`, which closes its open connections first. `charset` and `collation` are kept
+as sent and read back, while the database itself takes the server's defaults. When a server's container starts
+again (after a restart with persistent storage), the databases in its state are created again, empty. The default
+`postgres` database is always available. With `mocked: true` there is no container, so databases are metadata
+only.
 
 ---
 

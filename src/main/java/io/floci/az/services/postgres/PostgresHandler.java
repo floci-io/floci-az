@@ -459,6 +459,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     Optional<PostgresState.ServerEntry> attached = state.attachContainer(entry);
                     if (attached.isPresent()) {
                         entry = attached.get();
+                        replayDatabases(entry);
                     } else {
                         // Deleted while its container started: writing it back would resurrect
                         // a name another subscription may have claimed since.
@@ -569,8 +570,11 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
             String charset   = props.path("charset").asString("");
             String collation = props.path("collation").asString("");
 
-            // The emulator tracks the database in state only. Actual CREATE DATABASE is the
-            // application's responsibility (psql, Flyway, Liquibase, etc.) via the /connect URL.
+            // On Azure the database exists once the PUT completes, so a running server creates it now. charset
+            // and collation are kept as sent; the database takes the server's defaults.
+            if (hasDataPlane(serverOpt.get())) {
+                serverManager.createDatabase(serverOpt.get(), dbName);
+            }
             PostgresState.DatabaseEntry db = PostgresState.DatabaseEntry.create(
                 dbName, serverName, charset, collation);
             state.putDatabase(serverName, db);
@@ -596,8 +600,37 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
         if (!state.databaseExists(serverName, dbName))
             return notFound("Database '" + dbName + "' not found");
+        if (hasDataPlane(serverOpt.get())) {
+            try {
+                serverManager.dropDatabase(serverOpt.get(), dbName);
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Error dropping database %s on server %s", dbName, serverName);
+                return Response.status(500).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+            }
+        }
         state.removeDatabase(serverName, dbName);
         return Response.status(204).build();
+    }
+
+    /** Whether the server has a running PostgreSQL to apply database changes to. */
+    private boolean hasDataPlane(PostgresState.ServerEntry server) {
+        return !config.services().postgres().mocked() && server.containerId() != null;
+    }
+
+    /**
+     * Creates, in a server whose container just started, the databases its state already holds: a server restored
+     * from storage comes back with its databases but a fresh container. A failure is logged, not thrown: the server
+     * itself is up, and a later PUT of the database creates it.
+     */
+    private void replayDatabases(PostgresState.ServerEntry server) {
+        for (PostgresState.DatabaseEntry database : server.databases().values()) {
+            String name = database.databaseName();
+            try {
+                serverManager.createDatabase(server, name);
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Could not recreate database %s on PostgreSQL server %s", name, server.serverName());
+            }
+        }
     }
 
     private Response handleDatabaseList(AzureRequest request, String serverName) {
