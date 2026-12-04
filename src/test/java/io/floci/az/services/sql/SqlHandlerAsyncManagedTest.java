@@ -23,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
@@ -161,6 +164,68 @@ class SqlHandlerAsyncManagedTest {
         assertEquals(500, failed.statusCode());
         assertEquals("ContainerStartFailed", failed.jsonPath().getString("error.code"));
         assertEquals("container failed", failed.jsonPath().getString("error.message"));
+    }
+
+    @Test
+    void aPasswordOutsideSqlServersPolicyIsRefusedBeforeAnyContainerStarts() {
+        given()
+            .contentType("application/json")
+            .body(BODY.replace("FlociAz_Strong123!", "password123"))
+            .when().put(SERVER_URL)
+            .then().statusCode(400)
+            .body("error.code", equalTo("PasswordNotComplex"));
+
+        verify(serverManager, never()).startServer(any());
+        given().when().get(SERVER_URL).then().statusCode(404);
+    }
+
+    @Test
+    void aPasswordPolicyFailureInsideTheContainerEndsTheOperationAsPasswordNotComplex() throws Exception {
+        doThrow(new SqlServerManager.SqlStartupException("PasswordNotComplex", "not complex enough"))
+            .when(serverManager).startServer(any());
+
+        Response create = given()
+            .contentType("application/json")
+            .body(BODY)
+            .when().put(SERVER_URL);
+
+        Response failed = awaitFailed(create.header("Location"), Duration.ofSeconds(5));
+        assertEquals(400, failed.statusCode());
+        assertEquals("PasswordNotComplex", failed.jsonPath().getString("error.code"));
+    }
+
+    @Test
+    void aPasswordChangeOnAReadyServerIsAppliedInSqlServerBeforeItIsStored() throws Exception {
+        Response create = given().contentType("application/json").body(BODY).when().put(SERVER_URL);
+        releaseStart.countDown();
+        awaitSucceeded(create.header("Location"), Duration.ofSeconds(5));
+
+        given().contentType("application/json")
+            .body(BODY.replace("FlociAz_Strong123!", "Rotated_Strong456!"))
+            .when().put(SERVER_URL)
+            .then().statusCode(200);
+
+        verify(serverManager).rotateAdminPassword(any(), eq("Rotated_Strong456!"));
+        assertEquals("Rotated_Strong456!",
+            state.getServer("asyncserver").orElseThrow().administratorLoginPassword());
+    }
+
+    @Test
+    void aPasswordChangeSqlServerRefusesKeepsTheStoredPassword() throws Exception {
+        Response create = given().contentType("application/json").body(BODY).when().put(SERVER_URL);
+        releaseStart.countDown();
+        awaitSucceeded(create.header("Location"), Duration.ofSeconds(5));
+        doThrow(new SqlServerManager.SqlStartupException("ContainerStartFailed", "refused"))
+            .when(serverManager).rotateAdminPassword(any(), any());
+
+        given().contentType("application/json")
+            .body(BODY.replace("FlociAz_Strong123!", "Rotated_Strong456!"))
+            .when().put(SERVER_URL)
+            .then().statusCode(500)
+            .body("error.code", equalTo("ContainerStartFailed"));
+
+        assertEquals("FlociAz_Strong123!",
+            state.getServer("asyncserver").orElseThrow().administratorLoginPassword());
     }
 
     private static void awaitSucceeded(String operationLocation, Duration timeout)

@@ -14,6 +14,8 @@ import org.jboss.logging.Logger;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,10 +27,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * first request arrives for a given server name, following the same pattern used by the Cosmos DB
  * engine providers.
  *
- * <p>This class is intentionally free of JDBC / DDL logic.  Database creation
- * and schema migrations are the responsibility of the application (Flyway,
- * Liquibase, EF Core, etc.) — the emulator only manages container lifecycle
- * and tracks resource metadata in {@link SqlState}.
+ * <p>The image only lets the {@code sa} password be set, so the server's administrator login is created
+ * inside SQL Server once it accepts logins, and a password change is applied there too. Those statements
+ * run through the image's own {@code sqlcmd}, with every value passed as an environment scripting
+ * variable so no secret reaches the exec's argv. There is no JDBC driver on the runtime classpath.
  */
 @ApplicationScoped
 public class SqlServerManager {
@@ -36,6 +38,13 @@ public class SqlServerManager {
     private static final Logger LOG = Logger.getLogger(SqlServerManager.class);
 
     private static final int SQL_CONTAINER_PORT = 1433;
+    private static final String SQLCMD = "/opt/mssql-tools18/bin/sqlcmd";
+    private static final String SA_LOGIN = "sa";
+    /** What SQL Server logs before it exits when MSSQL_SA_PASSWORD breaks its password policy. */
+    private static final String PASSWORD_POLICY_FAILURE = "Password validation failed";
+    /** The policy line comes well before the container's last lines, so read a long tail. */
+    private static final int STARTUP_LOG_TAIL = 300;
+    private static final long PROBE_INTERVAL_MILLIS = 1_000L;
 
     private final EmulatorConfig config;
     private final ContainerLifecycleManager containerManager;
@@ -159,6 +168,8 @@ public class SqlServerManager {
                         ? ContainerLifecycleManager.containerNetworkEndpoint(spec, info, SQL_CONTAINER_PORT)
                         : new ContainerLifecycleManager.EndpointInfo(reachableHost, reachablePort);
                 waitForReady(probe.host(), probe.port(), sqlConfig.startupTimeoutSeconds());
+                awaitLogin(containerId, password, sqlConfig.startupTimeoutSeconds());
+                createAdminLogin(containerId, entry.administratorLogin(), password);
             } catch (RuntimeException startupFailure) {
                 managedContainers.remove(containerId);
                 claimedPorts.remove(containerId);
@@ -183,9 +194,6 @@ public class SqlServerManager {
     }
 
     /**
-     * Stops and removes the container associated with the given server entry.
-     */
-    /**
      * Gives a claimed fixed port back so a later create can have it again. Takes the port
      * rather than the containerId on purpose: a start that fails before the container is
      * registered has nothing in the map, and looking it up there would leak the claim.
@@ -194,6 +202,30 @@ public class SqlServerManager {
         if (claimedPort > 0) {
             portAllocator.release(claimedPort);
         }
+    }
+
+    /**
+     * Applies a new administrator password inside the running server: the administrator login's and
+     * {@code sa}'s, since the container authenticates every later statement as {@code sa} with the stored
+     * password. Runs as {@code sa} with the old password.
+     *
+     * @throws SqlStartupException when SQL Server refuses the change; the stored password must then stay
+     */
+    public void rotateAdminPassword(SqlState.SqlServerEntry entry, String newPassword) {
+        String login = entry.administratorLogin();
+        String sql = isSa(login)
+            ? "ALTER LOGIN [sa] WITH PASSWORD = N'$(FLOCI_PWD)'"
+            : "ALTER LOGIN [$(FLOCI_LOGIN)] WITH PASSWORD = N'$(FLOCI_PWD)'; "
+                + "ALTER LOGIN [sa] WITH PASSWORD = N'$(FLOCI_PWD)'";
+        ContainerLifecycleManager.ExecResult result = runAsSa(entry.containerId(),
+            entry.administratorLoginPassword(),
+            Map.of("FLOCI_LOGIN", bracketed(login), "FLOCI_PWD", quoted(newPassword)), sql);
+        if (!result.finished() && loginSucceeds(entry.containerId(), newPassword)) {
+            // The exec outlived its wait, but the new password already works: the change landed.
+            return;
+        }
+        ensureSucceeded(result, "change the administrator password", newPassword, entry.administratorLoginPassword());
+        LOG.infof("SQL Server administrator password changed: server=%s", entry.serverName());
     }
 
     public void stopServer(SqlState.SqlServerEntry entry) {
@@ -225,19 +257,16 @@ public class SqlServerManager {
     }
 
     /**
-     * Polls the SQL Server port until it accepts TCP connections, then waits a
-     * short additional period to allow the engine to finish internal initialisation.
-     *
-     * <p>SQL Server opens its TDS port before it is fully ready to authenticate
-     * clients.  A brief post-TCP sleep covers the remaining boot window without
-     * requiring a JDBC driver on the main runtime classpath.
+     * Polls the SQL Server port until it accepts TCP connections. SQL Server opens its TDS port before it can
+     * authenticate anyone, and before it has even applied the {@code sa} password, so this is only the first
+     * step: {@link #awaitLogin} decides readiness.
      */
     static void waitForReady(String host, int port, int timeoutSeconds) {
         LOG.infof("Waiting for SQL Server to be ready on %s:%d (timeout=%ds)…", host, port, timeoutSeconds);
         long deadline = System.currentTimeMillis() + (long) timeoutSeconds * 1000;
         boolean tcpOpen = false;
 
-        // Phase 1 — wait for the port to accept TCP connections
+        // Wait for the port to accept TCP connections
         while (System.currentTimeMillis() < deadline) {
             try (Socket socket = new Socket()) {
                 long remainingMillis = deadline - System.currentTimeMillis();
@@ -259,16 +288,132 @@ public class SqlServerManager {
                 "SQL Server did not open TCP " + host + ":" + port
                     + " within " + timeoutSeconds + " seconds");
         }
+    }
 
-        // Phase 2 — give the engine a moment to finish startup after the port opens.
-        // SQL Server initialises system databases after TCP becomes available; a fixed
-        // post-TCP sleep is sufficient since clients use their own retry/timeout logic.
-        long postTcpMs = Math.min(10_000L, deadline - System.currentTimeMillis());
-        if (postTcpMs > 0) {
-            sleep(postTcpMs);
+    /**
+     * Waits until {@code sa} can log in, so a server is never reported ready before it can authenticate. A
+     * container that exits first fails the start: with {@code PasswordNotComplex} when SQL Server refused the
+     * password, which it does only after the port is already open.
+     */
+    void awaitLogin(String containerId, String saPassword, int timeoutSeconds) {
+        long deadline = System.currentTimeMillis() + (long) timeoutSeconds * 1000;
+        while (true) {
+            Optional<ContainerLifecycleManager.ContainerStateInfo> containerState =
+                containerManager.containerState(containerId);
+            if (containerState.isPresent() && !containerState.get().isRunning()) {
+                throw exitedBeforeReady(containerId, containerState.get().exitCode());
+            }
+            if (loginSucceeds(containerId, saPassword)) {
+                return;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw new IllegalStateException(
+                    "SQL Server did not accept a login within " + timeoutSeconds + " seconds");
+            }
+            sleep(PROBE_INTERVAL_MILLIS);
         }
+    }
 
-        LOG.infof("SQL Server ready: %s:%d", host, port);
+    private boolean loginSucceeds(String containerId, String saPassword) {
+        try {
+            ContainerLifecycleManager.ExecResult probe = runAsSa(containerId, saPassword, Map.of(), "SELECT 1");
+            return probe.finished() && probe.exitCode() == 0;
+        } catch (RuntimeException notYet) {
+            // The exec itself failed (the container is stopping, or the daemon hiccupped): not ready yet; the
+            // caller's next look at the container state says whether it exited.
+            LOG.debugf("SQL Server login probe failed: %s", notYet.getMessage());
+            return false;
+        }
+    }
+
+    private SqlStartupException exitedBeforeReady(String containerId, Integer exitCode) {
+        String log = containerManager.logs(containerId, STARTUP_LOG_TAIL, false);
+        if (log.contains(PASSWORD_POLICY_FAILURE)) {
+            return new SqlStartupException("PasswordNotComplex",
+                "The provided password is not complex enough: SQL Server needs at least 8 characters, from at "
+                    + "least three of uppercase letters, lowercase letters, digits and symbols.");
+        }
+        return new SqlStartupException("ContainerStartFailed",
+            "The SQL Server container exited with code " + exitCode + " before it accepted a login.");
+    }
+
+    /** Creates the server's administrator login as a sysadmin, unless it is {@code sa}, which the image has. */
+    void createAdminLogin(String containerId, String login, String password) {
+        if (isSa(login)) {
+            return;
+        }
+        ContainerLifecycleManager.ExecResult result = runAsSa(containerId, password,
+            Map.of("FLOCI_LOGIN", bracketed(login), "FLOCI_PWD", quoted(password)),
+            "CREATE LOGIN [$(FLOCI_LOGIN)] WITH PASSWORD = N'$(FLOCI_PWD)'; "
+                + "ALTER SERVER ROLE sysadmin ADD MEMBER [$(FLOCI_LOGIN)]");
+        ensureSucceeded(result, "create the administrator login", password);
+    }
+
+    /**
+     * Runs one batch as {@code sa} through the image's sqlcmd. The password and every {@code $(NAME)} value
+     * travel as environment entries of the exec, which sqlcmd reads as scripting variables, so neither reaches
+     * the argv. Values must already be escaped for where they are used: see {@link #bracketed} and
+     * {@link #quoted}. sqlcmd does not expand a variable inside a substituted value.
+     */
+    private ContainerLifecycleManager.ExecResult runAsSa(String containerId, String saPassword,
+                                                         Map<String, String> variables, String sql) {
+        List<String> env = new ArrayList<>();
+        env.add("SQLCMDPASSWORD=" + saPassword);
+        variables.forEach((name, value) -> env.add(name + "=" + value));
+        return containerManager.execInContainer(containerId, env,
+            SQLCMD, "-C", "-S", "localhost", "-U", SA_LOGIN, "-l", "5", "-b", "-Q", sql);
+    }
+
+    private static void ensureSucceeded(ContainerLifecycleManager.ExecResult result, String action,
+                                        String... secrets) {
+        if (!result.finished()) {
+            throw new SqlStartupException("ContainerStartFailed",
+                "SQL Server did not finish to " + action + " in time.");
+        }
+        if (result.exitCode() != 0) {
+            throw new SqlStartupException("ContainerStartFailed",
+                "SQL Server could not " + action + ": " + redact(result.output(), secrets).strip());
+        }
+    }
+
+    private static String redact(String output, String... secrets) {
+        String redacted = output == null ? "" : output;
+        for (String secret : secrets) {
+            if (secret != null && !secret.isEmpty()) {
+                redacted = redacted.replace(secret, "***");
+            }
+        }
+        return redacted;
+    }
+
+    /** A name for use inside {@code [...]}: a closing bracket is doubled. */
+    static String bracketed(String name) {
+        return name.replace("]", "]]");
+    }
+
+    /** A value for use inside {@code N'...'}: a single quote is doubled. */
+    static String quoted(String value) {
+        return value.replace("'", "''");
+    }
+
+    private static boolean isSa(String login) {
+        return SA_LOGIN.equalsIgnoreCase(login);
+    }
+
+    /**
+     * SQL Server's own password policy, the one MSSQL_SA_PASSWORD and CREATE LOGIN enforce: 8 to 128
+     * characters, from at least three of uppercase letters, lowercase letters, digits and other characters.
+     */
+    static boolean meetsPasswordPolicy(String password) {
+        if (password == null || password.length() < 8 || password.length() > 128) {
+            return false;
+        }
+        int categories = 0;
+        categories += password.chars().anyMatch(Character::isUpperCase) ? 1 : 0;
+        categories += password.chars().anyMatch(Character::isLowerCase) ? 1 : 0;
+        categories += password.chars().anyMatch(Character::isDigit) ? 1 : 0;
+        categories += password.chars().anyMatch(c -> !Character.isLetterOrDigit(c)) ? 1 : 0;
+        return categories >= 3;
     }
 
     private static void sleep(long ms) {
@@ -295,6 +440,20 @@ public class SqlServerManager {
         managedContainers.clear();
         claimedPorts.values().forEach(portAllocator::release);
         claimedPorts.clear();
+    }
+
+    /** A server start or change SQL Server refused, with the ARM error code that names why. */
+    public static class SqlStartupException extends RuntimeException {
+        private final String code;
+
+        public SqlStartupException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        public String code() {
+            return code;
+        }
     }
 
     /** Thrown when the SQL Server EULA has not been explicitly accepted. */

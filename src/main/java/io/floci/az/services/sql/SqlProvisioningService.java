@@ -125,6 +125,8 @@ public class SqlProvisioningService {
             if (superseded) {
                 stopSupersededServer(operationId, ready);
             }
+        } catch (SqlServerManager.SqlStartupException e) {
+            fail(operationId, desired, e.code(), e.getMessage(), e);
         } catch (Exception e) {
             fail(operationId, desired, "ContainerStartFailed", e.getMessage(), e);
         } finally {

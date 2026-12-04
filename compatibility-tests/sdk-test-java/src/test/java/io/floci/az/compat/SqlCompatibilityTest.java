@@ -55,7 +55,8 @@ class SqlCompatibilityTest {
     private static final String RG     = "compat-rg";
     private static final String SERVER = "compat-sql-server";
     private static final String DB     = "compat-db";
-    private static final String LOGIN  = "sa";
+    // A named login, as Azure requires: floci-az must create it inside SQL Server.
+    private static final String LOGIN  = "flociadmin";
     private static final String PWD    = "FlociAz_Strong123!";
 
     private static final String ARM_BASE =
