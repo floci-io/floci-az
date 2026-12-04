@@ -115,10 +115,11 @@ public record IotHubMqttConnect(int protocolLevel, int flags, int keepAlive, Str
 
     /**
      * This CONNECT as the front door forwards it to the hub's broker: without the password, which it has checked
-     * and keeps from the sidecar, and with the user name {@code {secret}:{user name}}, which proves to the broker's
-     * plugin that the connection came through floci-az.
+     * and keeps from the sidecar, and with the user name {@code {secret}:{generationId}:{user name}}: the secret
+     * proves to the broker's plugin that the connection came through floci-az, and the generation of the device
+     * floci-az authenticated goes with each message the connection publishes.
      */
-    public byte[] forBroker(String secret) {
+    public byte[] forBroker(String secret, String generationId) {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeString(body, "MQTT");
         body.write(protocolLevel);
@@ -131,7 +132,7 @@ public record IotHubMqttConnect(int protocolLevel, int flags, int keepAlive, Str
             writeBinary(body, willMessage);
         }
         if (username != null) {
-            writeString(body, secret + ":" + username);
+            writeString(body, secret + ":" + generationId + ":" + username);
         }
         byte[] variable = body.toByteArray();
         ByteArrayOutputStream packet = new ByteArrayOutputStream();

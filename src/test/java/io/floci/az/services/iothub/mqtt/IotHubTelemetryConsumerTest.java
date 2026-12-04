@@ -3,6 +3,7 @@ package io.floci.az.services.iothub.mqtt;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.messaging.ApplicationProperties;
 import org.apache.qpid.proton.amqp.messaging.Data;
+import org.apache.qpid.proton.amqp.messaging.MessageAnnotations;
 import org.apache.qpid.proton.message.Message;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,15 +38,28 @@ class IotHubTelemetryConsumerTest {
                 IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
                 IotHubTelemetryConsumer.PROPERTIES_PROPERTY, "$.ct=application%2Fjson&$.ce=utf-8&room=lab",
                 IotHubTelemetryConsumer.RETAIN_PROPERTY, false,
+                IotHubTelemetryConsumer.GENERATION_ID_PROPERTY, "638700000000000001",
                 "__AMQ_CID", "d1"), payload), NOW).orElseThrow();
 
         assertEquals(HUB, telemetry.hub());
         assertEquals("d1", telemetry.deviceId());
+        assertEquals("638700000000000001", telemetry.generationId());
         assertArrayEquals(payload, telemetry.body());
         assertEquals("application/json", telemetry.contentType());
         assertEquals("utf-8", telemetry.contentEncoding());
         assertEquals(Map.of("room", "lab"), telemetry.applicationProperties());
         assertEquals(NOW, telemetry.enqueuedTime());
+    }
+
+    @Test
+    void theEnqueuedTimeIsWhenTheBrokerTookTheMessage() {
+        Message message = message(Map.of(IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
+                IotHubTelemetryConsumer.PROPERTIES_PROPERTY, ""), new byte[0]);
+        Instant received = NOW.minusSeconds(90);
+        message.setMessageAnnotations(new MessageAnnotations(new HashMap<>(Map.of(
+                IotHubTelemetryConsumer.INGRESS_TIME, received.toEpochMilli()))));
+        assertEquals(received, IotHubTelemetryConsumer.telemetry(HUB, message, NOW).orElseThrow().enqueuedTime(),
+                "a backlog does not move it");
     }
 
     @Test

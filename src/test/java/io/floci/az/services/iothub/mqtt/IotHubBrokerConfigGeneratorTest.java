@@ -55,6 +55,8 @@ class IotHubBrokerConfigGeneratorTest {
         assertEquals("4096", child(queue, "max-size-bytes"));
         assertEquals("FAIL", child(queue, "address-full-policy"));
         assertEquals("30", child(queue, "max-delivery-attempts"), "a message the ingress always refuses is dropped");
+        assertEquals("true", child(setting(doc, "devices.#"), "enable-ingress-timestamp"),
+                "the enqueued time is the broker's receipt of the publish");
     }
 
     @Test

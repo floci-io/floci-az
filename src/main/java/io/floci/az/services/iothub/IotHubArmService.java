@@ -23,6 +23,9 @@ import io.floci.az.services.iothub.IotHubModels.ConsumerGroup;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
 import io.floci.az.services.iothub.mqtt.IotHubBrokerManager;
 import io.floci.az.services.iothub.mqtt.IotHubRef;
+import io.floci.az.services.iothub.routing.IotHubRouter;
+import io.floci.az.services.iothub.routing.IotHubRouter.StoredRouting;
+import io.floci.az.services.iothub.routing.RoutingRules;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import io.floci.az.services.managedidentity.ManagedIdentityStore;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -157,11 +160,12 @@ public class IotHubArmService {
     private final IotHubDevices devices;
     private final AzureDirectory directory;
     private final IotHubBrokerManager brokers;
+    private final IotHubRouter router;
 
     @Inject
     public IotHubArmService(StorageFactory storageFactory, GlobalNameRegistry names, CloudDefaults defaults,
                             ManagedIdentityStore identities, IotHubDevices devices, AzureDirectory directory,
-                            IotHubBrokerManager brokers) {
+                            IotHubBrokerManager brokers, IotHubRouter router) {
         this.hubs = ArmResourceStore.create(storageFactory, STORE, IotHubModels.IOT_HUBS, IotHubResource.class,
                 IotHubResource::id, key -> false);
         this.names = names;
@@ -170,6 +174,7 @@ public class IotHubArmService {
         this.devices = devices;
         this.directory = directory;
         this.brokers = brokers;
+        this.router = router;
     }
 
     /** Serves one request under {@code /providers/Microsoft.Devices/}. */
@@ -351,6 +356,10 @@ public class IotHubArmService {
         if (refused.isPresent()) {
             return refused.get();
         }
+        Optional<String> badRouting = RoutingRules.problem(sent.get("routing"), FREE_SKU.equals(sku.get()));
+        if (badRouting.isPresent()) {
+            return invalid(badRouting.get());
+        }
         Optional<Response> malformed = malformedPolicies(sent.get("authorizationPolicies"));
         if (malformed.isPresent()) {
             return malformed.get();
@@ -460,7 +469,10 @@ public class IotHubArmService {
                     }
                 }
                 removed = hubs.delete(id);
-                removed.ifPresent(hub -> brokers.hubDeleted(hub.value().name()));
+                removed.ifPresent(hub -> {
+                    brokers.hubDeleted(hub.value().name());
+                    router.forget(hub.value().name());
+                });
             }
             if (removed.isEmpty()) {
                 return Response.noContent().build();
@@ -714,6 +726,7 @@ public class IotHubArmService {
         synchronized (hubs) {
             hubs.clear();
             brokers.allHubsDeleted();
+            router.forgetAll();
         }
         devices.clear();
     }
@@ -730,6 +743,22 @@ public class IotHubArmService {
                         stored.value().name(), stored.value().incarnation()));
             }
         }
+    }
+
+    /**
+     * The routing of the hub incarnation {@code ref}, for the router; empty once the hub is deleted or replaced by
+     * another of its name.
+     */
+    public Optional<StoredRouting> routing(IotHubRef ref) {
+        Optional<CloudProfile> cloud = CloudCatalog.forName(ref.cloud());
+        if (cloud.isEmpty()) {
+            return Optional.empty();
+        }
+        return names.owner(cloud.get(), CloudSuffix.IOTHUB, ref.name())
+                .flatMap(hubs::get)
+                .map(ArmResourceStore.Stored::value)
+                .filter(hub -> hub.incarnation() == ref.incarnation())
+                .map(hub -> new StoredRouting(hub.version(), ArmJson.cast(hub.properties().get("routing"))));
     }
 
     /**
@@ -890,9 +919,9 @@ public class IotHubArmService {
     }
 
     /**
-     * Gives each Cosmos DB routing endpoint the {@code id} the spec marks read-only: the one the endpoint of that
-     * name already had, or a new one. An {@code id} the request sends is ignored. Azure's format for it is
-     * unrecorded; a UUID is floci-az's choice.
+     * Gives each Cosmos DB routing endpoint, in either of the lists {@link RoutingRules#COSMOS_ENDPOINT_TYPES} names,
+     * the {@code id} the spec marks read-only: the one the endpoint of that name already had, or a new one. An
+     * {@code id} the request sends is ignored. Azure's format for it is unrecorded; a UUID is floci-az's choice.
      */
     private static void cosmosEndpointIds(Map<String, Object> properties, Map<String, Object> before) {
         if (!(properties.get("routing") instanceof Map<?, ?> routingValue)) {
@@ -903,37 +932,44 @@ public class IotHubArmService {
             return;
         }
         Map<String, Object> endpoints = new LinkedHashMap<>(ArmJson.cast(endpointsValue));
-        if (!(endpoints.get(COSMOS_ENDPOINTS) instanceof List<?> sent)) {
-            return;
-        }
         Map<Object, Object> kept = new LinkedHashMap<>();
         for (Map<String, Object> endpoint : cosmosEndpoints(before)) {
             kept.putIfAbsent(endpoint.get("name"), endpoint.get("id"));
         }
-        List<Object> withIds = new ArrayList<>();
-        for (Object entry : sent) {
-            if (!(entry instanceof Map<?, ?> endpointValue)) {
-                withIds.add(entry);
+        for (String type : RoutingRules.COSMOS_ENDPOINT_TYPES) {
+            if (!(endpoints.get(type) instanceof List<?> sent)) {
                 continue;
             }
-            Map<String, Object> endpoint = new LinkedHashMap<>(ArmJson.cast(endpointValue));
-            Object id = kept.get(endpoint.get("name"));
-            endpoint.put("id", id != null ? id : UUID.randomUUID().toString());
-            withIds.add(endpoint);
+            List<Object> withIds = new ArrayList<>();
+            for (Object entry : sent) {
+                if (!(entry instanceof Map<?, ?> endpointValue)) {
+                    withIds.add(entry);
+                    continue;
+                }
+                Map<String, Object> endpoint = new LinkedHashMap<>(ArmJson.cast(endpointValue));
+                Object id = kept.get(endpoint.get("name"));
+                endpoint.put("id", id != null ? id : UUID.randomUUID().toString());
+                withIds.add(endpoint);
+            }
+            endpoints.put(type, withIds);
         }
-        endpoints.put(COSMOS_ENDPOINTS, withIds);
         routing.put("endpoints", endpoints);
         properties.put("routing", routing);
     }
 
-    /** The Cosmos DB routing endpoints of stored {@code properties}, or none. */
+    /** The Cosmos DB routing endpoints of stored {@code properties}, from both lists, or none. */
     private static List<Map<String, Object>> cosmosEndpoints(Map<String, Object> properties) {
-        if (properties.get("routing") instanceof Map<?, ?> routing
-                && ArmJson.cast(routing).get("endpoints") instanceof Map<?, ?> endpoints
-                && ArmJson.cast(endpoints).get(COSMOS_ENDPOINTS) instanceof List<?> list) {
-            return list.stream().filter(Map.class::isInstance).map(ArmJson::cast).toList();
+        if (!(properties.get("routing") instanceof Map<?, ?> routing
+                && ArmJson.cast(routing).get("endpoints") instanceof Map<?, ?> endpoints)) {
+            return List.of();
         }
-        return List.of();
+        List<Map<String, Object>> found = new ArrayList<>();
+        for (String type : RoutingRules.COSMOS_ENDPOINT_TYPES) {
+            if (ArmJson.cast(endpoints).get(type) instanceof List<?> list) {
+                list.stream().filter(Map.class::isInstance).map(ArmJson::cast).forEach(found::add);
+            }
+        }
+        return found;
     }
 
     /** The sent endpoints without their read-only fields, each with the defaults it leaves out. */
