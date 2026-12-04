@@ -3,7 +3,6 @@ package io.floci.az.core.storage;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,10 +36,12 @@ public class InMemoryStorage<K, V> implements StorageBackend<K, V> {
         return Optional.ofNullable(store.remove(key));
     }
 
+    // Writers are serialised, but get, scan and keys read the map without locking, so a
+    // concurrent reader can see the deletes applied before the puts.
     @Override
-    public synchronized void applyBatch(Map<K, V> puts, Set<K> deletes) {
-        deletes.forEach(store::remove);
-        store.putAll(puts);
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        batch.deletes().forEach(store::remove);
+        store.putAll(batch.puts());
     }
 
     @Override
