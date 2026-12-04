@@ -321,6 +321,7 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                     Optional<MySqlState.ServerEntry> attached = state.attachContainer(entry);
                     if (attached.isPresent()) {
                         entry = attached.get();
+                        replayDatabases(entry);
                     } else {
                         // Deleted while its container started: writing it back would resurrect
                         // a name another subscription may have claimed since.
@@ -424,6 +425,11 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
             String collation = props.path("collation").asString("");
 
             boolean isNew = !state.databaseExists(serverName, dbName);
+            // On Azure the database exists once the PUT completes, so a running server creates it now. charset
+            // and collation are kept as sent; the database takes the server's defaults.
+            if (hasDataPlane(serverOpt.get())) {
+                serverManager.createDatabase(serverOpt.get(), dbName);
+            }
             MySqlState.DatabaseEntry db = MySqlState.DatabaseEntry.create(
                 dbName, serverName, charset, collation);
             state.putDatabase(serverName, db);
@@ -450,8 +456,37 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
         if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
         if (!state.databaseExists(serverName, dbName))
             return notFound("Database '" + dbName + "' not found");
+        if (hasDataPlane(serverOpt.get())) {
+            try {
+                serverManager.dropDatabase(serverOpt.get(), dbName);
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Error dropping database %s on server %s", dbName, serverName);
+                return Response.status(500).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+            }
+        }
         state.removeDatabase(serverName, dbName);
         return Response.status(204).build();
+    }
+
+    /** Whether the server has a running MySQL to apply database changes to. */
+    private boolean hasDataPlane(MySqlState.ServerEntry server) {
+        return !config.services().mysql().mocked() && server.containerId() != null;
+    }
+
+    /**
+     * Creates, in a server whose container just started, the databases its state already holds: a server restored
+     * from storage comes back with its databases but a fresh container. A failure is logged, not thrown: the server
+     * itself is up, and a later PUT of the database creates it.
+     */
+    private void replayDatabases(MySqlState.ServerEntry server) {
+        for (MySqlState.DatabaseEntry database : server.databases().values()) {
+            try {
+                serverManager.createDatabase(server, database.databaseName());
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Could not recreate database %s on MySQL server %s", database.databaseName(),
+                    server.serverName());
+            }
+        }
     }
 
     private Response handleDatabaseList(AzureRequest request, String serverName) {

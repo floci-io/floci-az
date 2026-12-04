@@ -40,13 +40,14 @@ production connection string still uses TLS.
 
 ---
 
-## Databases are metadata-only
+## Databases
 
-Creating a `Microsoft.DBforMySQL/flexibleServers/databases` resource records the database in
-the management plane but does **not** run `CREATE DATABASE` inside the container (the same
-model floci-az uses for Azure SQL and PostgreSQL). Create the real database and schema from
-your application or migration tooling (Flyway, Liquibase, EF Core, `mysql`) using the
-connection details from the `/connect` endpoint.
+Creating a `Microsoft.DBforMySQL/flexibleServers/databases` resource runs `CREATE DATABASE IF NOT EXISTS` inside
+the server's container, so the database accepts connections as soon as the `PUT` completes, as on Azure. Deleting
+it runs `DROP DATABASE IF EXISTS`. `charset` and `collation` are kept as sent and read back, while the database
+itself takes the server's defaults. When a server's container starts again (after a restart with persistent
+storage), the databases in its state are created again, empty. With `mocked: true` there is no container, so
+databases are metadata only.
 
 ---
 
@@ -132,7 +133,7 @@ mysql -h localhost -P 54321 -u mysqladmin -pStr0ng!Passw0rd floci
     ```java
     String url = "jdbc:mysql://localhost:54321/floci?useSSL=false&allowPublicKeyRetrieval=true";
     try (Connection c = DriverManager.getConnection(url, "mysqladmin", "Str0ng!Passw0rd")) {
-        c.createStatement().execute("CREATE DATABASE IF NOT EXISTS appdb");
+        c.createStatement().execute("SELECT 1");
     }
     ```
 
@@ -146,7 +147,7 @@ mysql -h localhost -P 54321 -u mysqladmin -pStr0ng!Passw0rd floci
         user="mysqladmin", password="Str0ng!Passw0rd",
     )
     with conn.cursor() as cur:
-        cur.execute("CREATE DATABASE IF NOT EXISTS appdb")
+        cur.execute("SELECT 1")
     ```
 
 === ".NET (MySqlConnector)"

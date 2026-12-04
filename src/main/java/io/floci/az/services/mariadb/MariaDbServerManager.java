@@ -16,6 +16,7 @@ import java.net.Socket;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -33,6 +34,9 @@ public class MariaDbServerManager {
 
     /** Carries the rotation statement to the shell, so it never appears in an argv. */
     static final String ROTATION_SQL_ENV = "FLOCI_ROTATION_SQL";
+
+    /** The engine's own schemas, which an ARM database never creates or drops. */
+    private static final Set<String> ENGINE_DATABASES = Set.of("mysql", "information_schema", "performance_schema", "sys");
 
     @Inject EmulatorConfig config;
     @Inject ContainerLifecycleManager containerManager;
@@ -258,6 +262,58 @@ public class MariaDbServerManager {
                 + redact(result.output(), newPassword, entry.administratorLoginPassword()));
         }
         LOG.infof("Rotated admin password for MariaDB server %s", entry.serverName());
+    }
+
+    /**
+     * Creates a database the ARM resource names, inside the live container, as Azure has it once the PUT completes.
+     * {@code IF NOT EXISTS} makes a retry or a replay after a restart a no-op. The engine's own schemas are never
+     * touched.
+     *
+     * @throws RuntimeException if MariaDB refuses the statement
+     */
+    public void createDatabase(MariaDbState.ServerEntry entry, String name) {
+        if (ENGINE_DATABASES.contains(name.toLowerCase())) {
+            return;
+        }
+        runAsRoot(entry, "CREATE DATABASE IF NOT EXISTS " + quoteIdentifier(name) + ";", "Creating database '" + name + "'");
+        LOG.infof("Created database %s on MariaDB server %s", name, entry.serverName());
+    }
+
+    /**
+     * Drops a database the ARM resource named, inside the live container. The engine's own schemas are never
+     * dropped.
+     *
+     * @throws RuntimeException if MariaDB refuses the statement
+     */
+    public void dropDatabase(MariaDbState.ServerEntry entry, String name) {
+        if (ENGINE_DATABASES.contains(name.toLowerCase())) {
+            return;
+        }
+        runAsRoot(entry, "DROP DATABASE IF EXISTS " + quoteIdentifier(name) + ";", "Dropping database '" + name + "'");
+        LOG.infof("Dropped database %s on MariaDB server %s", name, entry.serverName());
+    }
+
+    /**
+     * Runs a batch as root, which shares the admin password. As in {@link #rotateAdminPassword}, the password
+     * travels in {@code MYSQL_PWD} and the statement in the exec's environment, so neither reaches an argv.
+     */
+    private void runAsRoot(MariaDbState.ServerEntry entry, String sql, String action) {
+        ContainerLifecycleManager.ExecResult result = containerManager.execInContainer(
+            entry.containerId(),
+            List.of("MYSQL_PWD=" + entry.administratorLoginPassword(), ROTATION_SQL_ENV + "=" + sql),
+            "sh", "-c", "printf '%s\\n' \"$" + ROTATION_SQL_ENV + "\" | mariadb -uroot");
+        if (!result.finished()) {
+            throw new RuntimeException(action + " timed out for MariaDB server '" + entry.serverName() + "'");
+        }
+        if (result.exitCode() != 0) {
+            throw new RuntimeException(action + " failed for MariaDB server '" + entry.serverName() + "': "
+                + redact(result.output(), entry.administratorLoginPassword()));
+        }
+    }
+
+    /** A backtick-quoted identifier; a backtick inside the name is doubled. */
+    static String quoteIdentifier(String identifier) {
+        return "`" + identifier.replace("`", "``") + "`";
     }
 
     private static String redact(String output, String... secrets) {

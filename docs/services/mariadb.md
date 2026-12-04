@@ -39,12 +39,14 @@ deliberate local-only difference; your production connection string still uses T
 
 ---
 
-## Databases are metadata-only
+## Databases
 
-Creating a `Microsoft.DBforMariaDB/servers/databases` resource records the database in the
-management plane but does **not** run `CREATE DATABASE` inside the container (the same model
-floci-az uses for Azure SQL, PostgreSQL and MySQL). Create the real database and schema from
-your application or migration tooling using the connection details from `/connect`.
+Creating a `Microsoft.DBforMariaDB/servers/databases` resource runs `CREATE DATABASE IF NOT EXISTS` inside the
+server's container, so the database accepts connections as soon as the `PUT` completes, as on Azure. Deleting it
+runs `DROP DATABASE IF EXISTS`. `charset` and `collation` are kept as sent and read back, while the database itself
+takes the server's defaults. When a server's container starts again (after a restart with persistent storage), the
+databases in its state are created again, empty. With `mocked: true` there is no container, so databases are
+metadata only.
 
 ---
 
@@ -125,7 +127,7 @@ mysql -h localhost -P 54322 -u mariaadmin -pStr0ng!Passw0rd floci
     ```java
     String url = "jdbc:mariadb://localhost:54322/floci?useSSL=false";
     try (Connection c = DriverManager.getConnection(url, "mariaadmin", "Str0ng!Passw0rd")) {
-        c.createStatement().execute("CREATE DATABASE IF NOT EXISTS appdb");
+        c.createStatement().execute("SELECT 1");
     }
     ```
 
@@ -139,7 +141,7 @@ mysql -h localhost -P 54322 -u mariaadmin -pStr0ng!Passw0rd floci
         user="mariaadmin", password="Str0ng!Passw0rd",
     )
     with conn.cursor() as cur:
-        cur.execute("CREATE DATABASE IF NOT EXISTS appdb")
+        cur.execute("SELECT 1")
     ```
 
 === ".NET (MySqlConnector)"
