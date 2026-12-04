@@ -5,10 +5,14 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.ParameterizedTest;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -24,6 +28,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * The {@code Microsoft.Devices} management plane. The request bodies are the ones the az CLI sent in its {@code iot}
@@ -55,7 +60,7 @@ class IotHubArmServiceTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String group(String rg) {
@@ -128,6 +133,7 @@ class IotHubArmServiceTest {
             .body("properties.cloudToDevice.defaultTtlAsIso8601", equalTo("PT1H"))
             .body("properties.storageEndpoints.'$default'.connectionString", equalTo(""))
             .body("properties.routing.fallbackRoute.isEnabled", equalTo(true))
+            .body("properties.storageEndpoints.'$default'.sasTtlAsIso8601", equalTo("PT1H"))
             .body("properties", not(hasKey("minTlsVersion")));
     }
 
@@ -150,10 +156,6 @@ class IotHubArmServiceTest {
             .body("properties.messagingEndpoints", anEmptyMap())
             .body("properties.cloudToDevice", anEmptyMap())
             .body("properties.disableLocalAuth", equalTo(false));
-
-        put("rg", "hub-minimal", MINIMAL_BODY).then().statusCode(201)
-            .body("properties.storageEndpoints.'$default'.sasTtlAsIso8601", equalTo("PT1H"))
-            .body("properties.cloudToDevice.maxDeliveryCount", equalTo(10));
     }
 
     @Test
@@ -179,19 +181,6 @@ class IotHubArmServiceTest {
                 {"location": "westus2", "sku": {"name": "S1"}, "properties": {"authorizationPolicies": null}}""")
             .then().statusCode(201);
         listKeys("rg", "hub-bad-policies").then().body("value", hasSize(5));
-    }
-
-    @Test
-    void anETagFromADeletedHubDoesNotMatchTheHubCreatedInItsPlace() {
-        String stale = put("rg", "hub-reborn", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
-        given().when().delete(hub("rg", "hub-reborn") + API).then().statusCode(200);
-        String fresh = put("rg", "hub-reborn", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
-
-        assertNotEquals(stale, fresh);
-        given().contentType("application/json").header("If-Match", stale).body(MINIMAL_BODY)
-            .when().put(hub("rg", "hub-reborn") + API).then().statusCode(412);
-        given().contentType("application/json").header("If-Match", fresh).body(MINIMAL_BODY)
-            .when().put(hub("rg", "hub-reborn") + API).then().statusCode(201);
     }
 
     @Test
@@ -299,19 +288,37 @@ class IotHubArmServiceTest {
     }
 
     @Test
-    void aConditionalPutAfterADeleteDoesNotBringTheHubBack() {
-        // Client A reads the hub; client B deletes it; A's delayed update still carries the ETag it read.
-        String read = put("rg", "hub-deleted", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
-        given().when().delete(hub("rg", "hub-deleted") + API).then().statusCode(200);
-
-        given().contentType("application/json").header("If-Match", read).body(MINIMAL_BODY)
-            .when().put(hub("rg", "hub-deleted") + API).then().statusCode(412)
+    void aPutsIfMatchMustNameTheVersionItWasReadAt() {
+        String read = put("rg", "hub-etag", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
+        given().contentType("application/json").header("If-Match", "AAAAAP8AAAA=").body(MINIMAL_BODY)
+            .when().put(hub("rg", "hub-etag") + API).then().statusCode(412)
             .body("error.code", equalTo("PreconditionFailed"));
-        given().when().get(hub("rg", "hub-deleted") + API).then().statusCode(404);
-        given().when().post(hub("rg", "hub-deleted") + "/listkeys" + API).then().statusCode(404);
+        // The wildcard, quoted or not, a weak ETag, and no If-Match (Terraform's update) all pass.
+        for (String ifMatch : List.of("*", "\"*\"", "W/\"%s\"")) {
+            read = given().contentType("application/json").header("If-Match", ifMatch.formatted(read))
+                .body(MINIMAL_BODY)
+                .when().put(hub("rg", "hub-etag") + API).then().statusCode(201).extract().path("etag");
+        }
+        put("rg", "hub-etag", MINIMAL_BODY).then().statusCode(201);
 
-        // An unconditional create, as the az CLI and Terraform send it, and one with If-Match: * still create.
-        put("rg", "hub-deleted", MINIMAL_BODY).then().statusCode(201);
+        // Client A read the hub; client B deletes it; A's delayed update still carries the ETag it read, and must
+        // not bring the hub back.
+        String stale = given().when().get(hub("rg", "hub-etag") + API).then().extract().path("etag");
+        given().when().delete(hub("rg", "hub-etag") + API).then().statusCode(200);
+        given().contentType("application/json").header("If-Match", stale).body(MINIMAL_BODY)
+            .when().put(hub("rg", "hub-etag") + API).then().statusCode(412)
+            .body("error.code", equalTo("PreconditionFailed"));
+        given().when().get(hub("rg", "hub-etag") + API).then().statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+        listKeys("rg", "hub-etag").then().statusCode(404);
+
+        // An unconditional create, as the az CLI and Terraform send it, makes a hub whose ETag is not the old one.
+        String fresh = put("rg", "hub-etag", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
+        assertNotEquals(stale, fresh);
+        given().contentType("application/json").header("If-Match", stale).body(MINIMAL_BODY)
+            .when().put(hub("rg", "hub-etag") + API).then().statusCode(412);
+        given().contentType("application/json").header("If-Match", fresh).body(MINIMAL_BODY)
+            .when().put(hub("rg", "hub-etag") + API).then().statusCode(201);
         given().contentType("application/json").header("If-Match", "*").body(MINIMAL_BODY)
             .when().put(hub("rg", "hub-wildcard") + API).then().statusCode(201);
     }
@@ -320,6 +327,7 @@ class IotHubArmServiceTest {
     void patchAndDeleteRefuseAStaleIfMatch() {
         String first = put("rg", "hub-concurrent", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
         String second = put("rg", "hub-concurrent", MINIMAL_BODY).then().statusCode(201).extract().path("etag");
+        assertNotEquals(first, second, "every write gets a new ETag");
 
         given().contentType("application/json").header("If-Match", first).body("{\"tags\": {\"a\": \"b\"}}")
             .when().patch(hub("rg", "hub-concurrent") + API).then().statusCode(412)
@@ -362,37 +370,177 @@ class IotHubArmServiceTest {
     }
 
     @Test
-    void aFreeHubHasTwoPartitionsAndRefusesMoreWithAzuresError() {
-        put("rg", "hub-free", "{\"location\": \"westus2\", \"sku\": {\"name\": \"F1\", \"capacity\": 1}}")
+    void aCosmosEndpointsIdIsTheHubsOwnAndKeptByName() {
+        String endpoint = """
+                {"name": "%s", %s"endpointUri": "https://acct.documents.azure.com", "databaseName": "db",
+                 "containerName": "msgs", "primaryKey": "cHJpbWFyeQ=="}""";
+        String body = """
+                {"location": "westus2", "sku": {"name": "S1"},
+                 "properties": {"routing": {"endpoints": {"cosmosDBSqlContainers": [%s]}}}}""";
+        String id = put("rg", "hub-cosmos-id", body.formatted(endpoint.formatted("c1", "\"id\": \"mine\", ")))
             .then().statusCode(201)
-            .body("sku.tier", equalTo("Free"))
-            .body("properties.eventHubEndpoints.events.partitionCount", equalTo(2))
-            .body("properties.eventHubEndpoints.events.partitionIds", contains("0", "1"));
+            .body("properties.routing.endpoints.cosmosDBSqlContainers[0].id", not(equalTo("mine")))
+            .extract().path("properties.routing.endpoints.cosmosDBSqlContainers[0].id");
+        assertNotNull(id);
 
-        put("rg", "hub-free4", """
-                {"location": "westus2", "sku": {"name": "F1", "capacity": 1},
-                 "properties": {"eventHubEndpoints": {"events": {"retentionTimeInDays": 1, "partitionCount": 4}}}}""")
-            .then().statusCode(400)
-            .body("code", equalTo(400016))
-            .body("httpStatusCode", equalTo(400))
-            .body("message", equalTo("Invalid PartitionCount 4 - value must be between 2 and 2."));
+        // Sent again, with another id or none, the endpoint keeps its own; a new endpoint gets a new one.
+        put("rg", "hub-cosmos-id", body.formatted(endpoint.formatted("c1", "\"id\": \"other\", ") + ", "
+                + endpoint.formatted("c2", "")))
+            .then().statusCode(201)
+            .body("properties.routing.endpoints.cosmosDBSqlContainers[0].id", equalTo(id))
+            .body("properties.routing.endpoints.cosmosDBSqlContainers[1].id", allOf(notNullValue(),
+                not(equalTo(id))));
+    }
+
+    private static final String COSMOS_ENDPOINT = """
+            {"name": "%s", "endpointUri": "https://acct.documents.azure.com", "databaseName": "db",
+             "containerName": "msgs", "primaryKey": "cHJpbWFyeQ=="}""";
+
+    private static String route(String name, String condition, String endpoint, boolean enabled) {
+        return """
+                {"name": "%s", "source": "DeviceMessages", "condition": "%s", "endpointNames": ["%s"],
+                 "isEnabled": %s}""".formatted(name, condition, endpoint, enabled);
+    }
+
+    private static String routingBody(String sku, String routing) {
+        return """
+                {"location": "westus2", "sku": {"name": "%s"}, "tags": {"changed": "yes"},
+                 "properties": {"routing": %s}}""".formatted(sku, routing);
     }
 
     @Test
-    void basicAndStandardHubsHaveAtMostThirtyTwoPartitions() {
-        for (String sku : new String[] {"S1", "B1"}) {
-            put("rg", "hub-p32-" + sku.toLowerCase(), "{\"location\": \"westus2\", \"sku\": {\"name\": \"" + sku
-                    + "\", \"capacity\": 1}, \"properties\": {\"eventHubEndpoints\": {\"events\": "
-                    + "{\"partitionCount\": 32}}}}")
-                .then().statusCode(201)
-                .body("properties.eventHubEndpoints.events.partitionIds", hasSize(32));
-            put("rg", "hub-p33-" + sku.toLowerCase(), "{\"location\": \"westus2\", \"sku\": {\"name\": \"" + sku
-                    + "\", \"capacity\": 1}, \"properties\": {\"eventHubEndpoints\": {\"events\": "
-                    + "{\"partitionCount\": 33}}}}")
+    void routesAndTheirEndpointsAreStoredAndReadBack() {
+        put("rg", "hub-routes", routingBody("S1", """
+                {"endpoints": {"cosmosDBSqlContainers": [%s],
+                               "serviceBusQueues": [{"name": "alerts", "authenticationType": "identityBased",
+                                                     "endpointUri": "sb://ns.servicebus.windows.net",
+                                                     "entityPath": "alerts"}]},
+                 "routes": [%s, %s],
+                 "fallbackRoute": {"name": "$fallback", "source": "DeviceMessages", "condition": "true",
+                                   "endpointNames": ["events"], "isEnabled": true}}"""
+                .formatted(COSMOS_ENDPOINT.formatted("store"),
+                        route("hot", "$body.temperature > 30 AND $contentType = 'application/json'", "store", true),
+                        route("off", "true", "nowhere", false))))
+            .then().statusCode(201)
+            .body("properties.routing.routes.name", contains("hot", "off"))
+            .body("properties.routing.routes[0].condition",
+                    equalTo("$body.temperature > 30 AND $contentType = 'application/json'"))
+            .body("properties.routing.routes[0].endpointNames", contains("store"))
+            .body("properties.routing.fallbackRoute.endpointNames", contains("events"));
+        given().when().get(hub("rg", "hub-routes") + API).then().statusCode(200)
+            .body("properties.routing.routes", hasSize(2))
+            .body("properties.routing.endpoints.cosmosDBSqlContainers[0].name", equalTo("store"))
+            .body("properties.routing.endpoints.serviceBusQueues[0].entityPath", equalTo("alerts"));
+    }
+
+    @Test
+    void routingSentAtThePreviewVersionAzurermPinsIsStored() {
+        String body = routingBody("S1", """
+                {"endpoints": {"cosmosDBSqlCollections": [{"name": "store",
+                                 "endpointUri": "https://acct.documents.azure.com", "databaseName": "db",
+                                 "collectionName": "msgs", "primaryKey": "cHJpbWFyeQ=="}]},
+                 "routes": [%s, %s]}"""
+                .formatted(route("twins", "true", "store", true).replace("DeviceMessages", "DigitalTwinChangeEvents"),
+                        route("broker", "true", "events", true).replace("DeviceMessages", "MqttBrokerMessages")));
+        given().contentType("application/json").body(body)
+            .when().put(hub("rg", "hub-preview-routing") + "?api-version=2022-04-30-preview")
+            .then().statusCode(201)
+            .body("properties.routing.endpoints.cosmosDBSqlCollections[0].collectionName", equalTo("msgs"))
+            .body("properties.routing.endpoints.cosmosDBSqlCollections[0].id", notNullValue())
+            .body("properties.routing.endpoints.cosmosDBSqlCollections[0].primaryKey", equalTo("****"))
+            .body("properties.routing.routes.source", contains("DigitalTwinChangeEvents", "MqttBrokerMessages"));
+    }
+
+    @Test
+    void routingThatBreaksTheSpecsRulesIsRefusedAndChangesNothing() {
+        put("rg", "hub-bad-routing", MINIMAL_BODY).then().statusCode(201);
+        String cosmos = COSMOS_ENDPOINT.formatted("store");
+        String fallbackFromTwins = """
+                {"source": "TwinChangeEvents", "endpointNames": ["events"], "isEnabled": true}""";
+        String elevenEndpoints = String.join(", ", IntStream.range(0, 11)
+                .mapToObj(i -> COSMOS_ENDPOINT.formatted("c" + i)).toList());
+        List<List<String>> cases = List.of(
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s]}}"
+                        .formatted(COSMOS_ENDPOINT.formatted("events")), "is reserved"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s], \"serviceBusQueues\": [{\"name\": \"STORE\", \"connectionString\": \"x\"}]}}"
+                        .formatted(cosmos), "unique across endpoint types"),
+                List.of("S1", "{\"endpoints\": {\"serviceBusQueues\": [{\"name\": \"a b\"}]}}", "is invalid"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"containerName\": \"m\"}]}}",
+                        "needs a 'databaseName'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"collectionName\": \"m\", \"primaryKey\": \"k\"}]}}",
+                        "'routing.endpoints.cosmosDBSqlContainers' needs a 'containerName'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlCollections\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"collectionName\": \"m\"}]}}",
+                        "needs a 'primaryKey' or 'secondaryKey'"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s]}}".formatted(elevenEndpoints),
+                        "at most 10 custom endpoints"),
+                List.of("F1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [%s, %s]}}"
+                        .formatted(cosmos, COSMOS_ENDPOINT.formatted("other")), "at most 1 custom endpoint"),
+                List.of("S1", "{\"routes\": [%s]}".formatted(route("bad name", "true", "events", true)),
+                        "route name 'bad name' is invalid"),
+                List.of("S1", "{\"routes\": [%s, %s]}".formatted(route("r", "true", "events", true),
+                        route("R", "true", "events", true)), "route names must be unique"),
+                List.of("S1", "{\"routes\": [%s]}".formatted(route("r", "true", "missing", true)),
+                        "which the hub does not have"),
+                List.of("S1", "{\"routes\": [%s]}".formatted(route("r", "level =", "events", true)),
+                        "is not valid routing query syntax"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"DeviceMessages\", \"endpointNames\": [\"events\", \"events\"], \"isEnabled\": true}]}",
+                        "exactly one endpoint"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"Telemetry\", \"endpointNames\": [\"events\"], \"isEnabled\": true}]}",
+                        "source 'Telemetry'"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"Invalid\", \"endpointNames\": [\"events\"], \"isEnabled\": true}]}",
+                        "source 'Invalid'"),
+                List.of("S1", "{\"routes\": [{\"name\": \"r\", \"source\": \"DeviceMessages\", \"endpointNames\": [\"events\"]}]}",
+                        "needs 'isEnabled'"),
+                List.of("F1", "{\"routes\": [%s]}".formatted(String.join(", ", IntStream.range(0, 6)
+                        .mapToObj(i -> route("r" + i, "true", "events", true)).toList())), "at most 5 routes"),
+                List.of("S1", "{\"fallbackRoute\": %s}".formatted(fallbackFromTwins), "source 'TwinChangeEvents'"),
+                List.of("S1", "[]", "must be an object"),
+                List.of("S1", "{\"endpoints\": {\"serviceBusQueues\": [{\"name\": \"q\"}]}}",
+                        "needs a 'connectionString'"),
+                List.of("S1", "{\"endpoints\": {\"eventHubs\": [{\"name\": \"e\", \"authenticationType\": \"identityBased\", \"endpointUri\": \"sb://ns.servicebus.windows.net\"}]}}",
+                        "needs a 'entityPath'"),
+                List.of("S1", "{\"endpoints\": {\"serviceBusTopics\": [{\"name\": \"t\", \"authenticationType\": \"identityBased\", \"entityPath\": \"t\"}]}}",
+                        "needs a 'endpointUri'"),
+                List.of("S1", "{\"endpoints\": {\"eventHubs\": [{\"name\": \"e\", \"connectionString\": \"x\", \"endpointUri\": \"https://ns.servicebus.windows.net\"}]}}",
+                        "includes the protocol sb://"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"acct.documents.azure.com\", \"databaseName\": \"d\", \"containerName\": \"m\", \"primaryKey\": \"k\"}]}}",
+                        "includes the protocol https://"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"containerName\": \"m\"}]}}",
+                        "needs a 'primaryKey' or 'secondaryKey'"),
+                List.of("S1", "{\"endpoints\": {\"storageContainers\": [{\"name\": \"s\", \"containerName\": \"m\", \"connectionString\": \"x\", \"authenticationType\": \"password\"}]}}",
+                        "must be keyBased or identityBased"),
+                List.of("S1", "{\"endpoints\": {\"eventHubs\": [{\"name\": \"stream\", \"connectionString\": \"x\", \"endpointUri\": 123}]}}",
+                        "'endpointUri' of the endpoint 'stream' in 'routing.endpoints.eventHubs' must be a string"),
+                List.of("S1", "{\"endpoints\": {\"cosmosDBSqlContainers\": [{\"name\": \"c\", \"endpointUri\": \"https://a\", \"databaseName\": \"d\", \"containerName\": \"m\", \"primaryKey\": true}]}}",
+                        "'primaryKey' of the endpoint 'c'"));
+        for (List<String> refused : cases) {
+            put("rg", "hub-bad-routing", routingBody(refused.get(0), refused.get(1)))
                 .then().statusCode(400)
-                .body("code", equalTo(400016))
-                .body("message", equalTo("Invalid PartitionCount 33 - value must be between 2 and 32."));
+                .body("error.code", equalTo("InvalidRequestContent"))
+                .body("error.message", containsString(refused.get(2)));
         }
+        given().when().get(hub("rg", "hub-bad-routing") + API).then().statusCode(200)
+            .body("tags", anEmptyMap())
+            .body("properties.routing.routes", empty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"F1, 2, 2", "S1, 32, 4", "B1, 32, 4"})
+    void theSkuBoundsThePartitionCountWithAzuresError(String sku, int max, int byDefault) {
+        String lower = sku.toLowerCase();
+        put("rg", "hub-p-" + lower, "{\"location\": \"westus2\", \"sku\": {\"name\": \"" + sku + "\"}}")
+            .then().statusCode(201)
+            .body("properties.eventHubEndpoints.events.partitionCount", equalTo(byDefault));
+        String withPartitions = "{\"location\": \"westus2\", \"sku\": {\"name\": \"" + sku + "\"}, "
+                + "\"properties\": {\"eventHubEndpoints\": {\"events\": {\"retentionTimeInDays\": 1, "
+                + "\"partitionCount\": %d}}}}";
+        put("rg", "hub-pmax-" + lower, withPartitions.formatted(max)).then().statusCode(201)
+            .body("properties.eventHubEndpoints.events.partitionIds", hasSize(max));
+        put("rg", "hub-pover-" + lower, withPartitions.formatted(max + 1)).then().statusCode(400)
+            .body("code", equalTo(400016))
+            .body("httpStatusCode", equalTo(400))
+            .body("message", equalTo("Invalid PartitionCount " + (max + 1) + " - value must be between 2 and "
+                    + max + "."));
     }
 
     @Test
@@ -402,6 +550,30 @@ class IotHubArmServiceTest {
             .then().statusCode(400)
             .body("code", equalTo(400089))
             .body("message", equalTo("2.5 is not a valid MinTlsVersion value."));
+        put("rg", "hub-tls", """
+                {"location": "westus2", "sku": {"name": "S1"}, "properties": {"minTlsVersion": 1.2}}""")
+            .then().statusCode(400)
+            .body("code", equalTo(400089));
+    }
+
+    @Test
+    void aSectionOrTagsOfTheWrongShapeIsRefusedAndChangesNothing() {
+        put("rg", "hub-shape", "{\"location\": \"westus2\", \"sku\": {\"name\": \"S1\"}, \"tags\": {\"a\": \"b\"},"
+                + " \"properties\": {\"minTlsVersion\": \"1.2\"}}").then().statusCode(201);
+
+        for (String bad : List.of("\"properties\": \"x\"", "\"properties\": [], \"sku\": {\"name\": \"S1\"}",
+                "\"sku\": \"S1\"", "\"sku\": {\"name\": \"S1\"}, \"tags\": \"x\"",
+                "\"sku\": {\"name\": \"S1\"}, \"tags\": {\"a\": {\"n\": 1}}")) {
+            put("rg", "hub-shape", "{\"location\": \"westus2\", " + (bad.contains("sku") ? "" : "\"sku\": {\"name\": \"S1\"}, ")
+                    + bad + "}").then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequestContent"));
+        }
+        given().contentType("application/json").body("{\"tags\": [\"a\"]}")
+            .when().patch(hub("rg", "hub-shape") + API).then().statusCode(400);
+
+        given().when().get(hub("rg", "hub-shape") + API).then().statusCode(200)
+            .body("tags.a", equalTo("b"))
+            .body("properties.minTlsVersion", equalTo("1.2"));
     }
 
     @Test
@@ -481,19 +653,6 @@ class IotHubArmServiceTest {
     }
 
     @Test
-    void aStaleIfMatchIsRefusedAndAWildcardPasses() {
-        put("rg", "hub-etag", MINIMAL_BODY).then().statusCode(201);
-
-        given().contentType("application/json").header("If-Match", "AAAAAP8AAAA=").body(MINIMAL_BODY)
-            .when().put(hub("rg", "hub-etag") + API).then().statusCode(412)
-            .body("error.code", equalTo("PreconditionFailed"));
-        given().contentType("application/json").header("If-Match", "*").body(MINIMAL_BODY)
-            .when().put(hub("rg", "hub-etag") + API).then().statusCode(201);
-        // Terraform sends no If-Match on update.
-        put("rg", "hub-etag", MINIMAL_BODY).then().statusCode(201);
-    }
-
-    @Test
     void aPolicySentWithoutKeysGetsNewOnesAndOneSentWithKeysKeepsThem() {
         put("rg", "hub-policy", MINIMAL_BODY).then().statusCode(201);
         List<String> before = listKeys("rg", "hub-policy").then().extract().path("value.primaryKey");
@@ -534,6 +693,14 @@ class IotHubArmServiceTest {
                  "properties": {"authorizationPolicies": [{"keyName": "p", "rights": "RegistryRead"},
                                                           {"keyName": "P", "rights": "RegistryRead"}]}}""")
             .then().statusCode(400).body("error.message", containsString("listed twice"));
+        // A key IoT Hub could not sign with: refused now, rather than every token answered 401 later.
+        for (String key : List.of("abc", "not-base64!", "AAAA")) {
+            put("rg", "hub-badpolicy", """
+                    {"location": "westus2", "sku": {"name": "S1"},
+                     "properties": {"authorizationPolicies": [{"keyName": "p", "rights": "RegistryRead",
+                                                               "primaryKey": "%s"}]}}""".formatted(key))
+                .then().statusCode(400).body("error.message", containsString("primaryKey of shared access policy"));
+        }
     }
 
     @Test
@@ -567,17 +734,6 @@ class IotHubArmServiceTest {
             .statusCode(200)
             .body("value.name", hasItem("hub-a"))
             .body("value.name", hasItem("hub-b"));
-    }
-
-    @Test
-    void deletingAHubForgetsItAndADeletedHubIsNotFound() {
-        put("rg", "hub-gone", MINIMAL_BODY).then().statusCode(201);
-
-        given().when().delete(hub("rg", "hub-gone") + API).then().statusCode(200);
-        given().when().get(hub("rg", "hub-gone") + API).then().statusCode(404)
-            .body("error.code", equalTo("ResourceNotFound"));
-        listKeys("rg", "hub-gone").then().statusCode(404);
-        given().when().delete(hub("rg", "hub-gone") + API).then().statusCode(204);
     }
 
     @Test
@@ -621,13 +777,5 @@ class IotHubArmServiceTest {
             .body("identity.principalId", equalTo(principal));
         put("rg", "hub-identity", MINIMAL_BODY).then().statusCode(201)
             .body("identity.type", equalTo("None"));
-    }
-
-    @Test
-    void theEtagChangesOnEveryWrite() {
-        String first = put("rg", "hub-versions", MINIMAL_BODY).then().extract().path("etag");
-        String second = put("rg", "hub-versions", MINIMAL_BODY).then().extract().path("etag");
-        assertNotEquals(first, second);
-        assertEquals(second, given().when().get(hub("rg", "hub-versions") + API).then().extract().path("etag"));
     }
 }

@@ -4,12 +4,16 @@ Compatible with the `Microsoft.Devices` ARM management plane as the `azurerm_iot
 `azure-mgmt-iothub` SDKs and the `az iot hub` and `az iot hub policy` commands use it, and with the device
 identity registry of the IoT Hub service API as `az iot hub device-identity` (the `azure-iot` extension) uses
 it. Floci AZ serves IoT hubs with their shared access policies and keys, and each hub's devices on its
-`hostName`. Telemetry and message routing are not served yet: see [Notes & limitations](#notes-limitations).
+`hostName`. Devices send telemetry over HTTPS, and over MQTT when it is turned on. Message routing evaluates
+each message against the hub's routes, though no endpoint delivers yet: see [Message routing](#message-routing).
 
-> **No device endpoints yet.** A hub's `hostName` serves the identity registry only. The MQTT, AMQP and
-> HTTPS device endpoints and message routing are not served, so a registered device cannot connect yet.
+> **Device telemetry over HTTPS and MQTT.** Devices can send telemetry over HTTPS with their SAS tokens (see
+> [HTTPS telemetry](#https-telemetry)), and with `mqtt.enabled` over MQTT on `{hub}.azure-devices.net:8883`
+> (see [MQTT telemetry](#mqtt-telemetry)). AMQP is not served, and neither are the HTTPS device endpoints for
+> cloud-to-device messages and file uploads.
 
-> **HTTP-only: no Docker.** Hubs are in-process ARM state. There is no sidecar.
+> **No Docker by default.** Hubs are in-process ARM state. MQTT telemetry, off by default, runs one Artemis
+> container per hub.
 
 ---
 
@@ -44,6 +48,16 @@ it. Floci AZ serves IoT hubs with their shared access policies and keys, and eac
   (status, keys, thumbprints) and deleted as `az iot hub device-identity create`, `show`, `update`,
   `renew-key`, `list` and `delete` do, with symmetric keys generated when none are sent. Every request is
   checked against the hub's shared access policies. See [Device registry](#device-registry)
+- **Device telemetry over MQTT** (opt in, needs Docker): devices connect to `{hub}.azure-devices.net:8883`
+  with SAS tokens signed with their own keys, as the Azure IoT device SDKs and an ESP32 do, and publish
+  telemetry with its property bag. Sessions end when the token expires or the device is disabled, deleted or
+  renews its key. See [MQTT telemetry](#mqtt-telemetry)
+- **Device telemetry over HTTPS**: `POST /devices/{deviceId}/messages/events` on the hub's host, one
+  message or a batch, signed with the device's own key, as the device SDKs' HTTP transports send it. No Docker
+  needed. See [HTTPS telemetry](#https-telemetry)
+- **Message routing**: custom endpoints, routes and the fallback route are stored and checked as the spec
+  describes them, and each message is matched against the routes' conditions in the IoT Hub routing query
+  syntax. No endpoint delivers yet, so a routed message is dropped. See [Message routing](#message-routing)
 
 ---
 
@@ -74,6 +88,20 @@ GET    /devices
 PUT/GET/DELETE /devices/{deviceId}
 POST   /devices/query
 POST   /devices/keys/regenerate
+```
+
+Device telemetry over HTTPS, on the same host (see [HTTPS telemetry](#https-telemetry)):
+
+```
+POST   /devices/{deviceId}/messages/events
+```
+
+Device telemetry, with `mqtt.enabled` (see [MQTT telemetry](#mqtt-telemetry)):
+
+```
+MQTT 3.1.1 over TLS  {hub}.azure-devices.net:8883
+  CONNECT  client ID {deviceId}, user name {hub host}/{deviceId}/?api-version=..., password a SAS token
+  PUBLISH  devices/{deviceId}/messages/events/{property bag}
 ```
 
 Every api-version Azure lists for `Microsoft.Devices/IotHubs` is accepted and served the same way, and so is
@@ -217,6 +245,7 @@ The following are refused with ARM's `{"error": {...}}` envelope:
 - an `identity` type outside the spec's `ResourceIdentityType` values
 - rights outside the spec's `AccessRights` values, or a repeated policy name
 - a change of location
+- routing the spec's rules refuse: see [Message routing](#message-routing)
 
 Under `parity-overrides.strict-names`, a hub name outside the spec's pattern (3 to 50 letters, digits and
 hyphens, not all digits, no leading or trailing hyphen) is refused with `400 InvalidResourceName`.
@@ -243,13 +272,15 @@ API's `Device` and the field list on Learn's identity registry page:
   `renew-key --key-type primary`, `secondary` and `both` call `POST /devices/keys/regenerate`, which
   renews those keys of the listed devices and answers `{"policyKey", "errors", "rotatedKeys"}`: a device
   that is missing or does not use symmetric keys is listed in `errors` and the rest are renewed.
-  `--key-type swap` sends the identity back with its keys swapped
+  `--key-type swap` sends the identity back with its keys swapped, one device at a time, as the CLI does
+  it: the bulk endpoint refuses a `policyKey` of `swap` with `400 ArgumentInvalid`, and the CLI never sends one
+  there ("bulk key swap is not supported")
 - **Generated values**: `generationId` is fixed when the device is created, and the `etag` changes on
   every write. An IoT Edge device gets its own `deviceScope`, `ms-azure-iot-edge://{id}-{generationId}`.
   `parentScopes` follows Learn's identity registry table: an edge device always has it, `[]` without a
   parent, and any other device has it only when it has a parent.
-  `connectionState` is `Disconnected` and the activity times are `0001-01-01T00:00:00Z`, since nothing
-  connects yet
+  `connectionState` is `Disconnected` and the activity times are `0001-01-01T00:00:00Z`: they are not
+  tracked, even for a device connected over MQTT
 - **Queries**: `POST /devices/query` answers the two queries `device-identity list` sends,
   `select * from devices` and `select * from devices where capabilities.iotEdge = true` (any case and
   spacing), with each device's twin. Pages follow `x-ms-max-item-count` (100 by default, at most 1000)
@@ -279,6 +310,11 @@ floci-az:
   services:
     iothub:
       enabled: true
+      mqtt:
+        enabled: false                    # device telemetry over MQTT, see below
+        port: 8883                        # the TLS port devices connect to
+        artemis-image: "apache/artemis:2.57.0"
+        max-pending-bytes: 10485760
   storage:
     services:
       iothub:
@@ -288,19 +324,205 @@ floci-az:
 | Env var | Default | Description |
 |---|---|---|
 | `FLOCI_AZ_SERVICES_IOTHUB_ENABLED` | `true` | Enable/disable the service |
+| `FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED` | `false` | Serve device telemetry over MQTT, with a broker per hub (needs Docker and TLS) |
+| `FLOCI_AZ_SERVICES_IOTHUB_MQTT_PORT` | `8883` | The TLS port devices connect to |
+| `FLOCI_AZ_SERVICES_IOTHUB_MQTT_ARTEMIS_IMAGE` | `apache/artemis:2.57.0` | The broker image |
+| `FLOCI_AZ_SERVICES_IOTHUB_MQTT_MAX_PENDING_BYTES` | `10485760` | Telemetry a hub's broker holds before floci-az takes it |
 | `FLOCI_AZ_STORAGE_SERVICES_IOTHUB_MODE` | global mode | Storage mode for hubs, their keys and their devices |
+
+### MQTT telemetry
+
+With `mqtt.enabled`, devices send device-to-cloud telemetry over MQTT 3.1.1, as the Azure IoT device SDKs and
+plain MQTT clients do. floci-az listens on port `8883` (`mqtt.port`) with TLS. Each hub runs an Artemis broker
+in its own container, started in the background when the hub is created (or at boot, for a hub persistence
+kept) and removed when it is deleted. A broker that fails to start makes `/health` report it down; the hub
+itself keeps working.
+
+**Setting it up**
+
+1. Turn on TLS: `FLOCI_AZ_TLS_ENABLED=true`. Devices check the server certificate, which comes from the
+   emulator CA and names `*.azure-devices.net` (and `*.azure-devices.us` for the US Government cloud).
+2. Publish the port: add `8883:8883` to the floci-az service's `ports:` in Docker Compose. The brokers' own
+   ports are not for devices: they refuse any client but floci-az, and are bound to `127.0.0.1` when the
+   Docker daemon is local.
+3. Resolve the hub's host name, `{hub}.azure-devices.net`, to the machine running floci-az: an `/etc/hosts`
+   entry, or a DNS record on your LAN for devices such as an ESP32. A device that connects by another name,
+   such as `localhost` or an IP address, gets its hub from the MQTT user name instead, but most device SDKs
+   connect by the hub's host name.
+4. Have the device trust the CA from `GET /_floci/tls-cert` (see [TLS certificate](../configuration/endpoints.md#tls-certificate)).
+   On an ESP32 sample, put that PEM where the sample keeps Azure's root certificates.
+5. Sync the device's clock: a SAS token is checked against its `se` expiry, so a device whose clock is
+   unset (1970) signs tokens that look expired.
+
+**What the front door checks.** floci-az reads the CONNECT packet and answers a refusal itself:
+
+| Check | Refusal (CONNACK) |
+|---|---|
+| Protocol level 4 (MQTT 3.1.1) | `1` unacceptable protocol version |
+| The client identifier is the device ID | `2` identifier rejected |
+| A user name and a password are sent | `4` bad user name or password |
+| The user name is `{hub host}/{deviceId}/?api-version=...`, for the hub the device connected to (SNI) | `5` not authorized |
+| The password is a SAS token for `{hub host}/devices/{deviceId}`, signed with the device's primary or secondary key, unexpired, without `skn` | `5` not authorized |
+| The device exists, is enabled and uses SAS authentication | `5` not authorized |
+| The hub's broker is running | `3` server unavailable |
+
+A hub's broker starts in the background after the hub's `PUT` answers and takes a few seconds, so a device
+that connects right after `az iot hub create` or `terraform apply` can get `3` first. Device SDKs retry it as a
+transient error; a script that connects once should retry too.
+
+A token signed with a shared access policy, such as `iothubowner`, cannot connect a device. Module identities
+and X.509 devices are not served. Tokens are not logged, and the broker never sees them.
+
+**When a session ends.** Besides the device disconnecting, floci-az ends its session when the token expires,
+when the device is disabled, deleted or created again, when the key its token was signed with is renewed
+(renewing the other key leaves it connected), when the device connects again, and when the hub is deleted.
+The device then reconnects with a new token, as the SDKs do.
+
+**What the broker does with telemetry**
+
+- A device publishes to `devices/{deviceId}/messages/events/`, with an optional property bag after it
+  (`$.ct=application%2Fjson&$.ce=utf-8&room=lab`). floci-az takes each message from the broker with the
+  device, the payload and the decoded properties, and hands it to [message routing](#message-routing).
+- A QoS 1 PUBACK means the message is in the broker's journal, which is what Azure's PUBACK means: it does
+  not wait for routing. A full backlog (`max-pending-bytes`) closes the device's connection without a
+  PUBACK, so the device publishes again. A message published with RETAIN gets the `mqtt-retain`
+  application property.
+- A publish to another device's topic, or to any topic but the device's telemetry topic, closes the
+  connection without a PUBACK, and so does a message over 256 KB, Azure's
+  [device-to-cloud limit](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-quotas-throttling),
+  counting the payload and the property bag. A QoS 2 publish closes the connection too, as
+  [it does on Azure](https://learn.microsoft.com/en-us/azure/iot/iot-mqtt-connect-to-iot-hub).
+- A subscription to anything but the device's own `devices/{deviceId}/messages/devicebound/#` is refused
+  (SUBACK `0x80`); that one is granted and receives nothing, since cloud-to-device messages are not served. It
+  is granted the QoS it asked for, where Azure grants at most QoS 1. A subscription that would read one of the
+  broker's existing queues instead, such as a shared (`$share/...`) subscription or one whose topic names the
+  broker's telemetry queue, closes the connection.
+- The same device ID can connect to two hubs at once: each hub has its own broker.
+- Telemetry a broker holds when floci-az stops is lost. A message floci-az fails to take 30 times, once a second,
+  is dropped, so it cannot hold up the hub's later telemetry.
+- A broker that failed to start is started again by the hub's next PUT or the next device that connects;
+  one whose container stopped is replaced when a device cannot reach it.
+
+### HTTPS telemetry
+
+A device sends telemetry with `POST https://{hub}.azure-devices.net/devices/{deviceId}/messages/events`, as the
+Azure IoT device SDKs' HTTP transports do. It needs no Docker and no `mqtt.enabled`, and the host name must reach
+floci-az as for the [device registry](#device-registry). The request is signed with a SAS token for
+`{hub host}/devices/{deviceId}` made with the device's primary or secondary key, in the `Authorization` header.
+
+The Java device SDK's HTTPS transport (`IotHubClientProtocol.HTTPS`, `iot-device-client` 2.5.1) is tested against it,
+sending one message, a batch, and a token signed with the wrong key. The SDK always connects to
+`{hub}.azure-devices.net:443`; without a DNS entry, give it an HTTP proxy through `ClientOptions.proxySettings` that
+tunnels that host to floci-az, and floci-az's CA through `ClientOptions.sslContext`, as the compatibility test does.
+
+- **One message**: the request body is the message body. Application properties are `iothub-app-{name}`
+  headers. The system properties are the `iothub-messageid`, `iothub-correlationid`, `iothub-userid`,
+  `iothub-contenttype`, `iothub-contentencoding` and `iothub-creation-time-utc` headers; the request's own
+  `Content-Type` is not the message's.
+- **A batch**: `Content-Type: application/vnd.microsoft.iothub.json` and a JSON array of
+  `{"body": "...", "base64Encoded": true, "properties": {"iothub-app-level": "high", "iothub-messageid": "m-1"}}`.
+  The body is base64 unless `base64Encoded` is `false`, in which case it is the text itself. A creation time
+  sent as the application property `iothub-app-iothub-creation-time-utc` is read as the message's creation time.
+- Application property names and values hold only ASCII letters and digits and ``! # $ % & ' * + - . ^ _ ` | ~``,
+  as Learn's [message format](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-messages-construct)
+  allows over HTTPS.
+- A batch's size counts 384 bytes for each message and 16 for each property on top of the bodies and properties,
+  as the Azure IoT C SDK's HTTP transport budgets them, so a batch holds at most 682 messages. Azure's own
+  formula is not public. A request body over 1 MB is refused whatever it holds: floci-az's limit, not Azure's.
+- The answer is `204` once [message routing](#message-routing) has taken every message.
+
+| Request | Answer |
+|---|---|
+| No token, a token for another device or hub, an expired token, a token signed with a shared access policy (`skn`: floci-az accepts device keys only, as it does over MQTT), or a device that is not registered, is disabled or does not use symmetric keys | `401 IotHubUnauthorizedAccess`, in the same words whatever the reason, so the answer does not tell which device IDs exist. The reason is logged at DEBUG by `io.floci.az.services.iothub.IotHubDeviceMessages` |
+| A message, or a batch's messages together, over 256 KB, counting bodies and property names and values (and a batch's per-message and per-property overhead), or a request body over 1 MB | `413 MessageTooLarge` |
+| A batch that is not one JSON array of messages (nothing may follow it), a body that is not base64, or an application property outside the HTTPS character set | `400 ArgumentInvalid` |
+| Message routing fails | `500 ServerError`; the device sends the request again, so the messages of a batch routed before the failure arrive twice |
+| A method other than `POST` | `405` |
+
+The error codes come from the IoT Hub error shape floci-az already answers; Azure's codes for a message that is too
+large and for an unreadable batch are not recorded in a public source, so these are floci-az's choice. Unlike
+Azure, which accepts a message durably and routes it afterwards, floci-az routes it before answering.
+
+### Message routing
+
+`properties.routing` is stored as sent, after these checks from the `Microsoft.Devices` spec (2023-06-30). A
+request that fails a check is refused with `400 InvalidRequestContent` and changes nothing:
+
+- Endpoint and route names are 1 to 64 letters, digits, periods, underscores and hyphens. Endpoint names are
+  unique across endpoint types, and `events`, `fileNotifications` and `$default` are reserved. Route names
+  are unique. Names are compared ignoring case.
+- A hub has at most 10 custom endpoints across all types and 100 routes, or 1 and 5 on `F1`.
+- A route has a `name`, a `source` from `RoutingSource` (other than its `Invalid` placeholder), `isEnabled`, and
+  exactly one endpoint in `endpointNames`. The fallback route's only source is `DeviceMessages`. A Cosmos DB
+  endpoint needs `endpointUri`, `databaseName` and `containerName`, and a storage endpoint `containerName`.
+- An endpoint's `authenticationType` is `keyBased`, the default, or `identityBased`. A key-based endpoint needs
+  its `connectionString`, or for Cosmos DB a `primaryKey` or `secondaryKey`. An identity-based one needs its
+  `endpointUri`, and for Service Bus and Event Hubs its `entityPath`. An `endpointUri` includes the protocol the
+  spec gives: `sb://` for Service Bus and Event Hubs, `https://` for storage and Cosmos DB. A field the spec
+  types as a string, such as `endpointUri` or `connectionString`, is refused when it is another type. Whether
+  the target exists, and whether the credentials or identity can reach it, is not checked.
+- An enabled route names an endpoint the hub has: a custom one, or the built-in `events`.
+- A condition is valid [routing query syntax](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-routing-query-syntax),
+  as Learn requires for a route to be saved. It nests at most 100 levels (parentheses, `NOT`, function
+  arguments) and holds at most 500 values: Learn states no limit for route conditions, so these are floci-az's.
+
+The spec's versions differ in what routing holds, but floci-az applies the same checks at every `api-version`:
+
+- Both shapes of Cosmos DB endpoint are accepted: `cosmosDBSqlContainers` with `containerName` (2023-06-30-preview
+  and later) and `cosmosDBSqlCollections` with `collectionName` (2022-04-30-preview and 2022-11-15-preview, which
+  azurerm sends). Each is stored and read back in the list it was sent in, whatever version reads it; floci-az does
+  not convert one into the other.
+- Route sources include `DigitalTwinChangeEvents` and `MqttBrokerMessages`, which only the preview versions define.
+- A request that uses a field or source its own version does not define is accepted, where Azure may refuse it.
+
+Each telemetry message goes to the endpoint of every enabled `DeviceMessages` route whose condition holds,
+once per endpoint even when several routes name it. The fallback route, when it is enabled, takes a message no
+route took. A hub's new routes apply from the next message. Conditions support:
+
+- system properties by their routing keyword: `$contentType`, `$contentEncoding`, `$messageId`,
+  `$correlationId`, `$userId`, `$creation-time-utc` (from the MQTT property bag's `$.ct`, `$.ce`, `$.mid`,
+  `$.cid`, `$.uid` and `$.ctime`, or the HTTPS `iothub-*` headers), and the ones the hub stamps:
+  `$connectionDeviceId`, `$connectionDeviceGenerationId` (the `generationId` of the device that sent it,
+  even when the device has since been created again under its ID),
+  `$connectionAuthMethod` (always `{"scope":"device","type":"sas","issuer":"iothub","acceptingIpFilterRule":null}`,
+  as floci-az accepts devices' own SAS tokens only) and `$enqueuedTime`: when the hub's broker received an MQTT
+  publish, or when the HTTPS request arrived. Another `$name` reads the system property of that name, and then
+  the application property `$name`, as Learn describes
+- application properties by name, matched ignoring case
+- the body with `$body.path` and array indexes (`$body.readings[0].value`), when `$contentType` is
+  `application/json` and `$contentEncoding` is `utf-8`, `utf-16` or `utf-32`. Otherwise, and for a body that
+  is not one JSON document, `$body` is undefined. Member names in a `$body` path match exactly: Learn says
+  names in IoT Hub messaging ignore case, but no source says that extends to the body's JSON
+- `AND`, `OR`, `NOT`, the comparisons `= != <> < > <= >=`, `+ - * / %`, string, number, `true`, `false`,
+  `null` and `undefined` literals, and the query language's type, string and math functions (`IS_DEFINED`,
+  `AS_NUMBER`, `LOWER`, `STARTS_WITH`, `CONTAINS`, `SUBSTRING`, `ABS`, ...)
+
+A comparison of different types, or one with an undefined side, is undefined, and a route matches only when
+its condition is `true`. A number literal too large for a double is refused as a condition, and such a number in
+a body is undefined. `CONCAT` takes two arguments or more, as Learn writes it. A string function's result may
+be at most 256 KB, and the string functions of all the routes evaluated for one message may build at most 4M
+characters together: past either limit the function is undefined. These limits are floci-az's, so one message cannot
+make the router allocate without bound. Learn does not say whether string comparison ignores case: floci-az compares
+strings exactly. `$twin` paths are undefined, since twins are not served, and so is `topic_matches`, which
+reads MQTT 5 topics.
+
+No endpoint delivers yet: a message routed to the built-in `events` endpoint or to a custom endpoint is
+dropped, which is logged at DEBUG by `io.floci.az.services.iothub.routing.IotHubRouter`. Enrichments
+are stored and not applied, and only `DeviceMessages` routes run: the other sources' events are not raised.
 
 ---
 
 ## Notes & limitations
 
-- **No device endpoints or messages yet.** The device endpoints (MQTT, AMQP, HTTPS) and cloud-to-device
-  messaging are not served, so a device's connection string cannot be used yet. Of the service API only the
+- **Telemetry over HTTPS and MQTT only.** Devices send telemetry over HTTPS (see
+  [HTTPS telemetry](#https-telemetry)), and with `mqtt.enabled` over MQTT (see [MQTT telemetry](#mqtt-telemetry)).
+  AMQP, the HTTPS endpoints for cloud-to-device messages and file uploads, twins, direct methods and
+  cloud-to-device messaging are not served. Of the service API only the
   identity registry is served: twins, modules, jobs, configurations and import and export of devices answer
   `404`. The registry holds any number of devices; Azure's `TotalDeviceCount` limit is reported, not
   enforced.
-- **Routing is stored, not run.** `properties.routing` endpoints, routes and enrichments are kept and
-  answered as they were sent, but nothing is routed and their references are not checked.
+- **Routing matches, but nothing is delivered.** Routes are evaluated and their endpoints checked, but no
+  endpoint delivers messages yet. See [Message routing](#message-routing).
 - **Consumer groups are management plane only.** Nothing reads messages through them: the built-in
   `events` endpoint (AMQP, as `EventHubConsumerClient`, the Functions IoT Hub trigger and
   `az iot hub monitor-events` use it) is not served. Only the `events` endpoint has groups: any other
@@ -309,8 +531,8 @@ floci-az:
   underscores, as Learn's [resource naming rules](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-name-rules)
   give them for `IotHubs / eventHubEndpoints / ConsumerGroups`, and match ignoring case.
 - **The read-only views count devices, not messages.** `IotHubStats` and the `TotalDeviceCount` of
-  `quotaMetrics` count the hub's registry; `TotalMessages` has a `currentValue` of 0, since no message
-  arrives yet. The maximums follow the hub's SKU and units: `TotalMessages` is the SKU's daily message quota per unit (8,000 on `F1`, 400,000
+  `quotaMetrics` count the hub's registry; `TotalMessages` has a `currentValue` of 0, since messages
+  are not counted, even those devices send over MQTT. The maximums follow the hub's SKU and units: `TotalMessages` is the SKU's daily message quota per unit (8,000 on `F1`, 400,000
   on `S1` and `B1`, 6,000,000 on `S2` and `B2`, 300,000,000 on `S3` and `B3`) times the units, and
   `TotalDeviceCount` is 1,000,000 (500 on `F1`). `skus` lists the SKUs the hub can move to, each with
   the units it allows: those of its own tier, as Azure answered for an `S1` hub (`S1`, `S2`, `S3`), and
@@ -331,7 +553,9 @@ floci-az:
   too many units, a SKU change Azure does not allow (any but within a tier or from Basic to Standard),
   a retention period out of range, a partition count change and an unknown policy on
   `IotHubKeys/{keyName}/listkeys` are unrecorded too, so ARM's `InvalidRequestContent` and `NotFound`
-  stand in. Whether Azure masks Cosmos DB keys as `****` or leaves them out is also unrecorded. Learn's
+  stand in. Whether Azure masks Cosmos DB keys as `****` or leaves them out is also unrecorded. The spec marks a Cosmos DB
+  endpoint's `id` read-only without giving its format: floci-az ignores a sent one, gives each endpoint a UUID,
+  and keeps it, by endpoint name, across updates. Learn's
   20-group limit does not say whether `$Default` counts toward it; floci-az counts it. The registry's error
   body is the shape the IoT Hub service SDKs parse rather than a recorded answer, and its codes and messages
   for an invalid device ID or key, a body whose `deviceId` differs from the path's, an unsupported query and

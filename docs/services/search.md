@@ -616,7 +616,7 @@ search.
   a data-plane write to an undeclared service, or a restart that finds stored services or indexes
   starts the container in the background. A search sent while it starts waits up to `start-timeout-seconds`
 - **Removed when not needed.** Once no search service and no index is left (the last service or the
-  last index of an undeclared service deleted, or `POST /_admin/reset`), the container is removed 30
+  last index of an undeclared service deleted, or `POST /_floci/state/reset`), the container is removed 30
   seconds later, unless a new service wants it meanwhile. The image stays in Docker's cache
 - **One container** serves every service and index, as `floci-az-search-default` (with the
   [resource namespace](../configuration/advanced/application-yml.md) when one is set), on the

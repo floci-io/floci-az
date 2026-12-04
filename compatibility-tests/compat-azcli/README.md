@@ -12,6 +12,7 @@ Tests are [bats](https://github.com/bats-core/bats-core) scripts that call `az` 
 | `group-storage`     | Resource group, storage account, blob data-plane     |
 | `keyvault`          | Vault create, secret set/show data-plane             |
 | `network-vm`        | Virtual network, NIC (VM create best-effort)         |
+| `dns`               | Public DNS zone and A record set, their type and id  |
 | `acr-redis`         | Container Registry, Redis cache                      |
 
 ## Requirements

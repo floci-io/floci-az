@@ -175,6 +175,14 @@ semantics:
   `sys.Label`, `sys.Subject`, `sys.SessionId` (including `LIKE`, `IN`, `BETWEEN`, `IS NULL`,
   `EXISTS(prop)`, arithmetic and boolean operators).
 - **`TrueFilter`** / **`FalseFilter`**: accept-all / accept-none.
+- Rules can be managed through the management plane (Atom or ARM), declared in the topology file,
+  or managed over AMQP with the SDKs' rule manager (`ServiceBusRuleManager` in .NET,
+  `ServiceBusRuleManagerClient` in Java), which needs only `Listen` rights. All of them read and
+  write the same rules: a rule added through one is listed and enforced through the others.
+  Over AMQP, adding a rule whose name exists fails with `MessagingEntityAlreadyExists`, and
+  removing a missing one with `MessagingEntityNotFound`. A rule added over AMQP with
+  `TrueRuleFilter` or `FalseRuleFilter` is listed back as the `SqlFilter` (`1=1`, `1=0`) the SDKs
+  send for them.
 - Multiple rules combine as a logical **OR** and deliver a **single** copy of a matching message.
   A subscription whose rules have all been deleted receives nothing.
 
@@ -186,13 +194,15 @@ dead-lettering).
 **Emulator deviations from Azure:**
 
 - Filters on `MessageId`, `To`, `ReplyTo`, `ReplyToSessionId`, or `ContentType` (and their `sys.*`
-  forms) are **rejected with HTTP 400**: these AMQP fields have no broker-side selector mapping.
+  forms) are **rejected with HTTP 400** (status `400` over AMQP): these AMQP fields have no
+  broker-side selector mapping.
 - **Rule actions** (`SqlRuleAction`) are stored and echoed back by the management API but are
   **not applied** to delivered messages, and rules with actions do not produce extra message
   copies.
 - Property names in filters are case-sensitive and must be valid selector identifiers
   (letters, digits, `_`, `$`). Correlation-filter values typed `int`/`long`/`double`/`boolean`
-  etc. compare with their declared type; other non-string types compare as strings.
+  etc. compare with their declared type; other non-string types compare as strings. Over AMQP, a
+  correlation property must be a string, a number or a boolean; any other type is rejected.
 - Rule changes update the subscription's filter in place (messages already routed to the
   subscription stay, receivers stay attached) and, as on Azure, apply to future messages only.
 - If persisting a rule change fails, the emulator retries restoring the previous broker filter
@@ -236,8 +246,12 @@ when needed to keep the AMQP response bounded. Empty entities return an empty re
 ## Management requests
 
 Each entity's `$management` node answers peek (`com.microsoft:peek-message`), lock renewal
-(`com.microsoft:renew-lock`, `com.microsoft:renew-session-lock`) and message deferral
-(`com.microsoft:receive-by-sequence-number`, `com.microsoft:update-disposition`), and the `$cbs` node answers
+(`com.microsoft:renew-lock`, `com.microsoft:renew-session-lock`), message deferral
+(`com.microsoft:receive-by-sequence-number`, `com.microsoft:update-disposition`) and scheduled messages
+(`com.microsoft:schedule-message`, `com.microsoft:cancel-scheduled-message`). A subscription's
+node also answers the rule operations (`com.microsoft:add-rule`, `com.microsoft:remove-rule`,
+`com.microsoft:enumerate-rules`), as
+[Subscription rules and filters](#subscription-rules-and-filters) describes. The `$cbs` node answers
 `put-token`. Every other request gets status `501` (Not Implemented), with a status description
 that names the operation, and the SDK call fails with that status. Azure implements these
 [operations](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-amqp-request-response),
@@ -245,17 +259,31 @@ so a call that works against Azure fails against floci-az:
 
 | Operation | What the SDKs use it for |
 |---|---|
-| `com.microsoft:schedule-message` | Schedule messages |
-| `com.microsoft:cancel-scheduled-message` | Cancel scheduled messages |
 | `com.microsoft:set-session-state` | Set a session's state |
 | `com.microsoft:get-session-state` | Get a session's state |
 | `com.microsoft:get-message-sessions` | List sessions |
-| `com.microsoft:add-rule` | Add a subscription rule over AMQP |
-| `com.microsoft:remove-rule` | Remove a subscription rule over AMQP |
-| `com.microsoft:enumerate-rules` | List subscription rules over AMQP |
 
-Manage subscription rules through the management plane instead, as
-[Subscription rules and filters](#subscription-rules-and-filters) describes.
+## Scheduled messages
+
+`ScheduleMessageAsync` and `ScheduleMessagesAsync` (and their counterparts in the other SDKs) return the
+messages' sequence numbers, and a scheduled message is not received before its scheduled enqueue time.
+A message sent with `ScheduledEnqueueTime` set is held the same way. As in
+[Azure](https://learn.microsoft.com/azure/service-bus-messaging/message-browsing), peek on a queue
+returns its scheduled messages with the `Scheduled` state, in sequence order with the active ones, and
+peek on a subscription returns none, because a topic holds its scheduled messages.
+
+`CancelScheduledMessageAsync` removes a scheduled message; on a topic, it is removed from every
+subscription. As Azure answers, a sequence number that names no message still scheduled (unknown,
+already cancelled, or already enqueued) fails the whole request with `MessageNotFound`, and nothing in it
+is cancelled.
+
+Three differences from Azure remain. Azure gives a scheduled message a new sequence number when it is
+enqueued; floci-az keeps the scheduled one on a queue, while each subscription of a topic receives its
+own. Azure holds a topic's scheduled message in the topic and delivers it to the subscriptions that
+exist when it is enqueued; floci-az delivers it to the subscriptions that exist and match when it is
+scheduled, so with none it is dropped, and cancelling it fails with `MessageNotFound`. A `txn-id` on a
+schedule request is ignored, as floci-az does not support message transactions: the messages are
+scheduled at once.
 
 ## Connection String
 

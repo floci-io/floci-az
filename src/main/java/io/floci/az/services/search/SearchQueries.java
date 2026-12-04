@@ -1,10 +1,7 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.MissingNode;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchDocuments.Refused;
 import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
@@ -13,6 +10,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -58,7 +59,7 @@ import java.util.regex.Pattern;
 public class SearchQueries {
 
     private static final Logger LOG = Logger.getLogger(SearchQueries.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String DOCS = "docs";
     private static final String POST_OPERATION = "search.post.search";
@@ -302,7 +303,7 @@ public class SearchQueries {
         List<String> keys = new ArrayList<>();
         List<Double> scores = new ArrayList<>();
         for (JsonNode doc : answer.path("response").path("docs")) {
-            keys.add(doc.path(SearchSolrSchema.KEY).asText());
+            keys.add(doc.path(SearchSolrSchema.KEY).asString());
             scores.add(doc.path("score").asDouble());
         }
         Map<String, Map<String, List<String>>> highlights = new LinkedHashMap<>();
@@ -311,7 +312,7 @@ public class SearchQueries {
             Map<String, List<String>> byField = new LinkedHashMap<>();
             for (TextField field : plan.highlight()) {
                 List<String> fragments = new ArrayList<>();
-                marked.path(key).path(field.solrName()).forEach(fragment -> fragments.add(fragment.asText()));
+                marked.path(key).path(field.solrName()).forEach(fragment -> fragments.add(fragment.asString()));
                 if (!fragments.isEmpty()) {
                     byField.put(field.path(), fragments);
                 }
@@ -340,7 +341,7 @@ public class SearchQueries {
         }
         try {
             return MAPPER.writeValueAsString(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A Solr query could not be written as JSON", e);
         }
     }

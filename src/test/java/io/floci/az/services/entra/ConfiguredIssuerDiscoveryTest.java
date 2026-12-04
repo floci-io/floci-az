@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -49,6 +49,6 @@ class ConfiguredIssuerDiscoveryTest {
                 .when().post("/" + TENANT + "/oauth2/v2.0/token")
                 .then().statusCode(200).extract().path("access_token");
         byte[] claims = Base64.getUrlDecoder().decode(token.split("\\.")[1]);
-        assertEquals(ISSUER, new ObjectMapper().readTree(claims).path("iss").asText());
+        assertEquals(ISSUER, JacksonConfig.jsonMapper().readTree(claims).path("iss").asString());
     }
 }

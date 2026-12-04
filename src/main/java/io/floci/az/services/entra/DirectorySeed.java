@@ -1,10 +1,11 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,7 +21,7 @@ import java.util.UUID;
 /** The public startup seed format, translated into directory objects before anything is written. */
 final class DirectorySeed {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private DirectorySeed() {
     }
@@ -29,7 +30,7 @@ final class DirectorySeed {
         JsonNode root;
         try {
             root = MAPPER.readTree(file.toFile());
-        } catch (IOException invalidSeed) {
+        } catch (JacksonException invalidSeed) {
             // Parser context can include a client secret, so keep it out of the startup exception.
             throw new IllegalArgumentException("Cannot read or parse Entra directory seed file: " + file);
         }
@@ -84,10 +85,10 @@ final class DirectorySeed {
                     group.path("securityEnabled").asBoolean(true)));
             List<String> members = new ArrayList<>();
             for (JsonNode member : array(group, "members")) {
-                if (!member.isTextual() || member.asText().isBlank()) {
+                if (!member.isString() || member.asString().isBlank()) {
                     throw new IllegalArgumentException("Seed group members must contain object ids.");
                 }
-                members.add(member.asText());
+                members.add(member.asString());
             }
             memberships.put(id, members);
         }
@@ -178,10 +179,10 @@ final class DirectorySeed {
 
     private static String required(JsonNode object, String field) {
         JsonNode value = object.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+        if (value == null || !value.isString() || value.asString().isBlank()) {
             throw new IllegalArgumentException("Directory seed requires a non-empty string: " + field);
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static String optional(JsonNode object, String field, String fallback) {

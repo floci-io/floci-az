@@ -1,9 +1,9 @@
 package io.floci.az.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Clearing a backend must survive a restart in every persistent mode.
  *
- * <p>{@code /_admin/reset} calls {@code clear()} on each service and returns; nothing flushes
+ * <p>{@code /_floci/state/reset} calls {@code clear()} on each service and returns; nothing flushes
  * afterwards. If a mode defers its write, the emulator can be stopped between the reset and the
  * next scheduler tick, and the state the reset was meant to erase comes back on the next load.
  * For a reset endpoint whose whole purpose is test isolation, that is the difference between a

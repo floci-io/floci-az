@@ -225,6 +225,30 @@ resource "azurerm_redis_cache" "redis" {
   minimum_tls_version = "1.2"
 }
 
+# azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without
+# them crashes the provider. The non-default values check that each one is stored.
+resource "azurerm_mysql_flexible_server" "mysql" {
+  name                   = "floci-test-mysql"
+  resource_group_name    = azurerm_resource_group.rg.name
+  location               = azurerm_resource_group.rg.location
+  version                = "8.0.21"
+  administrator_login    = "mysqladmin"
+  administrator_password = "FlociAz_Strong123!"
+  sku_name               = "B_Standard_B1ms"
+  backup_retention_days  = 1
+
+  storage {
+    size_gb           = 32
+    auto_grow_enabled = false
+  }
+
+  maintenance_window {
+    day_of_week  = 3
+    start_hour   = 2
+    start_minute = 30
+  }
+}
+
 resource "azurerm_postgresql_flexible_server" "pg" {
   name                          = "floci-test-pg"
   resource_group_name           = azurerm_resource_group.rg.name
@@ -698,6 +722,16 @@ resource "azurerm_iothub" "iothub" {
     name     = "S1"
     capacity = 1
   }
+
+  # Inline, so the route adds no hub write: azurerm waits about two minutes after each one, and the separate
+  # azurerm_iothub_route resource would write the hub again.
+  route {
+    name           = "floci-route"
+    source         = "DeviceMessages"
+    condition      = "$body.temperature > 30"
+    endpoint_names = ["events"]
+    enabled        = true
+  }
 }
 
 output "iothub_id" {
@@ -825,5 +859,19 @@ resource "azurerm_linux_function_app" "func" {
     application_stack {
       python_version = "3.11"
     }
+  }
+}
+
+# A system topic for the storage account's events, with a system-assigned identity: azurerm reads
+# back its source, topic type, metric resource id and principal, and a plan after apply checks them.
+resource "azurerm_eventgrid_system_topic" "st" {
+  name                   = "floci-test-systopic"
+  resource_group_name    = azurerm_resource_group.rg.name
+  location               = azurerm_resource_group.rg.location
+  source_arm_resource_id = azurerm_storage_account.sa.id
+  topic_type             = "Microsoft.Storage.StorageAccounts"
+
+  identity {
+    type = "SystemAssigned"
   }
 }

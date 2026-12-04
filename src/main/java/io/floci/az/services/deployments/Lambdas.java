@@ -1,10 +1,10 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.services.deployments.Expression.FunctionCall;
 import io.floci.az.services.deployments.Expression.Literal;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -191,11 +191,11 @@ final class Lambdas {
     }
 
     private static String stringResult(FunctionCall call, JsonNode result) {
-        if (result == null || !result.isTextual()) {
+        if (result == null || !result.isString()) {
             throw TemplateException.invalid("Unable to evaluate template language function '" + call.name()
                 + "': its lambda must return a string key, not a '" + typeName(result) + "'.");
         }
-        return result.asText();
+        return result.asString();
     }
 
     /** The {@code lambda(...)} at {@code position}, with between {@code min} and {@code max} variables. */
@@ -208,11 +208,11 @@ final class Lambdas {
         List<Expression> arguments = lambda.arguments();
         List<String> variables = new ArrayList<>();
         for (Expression variable : arguments.subList(0, arguments.size() - 1)) {
-            if (!(variable instanceof Literal literal) || !literal.value().isTextual()) {
+            if (!(variable instanceof Literal literal) || !literal.value().isString()) {
                 throw TemplateException.invalid("Unable to evaluate template language function 'lambda': its "
                     + "variable names must be string literals.");
             }
-            variables.add(literal.value().asText());
+            variables.add(literal.value().asString());
         }
         if (variables.size() < min || variables.size() > max) {
             throw TemplateException.invalid("Unable to evaluate template language function '" + call.name()

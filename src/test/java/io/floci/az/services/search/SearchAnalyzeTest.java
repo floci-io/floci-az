@@ -28,7 +28,7 @@ class SearchAnalyzeTest {
 
     @BeforeEach
     void anIndex() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("""
                 {"name": "words", "fields": [{"name": "id", "type": "Edm.String", "key": true}],
                  "normalizers": [{"@odata.type": "#Microsoft.Azure.Search.CustomNormalizer", "name": "tidy",

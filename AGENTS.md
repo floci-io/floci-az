@@ -17,9 +17,9 @@ floci-az is the Azure counterpart of Floci (the AWS emulator) and floci-gcp. The
 - Kafka port: **9093** (Event Hubs Kafka, managed by Redpanda sidecar, opt-in)
 - Stack:
   - Java 25
-  - Quarkus 3.x
+  - Quarkus 4.x (Vert.x 5, Jakarta REST 4)
   - JUnit 5 + RestAssured
-  - Jackson
+  - Jackson 3 (`tools.jackson.*`; annotations stay `com.fasterxml.jackson.annotation`)
   - docker-java for sidecar container management
 
 ---
@@ -147,6 +147,15 @@ Event Hubs does **not** use the HTTP port for data-plane traffic. All SDK send/r
 - Use `XmlUtils` for Jackson-based serialisation of annotated model classes
 - JSON errors must follow Azure error structures (`{"error":{"code":"...","message":"..."}}`)
 - Types returned from handlers must remain reflection-safe for GraalVM native image
+- Get every Jackson mapper from `JacksonConfig` (`jsonMapper()`, `isoDateMapper()`, `largePayloadMapperBuilder()`,
+  `xmlMapperBuilder()`, `cborMapperBuilder()`), never `new ObjectMapper()` or `JsonMapper.builder()`. They start from
+  Jackson 2's defaults, which the wire contracts were written against; a bare Jackson 3 mapper changes property
+  order, enum names, date format and nesting limits
+- Jackson 3 exceptions are unchecked (`JacksonException`). A `catch (IOException e)` around a Jackson call no longer
+  catches a parse failure, so malformed input becomes a 500 instead of the Azure error; catch `JacksonException` too
+- JSON resources declare `@Produces(MediaTypes.APPLICATION_JSON_UTF8)`, not `MediaType.APPLICATION_JSON`: Quarkus 4 no
+  longer appends `;charset=UTF-8` by itself
+- The compatibility suites are a separate module that uses the Azure SDKs' own Jackson 2; these rules cover `src/` only
 
 ---
 
@@ -244,7 +253,8 @@ make stop
 ```
 compatibility-tests/
   sdk-test-python/      : Azure SDK for Python (pytest): blob/queue/table, cosmos, vm, redis, acr,
-                          managed identity, search (indexes), plus appconfig/ and keyvault/ sub-suites
+                          managed identity, search (indexes), iot hub device telemetry over MQTT
+                          (azure-iot-device), plus appconfig/ and keyvault/ sub-suites
   sdk-test-java/        : Azure SDK for Java (BOM; the primary compat target): blob/queue/table,
                           cosmos + all engines, functions, keyvault, appconfig, eventhub
                           (+ namespace management), servicebus (+ ARM), eventgrid, apim, sql,
@@ -256,7 +266,7 @@ compatibility-tests/
                           keyvault, eventhub, servicebus, managed identity, search (indexes)
   sdk-test-dotnet/      : Azure SDK for .NET (TUnit): blob service SAS, cosmos (+ bracket properties,
                           point partition, transactional batch), keyvault (+ certificates, timestamps),
-                          servicebus (+ lock renewal, metadata, peek-lock), search (indexes), signalr. The only suite
+                          servicebus (+ lock renewal, metadata, peek-lock, scheduling, rule manager), search (indexes), signalr. The only suite
                           covering SignalR
   sdk-test-cpp/         : Azure SDK for C++ (GoogleTest via vcpkg): blob, queue. Built from source, so ~6 min cold
   compat-terraform/     : hashicorp/azurerm Terraform provider (BATS)
@@ -312,8 +322,9 @@ miss, because a var set only there does not appear in any `SUITE_ENV_*` variable
 **One exception on the emulator axis: `compat-docker`.** It starts a single shared emulator with
 `JAVA_EMULATOR_ENV` and `AZD_EMULATOR_ENV` (so including `FLOCI_AZ_SERVICES_SERVICE_BUS_LOCK_DURATION_SECONDS=5`,
 `FLOCI_AZ_SERVICES_AKS_MOCKED=true`, `FLOCI_AZ_SERVICES_CONTAINER_APPS_MOCKED=false`, `FLOCI_AZ_TLS_PUBLIC_HOSTS=true`,
-`FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE=true` and, through `REDIS_TLS_EMULATOR_ENV`,
-`FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true`) and runs every suite against it. The python, node and dotnet suites therefore see a longer lock duration there
+`FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE=true`, through `REDIS_TLS_EMULATOR_ENV`,
+`FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true` and, through `IOTHUB_MQTT_EMULATOR_ENV`,
+`FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true`) and runs every suite against it. The python, node and dotnet suites therefore see a longer lock duration there
 than under their own `test-*-compat` targets or in CI, where they get `SERVICEBUS_EMULATOR_ENV` alone.
 The table below is the per-suite contract that CI and the individual targets honour; `compat-docker` is
 a convenience runner that deliberately shares one emulator, so a Service Bus timing behaviour that only
@@ -338,6 +349,7 @@ Suite container (`SUITE_ENV_*` ↔ `extra_env`):
 | `sdk-test-python` | `-e SERVICEBUS_AMQP_PORT=5672` | ✓ |
 | `sdk-test-python` | `-e SERVICEBUS_NAMESPACE=default` | ✓ |
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true` | ✓ |
+| `sdk-test-python` | `-e IOTHUB_MQTT_HOST=floci-az` | ✓ |
 | `sdk-test-node` | `-e AZURE_POD_IDENTITY_AUTHORITY_HOST=http://floci-az:4577` | ✓ |
 | `sdk-test-node` | `-e SERVICEBUS_HOST=floci-az-servicebus-default` | ✓ |
 | `sdk-test-node` | `-e SERVICEBUS_AMQP_PORT=5672` | ✓ |
@@ -356,6 +368,7 @@ Emulator container (6th `COMPAT_SESSION` argument ↔ `emulator_env`):
 | `sdk-test-dotnet` | `-e FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED=false` (`SERVICEBUS_EMULATOR_ENV`) | ✓ |
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED=false` (`SERVICEBUS_EMULATOR_ENV`) | ✓ |
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true` (`REDIS_TLS_EMULATOR_ENV`, in `PYTHON_EMULATOR_ENV`) | ✓ |
+| `sdk-test-python` | `-e FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true` (`IOTHUB_MQTT_EMULATOR_ENV`, in `PYTHON_EMULATOR_ENV`) | ✓ |
 | `sdk-test-node` | `-e FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED=false` (`SERVICEBUS_EMULATOR_ENV`) | ✓ |
 | `compat-azd` | `-e FLOCI_AZ_TLS_PUBLIC_HOSTS=true` (`AZD_EMULATOR_ENV`) | ✓ |
 | `compat-azd` | `-e FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE=true` (`AZD_EMULATOR_ENV`) | ✓ |

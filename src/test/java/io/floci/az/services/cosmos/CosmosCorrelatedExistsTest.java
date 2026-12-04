@@ -15,7 +15,7 @@ class CosmosCorrelatedExistsTest {
 
     @BeforeEach
     void setup() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"id\":\"db\"}")
                 .post(BASE + "/dbs").then().statusCode(201);
         given().contentType("application/json")

@@ -3,6 +3,7 @@ package io.floci.az.services.iothub;
 import io.floci.az.core.arm.ArmJson;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -102,24 +103,27 @@ final class Secrets {
             return restore(ArmJson.cast(value), ArmJson.cast(stored));
         }
         if (value instanceof List<?> list && stored instanceof List<?> storedList) {
+            Map<Object, Object> storedByName = byName(storedList);
             List<Object> restored = new ArrayList<>();
             for (Object entry : list) {
-                restored.add(restoreValue(entry, sameNamed(entry, storedList)));
+                Object name = ArmJson.cast(entry).get("name");
+                restored.add(restoreValue(entry, name == null ? null : storedByName.get(name)));
             }
             return restored;
         }
         return value;
     }
 
-    private static Object sameNamed(Object entry, List<?> stored) {
-        Object name = ArmJson.cast(entry).get("name");
-        if (name == null) {
-            return null;
+    /** The stored entries of a list by their {@code name}, the first of a name winning; one pass over the list. */
+    private static Map<Object, Object> byName(List<?> stored) {
+        Map<Object, Object> byName = new HashMap<>();
+        for (Object candidate : stored) {
+            Object name = ArmJson.cast(candidate).get("name");
+            if (name != null) {
+                byName.putIfAbsent(name, candidate);
+            }
         }
-        return stored.stream()
-                .filter(candidate -> name.equals(ArmJson.cast(candidate).get("name")))
-                .findFirst()
-                .orElse(null);
+        return byName;
     }
 
     private static String maskConnectionString(String connectionString) {

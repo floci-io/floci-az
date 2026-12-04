@@ -43,6 +43,13 @@ public class ActivityLogRule implements ArmRequestRule {
     /** The operations begun and not yet ended, by call identity. */
     private final Map<ArmCall, ActivityLog.RequestFacts> begun = Collections.synchronizedMap(new IdentityHashMap<>());
 
+    /**
+     * The same facts by request identity, for later gate rules: a rule ahead of them may amend the call (the location
+     * rule does), but the request it carries stays the same.
+     */
+    private final Map<AzureRequest, ActivityLog.RequestFacts> byRequest =
+        Collections.synchronizedMap(new IdentityHashMap<>());
+
     @Inject
     public ActivityLogRule(ActivityLog log, EmulatorConfig config) {
         this(log, config.services().monitor().enabled() && config.services().monitor().activityLog().enabled());
@@ -65,6 +72,9 @@ public class ActivityLogRule implements ArmRequestRule {
         }
         ActivityLog.RequestFacts facts = facts(call);
         begun.put(call, facts);
+        if (call.request() != null) {
+            byRequest.put(call.request(), facts);
+        }
         log.record(entry(facts, "BeginRequest", "Started", "", "Informational", Map.of()));
         return ArmVerdict.proceed();
     }
@@ -72,6 +82,9 @@ public class ActivityLogRule implements ArmRequestRule {
     @Override
     public void exit(ArmCall call, Response response) {
         ActivityLog.RequestFacts facts = begun.remove(call);
+        if (call.request() != null) {
+            byRequest.remove(call.request());
+        }
         if (facts == null) {
             return;
         }
@@ -90,7 +103,7 @@ public class ActivityLogRule implements ArmRequestRule {
     }
 
     /** Writes, deletes and actions on provider resources and on resource groups; never reads or listings. */
-    static boolean isLogged(ArmCall call) {
+    public static boolean isLogged(ArmCall call) {
         ArmResourceId id = call.id();
         if (id == null || call.method() == null) {
             return false;
@@ -144,7 +157,21 @@ public class ActivityLogRule implements ArmRequestRule {
         return id.id();
     }
 
-    private static ActivityLog.RequestFacts facts(ArmCall call) {
+    /**
+     * The facts this rule logged the request's {@code BeginRequest} with, so every entry the request produces shares
+     * its correlation id, even when the client sent none; built afresh only for a request this rule has not entered.
+     */
+    public ActivityLog.RequestFacts requestFacts(ArmCall call) {
+        ActivityLog.RequestFacts facts = call.request() == null ? null : byRequest.get(call.request());
+        return facts != null ? facts : facts(call);
+    }
+
+    /**
+     * The request-side facts of a logged call ({@link #isLogged}): its correlation id (the request's
+     * {@code x-ms-correlation-request-id}, or a new one), caller, claims, RBAC action, resource and scope. Other
+     * gate rules that write to the Activity Log, such as policy evaluation, build their entries from these too.
+     */
+    public static ActivityLog.RequestFacts facts(ArmCall call) {
         AzureRequest request = call.request();
         BearerClaims claims = BearerClaims.of(request);
         ArmResourceId id = call.id();

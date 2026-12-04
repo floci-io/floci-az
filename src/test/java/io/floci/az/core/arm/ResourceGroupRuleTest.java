@@ -1,7 +1,5 @@
 package io.floci.az.core.arm;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.ScopeContext;
 import io.floci.az.core.cloud.ScopeSource;
@@ -10,6 +8,8 @@ import io.floci.az.core.directory.ResourceGroups;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 

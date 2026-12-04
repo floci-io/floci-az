@@ -24,6 +24,12 @@ receives events and pushes them to subscriber **webhook** endpoints.
 - **Event subscriptions**: classic scoped `eventSubscriptions` with a **WebHook** destination,
   `filter` (`subjectBeginsWith`, `subjectEndsWith`, `includedEventTypes`, `isSubjectCaseSensitive`),
   and `retryPolicy`
+- **System topics**: `Microsoft.EventGrid/systemTopics` CreateOrUpdate, Get, Update (tags and identity), Delete,
+  and List (by resource group and by subscription). `properties.source` and `topicType` are required on create and
+  cannot change afterwards; `metricResourceId` is generated once, and a `SystemAssigned` identity gets a
+  `principalId` and `tenantId` that later writes keep, so role assignments to it stay valid. floci-az raises no
+  events from the resources it emulates, so nothing is delivered through a system topic, and event subscriptions on
+  a system topic (`systemTopics/{name}/eventSubscriptions`) are not served yet
 - **Publish**: `POST /api/events` accepts a JSON array of events in the **Event Grid** or
   **CloudEvents 1.0** schema
 - **Delivery**: events are fanned out asynchronously to matching subscribers, retried per the
@@ -50,6 +56,13 @@ POST   .../topics/{name}/listKeys
 POST   .../topics/{name}/regenerateKey         # body: {"keyName":"key1"|"key2"}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventGrid/topics
 GET    /subscriptions/{sub}/providers/Microsoft.EventGrid/topics
+
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventGrid/systemTopics/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventGrid/systemTopics/{name}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventGrid/systemTopics/{name}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventGrid/systemTopics/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventGrid/systemTopics
+GET    /subscriptions/{sub}/providers/Microsoft.EventGrid/systemTopics
 
 PUT    {topicId}/providers/Microsoft.EventGrid/eventSubscriptions/{name}
 GET    {topicId}/providers/Microsoft.EventGrid/eventSubscriptions/{name}
@@ -153,7 +166,8 @@ floci-az:
   Event Hub, Storage Queue, Azure Function, Hybrid Connection, Monitor Alert, or Namespace Topic) answers
   `400 InvalidRequest` naming the type. Real Event Grid accepts these types; floci-az refuses them
   rather than report a subscription it cannot deliver to.
-- **Out of scope.** Domains, Partner/System Topics, and the Event Grid Namespace (MQTT/pull) surface.
+- **Out of scope.** Domains, Partner Topics, events raised by the emulated resources (so a system topic delivers
+  nothing), event subscriptions on a system topic, and the Event Grid Namespace (MQTT/pull) surface.
 - **Dead-lettering.** When delivery exhausts `retryPolicy.maxDeliveryAttempts` and the subscription
   has a `StorageBlob` dead-letter destination, the event is written to that container of the storage
   account named by `resourceId` (the account name is the blob account, for example

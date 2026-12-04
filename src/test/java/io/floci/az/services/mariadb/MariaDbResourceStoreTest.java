@@ -1,8 +1,6 @@
 package io.floci.az.services.mariadb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -39,7 +37,7 @@ class MariaDbResourceStoreTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String server(String sub, String rg, String name) {
@@ -70,8 +68,7 @@ class MariaDbResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create("mariadb");
         String oldKey = "legacymaria";
-        byte[] data = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).writeValueAsBytes(legacy);
+        byte[] data = JacksonConfig.isoDateMapper().writeValueAsBytes(legacy);
         backend.put(oldKey, new StoredObject(oldKey, data, Map.of("serverName", "LegacyMaria"), Instant.now(), oldKey));
 
         given().when().get(server("sub-legacy", "rg-legacy", "legacymaria") + API).then().statusCode(200)

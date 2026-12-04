@@ -1,12 +1,10 @@
 package io.floci.az.services.table;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
@@ -20,8 +18,13 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.xml.stream.XMLStreamException;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -59,7 +62,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private static final String X_HTTP_METHOD = "X-HTTP-Method";
 
     private final StorageBackend<String, StoredObject> store;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private final EmulatorConfig config;
     private final Object writeLock = new Object();
@@ -296,7 +299,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .entity(new TableModel.TableItem(req.TableName()))
                     .header("Preference-Applied", "return-content")
                     .build();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -381,7 +384,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         try {
             identifiers = SignedIdentifiers.parse(
                     new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
-        } catch (IOException | XMLStreamException e) {
+        } catch (IOException | XMLStreamException | JacksonException e) {
             LOGGER.debugv("Rejecting table ACL body for {0}: {1}", tableName, e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
@@ -445,7 +448,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                         .header("Preference-Applied", "return-content")
                         .build();
             }
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -474,7 +477,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .type(MediaType.APPLICATION_JSON)
                     .header("ETag", etag)
                     .build();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -524,7 +527,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                             @SuppressWarnings("unchecked")
                             Map<String, Object> entity = objectMapper.readValue(so.data(), Map.class);
                             return new TableModel.EntityWithMeta(entity, so);
-                        } catch (IOException e) {
+                        } catch (JacksonException e) {
                             return null;
                         }
                     })
@@ -705,7 +708,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             return Response.noContent()
                     .header("ETag", etag)
                     .build();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -747,7 +750,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                         .type(MediaType.APPLICATION_JSON)
                         .entity(objectMapper.writeValueAsString(errorBody))
                         .build();
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 return Response.status(412).build();
             }
         }
@@ -1013,7 +1016,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .entity(entity)
                     .header("ETag", etag)
                     .build();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -1067,7 +1070,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     new StoredObject(key, objectMapper.writeValueAsBytes(entity), Map.of(), Instant.now(), etag));
 
             return Response.noContent().header("ETag", etag).build();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -1177,11 +1180,11 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         try {
             JsonNode body = entity instanceof String s ? objectMapper.readTree(s) : objectMapper.valueToTree(entity);
             JsonNode message = body.path("odata.error").path("message");
-            if (message instanceof ObjectNode messageNode && message.path("value").isTextual()) {
-                messageNode.put("value", failedIdx + ":" + message.path("value").asText());
+            if (message instanceof ObjectNode messageNode && message.path("value").isString()) {
+                messageNode.put("value", failedIdx + ":" + message.path("value").asString());
             }
             return objectMapper.writeValueAsString(body);
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             LOGGER.debugv("Batch error body is not an OData error, returning it unchanged: {0}", e.getMessage());
             return entity.toString();
         }

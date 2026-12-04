@@ -1,10 +1,9 @@
 package io.floci.az.services.monitor;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmErrors;
@@ -30,6 +29,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -58,7 +60,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         StoreIndexSource {
 
     private static final Logger LOG = Logger.getLogger(MonitorHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final Pattern WORKSPACE_PATTERN = Pattern.compile(
         "subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\\.OperationalInsights/workspaces/([^/?]+)", Pattern.CASE_INSENSITIVE);
@@ -900,7 +902,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             records = MAPPER.readValue(body, new TypeReference<List<Map<String, Object>>>() {});
         } catch (DecodedBodyTooLargeException e) {
             return Response.status(413).entity("Failed to parse request body as log records: " + e.getMessage()).build();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             return Response.status(400).entity("Failed to parse request body as log records: " + e.getMessage()).build();
         }
 
@@ -1047,7 +1049,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     private byte[] toBytes(Object val) {
         try {
             return MAPPER.writeValueAsBytes(val);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new byte[0];
         }
     }
@@ -1056,7 +1058,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     private Map<String, Object> parseStoredData(StoredObject obj) {
         try {
             return MAPPER.readValue(obj.data(), Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return new HashMap<>();
         }
     }

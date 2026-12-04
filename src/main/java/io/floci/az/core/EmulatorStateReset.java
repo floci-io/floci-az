@@ -6,7 +6,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * Wipes all emulator state across every service, for {@code POST /_admin/reset} and
+ * Wipes all emulator state across every service, for {@code POST /_floci/state/reset} and
  * {@code POST /_floci/state/reset}. Every state-holding component self-registers by implementing
  * {@link Resettable}; each {@code clear()} is self-contained (services with sidecar containers stop
  * them themselves). The reset is best-effort: a failing handler is logged and skipped so the

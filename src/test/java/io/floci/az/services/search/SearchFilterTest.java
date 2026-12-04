@@ -1,13 +1,14 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchDocuments.Refused;
 import io.floci.az.services.search.SearchFilter.Intervals;
 import io.floci.az.services.search.SearchOData.Params;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
@@ -30,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @DisplayName("Azure AI Search: a $filter and $orderby as Solr reads them")
 class SearchFilterTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Map<String, Object> INVENTORY = json("""
             {"name": "inventory", "fields": [
               {"name": "id", "type": "Edm.String", "key": true, "filterable": true},
@@ -56,7 +57,7 @@ class SearchFilterTest {
     private static Map<String, Object> json(String text) {
         try {
             return MAPPER.readValue(text, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -69,7 +70,7 @@ class SearchFilterTest {
                 (search, fields, type, mode, sink) -> "TEXT(" + search + "," + fields + ")", params);
         try {
             return MAPPER.writeValueAsString(translated.query()) + " " + params.entries();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

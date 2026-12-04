@@ -1,8 +1,7 @@
 package io.floci.az.services.iothub;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
@@ -10,6 +9,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -31,8 +32,8 @@ import java.util.regex.Pattern;
 /**
  * The service API a hub serves on {@code https://{hub}.azure-devices.net}: its device identity registry, as
  * {@code az iot hub device-identity} and the service SDKs manage it, and the bulk key regeneration
- * {@code device-identity renew-key} calls. Twins, modules, jobs, configurations and the
- * device endpoints are not served yet and answer {@code 404}.
+ * {@code device-identity renew-key} calls, and device-to-cloud telemetry over HTTPS ({@link IotHubDeviceMessages}).
+ * Twins, modules, jobs, configurations and the other device endpoints are not served yet and answer {@code 404}.
  *
  * <p>Every request is checked against the hub's shared access policies ({@link IotHubSas}). Errors are answered in
  * the shape the IoT Hub service SDKs parse, {@code {"Message": "ErrorCode:{code};{text}", "ExceptionMessage":
@@ -43,7 +44,7 @@ public class IotHubDataPlane {
 
     private static final Logger LOG = Logger.getLogger(IotHubDataPlane.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String JSON = "application/json; charset=utf-8";
     private static final String ERROR_CODE_HEADER = "iothub-errorcode";
 
@@ -55,8 +56,6 @@ public class IotHubDataPlane {
     /** "A 128 character-long string", in any UTF-8 characters. */
     private static final int MAX_STATUS_REASON = 128;
     /** The symmetric keys IoT Hub accepts are 16 to 64 bytes, base64. */
-    private static final int MIN_KEY_BYTES = 16;
-    private static final int MAX_KEY_BYTES = 64;
 
     private static final String SAS = "sas";
     private static final String SELF_SIGNED = "selfSigned";
@@ -88,11 +87,13 @@ public class IotHubDataPlane {
     private final SecureRandom random = new SecureRandom();
     private final IotHubArmService arm;
     private final IotHubDevices devices;
+    private final IotHubDeviceMessages deviceMessages;
 
     @Inject
-    public IotHubDataPlane(IotHubArmService arm, IotHubDevices devices) {
+    public IotHubDataPlane(IotHubArmService arm, IotHubDevices devices, IotHubDeviceMessages deviceMessages) {
         this.arm = arm;
         this.devices = devices;
+        this.deviceMessages = deviceMessages;
     }
 
     /** A request refused part way, with the answer to send. */
@@ -123,6 +124,10 @@ public class IotHubDataPlane {
         } catch (IllegalArgumentException malformed) {
             // The HTTP server refuses such a path first; this answers one that reaches the registry another way.
             return error(400, "ArgumentInvalid", "The request path holds a malformed percent escape.");
+        }
+        if (IotHubDeviceMessages.addresses(segments)) {
+            // A device endpoint: the device signs it with its own key, not with a policy.
+            return deviceMessages.send(req, hub.get(), segments.get(1));
         }
         String method = req.method().toUpperCase(Locale.ROOT);
         boolean regenerate = segments.equals(List.of("devices", "keys", "regenerate"));
@@ -290,9 +295,12 @@ public class IotHubDataPlane {
             if (!stillCurrent(req, context)) {
                 return hubGone(context);
             }
+            // Written in one batch at the end; a device named twice is renewed from its first renewal.
+            Map<String, Device> renewedById = new LinkedHashMap<>();
             for (Object entry : sentDevices) {
                 String deviceId = (String) ((Map<String, Object>) entry).get("id");
-                Optional<Device> existing = devices.get(context.registry(), deviceId);
+                Optional<Device> existing = renewedById.containsKey(deviceId)
+                        ? Optional.of(renewedById.get(deviceId)) : devices.get(context.registry(), deviceId);
                 if (existing.isEmpty() || !SAS.equals(existing.get().authType())) {
                     Map<String, Object> failure = new LinkedHashMap<>();
                     failure.put("id", deviceId);
@@ -310,13 +318,14 @@ public class IotHubDataPlane {
                         primary ? IotHubKeys.newKey(random) : device.primaryKey(),
                         secondary ? IotHubKeys.newKey(random) : device.secondaryKey(), device.primaryThumbprint(),
                         device.secondaryThumbprint(), device.iotEdge(), device.deviceScope(), device.parentScopes());
-                devices.put(context.registry(), renewed);
+                renewedById.put(deviceId, renewed);
                 Map<String, Object> keys = new LinkedHashMap<>();
                 keys.put("id", deviceId);
                 keys.put("primaryKey", renewed.primaryKey());
                 keys.put("secondaryKey", renewed.secondaryKey());
                 rotated.add(keys);
             }
+            devices.putAll(context.registry(), renewedById.values());
         }
         Map<String, Object> answer = new LinkedHashMap<>();
         answer.put("policyKey", policyKey);
@@ -328,8 +337,8 @@ public class IotHubDataPlane {
     /** {@code GET /devices}: the hub's identities, at most {@code top} of them (1000 when none is given). */
     private Response listDevices(AzureRequest req, Context context) {
         int top = pageSize(req.queryParams().get("top"), MAX_PAGE);
-        List<Map<String, Object>> page = devices.list(context.registry()).stream()
-                .limit(top)
+        IotHubDevices.Registry registry = context.registry();
+        List<Map<String, Object>> page = devices.page(registry, devices.ids(registry), 0, top).stream()
                 .map(IotHubDataPlane::deviceToWire)
                 .toList();
         return json(200, page);
@@ -415,15 +424,11 @@ public class IotHubDataPlane {
         if (key == null || key.isEmpty()) {
             return IotHubKeys.newKey(random);
         }
-        try {
-            int length = Base64.getDecoder().decode(key).length;
-            if (length >= MIN_KEY_BYTES && length <= MAX_KEY_BYTES) {
-                return key;
-            }
-        } catch (IllegalArgumentException ignored) {
-            // Not base64: safe to drop, since the refusal below answers it as it answers a key of the wrong length.
+        if (IotHubKeys.valid(key)) {
+            return key;
         }
-        throw refused("The " + field + " must be base64 of " + MIN_KEY_BYTES + " to " + MAX_KEY_BYTES + " bytes.");
+        throw refused("The " + field + " must be base64 of " + IotHubKeys.MIN_KEY_BYTES + " to "
+                + IotHubKeys.MAX_KEY_BYTES + " bytes.");
     }
 
     /** A generation ID in the shape of Azure's: a tick count, unique to this identity. */
@@ -456,22 +461,27 @@ public class IotHubDataPlane {
             return error(400, "SqlQueryInvalid", "floci-az serves only the queries '" + ALL_DEVICES + "' and '"
                     + EDGE_DEVICES + "'.");
         }
-        List<Device> matching = devices.list(context.registry()).stream()
-                .filter(device -> !edgeOnly || device.iotEdge())
-                .toList();
         int pageSize = pageSize(header(req, "x-ms-max-item-count"), DEFAULT_PAGE);
         int offset = continuation(header(req, CONTINUATION));
+        IotHubDevices.Registry registry = context.registry();
+        // Every device: only the page is read. Edge devices: the filter needs every device read.
+        List<Device> matching = edgeOnly
+                ? devices.list(registry).stream().filter(Device::iotEdge).toList()
+                : null;
+        List<String> ids = edgeOnly ? matching.stream().map(Device::deviceId).toList() : devices.ids(registry);
         // The offset is clamped before the page is measured from it: a token's offset can be any int, and adding the
         // page size to one near the top would overflow. An offset past the end, as when devices were deleted between
         // pages, answers an empty last page.
-        int start = Math.min(offset, matching.size());
-        int end = start + Math.min(pageSize, matching.size() - start);
+        int start = Math.min(offset, ids.size());
+        int end = start + Math.min(pageSize, ids.size() - start);
+        List<Device> pageDevices = edgeOnly ? matching.subList(start, end)
+                : devices.page(registry, ids, start, end - start);
         List<Map<String, Object>> page = new ArrayList<>();
-        for (Device device : matching.subList(start, end)) {
+        for (Device device : pageDevices) {
             page.add(twinToWire(device));
         }
         Response.ResponseBuilder answer = Response.ok(write(page)).type(JSON).header("x-ms-item-type", "Twin");
-        if (end < matching.size()) {
+        if (end < ids.size()) {
             answer.header(CONTINUATION, Base64.getEncoder().encodeToString(
                     Integer.toString(end).getBytes(StandardCharsets.US_ASCII)));
         }
@@ -612,18 +622,7 @@ public class IotHubDataPlane {
 
     /** {@code If-Match} without its quotes or weak marker, or null when it is absent. */
     private static String ifMatch(AzureRequest req) {
-        String value = header(req, "If-Match");
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        String etag = value.trim();
-        if (etag.startsWith("W/")) {
-            etag = etag.substring(2);
-        }
-        if (etag.length() >= 2 && etag.startsWith("\"") && etag.endsWith("\"")) {
-            etag = etag.substring(1, etag.length() - 1);
-        }
-        return etag;
+        return IotHubKeys.ifMatch(header(req, "If-Match"));
     }
 
     private static String header(AzureRequest req, String name) {
@@ -667,7 +666,7 @@ public class IotHubDataPlane {
     private static String write(Object body) {
         try {
             return MAPPER.writeValueAsString(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("An IoT Hub answer could not be written as JSON", e);
         }
     }

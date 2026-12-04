@@ -1,7 +1,8 @@
 package io.floci.az.services.policyinsights;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -23,7 +24,7 @@ public record PolicyState(Instant timestamp, String resourceId, String resourceT
                           String policySetDefinitionId, String policySetDefinitionName, String policyDefinitionReferenceId,
                           Map<String, Object> effectiveParameters, String complianceState) {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The key one record replaces: the same resource under the same definition of the same assignment. */
     public String key() {
@@ -79,7 +80,7 @@ public record PolicyState(Instant timestamp, String resourceId, String resourceT
         }
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{}";
         }
     }

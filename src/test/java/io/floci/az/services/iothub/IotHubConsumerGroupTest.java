@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 
+import static io.floci.az.services.iothub.IotHubTestClient.API;
+import static io.floci.az.services.iothub.IotHubTestClient.createHub;
+import static io.floci.az.services.iothub.IotHubTestClient.hubPath;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -28,26 +31,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @DisplayName("Microsoft.Devices: consumer groups of an IoT hub's events endpoint")
 class IotHubConsumerGroupTest {
 
-    private static final String SUB = "10700000-0000-4000-8000-000000000002";
-    private static final String API = "?api-version=2023-06-30";
-    private static final String HUB_BODY = "{\"location\": \"westus2\", \"sku\": {\"name\": \"S1\", \"capacity\": 1}}";
     private static final String RFC_1123 = "[A-Z][a-z]{2}, \\d{1,2} [A-Z][a-z]{2} \\d{4} \\d{2}:\\d{2}:\\d{2} GMT";
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static String hub(String name) {
-        return "/subscriptions/" + SUB + "/resourceGroups/rg/providers/Microsoft.Devices/IotHubs/" + name;
+        return hubPath(name);
     }
 
     private static String groups(String hub) {
         return hub(hub) + "/eventHubEndpoints/events/ConsumerGroups";
-    }
-
-    private static void createHub(String name) {
-        given().contentType("application/json").body(HUB_BODY).when().put(hub(name) + API).then().statusCode(201);
     }
 
     /**
@@ -153,7 +149,7 @@ class IotHubConsumerGroupTest {
     @Test
     void azurermsLowerCasePathServesTheSameGroups() {
         createHub("hub-casing");
-        String lower = "/subscriptions/" + SUB
+        String lower = "/subscriptions/" + IotHubTestClient.SUB
                 + "/resourceGroups/rg/providers/Microsoft.Devices/iotHubs/hub-casing/eventHubEndpoints/events"
                 + "/consumerGroups/floci-cg";
 
@@ -176,8 +172,10 @@ class IotHubConsumerGroupTest {
         // The name rule holds in every mode, as the gate answers it.
         putGroup("hub-refusals", "bad%20name").then().statusCode(400)
             .body("error.code", equalTo("InvalidResourceName"));
-        putGroup("hub-refusals", "x".repeat(51)).then().statusCode(400)
-            .body("error.code", equalTo("InvalidResourceName"));
+        for (String bad : new String[] {"x".repeat(51), "with~tilde"}) {
+            putGroup("hub-refusals", bad).then().statusCode(400)
+                .body("error.code", equalTo("InvalidResourceName"));
+        }
         // The path arrives decoded once: a % in it is a name character to refuse or not find, never a 500.
         putGroup("hub-refusals", "100%25").then().statusCode(400);
         given().when().get(groups("hub-refusals") + "/100%25" + API).then().statusCode(404);
@@ -195,6 +193,11 @@ class IotHubConsumerGroupTest {
             .when().put(groups("missing-hub") + "/cg1" + API).then().statusCode(404);
 
         given().when().get(groups("hub-refusals") + API).then().body("value.name", contains("$Default"));
+
+        // Letters, digits, '.', '_' and '-' are in the rule, as is '$Default' itself.
+        for (String good : new String[] {"cg.one_2-x", "$Default"}) {
+            putGroup("hub-refusals", good).then().statusCode(200);
+        }
     }
 
     @Test

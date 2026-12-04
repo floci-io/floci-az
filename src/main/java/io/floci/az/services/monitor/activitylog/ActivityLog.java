@@ -1,11 +1,12 @@
 package io.floci.az.services.monitor.activitylog;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -26,7 +27,7 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class ActivityLog implements Resettable {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** An entry with the sequence number that orders it, which page cursors refer to. */
     public record Entry(long sequence, ActivityLogEvent event) {
@@ -89,20 +90,23 @@ public class ActivityLog implements Resettable {
 
     /**
      * Records a {@code Policy} category entry for a policy effect that fired on a request, the way Azure
-     * writes {@code Microsoft.Authorization/policies/{effect}/action}: a deny is {@code Failed} at
+     * writes {@code Microsoft.Authorization/policies/{effect}/action}: a deny or denyAction is {@code Failed} at
      * {@code Error}, an audit {@code Succeeded} at {@code Warning}, anything else {@code Succeeded} at
      * {@code Informational}. {@code policies} carries the definitions involved, serialised as JSON the way
-     * the Activity Log stores it.
+     * the Activity Log stores it. The entry gets an operation id of its own and keeps the request's correlation id,
+     * so it lists beside the request's {@code Administrative} entries.
      *
      * @param request  the facts of the evaluated request
-     * @param effect   the effect that fired, lowercase ({@code deny}, {@code audit}, {@code append}, ...)
+     * @param effect   the effect that fired, as the operation name spells it ({@code deny}, {@code denyAction},
+     *                 {@code audit}, {@code append})
      * @param policies one map per definition, with the {@code policyDefinitionId}, {@code policyAssignmentId}
      *                 and related keys the Policy event schema lists
      */
     public ActivityLogEvent recordPolicyEffect(RequestFacts request, String effect, List<Map<String, Object>> policies,
                                                String resourceLocation) {
+        boolean denied = "deny".equals(effect) || "denyAction".equals(effect);
         String level = switch (effect) {
-            case "deny" -> "Error";
+            case "deny", "denyAction" -> "Error";
             case "audit" -> "Warning";
             default -> "Informational";
         };
@@ -114,9 +118,9 @@ public class ActivityLog implements Resettable {
         properties.put("ancestors", "");
         properties.put("policies", json(policies));
         Instant now = Instant.now();
-        ActivityLogEvent event = new ActivityLogEvent(UUID.randomUUID().toString(), request.operationId(),
+        ActivityLogEvent event = new ActivityLogEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(),
             request.correlationId(), now, now, "Policy", "EndRequest",
-            "Microsoft.Authorization/policies/" + effect + "/action", level, "deny".equals(effect) ? "Failed" : "Succeeded",
+            "Microsoft.Authorization/policies/" + effect + "/action", level, denied ? "Failed" : "Succeeded",
             "", request.caller(), request.claims(), request.action(), request.resourceId(), request.httpMethod(),
             request.httpUri(), request.clientRequestId(), request.clientIpAddress(), request.resourceId(),
             request.resourceType(), request.resourceProviderName(), request.resourceGroupName(), request.subscriptionId(),
@@ -136,7 +140,7 @@ public class ActivityLog implements Resettable {
     static String json(Object value) {
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

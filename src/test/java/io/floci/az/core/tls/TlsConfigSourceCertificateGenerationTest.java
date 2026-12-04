@@ -1,5 +1,6 @@
 package io.floci.az.core.tls;
 
+import io.floci.az.core.dns.EmbeddedDnsServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -96,8 +97,33 @@ class TlsConfigSourceCertificateGenerationTest {
             "SANs should include '*.azure-devices.net' so service clients trust {hub}.azure-devices.net");
         assertTrue(sans.contains("*.azure-devices.us"),
             "SANs should include '*.azure-devices.us' for hubs in the US Government cloud");
-        assertEquals(12, sans.size(),
-            "Default cert should have exactly 12 SANs (localhost, 127.0.0.1, 0.0.0.0, *.localhost, localhost.floci-az.io, *.localhost.floci-az.io, *.vault.azure.net, *.managedhsm.azure.net, *.azurecr.io, *.azure-devices.net, *.azure-devices.us, host.docker.internal)");
+        assertEquals(14, sans.size(),
+            "Default cert should have exactly 14 SANs (localhost, 127.0.0.1, 0.0.0.0, *.localhost, localhost.floci.io, *.localhost.floci.io, localhost.floci-az.io, *.localhost.floci-az.io, *.vault.azure.net, *.managedhsm.azure.net, *.azurecr.io, *.azure-devices.net, *.azure-devices.us, host.docker.internal)");
+    }
+
+    @Test
+    void certificateNamesTheDomainTheEmbeddedDnsAnswers() throws Exception {
+        new TlsConfigSource();
+
+        String domain = EmbeddedDnsServer.DEFAULT_SUFFIX;
+        List<String> sans = extractSans(tempDir.resolve("tls/floci-az-selfsigned.crt"));
+        assertTrue(sans.contains(domain), "SANs should name the embedded DNS domain " + domain);
+        assertTrue(sans.contains("*." + domain), "SANs should cover every name under " + domain);
+
+        X509Certificate ca = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                new ByteArrayInputStream(Files.readAllBytes(tempDir.resolve("tls/floci-az-selfsigned-ca.crt"))));
+        assertTrue(CertificateGenerator.permits(ca, "*." + domain),
+            "the CA's name constraints must allow it to issue for " + domain);
+    }
+
+    @Test
+    void certificateStillNamesTheLegacyDomain() throws Exception {
+        new TlsConfigSource();
+
+        List<String> sans = extractSans(tempDir.resolve("tls/floci-az-selfsigned.crt"));
+        assertTrue(sans.contains("localhost.floci-az.io"),
+            "the previous release's domain stays in the certificate for one release");
+        assertTrue(sans.contains("*.localhost.floci-az.io"));
     }
 
     @Test

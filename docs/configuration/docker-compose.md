@@ -68,7 +68,7 @@ services:
     environment:
       FLOCI_AZ_SERVICES_SQL_DATA_PLANE_PROVIDER: managed
       FLOCI_AZ_SERVICES_SQL_ACCEPT_EULA: "Y"   # accept the Microsoft SQL Server EULA
-      # FLOCI_AZ_SERVICES_SQL_IMAGE: "mcr.microsoft.com/mssql/server:2025-latest"
+      # FLOCI_AZ_SERVICES_SQL_IMAGE: "mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04"
 ```
 
 > SQL Server containers bind a random host port directly via Docker: do **not** add those ports
@@ -274,7 +274,7 @@ All variables are optional; the default applies when unset.
 | `FLOCI_AZ_SERVICES_SQL_DATA_PLANE_PROVIDER` | `none` | `none` for ARM state only; `managed` for a real SQL Server container; `external` is reserved |
 | `FLOCI_AZ_SERVICES_SQL_MOCKED` | _(unset)_ | Deprecated provider alias: `true` = `none`, `false` = `managed` |
 | `FLOCI_AZ_SERVICES_SQL_ACCEPT_EULA` | `N` | Set to `Y` to accept the Microsoft SQL Server EULA (managed mode only) |
-| `FLOCI_AZ_SERVICES_SQL_IMAGE` | `mcr.microsoft.com/mssql/server:2025-latest` | Docker image for SQL Server containers |
+| `FLOCI_AZ_SERVICES_SQL_IMAGE` | `mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04` | Docker image for SQL Server containers |
 | `FLOCI_AZ_SERVICES_SQL_STARTUP_TIMEOUT_SECONDS` | `60` | Seconds to wait for SQL Server to become ready |
 
 ### Azure Functions
@@ -382,7 +382,7 @@ The script sends `GET /_floci/health` and passes on a `200`. The endpoint answer
 | `version` | The floci-az release the image was built from (`FLOCI_AZ_VERSION`), or `dev` for a local build |
 | `edition` | Always `floci-az-always-free` |
 
-`GET /health` returns the same body. See [Emulator Endpoints](endpoints.md) for the other control-plane paths, including `POST /_admin/reset`.
+`GET /health` returns the same body. See [Emulator Endpoints](endpoints.md) for the other control-plane paths, including `POST /_floci/state/reset`.
 
 `/ready` is the readiness probe: it answers `503` with `{"status":"DOWN"}` until every service has finished
 its startup work (for example Service Bus `start-on-boot` or eager Cosmos engines) and again once shutdown

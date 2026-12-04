@@ -23,7 +23,7 @@ class WebServerFarmTest {
 
     @BeforeEach
     void reset() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     private static final String SITE_API = "?api-version=2023-01-01";
@@ -159,7 +159,7 @@ class WebServerFarmTest {
     @Test
     void aResetClearsThePlans() {
         putPlan(plan("sub-reset", "rg", "reset-me"), PLAN_BODY);
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         given().when().get(plan("sub-reset", "rg", "reset-me") + API).then().statusCode(404);
     }
 

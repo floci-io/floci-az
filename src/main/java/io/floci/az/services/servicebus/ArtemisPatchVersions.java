@@ -36,13 +36,18 @@ public final class ArtemisPatchVersions {
     private ArtemisPatchVersions() {
     }
 
-    /** True when {@code imageRef} (e.g. {@code apache/artemis:2.57.0}) is tagged with the patched Artemis version. */
+    /**
+     * True when {@code imageRef} (e.g. {@code apache/artemis:2.57.0}) is tagged with the patched Artemis version. A
+     * digest after the tag ({@code apache/artemis:2.57.0@sha256:...}) is ignored; a bare digest names no version.
+     */
     public static boolean matchesImage(String imageRef) {
-        int colon = imageRef.lastIndexOf(':');
-        if (colon < 0 || imageRef.lastIndexOf('/') > colon) {
+        int at = imageRef.indexOf('@');
+        String tagged = at < 0 ? imageRef : imageRef.substring(0, at);
+        int colon = tagged.lastIndexOf(':');
+        if (colon < 0 || tagged.lastIndexOf('/') > colon) {
             return false;
         }
-        String tag = imageRef.substring(colon + 1);
+        String tag = tagged.substring(colon + 1);
         return tag.equals(ARTEMIS_VERSION) || tag.startsWith(ARTEMIS_VERSION + "-");
     }
 

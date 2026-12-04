@@ -1,12 +1,13 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -27,7 +28,7 @@ public class EntraResponses {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss'Z'").withZone(ZoneOffset.UTC);
 
     private final IssuerFactory issuers;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     public EntraResponses(IssuerFactory issuers) {
@@ -37,7 +38,7 @@ public class EntraResponses {
     public Response json(Object body) {
         try {
             return Response.ok(mapper.writeValueAsString(body)).type(MediaType.APPLICATION_JSON).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.errorv(e, "Entra: could not serialise a response body");
             return error(AadstsError.SERIALISATION_FAILED);
         }
@@ -87,7 +88,7 @@ public class EntraResponses {
         try {
             return Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(mapper.writeValueAsBytes(info));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("client_info could not be serialised", e);
         }
     }
@@ -116,7 +117,7 @@ public class EntraResponses {
         try {
             return Response.status(error.httpStatus()).entity(mapper.writeValueAsString(body))
                     .type(MediaType.APPLICATION_JSON).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.errorv(e, "Entra: could not serialise the {0} error body", error);
             return Response.status(error.httpStatus()).build();
         }

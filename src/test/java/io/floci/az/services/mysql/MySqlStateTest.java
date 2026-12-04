@@ -1,8 +1,6 @@
 package io.floci.az.services.mysql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.InMemoryStorage;
 import io.floci.az.core.storage.StorageBackend;
@@ -211,8 +209,7 @@ class MySqlStateTest {
         InMemoryStorage<String, StoredObject> backend = new InMemoryStorage<>();
         new MySqlState(over(backend)).putServer(server("Canonical1"));
         MySqlState.ServerEntry legacy = server("Legacy1", "sub-legacy", "rg-legacy");
-        byte[] data = new ObjectMapper().registerModule(new JavaTimeModule())
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).writeValueAsBytes(legacy);
+        byte[] data = JacksonConfig.isoDateMapper().writeValueAsBytes(legacy);
         backend.put("legacy1", new StoredObject("legacy1", data, Map.of(), Instant.now(), "legacy1"));
 
         MySqlState restarted = new MySqlState(over(backend));

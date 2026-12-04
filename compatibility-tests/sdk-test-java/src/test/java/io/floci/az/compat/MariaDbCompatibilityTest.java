@@ -83,7 +83,7 @@ class MariaDbCompatibilityTest {
             .connectTimeout(Duration.ofSeconds(5))
             .build();
 
-        send("POST", BASE + "/_admin/reset", null);
+        send("POST", BASE + "/_floci/state/reset", null);
 
         String serverBody = String.format(
             "{\"location\":\"eastus\","
@@ -347,13 +347,13 @@ class MariaDbCompatibilityTest {
 
     @Test
     @Order(80)
-    @DisplayName("_admin/reset wipes all MariaDB state and frees the server name")
+    @DisplayName("/_floci/state/reset wipes all MariaDB state and frees the server name")
     void adminResetClearsState() throws Exception {
         HttpResponse<String> before = send("GET", ARM_BASE + "/servers/" + SERVER + API, null);
         assertEquals(200, before.statusCode(), "Server should exist before reset: " + before.body());
 
-        HttpResponse<String> resetResp = send("POST", BASE + "/_admin/reset", null);
-        assertEquals(204, resetResp.statusCode(), "/_admin/reset should return 204: " + resetResp.body());
+        HttpResponse<String> resetResp = send("POST", BASE + "/_floci/state/reset", null);
+        assertEquals(200, resetResp.statusCode(), "/_floci/state/reset should return 200: " + resetResp.body());
 
         HttpResponse<String> afterServer = send("GET", ARM_BASE + "/servers/" + SERVER + API, null);
         assertEquals(404, afterServer.statusCode(), "Server should be gone after reset: " + afterServer.body());

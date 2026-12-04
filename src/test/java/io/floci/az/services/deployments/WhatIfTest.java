@@ -1,18 +1,19 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @DisplayName("WhatIf: the template's properties compared with the current resource")
 class WhatIfTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static JsonNode json(String text) throws Exception {
         return MAPPER.readTree(text);
@@ -36,10 +37,10 @@ class WhatIfTest {
             """);
 
         assertEquals(2, delta.size(), delta.toString());
-        assertEquals("tags.b", delta.get(0).path("path").asText());
-        assertEquals("Create", delta.get(0).path("propertyChangeType").asText());
-        assertEquals("properties.addressSpace.addressPrefixes", delta.get(1).path("path").asText());
-        assertEquals("Modify", delta.get(1).path("propertyChangeType").asText());
+        assertEquals("tags.b", delta.get(0).path("path").asString());
+        assertEquals("Create", delta.get(0).path("propertyChangeType").asString());
+        assertEquals("properties.addressSpace.addressPrefixes", delta.get(1).path("path").asString());
+        assertEquals("Modify", delta.get(1).path("propertyChangeType").asString());
         assertEquals("[\"10.0.0.0/16\"]", delta.get(1).path("before").toString());
     }
 
@@ -62,8 +63,8 @@ class WhatIfTest {
         ArrayNode delta = diff("{\"tags\": {\"a\": \"1\", \"b\": \"2\"}}", "{\"tags\": {\"a\": \"1\"}}");
 
         assertEquals(1, delta.size(), delta.toString());
-        assertEquals("tags.b", delta.get(0).path("path").asText());
-        assertEquals("Delete", delta.get(0).path("propertyChangeType").asText());
+        assertEquals("tags.b", delta.get(0).path("path").asString());
+        assertEquals("Delete", delta.get(0).path("propertyChangeType").asString());
         assertEquals("\"2\"", delta.get(0).path("before").toString());
         assertEquals("{\"tags\":{\"a\":\"1\"}}", WhatIf.applied((ObjectNode) json("{\"tags\": {\"a\": \"1\", \"b\": \"2\"}}"),
             (ObjectNode) json("{\"tags\": {\"a\": \"1\"}}")).toString());

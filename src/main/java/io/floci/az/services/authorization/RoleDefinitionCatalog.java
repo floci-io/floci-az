@@ -1,7 +1,8 @@
 package io.floci.az.services.authorization;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -60,7 +61,7 @@ final class RoleDefinitionCatalog {
     }
 
     static List<RoleDefinition> parse(InputStream in) throws IOException {
-        JsonNode roles = new ObjectMapper().readTree(in).path("roleDefinitions");
+        JsonNode roles = JacksonConfig.jsonMapper().readTree(in).path("roleDefinitions");
         if (!roles.isArray() || roles.isEmpty()) {
             throw new IllegalStateException(RESOURCE + ": 'roleDefinitions' must be a non-empty list");
         }
@@ -86,12 +87,12 @@ final class RoleDefinitionCatalog {
 
     private static List<String> strings(JsonNode array) {
         List<String> values = new ArrayList<>();
-        array.forEach(value -> values.add(value.asText()));
+        array.forEach(value -> values.add(value.asString()));
         return values;
     }
 
     private static String text(JsonNode value) {
-        return value.isTextual() ? value.asText() : null;
+        return value.isString() ? value.asString() : null;
     }
 
     /** Lazy holder: the bundled file is read on first use, once. */
@@ -106,7 +107,7 @@ final class RoleDefinitionCatalog {
                     throw new IllegalStateException(RESOURCE + " is not on the classpath");
                 }
                 return parse(in);
-            } catch (IOException e) {
+            } catch (IOException | JacksonException e) {
                 throw new IllegalStateException("cannot read " + RESOURCE + ": " + e.getMessage(), e);
             }
         }

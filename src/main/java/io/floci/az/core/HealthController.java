@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class HealthController {
 
     private final EmulatorConfig config;
@@ -101,7 +101,23 @@ public class HealthController {
 
     @GET
     @Path("_floci/tls-cert")
+    @Produces({"application/x-pem-file", MediaType.APPLICATION_JSON})
     public Response tlsCert() {
+        return trustAnchor("application/x-pem-file");
+    }
+
+    /**
+     * The same PEM as {@link #tlsCert()}, as {@code text/plain} like floci-aws, so a client can build its trust store
+     * from one path on every Floci emulator.
+     */
+    @GET
+    @Path("_floci/ca.pem")
+    @Produces({MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON})
+    public Response caPem() {
+        return trustAnchor(MediaType.TEXT_PLAIN);
+    }
+
+    private Response trustAnchor(String contentType) {
         String pem = TlsConfigSource.currentCertPem;
         if (pem == null || pem.isBlank()) {
             boolean tlsEnabled = config.tls().enabled();
@@ -128,6 +144,6 @@ public class HealthController {
                     .type("application/json")
                     .build();
         }
-        return Response.ok(pem).type("application/x-pem-file").build();
+        return Response.ok(pem).type(contentType).build();
     }
 }

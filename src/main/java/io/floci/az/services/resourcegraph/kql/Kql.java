@@ -1,7 +1,8 @@
 package io.floci.az.services.resourcegraph.kql;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,7 @@ import java.util.regex.Pattern;
  */
 public final class Kql {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private Kql() {
     }
@@ -773,7 +774,7 @@ public final class Kql {
                 case "dynamic" -> {
                     try {
                         return MAPPER.readValue(body, Object.class);
-                    } catch (JsonProcessingException e) {
+                    } catch (JacksonException e) {
                         throw KqlException.parse("dynamic(...) holds invalid JSON: " + e.getOriginalMessage());
                     }
                 }

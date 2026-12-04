@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
@@ -20,6 +20,6 @@ public record DirectoryObject(String id, String tenantId, String entitySet, Obje
 
     /** A text property, or null when it is absent or JSON null. */
     public String text(String property) {
-        return props.hasNonNull(property) ? props.get(property).asText() : null;
+        return props.hasNonNull(property) ? props.get(property).asString() : null;
     }
 }

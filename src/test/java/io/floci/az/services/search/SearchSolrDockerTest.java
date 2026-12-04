@@ -121,7 +121,7 @@ class SearchSolrDockerTest {
             return;
         }
         loaded = true;
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         createIndex(HOTELS);
         upload("hotels", """
                 {"id": "1", "title": "Seaside hotel with wifi", "tags": ["pool", "wifi"], "rating": 4.0,

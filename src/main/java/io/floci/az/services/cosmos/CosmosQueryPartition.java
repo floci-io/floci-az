@@ -1,9 +1,10 @@
 package io.floci.az.services.cosmos;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -11,7 +12,7 @@ import java.util.function.Predicate;
 
 /** Logical partition scope applied before SQL evaluation, including aggregates and paging. */
 final class CosmosQueryPartition {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CosmosQueryPartition() {}
 
@@ -21,8 +22,8 @@ final class CosmosQueryPartition {
         JsonNode updated = MAPPER.valueToTree(after);
         JsonNode paths = MAPPER.valueToTree(container).path("partitionKey").path("paths");
         for (JsonNode path : paths) {
-            JsonNode left = original.at(path.asText());
-            JsonNode right = updated.at(path.asText());
+            JsonNode left = original.at(path.asString());
+            JsonNode right = updated.at(path.asString());
             if (left.isNumber() && right.isNumber()) {
                 if (left.decimalValue().compareTo(right.decimalValue()) != 0) {
                     return false;
@@ -41,7 +42,7 @@ final class CosmosQueryPartition {
         final JsonNode values;
         try {
             values = MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(header);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("Invalid x-ms-documentdb-partitionkey JSON", e);
         }
         JsonNode paths = MAPPER.valueToTree(container).path("partitionKey").path("paths");

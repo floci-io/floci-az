@@ -49,7 +49,7 @@ class ArmResourceIndexTest {
 
     @BeforeEach
     void seedEstate() {
-        given().post("/_admin/reset").then().statusCode(204);
+        given().post("/_floci/state/reset").then().statusCode(200);
         createGroup(RG_A);
         createGroup(RG_B);
         createVm(RG_A, "vm-a");

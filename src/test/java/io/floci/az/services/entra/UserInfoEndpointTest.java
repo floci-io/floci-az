@@ -1,8 +1,7 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
@@ -16,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -49,13 +50,13 @@ class UserInfoEndpointTest {
                 .then().statusCode(200).extract().path("userinfo_endpoint");
         assertEquals(root.resolve("oidc/userinfo").toString(), endpoint);
         Map<String, String> pair = codeTokens("openid profile email");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode idClaims = mapper.readTree(Base64.getUrlDecoder().decode(pair.get("id_token").split("\\.")[1]));
         JsonNode accessClaims = mapper.readTree(Base64.getUrlDecoder().decode(pair.get("access_token").split("\\.")[1]));
-        assertEquals(EntraStore.DEV_USER_UPN, idClaims.path("preferred_username").asText());
-        assertEquals(EntraStore.DEV_USER_UPN, accessClaims.path("preferred_username").asText());
+        assertEquals(EntraStore.DEV_USER_UPN, idClaims.path("preferred_username").asString());
+        assertEquals(EntraStore.DEV_USER_UPN, accessClaims.path("preferred_username").asString());
         given().auth().oauth2(pair.get("access_token")).request(method, endpoint).then().statusCode(200)
-                .body("sub", is(idClaims.path("sub").asText()))
+                .body("sub", is(idClaims.path("sub").asString()))
                 .body("name", is("floci-az dev user"))
                 .body("email", is(EntraStore.DEV_USER_UPN))
                 .body("$", not(hasKey("preferred_username")));

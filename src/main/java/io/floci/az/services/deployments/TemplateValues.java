@@ -1,11 +1,12 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.IntNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.LongNode;
+import io.floci.az.core.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.LongNode;
 
 import java.util.Iterator;
 import java.util.Locale;
@@ -15,7 +16,7 @@ import java.util.Map;
 final class TemplateValues {
 
     static final JsonNodeFactory NODES = JsonNodeFactory.instance;
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private TemplateValues() {
     }
@@ -31,7 +32,7 @@ final class TemplateValues {
         if (value == null || value.isNull()) {
             return "Null";
         }
-        if (value.isTextual()) {
+        if (value.isString()) {
             return "String";
         }
         if (value.isIntegralNumber()) {
@@ -77,7 +78,7 @@ final class TemplateValues {
             if (a.size() != b.size()) {
                 return false;
             }
-            Iterator<Map.Entry<String, JsonNode>> fields = a.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = a.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 JsonNode other = property(b, field.getKey());
@@ -96,7 +97,7 @@ final class TemplateValues {
         if (exact != null) {
             return exact;
         }
-        Iterator<String> names = object.fieldNames();
+        Iterator<String> names = object.propertyNames().iterator();
         while (names.hasNext()) {
             String candidate = names.next();
             if (candidate.equalsIgnoreCase(name)) {
@@ -118,15 +119,15 @@ final class TemplateValues {
         if (isNull(value)) {
             return "";
         }
-        if (value.isTextual()) {
-            return value.asText();
+        if (value.isString()) {
+            return value.asString();
         }
         if (value.isValueNode()) {
-            return value.asText();
+            return value.asString();
         }
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw TemplateException.invalid("The value cannot be converted to a string: " + e.getOriginalMessage());
         }
     }

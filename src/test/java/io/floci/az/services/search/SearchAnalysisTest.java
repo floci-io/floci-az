@@ -1,8 +1,10 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -38,13 +40,13 @@ import static org.mockito.Mockito.verify;
 @DisplayName("Azure AI Search: analyzers, synonyms and normalizers")
 class SearchAnalysisTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> json(String text) {
         try {
             return MAPPER.readValue(text, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }

@@ -1,6 +1,9 @@
 package io.floci.az.core.tls;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.HealthController;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
@@ -89,6 +92,26 @@ class TlsConfigSourceUserCaTest {
                 "SANs: " + sans(leaf));
         assertEquals(Files.readString(caCertFile), TlsConfigSource.currentCertPem, "/_floci/tls-cert serves the user's CA");
         assertFalse(Files.exists(selfSignedCa()), "no CA of floci-az's own is generated");
+    }
+
+    @Test
+    void caPemServesTheUsersCa() throws Exception {
+        KeyPair caKeys = keyPair("RSA", 3072);
+        writeCa(caKeys, true, Duration.ofDays(3650));
+        writePkcs8Key(caKeys);
+
+        new TlsConfigSource();
+
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.tls().enabled()).thenReturn(true);
+        HealthController controller = new HealthController(config, null, null, null);
+        Response caPem = controller.caPem();
+        Response tlsCert = controller.tlsCert();
+
+        assertEquals(200, caPem.getStatus());
+        assertEquals(MediaType.TEXT_PLAIN_TYPE, caPem.getMediaType());
+        assertEquals(Files.readString(caCertFile), caPem.getEntity(), "/_floci/ca.pem serves the user's CA");
+        assertEquals(tlsCert.getEntity(), caPem.getEntity(), "/_floci/ca.pem and /_floci/tls-cert serve the same PEM");
     }
 
     @Test

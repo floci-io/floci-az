@@ -75,7 +75,7 @@ floci-az:
   dns:
     # When floci-az runs inside Docker, an embedded DNS server starts on UDP/53
     # and is injected into every Azure Functions container as their resolver.
-    # It resolves *.hostname (above) and any extra suffixes to floci-az's
+    # It resolves *.localhost.floci.io, *.hostname (above) and any extra suffixes to floci-az's
     # Docker-network IP so virtual-hosted URLs work from inside function containers.
     # extra-suffixes:
     #   - myapp.internal

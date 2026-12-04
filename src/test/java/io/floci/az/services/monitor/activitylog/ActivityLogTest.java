@@ -44,7 +44,7 @@ class ActivityLogTest {
 
     @BeforeEach
     void reset() {
-        given().when().post("/_admin/reset").then().statusCode(204);
+        given().when().post("/_floci/state/reset").then().statusCode(200);
         since = Instant.now().minusSeconds(60).toString();
         given().contentType("application/json").body("{\"location\": \"eastus\"}")
                 .when().put(RG_SCOPE + "?api-version=2021-04-01").then().statusCode(isOneOf(200, 201));
@@ -145,14 +145,19 @@ class ActivityLogTest {
                 .then().statusCode(403);
         list("eventTimestamp ge '" + since + "' and correlationId eq 'corr-denied'")
                 .statusCode(200)
-                .body("value", hasSize(2))
+                .body("value", hasSize(3))
                 .body("value[0].eventName.value", equalTo("EndRequest"))
                 .body("value[0].operationName.value", equalTo("Microsoft.Storage/storageAccounts/write"))
                 .body("value[0].status.value", equalTo("Failed"))
                 .body("value[0].level", equalTo("Error"))
                 .body("value[0].subStatus.value", equalTo("Forbidden"))
                 .body("value[0].properties.statusMessage", containsString("RequestDisallowedByPolicy"))
-                .body("value[1].eventName.value", equalTo("BeginRequest"));
+                // The deny itself, as Azure writes it to the Policy category.
+                .body("value[1].category.value", equalTo("Policy"))
+                .body("value[1].operationName.value", equalTo("Microsoft.Authorization/policies/deny/action"))
+                .body("value[1].status.value", equalTo("Failed"))
+                .body("value[1].level", equalTo("Error"))
+                .body("value[2].eventName.value", equalTo("BeginRequest"));
     }
 
     @Test

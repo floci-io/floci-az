@@ -1,12 +1,13 @@
 package io.floci.az.services.entra;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.entra.SecretHasher.SecretHash;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -25,7 +26,7 @@ public class DirectoryReader {
     private static final Logger LOG = Logger.getLogger(DirectoryReader.class);
 
     private final GraphDirectoryStore store;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     public DirectoryReader(GraphDirectoryStore store) {
@@ -108,7 +109,7 @@ public class DirectoryReader {
         return store.findByAlternateKey(tenantId, DirectoryEntitySet.APPLICATIONS, "appId", appId)
                 .map(app -> {
                     for (JsonNode uri : app.props().path(platform).path("redirectUris")) {
-                        if (uri.isTextual() && uri.asText().equals(redirectUri)) {
+                        if (uri.isString() && uri.asString().equals(redirectUri)) {
                             return true;
                         }
                     }
@@ -172,7 +173,7 @@ public class DirectoryReader {
         }
         try {
             return mapper.treeToValue(node, SecretHash.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Entra: directory object {0} has an unreadable secret hash; that secret will never match",
                     object.id());
             return null;
@@ -181,6 +182,6 @@ public class DirectoryReader {
 
     private static String textOrNull(JsonNode node, String property) {
         JsonNode value = node.get(property);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 }

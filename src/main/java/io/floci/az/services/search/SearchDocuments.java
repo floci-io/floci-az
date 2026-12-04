@@ -1,10 +1,7 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.core.storage.StorageFactory;
@@ -12,10 +9,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -63,7 +62,7 @@ public class SearchDocuments {
     private static final Logger LOG = Logger.getLogger(SearchDocuments.class);
 
     /** Refuses content after the first JSON value, so a batch with trailing content writes nothing. */
-    private static final ObjectMapper MAPPER = JsonMapper.builder()
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
@@ -879,7 +878,7 @@ public class SearchDocuments {
         try {
             return new StoredObject(key, MAPPER.writeValueAsBytes(document),
                     Map.of(VECTOR_BYTES, Long.toString(vectorBytes)), Instant.now(), null);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A search document could not be written as JSON", e);
         }
     }
@@ -888,8 +887,8 @@ public class SearchDocuments {
     private static Map<String, Object> decode(StoredObject stored) {
         try {
             return MAPPER.readValue(stored.data(), LinkedHashMap.class);
-        } catch (IOException e) {
-            throw new UncheckedIOException("The stored search document " + stored.key() + " is not readable", e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("The stored search document " + stored.key() + " is not readable", e);
         }
     }
 
@@ -911,7 +910,7 @@ public class SearchDocuments {
         }
         try {
             return MAPPER.readValue(bytes, Object.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new Refused(SearchErrors.invalid("The request body is not valid JSON."));
         }
     }
@@ -957,7 +956,7 @@ public class SearchDocuments {
         }
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return String.valueOf(value);
         }
     }

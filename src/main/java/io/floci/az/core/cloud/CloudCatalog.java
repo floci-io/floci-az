@@ -1,11 +1,12 @@
 package io.floci.az.core.cloud;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudProfile.Endpoints;
 import io.floci.az.core.cloud.CloudProfile.Location;
 import io.floci.az.core.cloud.CloudProfile.Sourced;
 import io.floci.az.core.cloud.CloudProfile.UnsettledField;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -104,8 +105,8 @@ public final class CloudCatalog {
     static Catalog parse(InputStream in) {
         JsonNode root;
         try {
-            root = new ObjectMapper().readTree(in);
-        } catch (IOException e) {
+            root = JacksonConfig.jsonMapper().readTree(in);
+        } catch (JacksonException e) {
             throw new IllegalStateException(RESOURCE + " is not valid JSON: " + e.getMessage(), e);
         }
         if (root == null || !root.path("clouds").isArray() || root.path("clouds").isEmpty()) {
@@ -183,10 +184,10 @@ public final class CloudCatalog {
         if (value == null || value.isNull()) {
             return unsettled(source, where);
         }
-        if (!value.isTextual() || value.asText().isBlank()) {
+        if (!value.isString() || value.asString().isBlank()) {
             throw new IllegalStateException(where + ": value must be a non-blank string");
         }
-        return settled(value.asText(), source, where);
+        return settled(value.asString(), source, where);
     }
 
     private static Sourced<List<String>> sourcedStrings(JsonNode node, String where) {
@@ -214,10 +215,10 @@ public final class CloudCatalog {
 
     private static String text(JsonNode node, String field, String where) {
         JsonNode value = node.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+        if (value == null || !value.isString() || value.asString().isBlank()) {
             throw new IllegalStateException(where + ": '" + field + "' must be a non-blank string");
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static JsonNode object(JsonNode node, String field, String where) {
@@ -239,10 +240,10 @@ public final class CloudCatalog {
     private static List<String> strings(JsonNode node, String field, String where) {
         List<String> values = new ArrayList<>();
         for (JsonNode value : array(node, field, where)) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 throw new IllegalStateException(where + ": '" + field + "' must hold strings");
             }
-            values.add(value.asText());
+            values.add(value.asString());
         }
         return List.copyOf(values);
     }
@@ -369,7 +370,7 @@ public final class CloudCatalog {
                     throw new IllegalStateException(RESOURCE + " is not on the classpath");
                 }
                 return parse(in);
-            } catch (IOException e) {
+            } catch (IOException | JacksonException e) {
                 throw new IllegalStateException("cannot read " + RESOURCE + ": " + e.getMessage(), e);
             }
         }

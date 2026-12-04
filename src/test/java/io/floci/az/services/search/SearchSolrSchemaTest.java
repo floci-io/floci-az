@@ -1,10 +1,11 @@
 package io.floci.az.services.search;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.az.core.JacksonConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
@@ -21,13 +22,13 @@ import static org.hamcrest.Matchers.not;
 @DisplayName("Azure AI Search: the Solr schema of an index")
 class SearchSolrSchemaTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> json(String text) {
         try {
             return MAPPER.readValue(text, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }

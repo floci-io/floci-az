@@ -1,6 +1,5 @@
 package io.floci.az.services.policy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.PersistentStorage;
 import io.floci.az.core.storage.StorageFactory;
@@ -8,6 +7,7 @@ import io.floci.az.services.policy.PolicyPath.Type;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;

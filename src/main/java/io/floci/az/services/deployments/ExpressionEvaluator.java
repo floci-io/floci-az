@@ -1,12 +1,12 @@
 package io.floci.az.services.deployments;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.az.services.deployments.Expression.FunctionCall;
 import io.floci.az.services.deployments.Expression.IndexAccess;
 import io.floci.az.services.deployments.Expression.Literal;
 import io.floci.az.services.deployments.Expression.PropertyAccess;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -60,8 +60,8 @@ public final class ExpressionEvaluator {
         if (value == null) {
             return NODES.nullNode();
         }
-        if (value.isTextual()) {
-            String text = value.asText();
+        if (value.isString()) {
+            String text = value.asString();
             if (ExpressionParser.isExpression(text)) {
                 JsonNode result = evaluate(ExpressionParser.parse(text), scope);
                 return result == null ? NODES.nullNode() : result.deepCopy();
@@ -70,7 +70,7 @@ public final class ExpressionEvaluator {
         }
         if (value.isObject()) {
             ObjectNode result = NODES.objectNode();
-            Iterator<Map.Entry<String, JsonNode>> fields = value.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = value.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 result.set(evaluateKey(field.getKey(), scope), evaluateValue(field.getValue(), scope));
@@ -98,11 +98,11 @@ public final class ExpressionEvaluator {
             return ExpressionParser.unescape(key);
         }
         JsonNode name = evaluate(ExpressionParser.parse(key), scope);
-        if (name == null || !name.isTextual()) {
+        if (name == null || !name.isString()) {
             throw TemplateException.invalid("The template language expression '" + key + "' is used as a property "
                 + "name, so it must evaluate to a string, not a '" + typeName(name) + "'.");
         }
-        return name.asText();
+        return name.asString();
     }
 
     private static JsonNode call(FunctionCall call, TemplateScope scope) {
@@ -165,7 +165,7 @@ public final class ExpressionEvaluator {
         JsonNode value = TemplateValues.property(target, name);
         if (value == null) {
             List<String> available = new ArrayList<>();
-            target.fieldNames().forEachRemaining(available::add);
+            target.propertyNames().iterator().forEachRemaining(available::add);
             throw TemplateException.invalid("The language expression property '" + name
                 + "' doesn't exist, available properties are '" + String.join(", ", available) + "'.");
         }
@@ -181,8 +181,8 @@ public final class ExpressionEvaluator {
             }
             return target.get((int) position);
         }
-        if (target != null && target.isObject() && index != null && index.isTextual()) {
-            return property(target, index.asText());
+        if (target != null && target.isObject() && index != null && index.isString()) {
+            return property(target, index.asString());
         }
         throw TemplateException.invalid("The language expression index of type '" + typeName(index)
             + "' can't be applied to a value of type '" + typeName(target) + "'.");
