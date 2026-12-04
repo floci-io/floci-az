@@ -199,6 +199,16 @@ public class ServiceBusEntities {
         return created;
     }
 
+    /** Stores the rule unless the subscription has one of that name, checked under the handler's lock; whether it did. */
+    boolean addRule(String namespace, RuleEntity rule) {
+        Response response = handler.createRule(ACCOUNT, namespace, rule);
+        if (response.getStatus() == 409) {
+            return false;
+        }
+        accepted(response);
+        return true;
+    }
+
     boolean deleteRule(String namespace, String topic, String subscription, String name) {
         return rule(namespace, topic, subscription, name)
                 .map(rule -> {

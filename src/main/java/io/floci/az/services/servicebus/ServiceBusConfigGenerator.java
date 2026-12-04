@@ -23,6 +23,8 @@ public class ServiceBusConfigGenerator {
     private static final String CBS_ADDRESS = "$cbs";
     /** The queue the CBS responder reads the requests from. */
     private static final String CBS_INTERCEPT_ADDRESS = "$cbs-intercept";
+    /** The queue the management plugin forwards subscription rule requests to. */
+    static final String RULE_INTERCEPT_ADDRESS = "$rules-intercept";
 
     private final EmulatorConfig config;
 
@@ -92,6 +94,9 @@ public class ServiceBusConfigGenerator {
                   .startAttr("address-setting", "match", CBS_INTERCEPT_ADDRESS)
                     .elem("enable-ingress-timestamp", false)
                   .end("address-setting")
+                  .startAttr("address-setting", "match", RULE_INTERCEPT_ADDRESS)
+                    .elem("enable-ingress-timestamp", false)
+                  .end("address-setting")
                 .end("address-settings")
                 .start("diverts")
                   .startAttr("divert", "name", "cbs-request-intercept")
@@ -113,6 +118,11 @@ public class ServiceBusConfigGenerator {
                   .startAttr("address", "name", CBS_INTERCEPT_ADDRESS)
                     .start("anycast")
                       .selfClose("queue", "name", CBS_INTERCEPT_ADDRESS)
+                    .end("anycast")
+                  .end("address")
+                  .startAttr("address", "name", RULE_INTERCEPT_ADDRESS)
+                    .start("anycast")
+                      .selfClose("queue", "name", RULE_INTERCEPT_ADDRESS)
                     .end("anycast")
                   .end("address")
                 .end("addresses")

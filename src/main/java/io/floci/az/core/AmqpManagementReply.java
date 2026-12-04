@@ -1,5 +1,6 @@
 package io.floci.az.core;
 
+import org.apache.qpid.proton.amqp.Symbol;
 import org.apache.qpid.proton.amqp.messaging.ApplicationProperties;
 import org.apache.qpid.proton.message.Message;
 
@@ -54,6 +55,28 @@ public final class AmqpManagementReply {
         Map<String, Object> properties = new HashMap<>();
         properties.put("status-code", statusCode);
         properties.put("status-description", statusDescription);
+        copyConnectionId(request, properties);
+        reply.setApplicationProperties(new ApplicationProperties(properties));
+        return reply;
+    }
+
+    /**
+     * The reply to a request on a Service Bus entity management node ({@code {entity}/$management}).
+     * Those replies name their status {@code statusCode} and {@code statusDescription}, not as the
+     * CBS node does, and an error names its condition, which the SDKs map to an exception.
+     *
+     * @param errorCondition the AMQP error condition, or null for a success
+     */
+    public static Message toEntityRequest(Message request, int statusCode, String statusDescription,
+                                          Symbol errorCondition) {
+        Message reply = Message.Factory.create();
+        reply.setCorrelationId(request.getMessageId());
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("statusCode", statusCode);
+        properties.put("statusDescription", statusDescription);
+        if (errorCondition != null) {
+            properties.put("errorCondition", errorCondition);
+        }
         copyConnectionId(request, properties);
         reply.setApplicationProperties(new ApplicationProperties(properties));
         return reply;

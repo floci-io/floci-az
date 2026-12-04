@@ -97,6 +97,20 @@ class ServiceBusManagementPluginTest {
         assertFalse(FilterImpl.createFilter(PROPERTY + " = 'another-connection'").match(response));
     }
 
+    @Test
+    @DisplayName("a rule request goes on to the rule responder, with the address its reply goes back to")
+    void ruleRequestsAreForwardedToTheRuleResponder() throws Exception {
+        RoutingContext context = mock(RoutingContext.class);
+
+        AMQPMessage forwarded = answer(request("com.microsoft:enumerate-rules", Map.of("top", 100)), context);
+
+        verify(context).clear();
+        assertEquals("$rules-intercept", forwarded.getAddress());
+        assertEquals("request-1", forwarded.getProperties().getMessageId());
+        assertEquals(Map.of("operation", "com.microsoft:enumerate-rules", PROPERTY, "requesting-connection",
+                "floci_reply_address", "orders/$management"), propertiesOnTheWire(forwarded));
+    }
+
     /**
      * Each scheduled message is routed to the entity under a sequence number of its own, which is
      * the broker message id, and keeps the scheduled enqueue time the broker holds it until.
