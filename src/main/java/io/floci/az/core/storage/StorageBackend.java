@@ -34,21 +34,15 @@ public interface StorageBackend<K, V> {
     }
 
     /**
-     * Applies the batch as one change: readers of this backend see all of it or none of it, and where
-     * the backend's on-disk format has a batch record, a reload sees all of it or none of it too.
-     * Deletes run before puts. An empty batch changes no entries. The default throws
-     * {@link UnsupportedOperationException}; every core backend overrides it.
+     * Applies the batch as one write: writers are serialised, deletes run before puts, and where the
+     * backend's on-disk format has a batch record (the WAL's), a reload sees all of it or none of it.
+     * Readers are not isolated from it: {@code get}, {@code scan} and {@code keys} read the live map
+     * without a lock, so a concurrent reader can see the batch's deletes before its puts. An empty batch
+     * changes no entries. The default throws {@link UnsupportedOperationException}; every backend here
+     * overrides it.
      */
     default void apply(StorageBatch<K, V> batch) {
         throw new UnsupportedOperationException(getClass().getName() + " does not support batches");
-    }
-
-    /**
-     * A durable boundary: once it returns, the current contents survive a process crash; a failure
-     * throws. {@link #flush()} stays best-effort for lifecycle and background use. Default: flush().
-     */
-    default void checkpoint() {
-        flush();
     }
 
     /** Persist data to disk if applicable. */

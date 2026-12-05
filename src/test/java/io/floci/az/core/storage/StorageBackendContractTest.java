@@ -129,9 +129,9 @@ class StorageBackendContractTest {
         storage.put("b", "2");
         storage.apply(StorageBatch.of(Map.of("b", "22", "c", "3"), Set.of("a")));
         if (kind == Kind.HYBRID) {
-            // Hybrid writes on a timer; the checkpoint is the durable boundary. Persistent writes
-            // through and WAL appends a batch record, so those reload without one.
-            storage.checkpoint();
+            // Hybrid writes on a timer, so it is flushed first. Persistent writes through and WAL
+            // appends a batch record, so those reload without one.
+            storage.flush();
         }
 
         StorageBackend<String, String> reloaded = open(kind);
@@ -190,8 +190,6 @@ class StorageBackendContractTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> bare.applyBatch(Map.of("a", "1"), Set.of()));
         assertTrue(bare.isEmpty());
-        bare.checkpoint();
-        assertEquals(1, bare.flushes);
     }
 
     @Test
