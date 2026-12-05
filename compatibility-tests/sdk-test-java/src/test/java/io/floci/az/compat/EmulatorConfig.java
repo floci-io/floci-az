@@ -6,6 +6,7 @@ import com.azure.core.http.HttpPipelineCallContext;
 import com.azure.core.http.HttpPipelineNextPolicy;
 import com.azure.core.http.HttpResponse;
 import com.azure.core.http.policy.HttpPipelinePolicy;
+import com.azure.cosmos.CosmosAsyncClient;
 import com.azure.cosmos.CosmosClient;
 import com.azure.cosmos.CosmosClientBuilder;
 import com.azure.data.appconfiguration.ConfigurationClient;
@@ -112,6 +113,23 @@ public final class EmulatorConfig {
                 .gatewayMode()
                 .endpointDiscoveryEnabled(false)
                 .buildClient();
+    }
+
+    /** The async client the change feed processor needs, built as {@link #buildCosmosClient()} builds its own. */
+    static CosmosAsyncClient buildCosmosAsyncClient() {
+        try {
+            installEmulatorTlsCert();
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to install emulator TLS certificate", e);
+        }
+        return new CosmosClientBuilder()
+                .endpoint(BASE.replace("http://", "https://"))
+                .key(COSMOS_KEY)
+                .gatewayMode()
+                .endpointDiscoveryEnabled(false)
+                // The change feed processor refuses a lease client that does not read back what it writes.
+                .contentResponseOnWriteEnabled(true)
+                .buildAsyncClient();
     }
 
     /**
