@@ -80,10 +80,13 @@ SPEC_CONTAINERAPPS = ("azure-rest-api-specs/specification/app/resource-manager/M
                       "2024-03-01/examples/Revisions_Get.json")
 SPEC_AKS = ("azure-rest-api-specs/specification/containerservice/resource-manager/Microsoft.ContainerService/aks/"
             "stable/2026-02-01/examples/ManagedClustersCreate_Update.json")
+SPEC_COGNITIVE = ("azure-rest-api-specs/specification/cognitiveservices/resource-manager/Microsoft.CognitiveServices/"
+                  "stable/2026-03-01/examples/GetAccount.json")
 
 REQUIRED_SOURCES = [CLI_CLOUD, CLI_STORAGE_FACTORY, CLI_CONTAINER_TEST, *GO_ENV.values(), GO_METADATA_TEST,
                     JAVA_REGION, JAVA_AUTHORITY_HOSTS, NET_LOCATION, REGIONS_LIST, GOV_WELCOME, GOV_COMPARE,
-                    ENTRA_NATIONAL, SPEC_SIGNALR, SPEC_EVENTGRID, SPEC_COMMUNICATION, SPEC_CONTAINERAPPS, SPEC_AKS]
+                    ENTRA_NATIONAL, SPEC_SIGNALR, SPEC_EVENTGRID, SPEC_COMMUNICATION, SPEC_CONTAINERAPPS, SPEC_AKS,
+                    SPEC_COGNITIVE]
 
 CLOUDS = ["AzureCloud", "AzureUSGovernment", "AzureChinaCloud"]
 CLI_CLOUD_VARS = {"AzureCloud": "AZURE_PUBLIC_CLOUD", "AzureUSGovernment": "AZURE_US_GOV_CLOUD",
@@ -102,7 +105,8 @@ API_VERSIONS = ["2018-01-01", "2019-05-01", "2022-09-01"]
 # Must stay in step with io.floci.az.core.cloud.CloudSuffix (CloudCatalogTest checks the Java side).
 SUFFIX_KEYS = ["BLOB", "DFS", "QUEUE", "TABLE", "KEYVAULT", "MHSM", "ACR", "SERVICEBUS", "SIGNALR", "APPCONFIG",
                "SQL", "POSTGRES", "MYSQL", "MARIADB", "REDIS", "EVENTGRID", "CONTAINERAPPS", "COMMUNICATION", "AKS",
-               "ACI", "APIM", "WEB", "SEARCH", "IOTHUB"]
+               "ACI", "APIM", "WEB", "SEARCH", "IOTHUB", "OPENAI", "COGNITIVE",
+               "COGNITIVE_REGIONAL"]
 STORAGE_SERVICES = {"BLOB": "blob", "DFS": "dfs", "QUEUE": "queue", "TABLE": "table"}
 # CloudSuffix -> (cloud.py CloudSuffixes attribute, go-azure-sdk environment field). Either may be None.
 SDK_SUFFIXES = {
@@ -130,6 +134,9 @@ GOV_DOC_ONLY_SUFFIXES = {
     "REDIS": "Azure Cache for Redis",
     "WEB": "App Service",
     "IOTHUB": "Azure IoT Hub",
+    "OPENAI": "Azure OpenAI Service",
+    # The doc lists each Azure AI service on its own row; they share one suffix, so one row stands for all.
+    "COGNITIVE": "Computer Vision",
 }
 # Public-cloud-only suffixes read from one REST spec or test file each: (file, literal that must appear).
 PUBLIC_EVIDENCE = {
@@ -139,6 +146,8 @@ PUBLIC_EVIDENCE = {
     "CONTAINERAPPS": (SPEC_CONTAINERAPPS, "azurecontainerapps.io", "fqdn {app}.{env}.{location}.azurecontainerapps.io"),
     "AKS": (SPEC_AKS, "azmk8s.io", "fqdn {dnsPrefix}-{hash}.hcp.{location}.azmk8s.io"),
     "ACI": (CLI_CONTAINER_TEST, "azurecontainer.io", "fqdn {label}.{location}.azurecontainer.io"),
+    "COGNITIVE_REGIONAL": (SPEC_COGNITIVE, "api.cognitive.microsoft.com",
+                           "endpoint https://{location}.api.cognitive.microsoft.com/ without customSubDomainName"),
 }
 UNSETTLED_SUFFIX_HINTS = {
     "EVENTGRID": "the .NET Event Grid WebJobs extension accepts webhook origins eventgrid.azure.us and "
@@ -699,7 +708,7 @@ def build(root: Path) -> dict:
 
     used = sorted({CLI_CLOUD, CLI_STORAGE_FACTORY, CLI_CONTAINER_TEST, *GO_ENV.values(), GO_METADATA_TEST, JAVA_REGION,
                    JAVA_AUTHORITY_HOSTS, NET_LOCATION, REGIONS_LIST, GOV_WELCOME, GOV_COMPARE, ENTRA_NATIONAL,
-                   SPEC_SIGNALR, SPEC_EVENTGRID, SPEC_COMMUNICATION, SPEC_CONTAINERAPPS, SPEC_AKS})
+                   SPEC_SIGNALR, SPEC_EVENTGRID, SPEC_COMMUNICATION, SPEC_CONTAINERAPPS, SPEC_AKS, SPEC_COGNITIVE})
     return {
         "_source": {
             "generator": "tools/cloud/gen_clouds.py",
