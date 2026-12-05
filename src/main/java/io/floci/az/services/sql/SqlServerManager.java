@@ -41,6 +41,8 @@ public class SqlServerManager {
 
     private static final int SQL_CONTAINER_PORT = 1433;
     private static final String SQLCMD = "/opt/mssql-tools18/bin/sqlcmd";
+    /** Below the 60 seconds {@code ContainerLifecycleManager.execInContainer} waits for a command. */
+    private static final String QUERY_TIMEOUT_SECONDS = "45";
     private static final String SA_LOGIN = "sa";
     /** What SQL Server logs before it exits when MSSQL_SA_PASSWORD breaks its password policy. */
     private static final String PASSWORD_POLICY_FAILURE = "Password validation failed";
@@ -467,8 +469,10 @@ public class SqlServerManager {
         List<String> env = new ArrayList<>();
         env.add("SQLCMDPASSWORD=" + saPassword);
         variables.forEach((name, value) -> env.add(name + "=" + value));
+        // The query timeout ends a statement before execInContainer stops waiting for it: sqlcmd cancels it and
+        // SQL Server rolls it back, so a batch reported unfinished or failed never completes later.
         return containerManager.execInContainer(containerId, env,
-            SQLCMD, "-C", "-S", "localhost", "-U", SA_LOGIN, "-l", "5", "-b", "-Q", sql);
+            SQLCMD, "-C", "-S", "localhost", "-U", SA_LOGIN, "-l", "5", "-t", QUERY_TIMEOUT_SECONDS, "-b", "-Q", sql);
     }
 
     private static void ensureSucceeded(ContainerLifecycleManager.ExecResult result, String action,

@@ -13,17 +13,21 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -254,6 +258,37 @@ class SqlHandlerAsyncManagedTest {
 
         given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{}}")
             .when().put(database).then().statusCode(500);
+        given().when().get(database).then().statusCode(404);
+    }
+
+    @Test
+    void aDeleteWaitsForAPutStillCreatingTheDatabaseAndLeavesNoRecord() throws Exception {
+        Response create = given().contentType("application/json").body(BODY).when().put(SERVER_URL);
+        releaseStart.countDown();
+        awaitSucceeded(create.header("Location"), Duration.ofSeconds(5));
+        String database = SERVER_URL.replace("?", "/databases/appdb?");
+        given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{}}")
+            .when().put(database).then().statusCode(201);
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch releaseCreate = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            creating.countDown();
+            assertTrue(releaseCreate.await(5, TimeUnit.SECONDS), "the create was never released");
+            return null;
+        }).when(serverManager).createDatabase(any(), eq("appdb"));
+
+        CompletableFuture<Integer> put = CompletableFuture.supplyAsync(() -> given()
+            .contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{}}")
+            .put(database).statusCode());
+        assertTrue(creating.await(5, TimeUnit.SECONDS), "the PUT never reached SQL Server");
+        CompletableFuture<Integer> delete = CompletableFuture.supplyAsync(() -> given().delete(database).statusCode());
+        assertThrows(TimeoutException.class, () -> delete.get(300, TimeUnit.MILLISECONDS),
+            "the DELETE must wait until the PUT has written its record");
+
+        releaseCreate.countDown();
+        assertEquals(200, put.get(10, TimeUnit.SECONDS));
+        assertEquals(204, delete.get(10, TimeUnit.SECONDS));
+        verify(serverManager).dropDatabase(any(), eq("appdb"));
         given().when().get(database).then().statusCode(404);
     }
 

@@ -9,16 +9,19 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -26,6 +29,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -96,7 +100,73 @@ class SqlProvisioningServiceTest {
 
         assertEquals("Succeeded", completed.status());
         verify(manager).createDatabase(any(), eq("appdb"));
-        verify(manager).createDatabase(any(), eq("broken"));
+        // Retried once before Ready, then its record goes: ARM never lists a database SQL Server does not have.
+        verify(manager, times(2)).createDatabase(any(), eq("broken"));
+        assertTrue(state.databaseExists("replay-server", "appdb"));
+        assertFalse(state.databaseExists("replay-server", "broken"));
+    }
+
+    @Test
+    void aDatabaseDeletedWhileTheFirstPassRunsIsDroppedBeforeReady() throws Exception {
+        SqlState state = new SqlState(SqlStateTest.over(new InMemoryStorage<>()));
+        SqlServerManager manager = mock(SqlServerManager.class);
+        when(manager.startServer(any())).thenAnswer(invocation ->
+            ((SqlState.SqlServerEntry) invocation.getArgument(0)).withContainer("container-id", 14330, "localhost"));
+        doAnswer(invocation -> {
+            // A DELETE while the first pass runs finds the server not Ready and only removes the record.
+            state.removeDatabase("dropped-server", "gone");
+            return null;
+        }).when(manager).createDatabase(any(), eq("gone"));
+        service = new SqlProvisioningService(state, manager, Executors.newSingleThreadExecutor());
+        SqlState.SqlServerEntry desired = server("dropped-server");
+        state.putServer(desired);
+        state.putDatabase("dropped-server", SqlState.SqlDatabaseEntry.create("gone", "dropped-server",
+            null, null, null));
+
+        assertEquals("Succeeded", awaitTerminal(service.begin(desired).id(), Duration.ofSeconds(5)).status());
+
+        verify(manager).dropDatabase(any(), eq("gone"));
+        assertFalse(state.databaseExists("dropped-server", "gone"));
+    }
+
+    @Test
+    void aDatabaseWriteWaitsForTheEndOfProvisioning() throws Exception {
+        SqlState state = new SqlState(SqlStateTest.over(new InMemoryStorage<>()));
+        SqlServerManager manager = mock(SqlServerManager.class);
+        when(manager.startServer(any())).thenAnswer(invocation ->
+            ((SqlState.SqlServerEntry) invocation.getArgument(0)).withContainer("container-id", 14330, "localhost"));
+        CountDownLatch lastPass = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            lastPass.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return null;
+        }).when(manager).createDatabase(any(), eq("held"));
+        service = new SqlProvisioningService(state, manager, Executors.newSingleThreadExecutor());
+        SqlState.SqlServerEntry desired = server("locked-server");
+        state.putServer(desired);
+        state.putDatabase("locked-server", SqlState.SqlDatabaseEntry.create("held-trigger", "locked-server",
+            null, null, null));
+        // Stored after the first pass would see it: the last pass, under the lock, creates it.
+        doAnswer(invocation -> {
+            state.putDatabase("locked-server", SqlState.SqlDatabaseEntry.create("held", "locked-server",
+                null, null, null));
+            throw new SqlServerManager.SqlStartupException("ContainerStartFailed", "not yet");
+        }).doNothing().when(manager).createDatabase(any(), eq("held-trigger"));
+
+        String operationId = service.begin(desired).id();
+        assertTrue(lastPass.await(5, TimeUnit.SECONDS), "the last pass never began");
+        CompletableFuture<Boolean> writer = CompletableFuture.supplyAsync(() -> {
+            synchronized (service.serverLock("LOCKED-SERVER")) {
+                return "Ready".equals(state.getServer("locked-server").orElseThrow().provisioningState());
+            }
+        });
+        assertThrows(TimeoutException.class, () -> writer.get(300, TimeUnit.MILLISECONDS),
+            "a database write must wait while the last pass holds the server's lock");
+
+        release.countDown();
+        assertEquals("Succeeded", awaitTerminal(operationId, Duration.ofSeconds(5)).status());
+        assertTrue(writer.get(5, TimeUnit.SECONDS), "the write that waited sees the server Ready");
     }
 
     @Test

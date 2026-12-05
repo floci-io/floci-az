@@ -525,31 +525,38 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
     }
 
     private Response createOrUpdateDatabase(AzureRequest request, String serverName, String dbName) {
-        Optional<SqlState.SqlServerEntry> serverOpt = state.getServer(serverName);
-        if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
+        if (!state.serverExists(serverName)) return notFound("Server '" + serverName + "' not found");
 
         try {
             SqlState.SqlDatabaseRequest requested = databaseRequest(readBody(request.bodyStream()));
-            // On Azure the database exists once the PUT completes, so a ready managed server creates it now. A
-            // server still starting creates it when provisioning ends, from the state written here.
-            if (hasRunningDataPlane(serverOpt.get())) {
-                try {
-                    serverManager.createDatabase(serverOpt.get(), dbName);
-                } catch (SqlServerManager.SqlStartupException refused) {
-                    return ArmErrors.error(500, refused.code(), refused.getMessage());
+            // The check, the SQL change and the state write share the server's lock with the end of provisioning
+            // and with DELETE, so neither a server turning Ready nor a concurrent DELETE can leave them apart.
+            synchronized (provisioningService.serverLock(serverName)) {
+                Optional<SqlState.SqlServerEntry> serverOpt = state.getServer(serverName);
+                if (serverOpt.isEmpty()) {
+                    return notFound("Server '" + serverName + "' not found");
                 }
-            }
-            // An update keeps the database's id, creation date and settings, read in the same step as the write.
-            Optional<SqlState.DatabaseWrite> written = state.createOrUpdateDatabase(serverName, dbName, existing ->
-                existing.map(current -> current.updatedWith(requested, true))
-                    .orElseGet(() -> SqlState.SqlDatabaseEntry.create(dbName, serverName, requested)));
-            if (written.isEmpty()) {
-                return notFound("Server '" + serverName + "' not found");
-            }
+                // On Azure the database exists once the PUT completes, so a ready managed server creates it now. A
+                // server still starting creates it when provisioning ends, from the state written here.
+                if (hasRunningDataPlane(serverOpt.get())) {
+                    try {
+                        serverManager.createDatabase(serverOpt.get(), dbName);
+                    } catch (SqlServerManager.SqlStartupException refused) {
+                        return ArmErrors.error(500, refused.code(), refused.getMessage());
+                    }
+                }
+                // An update keeps the database's id, creation date and settings, read in the same step as the write.
+                Optional<SqlState.DatabaseWrite> written = state.createOrUpdateDatabase(serverName, dbName,
+                    existing -> existing.map(current -> current.updatedWith(requested, true))
+                        .orElseGet(() -> SqlState.SqlDatabaseEntry.create(dbName, serverName, requested)));
+                if (written.isEmpty()) {
+                    return notFound("Server '" + serverName + "' not found");
+                }
 
-            return Response.status(written.get().created() ? 201 : 200)
-                .entity(databaseResponse(written.get().database(), serverOpt.get()))
-                .build();
+                return Response.status(written.get().created() ? 201 : 200)
+                    .entity(databaseResponse(written.get().database(), serverOpt.get()))
+                    .build();
+            }
 
         } catch (IllegalArgumentException e) {
             return badRequest(e.getMessage());
@@ -609,19 +616,21 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
 
     private Response deleteDatabase(String serverName, String dbName) {
         if ("master".equalsIgnoreCase(dbName)) return badRequest("Cannot drop the master database");
-        Optional<SqlState.SqlServerEntry> serverOpt = state.getServer(serverName);
-        if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
-        if (!state.databaseExists(serverName, dbName))
-            return notFound("Database '" + dbName + "' not found");
-        if (hasRunningDataPlane(serverOpt.get())) {
-            try {
-                serverManager.dropDatabase(serverOpt.get(), dbName);
-            } catch (SqlServerManager.SqlStartupException refused) {
-                return ArmErrors.error(500, refused.code(), refused.getMessage());
+        synchronized (provisioningService.serverLock(serverName)) {
+            Optional<SqlState.SqlServerEntry> serverOpt = state.getServer(serverName);
+            if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
+            if (!state.databaseExists(serverName, dbName))
+                return notFound("Database '" + dbName + "' not found");
+            if (hasRunningDataPlane(serverOpt.get())) {
+                try {
+                    serverManager.dropDatabase(serverOpt.get(), dbName);
+                } catch (SqlServerManager.SqlStartupException refused) {
+                    return ArmErrors.error(500, refused.code(), refused.getMessage());
+                }
             }
+            state.removeDatabase(serverName, dbName);
+            return Response.status(204).build();
         }
-        state.removeDatabase(serverName, dbName);
-        return Response.status(204).build();
     }
 
     private Response handleDatabaseList(String serverName) {
