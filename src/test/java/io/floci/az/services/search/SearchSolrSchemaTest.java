@@ -214,4 +214,77 @@ class SearchSolrSchemaTest {
     private static List<Map<String, Object>> list(Object value) {
         return (List<Map<String, Object>>) value;
     }
+
+    private static final Map<String, Object> SUGGESTED = json("""
+            {"name": "stays", "fields": [
+              {"name": "id", "type": "Edm.String", "key": true},
+              {"name": "name", "type": "Edm.String", "searchable": true, "synonymMaps": ["names"]},
+              {"name": "notes", "type": "Edm.String", "searchable": true, "analyzer": "et.lucene"},
+              {"name": "description", "type": "Edm.String", "searchable": true, "analyzer": "en.lucene"}],
+             "suggesters": [{"name": "sg", "searchMode": "analyzingInfixMatching",
+              "sourceFields": ["description", "name", "notes"]}]}""");
+
+    @Test
+    void eachSuggesterSourceFieldIsCopiedToAnNGramATermAndAPairField() {
+        SearchSolrSchema.Schema schema = SearchSolrSchema.schema(SUGGESTED, Map.of("names", "inn, hotel"));
+        List<Map<String, Object>> types = list(schema.commands().get("add-field-type"));
+        Map<String, Object> english = type(types, "sg_en_lucene__en_lucene_");
+        List<Map<String, Object>> indexFilters = list(map(english.get("indexAnalyzer")).get("filters"));
+        // The field's own chain, with the starts of each term cut before the stemmer, which stems them as the query.
+        assertThat(indexFilters.stream().map(filter -> filter.get("class")).toList(), contains(
+                "solr.EnglishPossessiveFilterFactory", "solr.LowerCaseFilterFactory", "solr.StopFilterFactory",
+                "solr.EdgeNGramFilterFactory", "solr.PorterStemFilterFactory"));
+        assertThat(indexFilters.get(3), equalTo(Map.of("class", "solr.EdgeNGramFilterFactory", "minGramSize", "1",
+                "maxGramSize", "25", "preserveOriginal", "true")));
+        assertThat(list(map(english.get("queryAnalyzer")).get("filters")).stream().map(filter -> filter.get("class"))
+                .toList(), not(contains("solr.EdgeNGramFilterFactory")));
+        // A language with no written-out chain reads as the standard analyzer; synonyms never apply.
+        assertThat(list(map(type(types, "sg_et_lucene__et_lucene_").get("indexAnalyzer")).get("filters")).stream()
+                .map(filter -> filter.get("class")).toList(),
+                contains("solr.LowerCaseFilterFactory", "solr.EdgeNGramFilterFactory"));
+        assertThat(String.valueOf(type(types, "sg_standard_lucene__standard_lucene_")),
+                not(containsString("Synonym")));
+
+        assertThat(type(types, "ac_terms").get("analyzer"), equalTo(Map.of("tokenizer",
+                Map.of("class", "solr.StandardTokenizerFactory"), "filters",
+                List.of(Map.of("class", "solr.LowerCaseFilterFactory")))));
+        assertThat(list(map(type(types, "ac_shingles").get("analyzer")).get("filters")).getLast(), equalTo(Map.of(
+                "class", "solr.ShingleFilterFactory", "minShingleSize", "2", "maxShingleSize", "2",
+                "outputUnigrams", "false")));
+
+        List<Map<String, Object>> fields = list(schema.commands().get("add-field"));
+        Map<String, Object> ngrams = field(fields, "_sg_description");
+        assertThat(ngrams.get("stored"), equalTo(true));
+        assertThat(ngrams, not(hasKey("uninvertible")));
+        // Faceted: without uninvertible, a schema 1.7 text field facets to nothing.
+        for (String name : List.of("_ac_description", "_ac2_description")) {
+            assertThat(field(fields, name).get("uninvertible"), equalTo(true));
+            assertThat(field(fields, name).get("stored"), equalTo(false));
+        }
+        assertThat(list(schema.commands().get("add-copy-field")).getFirst(), equalTo(Map.of("source", "description",
+                "dest", List.of("_sg_description", "_ac_description", "_ac2_description"))));
+        assertThat(list(schema.commands().get("add-copy-field")), hasSize(3));
+    }
+
+    @Test
+    void anIndexWithoutASuggesterHasNoSuggestFields() {
+        assertThat(SearchSolrSchema.schema(HOTELS), not(hasKey("add-copy-field")));
+        assertThat(SearchSolrSchema.suggesters(SUGGESTED).getFirst().fields().stream()
+                .map(SearchSolrSchema.TextField::path).toList(), contains("description", "name", "notes"));
+    }
+
+    private static Map<String, Object> type(List<Map<String, Object>> types, String prefix) {
+        return types.stream().filter(type -> String.valueOf(type.get("name")).startsWith(prefix)).findFirst()
+                .orElseThrow(() -> new AssertionError("No field type " + prefix + " in " + types));
+    }
+
+    private static Map<String, Object> field(List<Map<String, Object>> fields, String name) {
+        return fields.stream().filter(field -> name.equals(field.get("name"))).findFirst()
+                .orElseThrow(() -> new AssertionError("No field " + name));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object value) {
+        return (Map<String, Object>) value;
+    }
 }

@@ -34,6 +34,7 @@ import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -902,6 +903,185 @@ class SearchSolrDockerTest {
         // An nGram tokenizer: every gram of one and two characters, whitespace included.
         assertThat(tokens("{\"text\": \"One two\", \"tokenizer\": \"nGram\"}").subList(0, 6),
                 contains("O", "On", "n", "ne", "e", "e "));
+    }
+
+    // ── Suggest and autocomplete ─────────────────────────────────────────────
+
+    private static final String STAYS = """
+            {"name": "stays", "fields": [
+              {"name": "id", "type": "Edm.String", "key": true},
+              {"name": "name", "type": "Edm.String"},
+              {"name": "description", "type": "Edm.String", "analyzer": "en.lucene"},
+              {"name": "category", "type": "Edm.String", "filterable": true},
+              {"name": "rating", "type": "Edm.Int32", "sortable": true}],
+             "suggesters": [{"name": "sg", "searchMode": "analyzingInfixMatching",
+              "sourceFields": ["description", "name"]}]}""";
+
+    private boolean staysLoaded;
+
+    /** Loads the suggester's index once, its texts after the SDK recordings' hotels. */
+    private void stays() {
+        if (staysLoaded) {
+            return;
+        }
+        staysLoaded = true;
+        createIndex(STAYS);
+        upload("stays", """
+                {"id": "1", "name": "Fancy Stay", "category": "Luxury", "rating": 5,
+                 "description": "Best hotel in town if you like luxury hotels. They have an amazing infinity pool,\
+                 a spa, and a really helpful concierge."},
+                {"id": "2", "name": "Secret Point Motel", "category": "Budget", "rating": 3,
+                 "description": "The hotel is next to the very police station and has polite staff."},
+                {"id": "3", "name": "Modern Stay", "category": "Luxury", "rating": 4,
+                 "description": "Very popular hotel in town with modern architecture."},
+                {"id": "4", "name": "Countryside Hotel", "category": "Budget", "rating": 2,
+                 "description": "Quiet place with a pool and spa."}""");
+    }
+
+    private Response suggest(String body) {
+        stays();
+        return given().contentType("application/json").body(body)
+            .when().post(BASE + "/indexes('stays')/docs/search.post.suggest" + API);
+    }
+
+    private Response autocomplete(String body) {
+        stays();
+        return given().contentType("application/json").body(body)
+            .when().post(BASE + "/indexes('stays')/docs/search.post.autocomplete" + API);
+    }
+
+    private List<String> completions(String body) {
+        return autocomplete(body).then().statusCode(200).extract().jsonPath().getList("value.text", String.class);
+    }
+
+    @Test
+    void aSuggestionCarriesTheWholeMatchingTextAndTheKeyFilteredAndOrdered() {
+        suggest("{\"search\": \"hotel\", \"suggesterName\": \"sg\", \"filter\": \"category eq 'Luxury'\","
+                + " \"orderby\": \"rating desc\"}").then().statusCode(200)
+            .body("value.id", contains("1", "3"))
+            .body("value[0].keySet()", contains("@search.text", "id"))
+            .body("value[0].'@search.text'", startsWith("Best hotel in town if you like luxury hotels."))
+            .body("value[1].'@search.text'", equalTo("Very popular hotel in town with modern architecture."))
+            .body("$", not(hasKey("@search.coverage")));
+    }
+
+    @Test
+    void aSuggestionMarksWholeTermsWithTheHighlightTags() {
+        suggest("{\"search\": \"hotel\", \"suggesterName\": \"sg\", \"filter\": \"category eq 'Luxury'\","
+                + " \"highlightPreTag\": \"<b>\", \"highlightPostTag\": \"</b>\", \"top\": 1,"
+                + " \"orderby\": \"rating desc\", \"minimumCoverage\": 50}").then().statusCode(200)
+            .body("'@search.coverage'", equalTo(100.0f))
+            .body("value", hasSize(1))
+            .body("value[0].'@search.text'", startsWith("Best <b>hotel</b> in town if you like luxury <b>hotels</b>."));
+    }
+
+    @Test
+    void aSuggestionMatchesConsecutiveTermsEachByItsStart() {
+        assertThat(suggested("{\"search\": \"infinity po\", \"suggesterName\": \"sg\"}"), contains("1"));
+        // English stems amazing to amaz: the start of the word is found all the same.
+        assertThat(suggested("{\"search\": \"amazi\", \"suggesterName\": \"sg\"}"), contains("1"));
+        suggest("{\"search\": \"secret po\", \"suggesterName\": \"sg\", \"highlightPreTag\": \"<b>\","
+                + " \"highlightPostTag\": \"</b>\"}").then().statusCode(200)
+            .body("value.'@search.text'", contains("<b>Secret</b> <b>Point</b> Motel"));
+        assertThat(suggested("{\"search\": \"amazing pool\", \"suggesterName\": \"sg\"}"), hasSize(0));
+        assertThat(suggested("{\"search\": \"secr poi\", \"suggesterName\": \"sg\"}"), contains("2"));
+        suggest("{\"search\": \"secret\", \"suggesterName\": \"sg\", \"select\": \"name,rating\"}")
+            .then().statusCode(200)
+            .body("value[0].keySet()", contains("@search.text", "name", "rating"))
+            .body("value[0].'@search.text'", equalTo("Secret Point Motel"));
+        assertThat(suggested("{\"search\": \"luxury\", \"suggesterName\": \"sg\", \"searchFields\": \"name\"}"),
+                hasSize(0));
+    }
+
+    @Test
+    void aFuzzySuggestionAllowsOneEditInTheLastTerm() {
+        assertThat(suggested("{\"search\": \"hitel\", \"suggesterName\": \"sg\"}"), hasSize(0));
+        assertThat(suggested("{\"search\": \"hitel\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                containsInAnyOrder("1", "2", "3", "4"));
+        suggest("{\"search\": \"secret piont\", \"suggesterName\": \"sg\", \"fuzzy\": true}")
+            .then().statusCode(200).body("value.id", contains("2"))
+            .body("value[0].'@search.text'", equalTo("Secret Point Motel"));
+        // The words stay consecutive: police follows very in 2, not hotel; punctuation is no edit.
+        assertThat(suggested("{\"search\": \"very polise,\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                contains("2"));
+        assertThat(suggested("{\"search\": \"hotel polise\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                hasSize(0));
+    }
+
+    private List<String> suggested(String body) {
+        return suggest(body).then().statusCode(200).extract().jsonPath().getList("value.id", String.class);
+    }
+
+    @Test
+    void autocompleteCompletesTheLastTermInAlphabeticalOrder() {
+        assertThat(completions("{\"search\": \"po\", \"suggesterName\": \"sg\"}"),
+                contains("point", "police", "polite", "pool", "popular"));
+        autocomplete("{\"search\": \"very po\", \"suggesterName\": \"sg\", \"autocompleteMode\": \"oneTerm\","
+                + " \"top\": 2}").then().statusCode(200)
+            .body("value.text", contains("point", "police"))
+            .body("value.queryPlusText", contains("very point", "very police"));
+        assertThat(completions("{\"search\": \"luxu\", \"suggesterName\": \"sg\", \"searchFields\": \"name\"}"),
+                hasSize(0));
+        assertThat(completions("{\"search\": \"po\", \"suggesterName\": \"sg\", \"filter\": \"id eq '2'\"}"),
+                contains("point", "police", "polite"));
+    }
+
+    @Test
+    void autocompleteCompletesPairsOfTermsAndTheLastTermInContext() {
+        assertThat(completions("{\"search\": \"po\", \"suggesterName\": \"sg\", \"autocompleteMode\": \"twoTerms\"}"),
+                contains("point motel", "police station", "polite staff", "pool a", "pool and"));
+        autocomplete("{\"search\": \"looking for very po\", \"suggesterName\": \"sg\","
+                + " \"autocompleteMode\": \"oneTermWithContext\"}").then().statusCode(200)
+            .body("value.text", contains("very police", "very popular"))
+            .body("value.queryPlusText", contains("looking for very police", "looking for very popular"));
+    }
+
+    @Test
+    void fuzzyAutocompleteAddsWholeTermsOneEditAway() {
+        assertThat(completions("{\"search\": \"mod\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                contains("modern"));
+        assertThat(completions("{\"search\": \"hotal\", \"suggesterName\": \"sg\"}"), hasSize(0));
+        assertThat(completions("{\"search\": \"hotal\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                contains("hotel"));
+        assertThat(completions("{\"search\": \"very polit\", \"suggesterName\": \"sg\","
+                + " \"autocompleteMode\": \"oneTermWithContext\", \"fuzzy\": true}"), hasSize(0));
+    }
+
+    @Test
+    void autocompleteMarksTheCompletionWithTheHighlightTags() {
+        autocomplete("{\"search\": \"po\", \"suggesterName\": \"sg\", \"filter\": \"id eq '4'\","
+                + " \"highlightPreTag\": \"<b>\", \"highlightPostTag\": \"</b>\"}").then().statusCode(200)
+            .body("value.text", contains("pool"))
+            .body("value.queryPlusText", contains("<b>pool</b>"));
+    }
+
+    @Test
+    void anUnknownOrMissingSuggesterIsRefusedAsRecorded() {
+        suggest("{\"search\": \"hotel\", \"suggesterName\": \"nosuch\"}").then().statusCode(400)
+            .body("error.code", equalTo("MissingRequiredParameter"))
+            .body("error.message", equalTo("The specified suggester name 'nosuch' does not exist in this index"
+                    + " definition.\r\nParameter name: name"))
+            .body("error.details[0].code", equalTo("MissingSuggesterName"));
+        autocomplete("{\"search\": \"very po\", \"suggesterName\": \"\"}").then().statusCode(400)
+            .body("error.message", equalTo("Cannot find fields enabled for suggestions. Please provide a value for"
+                    + " 'suggesterName' in the query.\r\nParameter name: suggestions"));
+        given().when().get(BASE + "/indexes('stays')/docs/search.suggest" + API + "&search=secret&suggesterName=sg"
+                + "&$select=name").then().statusCode(200).body("value[0].name", equalTo("Secret Point Motel"));
+    }
+
+    @Test
+    void anAliasIsSearchedSuggestedAndAutocompletedAsItsIndex() {
+        stays();
+        given().contentType("application/json").body("{\"name\": \"lodging\", \"indexes\": [\"stays\"]}")
+            .when().post(BASE + "/aliases" + API).then().statusCode(201);
+        assertThat(found("lodging", "{\"search\": \"secret\", \"select\": \"id\"}"), contains("2"));
+        given().contentType("application/json").body("{\"search\": \"secret\", \"suggesterName\": \"sg\"}")
+            .when().post(BASE + "/indexes('lodging')/docs/search.post.suggest" + API).then().statusCode(200)
+            .body("value.id", contains("2"));
+        given().contentType("application/json").body("{\"search\": \"secr\", \"suggesterName\": \"sg\"}")
+            .when().post(BASE + "/indexes('lodging')/docs/search.post.autocomplete" + API).then().statusCode(200)
+            .body("value.text", contains("secret"));
+        given().when().delete(BASE + "/aliases('lodging')" + API).then().statusCode(204);
     }
 
     @Test

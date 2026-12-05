@@ -299,6 +299,40 @@ public sealed class SearchCompatibilityTests
     }
 
     [Test]
+    [Timeout(180_000)]
+    public async Task SuggestsAndAutocompletesWithTheSuggester(CancellationToken cancellationToken)
+    {
+        await using var service = await SearchService.CreateAsync(cancellationToken);
+        await service.Client.CreateIndexAsync(Hotels("hotels-suggest"), cancellationToken);
+        SearchClient docs = service.Client.GetSearchClient("hotels-suggest");
+        await docs.UploadDocumentsAsync(new[]
+        {
+            new SearchDocument { ["hotelId"] = "1", ["hotelName"] = "Fancy seaside hotel", ["rating"] = 4.5 },
+            new SearchDocument { ["hotelId"] = "2", ["hotelName"] = "Plain hotel", ["rating"] = 2.0 },
+            new SearchDocument { ["hotelId"] = "3", ["hotelName"] = "Fancy resort", ["rating"] = 5.0 }
+        }, cancellationToken: cancellationToken);
+
+        var marked = new SuggestOptions { HighlightPreTag = "<b>", HighlightPostTag = "</b>" };
+        SuggestResults<SearchDocument> suggested = await docs.SuggestAsync<SearchDocument>("fancy se", "sg", marked,
+            cancellationToken);
+        await Assert.That(suggested.Results.Select(r => $"{r.Document.GetString("hotelId")}:{r.Text}").ToList())
+            .IsEquivalentTo(["1:<b>Fancy</b> <b>seaside</b> hotel"]);
+        var ordered = new SuggestOptions { OrderBy = { "hotelName desc" }, Select = { "hotelId", "rating" } };
+        SuggestResults<SearchDocument> fancy = await docs.SuggestAsync<SearchDocument>("fancy", "sg", ordered,
+            cancellationToken);
+        await Assert.That(string.Join(",", fancy.Results.Select(r => r.Document.GetString("hotelId"))))
+            .IsEqualTo("1,3");
+
+        AutocompleteResults completed = await docs.AutocompleteAsync("fa", "sg", null, cancellationToken);
+        await Assert.That(completed.Results.Select(r => $"{r.Text}|{r.QueryPlusText}").ToList())
+            .IsEquivalentTo(["fancy|fancy"]);
+        var pairs = new AutocompleteOptions { Mode = AutocompleteMode.TwoTerms };
+        AutocompleteResults twoTerms = await docs.AutocompleteAsync("fancy", "sg", pairs, cancellationToken);
+        await Assert.That(string.Join(",", twoTerms.Results.Select(r => r.Text)))
+            .IsEqualTo("fancy resort,fancy seaside");
+    }
+
+    [Test]
     [Timeout(60_000)]
     public async Task ExpandsSearchesWithASynonymMapAndAnalyzesText(CancellationToken cancellationToken)
     {

@@ -23,6 +23,9 @@ import com.azure.search.documents.indexes.models.SearchSuggester;
 import com.azure.search.documents.indexes.models.SynonymMap;
 import com.azure.search.documents.indexes.models.VectorSearch;
 import com.azure.search.documents.indexes.models.VectorSearchProfile;
+import com.azure.search.documents.models.AutocompleteItem;
+import com.azure.search.documents.models.AutocompleteMode;
+import com.azure.search.documents.models.AutocompleteOptions;
 import com.azure.search.documents.models.FacetResult;
 import com.azure.search.documents.models.IndexAction;
 import com.azure.search.documents.models.IndexActionType;
@@ -35,6 +38,8 @@ import com.azure.search.documents.models.SearchMode;
 import com.azure.search.documents.models.SearchOptions;
 import com.azure.search.documents.models.SearchPagedIterable;
 import com.azure.search.documents.models.SearchResult;
+import com.azure.search.documents.models.SuggestOptions;
+import com.azure.search.documents.models.SuggestResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
@@ -256,15 +261,21 @@ class SearchCompatibilityTest {
         assertEquals(1L, docs.getDocumentCount());
     }
 
-    /** The index the query test searches, with three hotels and sixty more to page through. */
+    private SearchClient queryIndex;
+
+    /** The index the query tests search, with three hotels and sixty more to page through; loaded once. */
     private SearchClient loadQueryIndex() {
+        if (queryIndex != null) {
+            return queryIndex;
+        }
         SearchIndex index = hotels("hotels-query");
         List<SearchField> fields = new ArrayList<>(index.getFields());
         fields.add(new SearchField("opened", SearchFieldDataType.DATE_TIME_OFFSET).setFilterable(true)
                 .setSortable(true).setFacetable(true));
         fields.add(new SearchField("location", SearchFieldDataType.GEOGRAPHY_POINT).setFilterable(true)
                 .setSortable(true));
-        client.createIndex(new SearchIndex("hotels-query", fields).setVectorSearch(index.getVectorSearch()));
+        client.createIndex(new SearchIndex("hotels-query", fields).setVectorSearch(index.getVectorSearch())
+                .setSuggesters(index.getSuggesters()));
         SearchClient docs = client.getSearchClient("hotels-query");
         List<IndexAction> actions = new ArrayList<>(List.of(
                 action(IndexActionType.UPLOAD, "hotelId", "1", "hotelName", "Fancy seaside hotel", "rating", 4.5,
@@ -280,6 +291,7 @@ class SearchCompatibilityTest {
             actions.add(action(IndexActionType.UPLOAD, "hotelId", "p" + i, "hotelName", "Paged inn"));
         }
         docs.indexDocuments(new IndexDocumentsBatch(actions.toArray(IndexAction[]::new)));
+        queryIndex = docs;
         return docs;
     }
 
@@ -330,7 +342,27 @@ class SearchCompatibilityTest {
         assertEquals(List.of(1L, 1L, 1L), facets.get("opened").stream().map(FacetResult::getCount).toList());
     }
 
-    /** An action of {@code type} on a document of the given names and values. */
+    @Test
+    @DisplayName("suggest and autocomplete use the index's suggester")
+    void suggestAndAutocompleteUseTheSuggester() {
+        SearchClient docs = loadQueryIndex();
+        List<SuggestResult> suggested = docs.suggest(new SuggestOptions("fancy se", "sg")
+                .setHighlightPreTag("<b>").setHighlightPostTag("</b>")).getResults();
+        assertEquals(List.of("<b>Fancy</b> <b>seaside</b> hotel"), suggested.stream().map(SuggestResult::getText)
+                .toList());
+        assertEquals("1", suggested.get(0).getAdditionalProperties().get("hotelId"));
+        List<SuggestResult> ordered = docs.suggest(new SuggestOptions("fancy", "sg").setOrderBy("rating desc")
+                .setSelect("hotelId", "rating")).getResults();
+        assertEquals(List.of("3", "1"), ordered.stream()
+                .map(result -> result.getAdditionalProperties().get("hotelId")).toList());
+
+        assertEquals(List.of("fancy"), docs.autocomplete(new AutocompleteOptions("fa", "sg")).getResults().stream()
+                .map(AutocompleteItem::getText).toList());
+        assertEquals(List.of("fancy resort", "fancy seaside"), docs.autocomplete(new AutocompleteOptions("fancy", "sg")
+                .setAutocompleteMode(AutocompleteMode.TWO_TERMS)).getResults().stream()
+                .map(AutocompleteItem::getText).toList());
+    }
+
     @Test
     @DisplayName("a synonym map expands searches, and analysis breaks a text into tokens")
     void aSynonymMapExpandsSearchesAndAnalysisBreaksATextIntoTokens() {
@@ -369,6 +401,7 @@ class SearchCompatibilityTest {
         assertEquals(404, missing.getResponse().getStatusCode());
     }
 
+    /** An action of {@code type} on a document of the given names and values. */
     private static IndexAction action(IndexActionType type, Object... namesAndValues) {
         Map<String, Object> document = new LinkedHashMap<>();
         for (int i = 0; i < namesAndValues.length; i += 2) {

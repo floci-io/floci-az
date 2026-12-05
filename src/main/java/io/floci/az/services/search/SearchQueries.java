@@ -78,7 +78,6 @@ public class SearchQueries {
 
     /** Azure's simple syntax: Lucene's simple parser without the fuzzy and proximity operators. */
     private static final String SIMPLE_OPERATORS = "AND,OR,NOT,PREFIX,PHRASE,PRECEDENCE,ESCAPE,WHITESPACE";
-    /** A regular expression standing as a term of its own, not after a field name. */
     /**
      * What the full syntax keeps as it is, a quoted phrase, an escaped character or a fielded regular expression, and
      * what it rewrites, a regular expression without a field. Field paths are added per index.
@@ -166,7 +165,7 @@ public class SearchQueries {
             return SearchErrors.methodNotAllowed();
         }
         try {
-            Map<String, Object> request = post ? fromBody(req) : fromQuery(req);
+            Map<String, Object> request = read(req, post, TYPES, GET_PARAMETERS, ENUMS);
             // The definition is read under the index's lock, so the collection is built from the current one.
             return sync.locked(cloud, service, index, () -> {
                 Map<String, Object> definition = indexes.find(cloud, service, index)
@@ -270,13 +269,45 @@ public class SearchQueries {
         }
     }
 
-    private Hits run(Plan plan, String cloud, String service, String index, Map<String, Object> definition) {
-        SearchIndexSync.Target target;
+    /**
+     * Runs one Solr query on the index's collection, brought up to date first, with what goes wrong answered as Azure
+     * answers it: {@code 503} for an engine that is not there, {@code 400} for a query Solr cannot parse.
+     */
+    JsonNode select(String cloud, String service, String index, Map<String, Object> definition,
+                    List<Map.Entry<String, String>> params) {
+        SearchIndexSync.Target target = target(cloud, service, index, definition);
         try {
-            target = sync.current(cloud, service, index, definition);
+            return client.select(target.engine().baseUrl(), target.collection(), params);
+        } catch (SearchSolrClient.SolrUnreachable e) {
+            throw unreachable(target);
+        } catch (SearchSolrClient.SolrError e) {
+            throw refusal(e, index);
+        }
+    }
+
+    private SearchIndexSync.Target target(String cloud, String service, String index, Map<String, Object> definition) {
+        try {
+            return sync.current(cloud, service, index, definition);
         } catch (SearchIndexSync.Unavailable e) {
             throw new Refused(SearchErrors.error(503, UNAVAILABLE, e.getMessage()));
         }
+    }
+
+    private Refused unreachable(SearchIndexSync.Target target) {
+        sync.lost(target.engine());
+        return new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar stopped answering."));
+    }
+
+    private static Refused refusal(SearchSolrClient.SolrError e, String index) {
+        if (e.status() == 400) {
+            return new Refused(SearchErrors.invalid("Failed to parse query string: " + e.getMessage()));
+        }
+        LOG.warnv("Search: Solr answered {0} to a query of index {1}: {2}", e.status(), index, e.getMessage());
+        return new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar could not run the query."));
+    }
+
+    private Hits run(Plan plan, String cloud, String service, String index, Map<String, Object> definition) {
+        SearchIndexSync.Target target = target(cloud, service, index, definition);
         JsonNode answer;
         Map<Integer, List<Object[]>> intervals = Map.of();
         try {
@@ -291,14 +322,9 @@ public class SearchQueries {
             params.add(param("json", json(plan.json(), plan.facets() == null ? null : plan.facets().solr(intervals))));
             answer = client.select(target.engine().baseUrl(), target.collection(), params);
         } catch (SearchSolrClient.SolrUnreachable e) {
-            sync.lost(target.engine());
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar stopped answering."));
+            throw unreachable(target);
         } catch (SearchSolrClient.SolrError e) {
-            if (e.status() == 400) {
-                throw new Refused(SearchErrors.invalid("Failed to parse query string: " + e.getMessage()));
-            }
-            LOG.warnv("Search: Solr answered {0} to a query of index {1}: {2}", e.status(), index, e.getMessage());
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar could not run the query."));
+            throw refusal(e, index);
         }
         List<String> keys = new ArrayList<>();
         List<Double> scores = new ArrayList<>();
@@ -334,7 +360,7 @@ public class SearchQueries {
     }
 
     /** The {@code json} parameter: the query, its filters and the facets, if any. */
-    private static String json(Map<String, Object> request, Map<String, Object> facets) {
+    static String json(Map<String, Object> request, Map<String, Object> facets) {
         Map<String, Object> json = new LinkedHashMap<>(request);
         if (facets != null && !facets.isEmpty()) {
             json.put("facet", facets);
@@ -346,10 +372,6 @@ public class SearchQueries {
         }
     }
 
-    /**
-     * The Solr parameters of a search, and what the answer needs to read it back. The user's text is passed by
-     * reference ({@code v=$azq}), so it is never read as Solr local parameters.
-     */
     /**
      * Learn: "if you then delete a synonym map, any query that includes the fields in question fails with a 404
      * error." So does a search of a field whose map was never created, as nothing records Azure telling the two
@@ -365,6 +387,10 @@ public class SearchQueries {
         }
     }
 
+    /**
+     * The Solr parameters of a search, and what the answer needs to read it back. The user's text is passed by
+     * reference ({@code v=$azq}), so it is never read as Solr local parameters.
+     */
     static Plan plan(Map<String, Object> request, Map<String, Object> definition) {
         refuseUnserved(request);
         Layout layout = SearchSolrSchema.layout(definition);
@@ -476,7 +502,7 @@ public class SearchQueries {
      * The Solr query of {@code search.ismatch} and {@code search.ismatchscoring}: the request's syntax over the
      * fields they name, every parameter passed by reference.
      */
-    private static Object textQuery(String search, String searchFields, String queryType, String searchMode,
+    static Object textQuery(String search, String searchFields, String queryType, String searchMode,
                                     Map<String, Object> definition, List<TextField> searchable, Params refs) {
         if (queryType != null && !"simple".equals(queryType) && !"full".equals(queryType)) {
             throw new Refused(SearchErrors.invalid("The queryType of search.ismatch must be 'simple' or 'full'."));
@@ -583,8 +609,21 @@ public class SearchQueries {
 
     // ── Reading the request ──────────────────────────────────────────────────
 
-    /** A {@code SearchRequest} body, each known property checked for its type. */
-    private static Map<String, Object> fromBody(AzureRequest req) {
+    /**
+     * A request of a query operation, from its body or, for the GET form, its query parameters, each known property
+     * checked for its type.
+     *
+     * @param types         the request's properties and the EDM type each must have
+     * @param getParameters the query parameters of the GET form, by the property they stand for
+     * @param enums         the properties that are enumerations, with their values
+     */
+    static Map<String, Object> read(AzureRequest req, boolean post, Map<String, String> types,
+                                    Map<String, String> getParameters, Map<String, List<String>> enums) {
+        return post ? fromBody(req, types, enums) : fromQuery(req, types, getParameters, enums);
+    }
+
+    private static Map<String, Object> fromBody(AzureRequest req, Map<String, String> types,
+                                                Map<String, List<String>> enums) {
         Object parsed = SearchDocuments.parse(SearchDocuments.body(req));
         if (!(parsed instanceof Map<?, ?> sent)) {
             throw new Refused(SearchErrors.invalid("An unexpected 'PrimitiveValue' node was found when reading from"
@@ -593,17 +632,17 @@ public class SearchQueries {
         Map<String, Object> request = new LinkedHashMap<>();
         for (Map.Entry<?, ?> property : sent.entrySet()) {
             String name = String.valueOf(property.getKey());
-            String type = TYPES.get(name);
+            String type = types.get(name);
             Object value = property.getValue();
             if (type == null || value == null) {
                 continue;
             }
-            request.put(name, checked(name, type, value));
+            request.put(name, checked(name, type, value, enums));
         }
         return request;
     }
 
-    private static Object checked(String name, String type, Object value) {
+    private static Object checked(String name, String type, Object value, Map<String, List<String>> enums) {
         boolean fits = switch (type) {
             case INT32 -> value instanceof Integer;
             case BOOLEAN -> value instanceof Boolean;
@@ -614,22 +653,23 @@ public class SearchQueries {
         if (!fits) {
             throw new Refused(SearchErrors.cannotConvert(literal(value), type));
         }
-        if (ENUMS.containsKey(name) && ENUMS.get(name).stream().noneMatch(((String) value)::equalsIgnoreCase)) {
+        if (enums.containsKey(name) && enums.get(name).stream().noneMatch(((String) value)::equalsIgnoreCase)) {
             throw new Refused(SearchErrors.invalid("Requested value '" + value + "' was not found."));
         }
         return value instanceof Number number && DOUBLE.equals(type) ? number.doubleValue() : value;
     }
 
-    /** The query parameters of the GET form, read as the {@code SearchRequest} they stand for. */
-    private static Map<String, Object> fromQuery(AzureRequest req) {
+    /** The query parameters of the GET form, read as the request they stand for. */
+    private static Map<String, Object> fromQuery(AzureRequest req, Map<String, String> types,
+                                                 Map<String, String> getParameters, Map<String, List<String>> enums) {
         Map<String, Object> request = new LinkedHashMap<>();
         for (Map.Entry<String, String> parameter : req.queryParams().entrySet()) {
-            String name = GET_PARAMETERS.get(parameter.getKey());
+            String name = getParameters.get(parameter.getKey());
             if (name == null || parameter.getValue() == null) {
                 continue;
             }
             String text = parameter.getValue();
-            String type = TYPES.get(name);
+            String type = types.get(name);
             Object value = switch (type) {
                 case INT32 -> parseInt(text);
                 case BOOLEAN -> parseBoolean(text);
@@ -637,7 +677,7 @@ public class SearchQueries {
                 case COLLECTION -> multi(req, parameter.getKey());
                 default -> text;
             };
-            request.put(name, checked(name, type, value));
+            request.put(name, checked(name, type, value, enums));
         }
         return request;
     }
@@ -719,7 +759,7 @@ public class SearchQueries {
      *
      * @param parameter the request property, for the message
      */
-    private static List<TextField> chosen(String names, List<TextField> searchable,
+    static List<TextField> chosen(String names, List<TextField> searchable,
                                           List<Map<String, Object>> fields, String parameter) {
         if (names == null || names.isBlank()) {
             return searchable;
@@ -750,7 +790,7 @@ public class SearchQueries {
         return chosen;
     }
 
-    private static Map<String, Object> fieldAt(List<Map<String, Object>> fields, String path) {
+    static Map<String, Object> fieldAt(List<Map<String, Object>> fields, String path) {
         Map<String, Object> field = null;
         List<Map<String, Object>> candidates = fields;
         for (String part : path.split("/")) {
@@ -783,7 +823,7 @@ public class SearchQueries {
         return String.join("&", parts);
     }
 
-    private static Map.Entry<String, String> param(String name, String value) {
+    static Map.Entry<String, String> param(String name, String value) {
         return new AbstractMap.SimpleImmutableEntry<>(name, value);
     }
 
