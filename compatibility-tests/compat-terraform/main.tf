@@ -683,6 +683,51 @@ output "iothub_owner_primary_key" {
   sensitive = true
 }
 
+# The account's data plane is served at {endpoint}, i.e. /floci-test-cosmos-cosmos/ on floci-az; its database and
+# container are the data plane's own. azurerm waits 30 s after the account PUT before it polls, whatever the answer.
+resource "azurerm_cosmosdb_account" "cosmos" {
+  name                = "floci-test-cosmos"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  offer_type          = "Standard"
+  kind                = "GlobalDocumentDB"
+  tags                = { env = "floci-test" }
+
+  consistency_policy {
+    consistency_level = "Session"
+  }
+
+  geo_location {
+    location          = azurerm_resource_group.rg.location
+    failover_priority = 0
+  }
+}
+
+resource "azurerm_cosmosdb_sql_database" "cosmos" {
+  name                = "floci-db"
+  resource_group_name = azurerm_resource_group.rg.name
+  account_name        = azurerm_cosmosdb_account.cosmos.name
+}
+
+resource "azurerm_cosmosdb_sql_container" "cosmos" {
+  name                = "floci-items"
+  resource_group_name = azurerm_resource_group.rg.name
+  account_name        = azurerm_cosmosdb_account.cosmos.name
+  database_name       = azurerm_cosmosdb_sql_database.cosmos.name
+  partition_key_path  = "/category"
+  throughput          = 400
+  default_ttl         = 3600
+}
+
+output "cosmos_endpoint" {
+  value = azurerm_cosmosdb_account.cosmos.endpoint
+}
+
+output "cosmos_primary_key" {
+  value     = azurerm_cosmosdb_account.cosmos.primary_key
+  sensitive = true
+}
+
 resource "azurerm_servicebus_namespace" "sb" {
   name                = "floci-test-sbns"
   location            = azurerm_resource_group.rg.location

@@ -83,7 +83,8 @@ public final class EmulatorStorageSettings implements StorageSettings {
             case "queue" -> Optional.of(services.queue());
             case "table" -> Optional.of(services.table());
             case "appconfig" -> Optional.of(services.appConfig());
-            case "cosmos" -> Optional.of(services.cosmos());
+            // The Cosmos DB management plane keeps its accounts apart from the documents, in the Cosmos mode.
+            case "cosmos", "cosmos-arm" -> Optional.of(services.cosmos());
             case "keyvault" -> Optional.of(services.keyVault());
             case "servicebus" -> Optional.of(services.serviceBus());
             case "sql" -> Optional.of(services.sql());

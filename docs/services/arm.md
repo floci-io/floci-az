@@ -492,6 +492,7 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.DBforPostgreSQL/flexibleServers` | 3 to 63 letters, digits and hyphens, starting and ending with a letter or digit, no consecutive hyphens |
 | `Microsoft.Devices/IotHubs` | 3 to 50 letters, digits and hyphens, not all digits, not starting or ending with a hyphen |
 | `Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerGroups` | 1 to 50 letters, digits, hyphens, periods and underscores, or `$Default`; checked with or without `strict-names` |
+| `Microsoft.DocumentDB/databaseAccounts` | 3 to 50 lowercase letters, digits and hyphens |
 | `Microsoft.EventGrid/eventSubscriptions` | 3 to 64 letters, digits and hyphens |
 | `Microsoft.EventGrid/systemTopics` | 3 to 128 letters, digits and hyphens |
 | `Microsoft.EventGrid/topics` | 3 to 50 letters, digits and hyphens |
@@ -544,6 +545,7 @@ Concurrent creates of one name from several subscriptions leave exactly one owne
 | `Microsoft.Communication/communicationServices` | `409 Conflict` (see below) |
 | `Microsoft.Search/searchServices` | `409 Conflict` (see below) |
 | `Microsoft.Devices/IotHubs` | `409 Conflict` (see below) |
+| `Microsoft.DocumentDB/databaseAccounts` | `409 Conflict` (see below) |
 | `Microsoft.ServiceBus/namespaces`, `Microsoft.EventHub/namespaces` | `409 Conflict` (see below); the two share `servicebus.windows.net`, so a name either one holds is taken for both |
 
 `POST /subscriptions/{sub}/providers/Microsoft.Storage/checkNameAvailability`, the
@@ -555,7 +557,7 @@ that creates a storage account with such a name is refused with `400 AccountName
 
 The codes come from Microsoft's troubleshooting pages and real error payloads, because the REST specs
 do not model create conflicts. No public source gives the code for Managed HSM, Communication Services,
-Azure AI Search, Azure IoT Hub, Service Bus or Event Hubs, so those six answer with ARM's generic `Conflict`. The status for the PostgreSQL, MySQL and MariaDB
+Azure AI Search, Azure IoT Hub, Service Bus, Event Hubs or Cosmos DB, so those seven answer with ARM's generic `Conflict`. The status for the PostgreSQL, MySQL and MariaDB
 servers is not publicly documented either; `409` is the likeliest.
 
 ## Intentional deviations
