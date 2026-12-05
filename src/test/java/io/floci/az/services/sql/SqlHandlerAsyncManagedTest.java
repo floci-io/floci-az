@@ -228,6 +228,35 @@ class SqlHandlerAsyncManagedTest {
             state.getServer("asyncserver").orElseThrow().administratorLoginPassword());
     }
 
+    @Test
+    void aDatabaseOnAReadyServerIsCreatedAndDroppedInSqlServer() throws Exception {
+        Response create = given().contentType("application/json").body(BODY).when().put(SERVER_URL);
+        releaseStart.countDown();
+        awaitSucceeded(create.header("Location"), Duration.ofSeconds(5));
+        String database = SERVER_URL.replace("?", "/databases/appdb?");
+
+        given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{}}")
+            .when().put(database).then().statusCode(201);
+        verify(serverManager).createDatabase(any(), eq("appdb"));
+
+        given().when().delete(database).then().statusCode(204);
+        verify(serverManager).dropDatabase(any(), eq("appdb"));
+    }
+
+    @Test
+    void aDatabaseSqlServerRefusesIsNotStored() throws Exception {
+        Response create = given().contentType("application/json").body(BODY).when().put(SERVER_URL);
+        releaseStart.countDown();
+        awaitSucceeded(create.header("Location"), Duration.ofSeconds(5));
+        doThrow(new SqlServerManager.SqlStartupException("ContainerStartFailed", "refused"))
+            .when(serverManager).createDatabase(any(), eq("appdb"));
+        String database = SERVER_URL.replace("?", "/databases/appdb?");
+
+        given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{}}")
+            .when().put(database).then().statusCode(500);
+        given().when().get(database).then().statusCode(404);
+    }
+
     private static void awaitSucceeded(String operationLocation, Duration timeout)
             throws InterruptedException {
         Instant deadline = Instant.now().plus(timeout);

@@ -234,6 +234,53 @@ class SqlServerManagerTest {
     }
 
     @Test
+    void aDatabaseIsCreatedIfMissingWithItsNameEscapedForBothPlacesItIsUsed() {
+        when(containers.execInContainer(eq("cid-1"), anyList(), any(String[].class))).thenReturn(OK);
+
+        manager.createDatabase(server("sqladmin"), "it's]db");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<String[]> command = ArgumentCaptor.forClass(String[].class);
+        verify(containers).execInContainer(eq("cid-1"), env.capture(), command.capture());
+        assertThat(env.getValue(), hasItem("FLOCI_DB=it's]]db"));
+        assertThat(env.getValue(), hasItem("FLOCI_DB_NAME=it''s]db"));
+        assertThat(env.getValue(), hasItem("SQLCMDPASSWORD=" + PASSWORD));
+        assertThat(String.join(" ", command.getValue()),
+            containsString("IF DB_ID(N'$(FLOCI_DB_NAME)') IS NULL CREATE DATABASE [$(FLOCI_DB)]"));
+    }
+
+    @Test
+    void aDropRollsBackOpenConnectionsFirst() {
+        when(containers.execInContainer(eq("cid-1"), anyList(), any(String[].class))).thenReturn(OK);
+
+        manager.dropDatabase(server("sqladmin"), "appdb");
+
+        ArgumentCaptor<String[]> command = ArgumentCaptor.forClass(String[].class);
+        verify(containers).execInContainer(eq("cid-1"), anyList(), command.capture());
+        String argv = String.join(" ", command.getValue());
+        assertThat(argv, containsString("SET SINGLE_USER WITH ROLLBACK IMMEDIATE"));
+        assertThat(argv, containsString("DROP DATABASE [$(FLOCI_DB)]"));
+    }
+
+    @Test
+    void theSystemDatabasesAreNeverCreatedOrDropped() {
+        manager.createDatabase(server("sqladmin"), "master");
+        manager.dropDatabase(server("sqladmin"), "TempDB");
+
+        verify(containers, never()).execInContainer(anyString(), anyList(), any(String[].class));
+    }
+
+    @Test
+    void aRefusedDatabaseCreateFails() {
+        when(containers.execInContainer(eq("cid-1"), anyList(), any(String[].class)))
+            .thenReturn(new ContainerLifecycleManager.ExecResult(1, "Msg 1801: Database already exists"));
+
+        assertThrows(SqlServerManager.SqlStartupException.class,
+            () -> manager.createDatabase(server("sqladmin"), "appdb"));
+    }
+
+    @Test
     void thePasswordPolicyIsSqlServersThreeOfFourCategories() {
         assertTrue(SqlServerManager.meetsPasswordPolicy("FlociAz_Strong123!"));
         assertTrue(SqlServerManager.meetsPasswordPolicy("lowerUPPER123"));

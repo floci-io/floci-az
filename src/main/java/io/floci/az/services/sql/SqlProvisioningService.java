@@ -8,10 +8,12 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -111,6 +113,9 @@ public class SqlProvisioningService {
     private void provision(String operationId, SqlState.SqlServerEntry desired) {
         try {
             SqlState.SqlServerEntry ready = serverManager.startServer(desired);
+            // Before the server is marked Ready: a /connect that sees it Ready hands out connection strings, and
+            // their client must find every stored database already there.
+            Set<String> created = createStoredDatabases(ready, Set.of());
             boolean superseded;
             synchronized (this) {
                 // Only the container is taken from the start: the children and fields stored now are kept.
@@ -119,6 +124,8 @@ public class SqlProvisioningService {
                 if (!superseded) {
                     state.putDatabase(desired.serverName(),
                         SqlState.SqlDatabaseEntry.master(desired.serverName()));
+                    // A database PUT while the first pass ran found the server not Ready and only stored it.
+                    createStoredDatabases(ready, created);
                     complete(operationId, "Succeeded", null, null);
                 }
             }
@@ -132,6 +139,29 @@ public class SqlProvisioningService {
         } finally {
             futures.remove(operationId);
         }
+    }
+
+    /**
+     * Creates, in the server that just started, the databases its state holds: those PUT while it was starting, and
+     * a restored server's, whose container comes back empty. A failure is logged, not thrown: the server itself is
+     * up, and a later PUT of the database creates it.
+     */
+    private Set<String> createStoredDatabases(SqlState.SqlServerEntry started, Set<String> alreadyCreated) {
+        Set<String> created = new HashSet<>(alreadyCreated);
+        state.getServer(started.serverName()).ifPresent(current -> {
+            for (SqlState.SqlDatabaseEntry database : current.databases().values()) {
+                if (!created.add(database.databaseName().toLowerCase())) {
+                    continue;
+                }
+                try {
+                    serverManager.createDatabase(started, database.databaseName());
+                } catch (RuntimeException e) {
+                    LOG.errorf(e, "Could not create database %s on SQL server %s", database.databaseName(),
+                        started.serverName());
+                }
+            }
+        });
+        return created;
     }
 
     private void stopSupersededServer(

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -19,7 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -69,6 +73,61 @@ class SqlProvisioningServiceTest {
         assertEquals("Ready", state.getServer("async-server").orElseThrow().provisioningState());
         assertTrue(state.databaseExists("async-server", "master"));
         verify(manager).startServer(desired);
+    }
+
+    @Test
+    void theDatabasesInStateAreCreatedBeforeTheOperationSucceeds() throws Exception {
+        SqlState state = new SqlState(SqlStateTest.over(new InMemoryStorage<>()));
+        SqlServerManager manager = mock(SqlServerManager.class);
+        when(manager.startServer(any())).thenAnswer(invocation ->
+            ((SqlState.SqlServerEntry) invocation.getArgument(0)).withContainer("container-id", 14330, "localhost"));
+        doThrow(new SqlServerManager.SqlStartupException("ContainerStartFailed", "refused"))
+            .when(manager).createDatabase(any(), eq("broken"));
+        service = new SqlProvisioningService(state, manager, Executors.newSingleThreadExecutor());
+        SqlState.SqlServerEntry desired = server("replay-server");
+        state.putServer(desired);
+        state.putDatabase("replay-server", SqlState.SqlDatabaseEntry.create("appdb", "replay-server",
+            null, null, null));
+        state.putDatabase("replay-server", SqlState.SqlDatabaseEntry.create("broken", "replay-server",
+            null, null, null));
+
+        SqlProvisioningService.SqlProvisioningOperation completed =
+            awaitTerminal(service.begin(desired).id(), Duration.ofSeconds(5));
+
+        assertEquals("Succeeded", completed.status());
+        verify(manager).createDatabase(any(), eq("appdb"));
+        verify(manager).createDatabase(any(), eq("broken"));
+    }
+
+    @Test
+    void storedDatabasesExistBeforeTheServerIsReadyAndOnesStoredMeanwhileFollow() throws Exception {
+        SqlState state = new SqlState(SqlStateTest.over(new InMemoryStorage<>()));
+        SqlServerManager manager = mock(SqlServerManager.class);
+        when(manager.startServer(any())).thenAnswer(invocation ->
+            ((SqlState.SqlServerEntry) invocation.getArgument(0)).withContainer("container-id", 14330, "localhost"));
+        List<String> stateWhenCreated = new ArrayList<>();
+        doAnswer(invocation -> {
+            String name = invocation.getArgument(1);
+            stateWhenCreated.add(name + ":" + state.getServer("ordered-server").orElseThrow().provisioningState());
+            if (name.equals("appdb")) {
+                // A database PUT while the first pass runs finds the server not Ready and only stores it.
+                state.putDatabase("ordered-server", SqlState.SqlDatabaseEntry.create("late", "ordered-server",
+                    null, null, null));
+            }
+            return null;
+        }).when(manager).createDatabase(any(), any());
+        service = new SqlProvisioningService(state, manager, Executors.newSingleThreadExecutor());
+        SqlState.SqlServerEntry desired = server("ordered-server");
+        state.putServer(desired);
+        state.putDatabase("ordered-server", SqlState.SqlDatabaseEntry.create("appdb", "ordered-server",
+            null, null, null));
+
+        assertEquals("Succeeded", awaitTerminal(service.begin(desired).id(), Duration.ofSeconds(5)).status());
+
+        assertTrue(stateWhenCreated.contains("appdb:Creating"), "created before Ready: " + stateWhenCreated);
+        assertTrue(stateWhenCreated.stream().anyMatch(entry -> entry.startsWith("late:")),
+            "a database stored during the first pass is created too: " + stateWhenCreated);
+        assertEquals(1, stateWhenCreated.stream().filter(entry -> entry.startsWith("appdb:")).count());
     }
 
     @Test
