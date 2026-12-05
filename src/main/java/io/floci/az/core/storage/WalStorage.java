@@ -118,14 +118,16 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
         }
     }
 
+    // Writers are serialised, but get, scan and keys read the map without locking, so a
+    // concurrent reader can see the deletes applied before the puts.
     @Override
-    public void applyBatch(Map<K, V> puts, Set<K> deletes) {
+    public void apply(StorageBatch<K, V> batch) {
         compactionLock.readLock().lock();
         try {
             synchronized (mutationLock) {
-                appendBatch(puts, deletes);
-                deletes.forEach(store::remove);
-                store.putAll(puts);
+                appendBatch(batch.puts(), batch.deletes());
+                batch.deletes().forEach(store::remove);
+                store.putAll(batch.puts());
             }
         } finally {
             compactionLock.readLock().unlock();

@@ -75,11 +75,13 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
         }
     }
 
+    // Writers are serialised, but get, scan and keys read the map without locking, so a
+    // concurrent reader can see the deletes applied before the puts.
     @Override
-    public void applyBatch(Map<K, V> puts, Set<K> deletes) {
+    public void apply(StorageBatch<K, V> batch) {
         synchronized (mutationLock) {
-            deletes.forEach(store::remove);
-            store.putAll(puts);
+            batch.deletes().forEach(store::remove);
+            store.putAll(batch.puts());
             dirty.set(true);
         }
     }
