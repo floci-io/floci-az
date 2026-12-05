@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -116,6 +117,9 @@ public class CosmosQueryEngine {
         // SUM / AVG / MIN / MAX without GROUP BY — scalar aggregate
         if (q.aggregateType() != null && q.groupBy().isEmpty()) {
             Object value = computeAggregate(q.aggregateType(), q.aggregateField(), filtered);
+            if (value == null && isMinMax(q.aggregateType())) {
+                return new QueryResult(List.of(), 0); // MIN / MAX of no values is undefined
+            }
             return new QueryResult(List.of(value != null ? value : 0L), 1);
         }
 
@@ -1210,6 +1214,7 @@ public class CosmosQueryEngine {
 
     private Object computeAggregate(String type, String field, List<Map<String, Object>> docs) {
         if ("COUNT".equals(type)) return (long) docs.size();
+        if ("MIN".equals(type) || "MAX".equals(type)) return minMax(type, field, docs);
 
         List<Double> values = docs.stream()
                 .map(doc -> resolve(doc, field))
@@ -1225,16 +1230,30 @@ public class CosmosQueryEngine {
                 yield isWholeNumber(sum) ? (long) sum : sum;
             }
             case "AVG" -> values.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-            case "MIN" -> {
-                double min = values.stream().mapToDouble(Double::doubleValue).min().getAsDouble();
-                yield isWholeNumber(min) ? (long) min : min;
-            }
-            case "MAX" -> {
-                double max = values.stream().mapToDouble(Double::doubleValue).max().getAsDouble();
-                yield isWholeNumber(max) ? (long) max : max;
-            }
             default -> null;
         };
+    }
+
+    // MIN / MAX take strings and booleans too; across types: boolean < number < string
+    private Object minMax(String type, String field, List<Map<String, Object>> docs) {
+        Comparator<Object> order = Comparator.comparingInt(this::minMaxTypeRank).thenComparing(this::compareValues);
+        Stream<Object> values = docs.stream()
+                .map(doc -> resolve(doc, field))
+                .filter(v -> minMaxTypeRank(v) >= 0);
+        Optional<Object> result = "MIN".equals(type) ? values.min(order) : values.max(order);
+        return result.map(v -> v instanceof Number n && isWholeNumber(n.doubleValue())
+                ? (Object) n.longValue() : v).orElse(null);
+    }
+
+    private int minMaxTypeRank(Object v) {
+        if (v instanceof Boolean) return 0;
+        if (v instanceof Number) return 1;
+        if (v instanceof String) return 2;
+        return -1;
+    }
+
+    private static boolean isMinMax(String type) {
+        return "MIN".equals(type) || "MAX".equals(type);
     }
 
     private boolean isWholeNumber(double d) {
@@ -1282,7 +1301,9 @@ public class CosmosQueryEngine {
                     AggregateExpr agg = parseAggregateExpr(expr);
                     if (agg != null) {
                         Object val = computeAggregate(agg.type(), agg.field(), group);
-                        row.put(agg.alias(), val != null ? val : 0L);
+                        if (val != null || !isMinMax(agg.type())) {
+                            row.put(agg.alias(), val != null ? val : 0L);
+                        }
                     }
                 }
             }
