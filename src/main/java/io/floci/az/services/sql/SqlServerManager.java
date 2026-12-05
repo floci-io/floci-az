@@ -46,7 +46,7 @@ public class SqlServerManager {
     private static final int STARTUP_LOG_TAIL = 300;
     private static final long PROBE_INTERVAL_MILLIS = 1_000L;
     /** How long a password change whose exec outlived its wait gets to land before it is reported unknown. */
-    private static final long UNSETTLED_CHANGE_WAIT_MILLIS = 30_000L;
+    static final long UNSETTLED_CHANGE_WAIT_MILLIS = 30_000L;
 
     private final EmulatorConfig config;
     private final ContainerLifecycleManager containerManager;
@@ -59,6 +59,15 @@ public class SqlServerManager {
 
     /** containerId -> the fixed host port claimed for it, so the claim is released with the container. */
     private final ConcurrentHashMap<String, Integer> claimedPorts = new ConcurrentHashMap<>();
+
+    /**
+     * containerId -> a password change whose outcome was reported unknown. Its exec was not stopped, so it can
+     * land after the request gave up and leave {@code sa} on a password the server entry does not store.
+     */
+    private final ConcurrentHashMap<String, String> unsettledPasswords = new ConcurrentHashMap<>();
+
+    /** {@link #UNSETTLED_CHANGE_WAIT_MILLIS}, shortened by tests. */
+    long unsettledChangeWaitMillis = UNSETTLED_CHANGE_WAIT_MILLIS;
 
     @Inject
     public SqlServerManager(EmulatorConfig config,
@@ -215,29 +224,53 @@ public class SqlServerManager {
      */
     public void rotateAdminPassword(SqlState.SqlServerEntry entry, String newPassword) {
         String login = entry.administratorLogin();
+        String containerId = entry.containerId();
+        String saPassword = currentSaPassword(entry);
         String sql = isSa(login)
             ? "ALTER LOGIN [sa] WITH PASSWORD = N'$(FLOCI_PWD)'"
             : "ALTER LOGIN [$(FLOCI_LOGIN)] WITH PASSWORD = N'$(FLOCI_PWD)'; "
                 + "ALTER LOGIN [sa] WITH PASSWORD = N'$(FLOCI_PWD)'";
-        ContainerLifecycleManager.ExecResult result = runAsSa(entry.containerId(),
-            entry.administratorLoginPassword(),
+        ContainerLifecycleManager.ExecResult result = runAsSa(containerId, saPassword,
             Map.of("FLOCI_LOGIN", bracketed(login), "FLOCI_PWD", quoted(newPassword)), sql);
         if (!result.finished()) {
             // The exec outlived its wait but was not stopped, so the change may still land: wait for the new
             // password to work before reporting either way.
-            if (awaitPassword(entry.containerId(), newPassword)) {
+            if (awaitPassword(containerId, newPassword)) {
+                unsettledPasswords.remove(containerId);
                 return;
             }
+            // Remembered so the next change can still log in as sa if this one lands after the request gives up.
+            unsettledPasswords.put(containerId, newPassword);
             throw new SqlStartupException("ContainerStartFailed", "SQL Server did not finish changing the "
                 + "administrator password in time, and its outcome is unknown; send the update again to settle it.");
         }
-        if (result.exitCode() != 0 && loginSucceeds(entry.containerId(), newPassword)) {
+        if (result.exitCode() != 0 && loginSucceeds(containerId, newPassword)) {
             // The old password no longer logs in but the new one does: an earlier attempt landed after its request
             // gave up, and this retry settles it.
+            unsettledPasswords.remove(containerId);
             return;
         }
-        ensureSucceeded(result, "change the administrator password", newPassword, entry.administratorLoginPassword());
+        ensureSucceeded(result, "change the administrator password", newPassword, saPassword);
+        unsettledPasswords.remove(containerId);
         LOG.infof("SQL Server administrator password changed: server=%s", entry.serverName());
+    }
+
+    /**
+     * The password {@code sa} logs in with now: the stored one, unless an earlier change reported unknown has
+     * since landed, in which case it is that change's password. Either way the next change applies to both logins.
+     */
+    private String currentSaPassword(SqlState.SqlServerEntry entry) {
+        String stored = entry.administratorLoginPassword();
+        String unsettled = unsettledPasswords.get(entry.containerId());
+        if (unsettled == null || unsettled.equals(stored) || loginSucceeds(entry.containerId(), stored)) {
+            return stored;
+        }
+        if (loginSucceeds(entry.containerId(), unsettled)) {
+            LOG.infof("An earlier SQL Server administrator password change landed late: server=%s",
+                entry.serverName());
+            return unsettled;
+        }
+        return stored;
     }
 
     public void stopServer(SqlState.SqlServerEntry entry) {
@@ -248,6 +281,7 @@ public class SqlServerManager {
         // hiccup, every caller swallows that, and the delete path has already dropped the
         // server from state, so nothing would ever retry the release.
         managedContainers.remove(entry.containerId());
+        unsettledPasswords.remove(entry.containerId());
         Integer claimed = claimedPorts.remove(entry.containerId());
         if (claimed != null) {
             releaseClaimedPort(claimed);
@@ -326,9 +360,9 @@ public class SqlServerManager {
         }
     }
 
-    /** Whether {@code sa} logs in with {@code password} within {@link #UNSETTLED_CHANGE_WAIT_MILLIS}. */
+    /** Whether {@code sa} logs in with {@code password} within {@link #unsettledChangeWaitMillis}. */
     private boolean awaitPassword(String containerId, String password) {
-        long deadline = System.currentTimeMillis() + UNSETTLED_CHANGE_WAIT_MILLIS;
+        long deadline = System.currentTimeMillis() + unsettledChangeWaitMillis;
         while (true) {
             if (loginSucceeds(containerId, password)) {
                 return true;

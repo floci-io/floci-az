@@ -200,6 +200,40 @@ class SqlServerManagerTest {
     }
 
     @Test
+    void aChangeThatLandsAfterItsRequestGaveUpDoesNotStrandTheNextChange() {
+        String thirdPassword = "Third_Strong789!";
+        String[] saPassword = {PASSWORD};
+        boolean[] firstChangeLanded = {false};
+        when(containers.execInContainer(eq("cid-1"), anyList(), any(String[].class)))
+            .thenAnswer(invocation -> {
+                List<String> env = invocation.getArgument(1);
+                if (!env.contains("SQLCMDPASSWORD=" + saPassword[0])) {
+                    return new ContainerLifecycleManager.ExecResult(1, "Login failed for user 'sa'");
+                }
+                if (!command(invocation.getArguments()).contains("ALTER LOGIN")) {
+                    return OK;
+                }
+                String target = env.contains("FLOCI_PWD=" + NEW_PASSWORD) ? NEW_PASSWORD : thirdPassword;
+                if (NEW_PASSWORD.equals(target) && !firstChangeLanded[0]) {
+                    // The first change outlives every wait and is reported unknown.
+                    return new ContainerLifecycleManager.ExecResult(-1, "");
+                }
+                saPassword[0] = target;
+                return OK;
+            });
+        manager.unsettledChangeWaitMillis = 0;
+
+        assertThrows(SqlServerManager.SqlStartupException.class,
+            () -> manager.rotateAdminPassword(server("sqladmin"), NEW_PASSWORD));
+        // The request gave up, the stored password stays the old one, and then the change lands.
+        firstChangeLanded[0] = true;
+        saPassword[0] = NEW_PASSWORD;
+
+        assertDoesNotThrow(() -> manager.rotateAdminPassword(server("sqladmin"), thirdPassword));
+        assertThat(saPassword[0], equalTo(thirdPassword));
+    }
+
+    @Test
     void thePasswordPolicyIsSqlServersThreeOfFourCategories() {
         assertTrue(SqlServerManager.meetsPasswordPolicy("FlociAz_Strong123!"));
         assertTrue(SqlServerManager.meetsPasswordPolicy("lowerUPPER123"));
