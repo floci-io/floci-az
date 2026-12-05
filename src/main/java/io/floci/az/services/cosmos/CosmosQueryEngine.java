@@ -73,7 +73,8 @@ public class CosmosQueryEngine {
             boolean distinct,            // SELECT DISTINCT
             List<String> groupBy,        // GROUP BY field expressions (empty = no GROUP BY)
             boolean wrappedCountProjection,
-            String rootAlias
+            String rootAlias,
+            boolean aggregateObject      // SELECT COUNT(1) AS n, MAX(c.x) AS m (no VALUE, no GROUP BY)
     ) {}
 
     public record QueryResult(List<Object> items, int count) {}
@@ -103,6 +104,21 @@ public class CosmosQueryEngine {
         List<Map<String, Object>> filtered = documents.stream()
                 .filter(doc -> q.whereClause() == null || evalExpr(doc, q.whereClause()))
                 .collect(Collectors.toCollection(ArrayList::new));
+
+        // Aggregates in an object projection — one row, keyed by alias
+        if (q.aggregateObject()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            for (int i = 0; i < q.selectFields().size(); i++) {
+                String expr = q.selectFields().get(i);
+                AggregateExpr agg = parseAggregateExpr(expr);
+                String alias = ALIAS_PATTERN.matcher(expr).find() ? agg.alias() : "$" + (i + 1);
+                Object value = computeAggregate(agg.type(), agg.field(), filtered);
+                if (value != null) {
+                    row.put(alias, value);
+                }
+            }
+            return new QueryResult(List.of(row), 1);
+        }
 
         // COUNT(1) / COUNT(*) — scalar
         if (q.countQuery()) {
@@ -167,7 +183,8 @@ public class CosmosQueryEngine {
                     "Continuation cannot be resumed: " + ridless + " document(s) have no _rid");
         }
         if (legacyOffset || ridless > 0
-                || q.countQuery() || q.aggregateType() != null || !q.groupBy().isEmpty() || q.distinct()) {
+                || q.countQuery() || q.aggregateObject() || q.aggregateType() != null
+                || !q.groupBy().isEmpty() || q.distinct()) {
             List<Object> items = execute(q, documents).items();
             int start = (int) Math.min(consumed, items.size());
             int size = pageSize(items.size() - start, maxItemCount);
@@ -256,6 +273,7 @@ public class CosmosQueryEngine {
             "(?is)EXISTS\\s*\\(\\s*SELECT\\s+VALUE\\s+(\\w+)\\s+"
                     + "FROM\\s+\\1\\s+IN\\s+([\\w.]+)"
                     + "(?:\\s+WHERE\\s+(.+))?\\s*\\)");
+    private static final Pattern ALIAS_PATTERN = Pattern.compile("(?i)\\)\\s+AS\\s+\\S+$");
     private static final Pattern DOTNET_WRAPPED_COUNT_PATTERN = Pattern.compile(
             "(?i)^SELECT\\s+VALUE\\s+\\[\\{\\s*\"item\"\\s*:\\s*COUNT\\s*\\((?:1|\\*)\\)\\s*}]\\s+FROM\\b");
 
@@ -327,8 +345,10 @@ public class CosmosQueryEngine {
             }
         }
 
+        List<String> aggregateItems = groupBy.isEmpty() ? aggregateSelectItems(sql, upper, fromIdx) : null;
+
         // COUNT query: only true when there is no GROUP BY
-        boolean countQuery = groupBy.isEmpty()
+        boolean countQuery = groupBy.isEmpty() && aggregateItems == null
                 && (upper.contains("COUNT(1)") || upper.contains("COUNT(*)"));
         boolean wrappedCountProjection = countQuery && DOTNET_WRAPPED_COUNT_PATTERN.matcher(sql).find();
 
@@ -339,7 +359,9 @@ public class CosmosQueryEngine {
         String aggregateType  = null;
         String aggregateField = null;
 
-        if (!countQuery) {
+        if (aggregateItems != null) {
+            selectFields = aggregateItems;
+        } else if (!countQuery) {
             int selectKw  = indexOfKeyword(upper, "SELECT", 0);
             int selectEnd = fromIdx >= 0 ? fromIdx : sql.length();
             if (selectKw >= 0) {
@@ -375,7 +397,20 @@ public class CosmosQueryEngine {
         }
 
         return new ParsedQuery(countQuery, selectValue, selectFields, where, orderBy, top, offset, limit,
-                aggregateType, aggregateField, distinct, groupBy, wrappedCountProjection, rootAlias);
+                aggregateType, aggregateField, distinct, groupBy, wrappedCountProjection, rootAlias,
+                aggregateItems != null);
+    }
+
+    /** The SELECT items when every one of them is an aggregate and there is no VALUE, else null. */
+    private List<String> aggregateSelectItems(String sql, String upper, int fromIdx) {
+        int selectKw = indexOfKeyword(upper, "SELECT", 0);
+        if (selectKw < 0) return null;
+        String selectClause = sql.substring(selectKw + 6, fromIdx >= 0 ? fromIdx : sql.length()).trim();
+        if (selectClause.toUpperCase().startsWith("VALUE ")) return null;
+        List<String> items = splitTopLevel(selectClause, ',').stream()
+                .map(String::trim).filter(s -> !s.isEmpty()).toList();
+        if (items.isEmpty() || !items.stream().allMatch(item -> parseAggregateExpr(item) != null)) return null;
+        return items;
     }
 
     // -----------------------------------------------------------------------
