@@ -22,6 +22,8 @@ against a real SQL Server 2025 container.
 - **Name availability check**: `POST .../checkNameAvailability`
 - **Data-plane providers**: `none` (default), `managed`, and reserved `external`
 - **Asynchronous managed provisioning**: server `PUT` returns `202` with Azure `Location` polling
+- **Administrator login**: managed mode creates the server's `administratorLogin` in SQL Server as a sysadmin,
+  and applies a changed `administratorLoginPassword` there too (see [Logins](#logins))
 - **Connection strings**: managed mode returns JDBC, ADO.NET, pyodbc, and EF Core strings
 - **EULA guard**: managed server creation requires `FLOCI_AZ_SERVICES_SQL_ACCEPT_EULA=Y`
 
@@ -119,7 +121,7 @@ curl -s -X PUT \
   -d '{
     "location": "eastus",
     "properties": {
-      "administratorLogin": "sa",
+      "administratorLogin": "sqladmin",
       "administratorLoginPassword": "YourStrong!Passw0rd"
     }
   }'
@@ -141,7 +143,7 @@ Response:
   "server": "myserver",
   "host": "localhost",
   "port": 59743,
-  "jdbcUrl": "jdbc:sqlserver://localhost:59743;databaseName=master;user=sa;password=YourStrong!Passw0rd;encrypt=true;trustServerCertificate=true;",
+  "jdbcUrl": "jdbc:sqlserver://localhost:59743;databaseName=master;user=sqladmin;password=YourStrong!Passw0rd;encrypt=true;trustServerCertificate=true;",
   "connectionString": "Server=tcp:localhost,59743;Initial Catalog=master;...",
   "pyodbc": "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost,59743;...",
   "entityFramework": "Server=localhost,59743;Database=master;..."
@@ -161,7 +163,7 @@ curl -s -X PUT \
 
 ```java
 String jdbcUrl = "jdbc:sqlserver://localhost:59743;"
-               + "databaseName=mydb;user=sa;password=YourStrong!Passw0rd;"
+               + "databaseName=mydb;user=sqladmin;password=YourStrong!Passw0rd;"
                + "encrypt=true;trustServerCertificate=true;";
 
 try (Connection conn = DriverManager.getConnection(jdbcUrl);
@@ -269,6 +271,21 @@ try (Connection conn = DriverManager.getConnection(jdbcUrl);
 
 ---
 
+## Logins
+
+In managed mode the SQL Server container starts with only its built-in `sa` login. Once SQL Server accepts
+logins, floci-az creates the server's `administratorLogin` with `administratorLoginPassword` and adds it to the
+`sysadmin` role, so the login and password you created the server with are the ones that connect, as in Azure.
+`sa` keeps the same password. A server `PUT` that changes the password changes it for both logins inside SQL
+Server before the new one is stored; if SQL Server refuses, the old password stays.
+
+The password has to meet SQL Server's policy: 8 to 128 characters, from at least three of uppercase letters,
+lowercase letters, digits and symbols. A server `PUT` with a password outside it answers `400 PasswordNotComplex`
+and starts no container. The server is reported `Ready` only after a login succeeds, so a container that exits
+during startup ends the operation `Failed` instead.
+
+---
+
 ## Getting the Port
 
 The container port is dynamically assigned by the OS. Retrieve it from:
@@ -281,7 +298,12 @@ PORT=$(curl -s "http://localhost:4577/devstoreaccount1-sql/servers/myserver/conn
 ```
 
 ARM resources intentionally omit the emulator-specific port. Use `/connect` for reachable endpoint
-details in data-plane modes.
+details in data-plane modes. `{server}.database.windows.net` is real Azure's name and does not reach floci-az.
+
+When floci-az itself runs in Docker, the default endpoint mode (`auto`) reports the SQL container's name and
+port 1433, which only containers on the same Docker network can reach. To connect from the machine running
+Docker, start floci-az with `FLOCI_AZ_DOCKER_ENDPOINT_MODE=published`: `/connect` then reports the Docker host
+and the container's published port. `FLOCI_AZ_HOSTNAME` does not change the SQL endpoint.
 
 ---
 

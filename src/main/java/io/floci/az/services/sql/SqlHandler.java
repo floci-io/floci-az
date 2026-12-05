@@ -71,6 +71,7 @@ import static io.floci.az.config.EmulatorConfig.SqlDataPlaneProvider.NONE;
 public class SqlHandler implements AzureServiceHandler, Resettable, ResourceIndexContributor, GlobalNameSource {
 
     private static final Logger LOG = Logger.getLogger(SqlHandler.class);
+    private static final String PASSWORD_NOT_COMPLEX = "PasswordNotComplex";
     private static final String TYPE = "Microsoft.Sql/servers";
     private static final TypeReference<Map<String, Object>> PROPERTIES = new TypeReference<>() { };
 
@@ -309,6 +310,13 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                 }
 
                 serverManager.requireEulaAccepted();
+                // A real SQL Server enforces its password policy and exits on a password that breaks it, so refuse
+                // that password here, before a container is spent on it.
+                boolean passwordChanged = current.isEmpty()
+                    || !password.equals(current.get().administratorLoginPassword());
+                if (passwordChanged && !SqlServerManager.meetsPasswordPolicy(password)) {
+                    return passwordNotComplex();
+                }
                 if (current.isPresent() && "Creating".equals(current.get().provisioningState())) {
                     Optional<SqlProvisioningService.SqlProvisioningOperation> active =
                         provisioningService.activeOperation(serverName);
@@ -326,6 +334,14 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                 if (current.isPresent()
                         && "Ready".equals(current.get().provisioningState())
                         && hasDataPlaneRuntime(current.get())) {
+                    if (passwordChanged) {
+                        // Applied in SQL Server first: if it refuses, the stored password stays the one that works.
+                        try {
+                            serverManager.rotateAdminPassword(current.get(), password);
+                        } catch (SqlServerManager.SqlStartupException refused) {
+                            return ArmErrors.error(500, refused.code(), refused.getMessage());
+                        }
+                    }
                     SqlState.SqlServerEntry updated = desiredEntry(current, serverName, sub, rg,
                         location, login, password, tags, access, "Ready");
                     state.updateServer(updated);
@@ -362,7 +378,8 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
     private Response operationResponse(AzureRequest request,
                                        SqlProvisioningService.SqlProvisioningOperation operation) {
         if (operation.errorCode() != null) {
-            return ArmErrors.error(500, operation.errorCode(), operation.errorMessage());
+            int status = PASSWORD_NOT_COMPLEX.equals(operation.errorCode()) ? 400 : 500;
+            return ArmErrors.error(status, operation.errorCode(), operation.errorMessage());
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", operation.id());
@@ -996,6 +1013,12 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
 
     private static Response notFound(String message) {
         return ArmErrors.notFound(message);
+    }
+
+    /** {@code PasswordNotComplex}, one of the 400 codes Servers_CreateOrUpdate declares (2023-08-01-preview). */
+    private static Response passwordNotComplex() {
+        return ArmErrors.error(400, PASSWORD_NOT_COMPLEX, "The provided password is not complex enough. It needs "
+            + "8 to 128 characters, from at least three of uppercase letters, lowercase letters, digits and symbols.");
     }
 
     private static Response badRequest(String message) {
