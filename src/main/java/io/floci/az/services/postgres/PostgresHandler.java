@@ -459,10 +459,12 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     entry = current.get();
                 } else {
                     entry = serverManager.startServer(claimed);
+                    // Before the container is published: once attached, a request that sees it skips the lock
+                    // and could connect to a recorded database that is not created yet.
+                    createRecordedDatabases(entry);
                     Optional<PostgresState.ServerEntry> attached = state.attachContainer(entry);
                     if (attached.isPresent()) {
                         entry = attached.get();
-                        createRecordedDatabases(entry);
                     } else {
                         // Deleted while its container started: writing it back would resurrect
                         // a name another subscription may have claimed since.
@@ -1052,13 +1054,15 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                 return current;
             }
             PostgresState.ServerEntry started = serverManager.startServer(current);
+            // Before the container is published: once attached, a /connect that sees it returns without the lock,
+            // and its client must find every recorded database already there.
+            createRecordedDatabases(started);
             Optional<PostgresState.ServerEntry> attached = state.attachContainer(started);
             if (attached.isEmpty()) {
                 // Deleted while its container started, which delete does not wait for.
                 stopQuietly(started);
                 return entry;
             }
-            createRecordedDatabases(attached.get());
             return attached.get();
         }
     }

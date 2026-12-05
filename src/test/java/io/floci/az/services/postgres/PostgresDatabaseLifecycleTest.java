@@ -7,6 +7,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -184,5 +186,23 @@ class PostgresDatabaseLifecycleTest {
 
         verify(serverManager, times(2)).startServer(any());
         verify(serverManager, times(2)).createDatabase(any(), eq("appdb"));
+    }
+
+    @Test
+    void aRestoredServersDatabasesExistBeforeItsContainerIsPublished() {
+        given().contentType("application/json").body(DATABASE_BODY)
+                .when().put(BASE + "db-pg/databases/appdb" + API).then().statusCode(202);
+        PostgresState.ServerEntry stored = state.getServer("db-pg").orElseThrow();
+        state.putServer(stored.withContainer(null, 0, null));
+        List<String> publishedWhileCreating = new ArrayList<>();
+        doAnswer(invocation -> {
+            publishedWhileCreating.add(String.valueOf(state.getServer("db-pg").orElseThrow().containerId()));
+            return null;
+        }).when(serverManager).createDatabase(any(), eq("appdb"));
+
+        given().when().get("/devstoreaccount1-postgres/flexibleServers/db-pg/connect").then().statusCode(200);
+
+        // A /connect that sees the container skips the lock, so the database must exist before it is attached.
+        assertEquals(List.of("null"), publishedWhileCreating);
     }
 }
