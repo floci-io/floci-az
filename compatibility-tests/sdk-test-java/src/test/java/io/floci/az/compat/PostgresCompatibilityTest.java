@@ -186,22 +186,11 @@ class PostgresCompatibilityTest {
     void jdbcDdlAndDml() throws Exception {
         assumeTrue(appJdbcUrl != null, "server setup did not complete — skipping");
 
-        // The emulator registers the database in state but does NOT execute CREATE DATABASE
-        // inside the container — that is the application's responsibility (Flyway, Liquibase,
-        // migrations, etc.). We create it here to simulate what a migration tool would do.
-        // CREATE DATABASE cannot run while connected to the target db, so use the default one.
-        try (Connection admin = DriverManager.getConnection(defaultJdbcUrl)) {
-            admin.setAutoCommit(true);
-            boolean exists;
-            try (Statement st = admin.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT 1 FROM pg_database WHERE datname = '" + DB + "'")) {
-                exists = rs.next();
-            }
-            if (!exists) {
-                try (Statement st = admin.createStatement()) {
-                    st.execute("CREATE DATABASE " + DB);
-                }
-            }
+        // The ARM PUT created the database inside the server, as Azure does: connect to it straight away.
+        try (Connection admin = DriverManager.getConnection(defaultJdbcUrl);
+             Statement st = admin.createStatement();
+             ResultSet rs = st.executeQuery("SELECT 1 FROM pg_database WHERE datname = '" + DB + "'")) {
+            assertTrue(rs.next(), "the ARM PUT should have created database " + DB);
         }
 
         try (Connection conn = DriverManager.getConnection(appJdbcUrl)) {
@@ -315,6 +304,13 @@ class PostgresCompatibilityTest {
         HttpResponse<String> getResp = send("GET",
             ARM_BASE + "/flexibleServers/" + SERVER + "/databases/" + DB + API, null);
         assertEquals(404, getResp.statusCode());
+
+        assertNotNull(defaultJdbcUrl, "server setup did not record a jdbcUrl");
+        try (Connection admin = DriverManager.getConnection(defaultJdbcUrl);
+             Statement st = admin.createStatement();
+             ResultSet rs = st.executeQuery("SELECT 1 FROM pg_database WHERE datname = '" + DB + "'")) {
+            assertFalse(rs.next(), "the ARM DELETE should have dropped database " + DB);
+        }
     }
 
     @Test

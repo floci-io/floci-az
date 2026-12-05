@@ -22,7 +22,7 @@ Compatible with the `pgjdbc` (JDBC), `psycopg`, `Npgsql`, and any libpq-speaking
 - **Microsoft Entra administrators**: `.../administrators/{objectId}` keeps the principal's name, type and tenant;
   `PUT` answers `202`, `GET` `200`, and `DELETE` `204` whether or not there was one. They are stored, not applied:
   no database role is created for the principal
-- **Databases**: create, get, list, delete (metadata only, see note below)
+- **Databases**: create, get, list, delete; created and dropped in the server (see [Databases](#databases))
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Configurations**: get, list, put (server parameters stored as metadata)
 - **Name availability check**: `POST .../checkNameAvailability`. A server name is a global DNS name: the first
@@ -45,14 +45,16 @@ is a deliberate local-only difference; your production connection string still u
 
 ---
 
-## Databases are metadata-only
+## Databases
 
-Creating a `Microsoft.DBforPostgreSQL/flexibleServers/databases` resource records the
-database in the management plane but does **not** run `CREATE DATABASE` inside the
-container (the same model floci-az uses for Azure SQL). Create the real database/schema
-from your application or migration tooling (Flyway, Liquibase, EF Core, `psql`, etc.) using
-the connection details from the `/connect` endpoint. The default `postgres` database is
-always available.
+Creating a `Microsoft.DBforPostgreSQL/flexibleServers/databases` resource runs `CREATE DATABASE` inside the
+server's container, so the database accepts connections as soon as the `PUT` completes, as on Azure. Deleting it
+runs `DROP DATABASE ... WITH (FORCE)`, which closes its open connections first. `charset` and `collation` are kept
+as sent and read back, while the database itself takes the server's defaults. A server restored from persistent
+storage starts a fresh container on its first `/connect` or server `PUT`, and its databases are created again in
+it, empty. The default
+`postgres` database is always available. With `mocked: true` there is no container, so databases are metadata
+only.
 
 ---
 

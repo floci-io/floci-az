@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -44,6 +45,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PostgresServerManager {
 
     private static final Logger LOG = Logger.getLogger(PostgresServerManager.class);
+    /** The image's own databases: {@code POSTGRES_DB} and the two templates. Never created or dropped here. */
+    private static final Set<String> ENGINE_DATABASES = Set.of("postgres", "template0", "template1");
 
     private static final int PG_CONTAINER_PORT = 5432;
 
@@ -250,6 +253,77 @@ public class PostgresServerManager {
         String sql = verb + quoteIdentifier(login) + " WITH LOGIN SUPERUSER PASSWORD " + quoteLiteral(password);
         runAsAdmin(entry, sql, login, password, "Adding administrator login");
         LOG.infof("Added administrator login for PostgreSQL server %s", entry.serverName());
+    }
+
+    /**
+     * Creates a database the ARM resource names, unless it exists already: a retry, a replay after a restart, or
+     * one of the image's own. {@code CREATE DATABASE} has no {@code IF NOT EXISTS} and cannot run in a transaction,
+     * so the lookup and the create are two statements.
+     *
+     * @throws RuntimeException if the database was not created, or if it cannot be told whether it was
+     */
+    public void createDatabase(PostgresState.ServerEntry entry, String name) {
+        if (ENGINE_DATABASES.contains(name) || databaseExists(entry, name)) {
+            return;
+        }
+        String action = "Creating database '" + name + "'";
+        ContainerLifecycleManager.ExecResult result = runStatement(entry, "CREATE DATABASE " + quoteIdentifier(name));
+        if (!result.finished()) {
+            if (databaseExists(entry, name)) {
+                return;
+            }
+            throw new RuntimeException(action + " timed out for PostgreSQL server '" + entry.serverName() + "'");
+        }
+        if (result.exitCode() != 0) {
+            throw new RuntimeException(action + " failed for PostgreSQL server '" + entry.serverName() + "': "
+                + redact(result.output(), entry.administratorLoginPassword()));
+        }
+        LOG.infof("Created database %s on PostgreSQL server %s", name, entry.serverName());
+    }
+
+    /**
+     * Drops a database the ARM resource named, closing its open connections first ({@code WITH (FORCE)}, PostgreSQL
+     * 13 and later), as Azure's delete does. The image's own databases are never dropped.
+     *
+     * @throws RuntimeException if the database is still there afterwards, or it cannot be told
+     */
+    public void dropDatabase(PostgresState.ServerEntry entry, String name) {
+        if (ENGINE_DATABASES.contains(name)) {
+            return;
+        }
+        ContainerLifecycleManager.ExecResult result =
+            runStatement(entry, "DROP DATABASE IF EXISTS " + quoteIdentifier(name) + " WITH (FORCE)");
+        if (result.finished() && result.exitCode() == 0) {
+            LOG.infof("Dropped database %s on PostgreSQL server %s", name, entry.serverName());
+            return;
+        }
+        if (!result.finished() && !databaseExists(entry, name)) {
+            return;
+        }
+        throw new RuntimeException("Dropping database '" + name + "' failed for PostgreSQL server '"
+            + entry.serverName() + "': " + redact(result.output(), entry.administratorLoginPassword()));
+    }
+
+    private boolean databaseExists(PostgresState.ServerEntry entry, String name) {
+        ContainerLifecycleManager.ExecResult result = containerManager.execInContainer(
+            entry.containerId(),
+            List.of("PGPASSWORD=" + entry.administratorLoginPassword()),
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", entry.administratorLogin(), "-d", "postgres", "-tA", "-c",
+            "SELECT 1 FROM pg_database WHERE datname = " + quoteLiteral(name));
+        if (!result.finished() || result.exitCode() != 0) {
+            throw new RuntimeException("Could not look up database '" + name + "' on PostgreSQL server '"
+                + entry.serverName() + "': " + redact(result.output(), entry.administratorLoginPassword()));
+        }
+        return result.output() != null && result.output().strip().equals("1");
+    }
+
+    /** One statement as the server's admin role, outside a transaction, bounded by the server-side timeout. */
+    private ContainerLifecycleManager.ExecResult runStatement(PostgresState.ServerEntry entry, String sql) {
+        return containerManager.execInContainer(
+            entry.containerId(),
+            List.of("PGPASSWORD=" + entry.administratorLoginPassword(),
+                "PGOPTIONS=-c statement_timeout=" + ROTATION_STATEMENT_TIMEOUT_MS),
+            "psql", "-v", "ON_ERROR_STOP=1", "-U", entry.administratorLogin(), "-d", "postgres", "-c", sql);
     }
 
     private boolean roleExists(PostgresState.ServerEntry entry, String login) {
