@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.endsWith;
@@ -22,6 +23,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 /**
@@ -372,6 +374,61 @@ class CosmosArmServiceTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void aSystemAssignedIdentityGetsAPrincipalThatUpdatesKeep() {
+        String withIdentity = ACCOUNT_BODY.replace("\"tags\":", "\"identity\": {\"type\": \"SystemAssigned\"}, \"tags\":");
+        String principal = put(account("cosmos-msi"), withIdentity).then().statusCode(200)
+                .body("identity.type", equalTo("SystemAssigned"))
+                .body("identity.tenantId", notNullValue())
+                .extract().path("identity.principalId");
+        assertNotNull(principal);
+
+        put(account("cosmos-msi"), withIdentity).then().statusCode(200)
+                .body("identity.principalId", equalTo(principal));
+        given().contentType("application/json").body("{\"identity\": {\"type\": \"SystemAssigned\"}}")
+                .patch(account("cosmos-msi") + API).then().statusCode(200)
+                .body("identity.principalId", equalTo(principal));
+        given().contentType("application/json").body("{\"identity\": {\"type\": \"SystemAsigned\"}}")
+                .patch(account("cosmos-msi") + API).then().statusCode(400);
+        given().contentType("application/json").body("{\"identity\": {\"type\": \"None\"}}")
+                .patch(account("cosmos-msi") + API).then().statusCode(200)
+                .body("$", not(hasKey("identity")));
+    }
+
+    @Test
+    void aServerlessAccountRefusesThroughputBeforeWriting() {
+        put(account("cosmos-serverless"), ACCOUNT_BODY.replace("\"databaseAccountOfferType\": \"Standard\",",
+                "\"databaseAccountOfferType\": \"Standard\", \"capabilities\": [{\"name\": \"EnableServerless\"}],"))
+                .then().statusCode(200);
+
+        put(database("cosmos-serverless", "shop"), "{\"properties\": {\"resource\": {\"id\": \"shop\"},"
+                + " \"options\": {\"throughput\": 400}}}").then().statusCode(400);
+        given().get("/cosmos-serverless-cosmos/dbs/shop").then().statusCode(404);
+
+        createDatabase("cosmos-serverless", "shop");
+        put(container("cosmos-serverless", "shop", "orders"), CONTAINER_BODY.replace("\"options\": {}",
+                "\"options\": {\"autoscaleSettings\": {\"maxThroughput\": 4000}}")).then().statusCode(400);
+        given().get("/cosmos-serverless-cosmos/dbs/shop/colls/orders").then().statusCode(404);
+        put(container("cosmos-serverless", "shop", "orders"), CONTAINER_BODY).then().statusCode(200);
+    }
+
+    @Test
+    void aThroughputIsOneWholeNumberInOneMode() {
+        createAccount("cosmos-ru");
+        createDatabase("cosmos-ru", "shop");
+        put(container("cosmos-ru", "shop", "orders"), CONTAINER_BODY.replace("\"options\": {}",
+                "\"options\": {\"throughput\": 400.5}")).then().statusCode(400);
+        put(container("cosmos-ru", "shop", "orders"), CONTAINER_BODY.replace("\"options\": {}",
+                "\"options\": {\"throughput\": 4000000000}")).then().statusCode(400);
+        given().get("/cosmos-ru-cosmos/dbs/shop/colls/orders").then().statusCode(404);
+
+        put(container("cosmos-ru", "shop", "orders"), CONTAINER_BODY).then().statusCode(200);
+        put(container("cosmos-ru", "shop", "orders") + "/throughputSettings/default", "{\"properties\": {\"resource\":"
+                + " {\"throughput\": 400, \"autoscaleSettings\": {\"maxThroughput\": 4000}}}}").then().statusCode(400);
+        given().get(container("cosmos-ru", "shop", "orders") + "/throughputSettings/default" + API).then()
+                .statusCode(404);
     }
 
     @Test
