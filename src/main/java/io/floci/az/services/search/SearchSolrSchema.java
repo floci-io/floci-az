@@ -46,11 +46,18 @@ import java.util.zip.ZipOutputStream;
  * custom analyzer of the index is written out as Solr factories ({@link SearchAnalysis}). A field with a synonym map
  * gets a query analyzer with a synonym filter reading the map's rules, a file in the collection's configset; when its
  * analyzer is a Lucene class with no written-out chain, its synonyms are not applied.
+ *
+ * <p>Each source field of the index's suggester has three more fields, filled from its text field by copy fields: an
+ * edge n-gram field for suggestions ({@code _sg_}), where a term of the query matches the start of a term of the
+ * text, and two fields to facet for autocomplete, its terms ({@code _ac_}) and its pairs of consecutive terms
+ * ({@code _ac2_}). The n-gram field reads the text with the field's own analyzer, the autocomplete fields with the
+ * standard tokenizer and lower-casing alone, so they complete whole words as written, stopwords included. None of
+ * them applies synonyms.
  */
 final class SearchSolrSchema {
 
     /** Raised when this mapping changes, so collections built by an older one are rebuilt. */
-    static final int MAPPING_VERSION = 3;
+    static final int MAPPING_VERSION = 4;
     /** The Solr field that holds the document key. */
     static final String KEY = "_key_";
     /** How deep a Solr document sits: 0 for an Azure document, 1 for an element of its complex collections. */
@@ -66,6 +73,16 @@ final class SearchSolrSchema {
     static final String VALUE_PREFIX = "_v_";
     /** The prefix under which child documents are nested in a Solr update. */
     private static final String CHILD_PREFIX = "_n_";
+    /** The prefix of a suggester source field's edge n-gram field, which suggestions search. */
+    static final String SUGGEST_PREFIX = "_sg_";
+    /** The prefix of a suggester source field's term field, which {@code oneTerm} autocomplete facets. */
+    static final String TERMS_PREFIX = "_ac_";
+    /** The prefix of a suggester source field's two-term field, which the other autocomplete modes facet. */
+    static final String SHINGLES_PREFIX = "_ac2_";
+    /** The longest start of a term a suggestion matches; a longer query term matches only the whole term. */
+    static final int MAX_GRAM = 25;
+    private static final String TERMS_TYPE = "ac_terms";
+    private static final String SHINGLES_TYPE = "ac_shingles";
     /** The configset each collection's own configset is copied from. */
     static final String BASE_CONFIG_SET = "floci-az-search";
 
@@ -169,6 +186,15 @@ final class SearchSolrSchema {
      * @param depth  the depth of its elements' documents: 1 for a top-level collection
      */
     record Scope(String path, String parent, int depth) {
+    }
+
+    /**
+     * A suggester of an index.
+     *
+     * @param name   its name
+     * @param fields its source fields, in the order it names them
+     */
+    record Suggester(String name, List<TextField> fields) {
     }
 
     /** How an index is laid out in Solr: its text fields, value fields and complex collections. */
@@ -331,6 +357,31 @@ final class SearchSolrSchema {
         }
     }
 
+    /**
+     * The suggesters of an index definition, each source field as the text field it is: the definition was checked,
+     * so each names searchable string fields.
+     */
+    static List<Suggester> suggesters(Map<String, Object> definition) {
+        if (!(definition.get("suggesters") instanceof List<?> sent)) {
+            return List.of();
+        }
+        List<TextField> text = textFields(definition);
+        List<Suggester> suggesters = new ArrayList<>();
+        for (Object item : sent) {
+            if (!(item instanceof Map<?, ?> suggester) || !(suggester.get("name") instanceof String name)
+                    || !(suggester.get("sourceFields") instanceof List<?> paths)) {
+                continue;
+            }
+            List<TextField> fields = new ArrayList<>();
+            for (Object path : paths) {
+                text.stream().filter(field -> field.path().equals(path)).findFirst()
+                        .filter(field -> !fields.contains(field)).ifPresent(fields::add);
+            }
+            suggesters.add(new Suggester(name, List.copyOf(fields)));
+        }
+        return List.copyOf(suggesters);
+    }
+
     /** The Solr name of a field path: {@code address/city} is {@code address.city}. */
     static String solrName(String path) {
         return path.replace('/', '.');
@@ -381,12 +432,37 @@ final class SearchSolrSchema {
             solrField.put("multiValued", field.multiValued());
             solrFields.add(solrField);
         }
+        List<Map<String, Object>> copies = new ArrayList<>();
+        List<TextField> sources = new ArrayList<>();
+        for (Suggester suggester : suggesters(definition)) {
+            suggester.fields().stream().filter(field -> !sources.contains(field)).forEach(sources::add);
+        }
+        for (TextField source : sources) {
+            String suggestType = suggestTypeName(source);
+            types.computeIfAbsent(suggestType, name -> suggestType(name, source, similarity, definition, files));
+            types.computeIfAbsent(TERMS_TYPE, name -> autocompleteType(name, false));
+            types.computeIfAbsent(SHINGLES_TYPE, name -> autocompleteType(name, true));
+            // Stored for the highlighter, as the text field is.
+            solrFields.add(copyTarget(SUGGEST_PREFIX + source.solrName(), suggestType, true, source.multiValued()));
+            // Faceted, so uninvertible: a text field of schema 1.7 is not, and its facets come back empty, unrefused.
+            solrFields.add(copyTarget(TERMS_PREFIX + source.solrName(), TERMS_TYPE, false, source.multiValued()));
+            solrFields.add(copyTarget(SHINGLES_PREFIX + source.solrName(), SHINGLES_TYPE, false,
+                    source.multiValued()));
+            Map<String, Object> copy = new LinkedHashMap<>();
+            copy.put("source", source.solrName());
+            copy.put("dest", List.of(SUGGEST_PREFIX + source.solrName(), TERMS_PREFIX + source.solrName(),
+                    SHINGLES_PREFIX + source.solrName()));
+            copies.add(copy);
+        }
         Map<String, Object> commands = new LinkedHashMap<>();
         if (!types.isEmpty()) {
             commands.put("add-field-type", List.copyOf(types.values()));
         }
         if (!solrFields.isEmpty()) {
             commands.put("add-field", solrFields);
+        }
+        if (!copies.isEmpty()) {
+            commands.put("add-copy-field", copies);
         }
         return new Schema(commands, files.byPath());
     }
@@ -425,6 +501,78 @@ final class SearchSolrSchema {
             type.put("queryAnalyzer", query);
         }
         return type;
+    }
+
+    /** The type of a source field's n-gram field, shared by the source fields with the same analyzers. */
+    private static String suggestTypeName(TextField source) {
+        return "sg_" + typeToken(source.indexAnalyzer()) + "__" + typeToken(source.searchAnalyzer()) + "_"
+                + SearchAnalysis.hash(source.indexAnalyzer() + "\0" + source.searchAnalyzer()).substring(0, 8);
+    }
+
+    /**
+     * The n-gram type of a source field: its index analyzer with the start of each term added at its position, so a
+     * query term matches the start of a term and a phrase matches consecutive terms; its search analyzer, unchanged,
+     * for the query. The starts are cut before the chain's first stemmer, so each start is stemmed as the query term
+     * is ({@code runni} finds {@code running}, which stems to {@code run}), and a whole term still meets its stem.
+     * The highlighter marks the whole term, as its n-grams carry the term's offsets. A language with no written-out
+     * chain reads as the standard analyzer.
+     */
+    private static Map<String, Object> suggestType(String name, TextField source, Map<String, Object> similarity,
+                                                   Map<String, Object> definition, SearchAnalysis.Files files) {
+        SearchAnalysis.Chain index = SearchAnalysis.suggestChain(source.indexAnalyzer(), definition, files);
+        SearchAnalysis.Chain query = SearchAnalysis.suggestChain(source.searchAnalyzer(), definition, files);
+        List<Map<String, Object>> filters = new ArrayList<>(index.filters());
+        filters.add(firstStemmer(filters), SearchAnalysis.factory("solr.EdgeNGramFilterFactory", "minGramSize", 1,
+                "maxGramSize", MAX_GRAM, "preserveOriginal", true));
+        Map<String, Object> type = new LinkedHashMap<>();
+        type.put("name", name);
+        type.put("class", "solr.TextField");
+        type.put("similarity", similarity);
+        type.put("indexAnalyzer", new SearchAnalysis.Chain(index.charFilters(), index.tokenizer(), filters).json(true));
+        type.put("queryAnalyzer", query.json(false));
+        return type;
+    }
+
+    /** The position of the first stemming filter of {@code filters}, or their end when none stems. */
+    private static int firstStemmer(List<Map<String, Object>> filters) {
+        for (int i = 0; i < filters.size(); i++) {
+            String type = String.valueOf(filters.get(i).get("class"));
+            if (type.contains("Stem") || type.contains("SnowballPorter")) {
+                return i;
+            }
+        }
+        return filters.size();
+    }
+
+    /** The terms, or the pairs of consecutive terms, of a source field as written, lower-cased. */
+    private static Map<String, Object> autocompleteType(String name, boolean shingles) {
+        List<Map<String, Object>> filters = new ArrayList<>();
+        filters.add(filter("solr.LowerCaseFilterFactory"));
+        if (shingles) {
+            filters.add(SearchAnalysis.factory("solr.ShingleFilterFactory", "minShingleSize", 2, "maxShingleSize", 2,
+                    "outputUnigrams", false));
+        }
+        Map<String, Object> analyzer = new LinkedHashMap<>();
+        analyzer.put("tokenizer", Map.of("class", "solr.StandardTokenizerFactory"));
+        analyzer.put("filters", filters);
+        Map<String, Object> type = new LinkedHashMap<>();
+        type.put("name", name);
+        type.put("class", "solr.TextField");
+        type.put("analyzer", analyzer);
+        return type;
+    }
+
+    private static Map<String, Object> copyTarget(String name, String type, boolean stored, boolean multiValued) {
+        Map<String, Object> field = new LinkedHashMap<>();
+        field.put("name", name);
+        field.put("type", type);
+        field.put("indexed", true);
+        field.put("stored", stored);
+        field.put("multiValued", multiValued);
+        if (!stored) {
+            field.put("uninvertible", true);
+        }
+        return field;
     }
 
     /**
