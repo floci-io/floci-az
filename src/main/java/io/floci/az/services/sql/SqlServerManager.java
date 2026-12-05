@@ -45,6 +45,8 @@ public class SqlServerManager {
     /** The policy line comes well before the container's last lines, so read a long tail. */
     private static final int STARTUP_LOG_TAIL = 300;
     private static final long PROBE_INTERVAL_MILLIS = 1_000L;
+    /** How long a password change whose exec outlived its wait gets to land before it is reported unknown. */
+    private static final long UNSETTLED_CHANGE_WAIT_MILLIS = 30_000L;
 
     private final EmulatorConfig config;
     private final ContainerLifecycleManager containerManager;
@@ -220,8 +222,18 @@ public class SqlServerManager {
         ContainerLifecycleManager.ExecResult result = runAsSa(entry.containerId(),
             entry.administratorLoginPassword(),
             Map.of("FLOCI_LOGIN", bracketed(login), "FLOCI_PWD", quoted(newPassword)), sql);
-        if (!result.finished() && loginSucceeds(entry.containerId(), newPassword)) {
-            // The exec outlived its wait, but the new password already works: the change landed.
+        if (!result.finished()) {
+            // The exec outlived its wait but was not stopped, so the change may still land: wait for the new
+            // password to work before reporting either way.
+            if (awaitPassword(entry.containerId(), newPassword)) {
+                return;
+            }
+            throw new SqlStartupException("ContainerStartFailed", "SQL Server did not finish changing the "
+                + "administrator password in time, and its outcome is unknown; send the update again to settle it.");
+        }
+        if (result.exitCode() != 0 && loginSucceeds(entry.containerId(), newPassword)) {
+            // The old password no longer logs in but the new one does: an earlier attempt landed after its request
+            // gave up, and this retry settles it.
             return;
         }
         ensureSucceeded(result, "change the administrator password", newPassword, entry.administratorLoginPassword());
@@ -309,6 +321,20 @@ public class SqlServerManager {
             if (System.currentTimeMillis() >= deadline) {
                 throw new IllegalStateException(
                     "SQL Server did not accept a login within " + timeoutSeconds + " seconds");
+            }
+            sleep(PROBE_INTERVAL_MILLIS);
+        }
+    }
+
+    /** Whether {@code sa} logs in with {@code password} within {@link #UNSETTLED_CHANGE_WAIT_MILLIS}. */
+    private boolean awaitPassword(String containerId, String password) {
+        long deadline = System.currentTimeMillis() + UNSETTLED_CHANGE_WAIT_MILLIS;
+        while (true) {
+            if (loginSucceeds(containerId, password)) {
+                return true;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return false;
             }
             sleep(PROBE_INTERVAL_MILLIS);
         }

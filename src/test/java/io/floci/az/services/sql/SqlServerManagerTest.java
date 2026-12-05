@@ -172,6 +172,34 @@ class SqlServerManagerTest {
     }
 
     @Test
+    void aPasswordChangeWhoseExecOutlivesItsWaitCountsOnceTheNewPasswordWorks() {
+        when(containers.execInContainer(eq("cid-1"), anyList(), any(String[].class)))
+            .thenAnswer(invocation -> {
+                List<String> env = invocation.getArgument(1);
+                if (command(invocation.getArguments()).contains("ALTER LOGIN")) {
+                    return new ContainerLifecycleManager.ExecResult(-1, "");
+                }
+                return env.contains("SQLCMDPASSWORD=" + NEW_PASSWORD) ? OK
+                    : new ContainerLifecycleManager.ExecResult(1, "Login failed");
+            });
+
+        assertDoesNotThrow(() -> manager.rotateAdminPassword(server("sqladmin"), NEW_PASSWORD));
+    }
+
+    @Test
+    void aRetryAfterAChangeThatLandedLateSettlesIt() {
+        when(containers.execInContainer(eq("cid-1"), anyList(), any(String[].class)))
+            .thenAnswer(invocation -> {
+                List<String> env = invocation.getArgument(1);
+                // The stored (old) password no longer logs in as sa; the new one does.
+                return env.contains("SQLCMDPASSWORD=" + NEW_PASSWORD) ? OK
+                    : new ContainerLifecycleManager.ExecResult(1, "Login failed for user 'sa'");
+            });
+
+        assertDoesNotThrow(() -> manager.rotateAdminPassword(server("sqladmin"), NEW_PASSWORD));
+    }
+
+    @Test
     void thePasswordPolicyIsSqlServersThreeOfFourCategories() {
         assertTrue(SqlServerManager.meetsPasswordPolicy("FlociAz_Strong123!"));
         assertTrue(SqlServerManager.meetsPasswordPolicy("lowerUPPER123"));
@@ -179,6 +207,15 @@ class SqlServerManagerTest {
         assertFalse(SqlServerManager.meetsPasswordPolicy("password123"));
         assertFalse(SqlServerManager.meetsPasswordPolicy("Sh0rt!"));
         assertFalse(SqlServerManager.meetsPasswordPolicy("x".repeat(129) + "A1!"));
+    }
+
+    /** The exec's argv, however Mockito passed the varargs. */
+    private static String command(Object[] arguments) {
+        StringBuilder command = new StringBuilder();
+        for (int i = 2; i < arguments.length; i++) {
+            command.append(arguments[i] instanceof String[] parts ? String.join(" ", parts) : arguments[i]).append(' ');
+        }
+        return command.toString();
     }
 
     private static SqlState.SqlServerEntry server(String login) {
