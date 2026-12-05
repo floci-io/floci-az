@@ -1341,7 +1341,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             String targetId = docId != null ? docId
                     : body != null && body.get("id") != null ? String.valueOf(body.get("id")) : null;
             String targetKey = targetId == null ? null : docKey(req.accountName(), dbId, collId, pkEnc, targetId);
-            boolean targetExisted = targetKey != null && staged.containsKey(targetKey);
+            // An expired item counts as absent, as it does for the write itself: upserting it creates a new item.
+            boolean targetExisted = targetKey != null && liveBatchDocument(staged, targetKey, defaultTtl).isPresent();
 
             StoredObject beforeWrite = staged.get(docKey(req.accountName(), dbId, collId, pkEnc, docId));
             boolean partitionMismatch = body != null && Set.of("Create", "Upsert", "Replace").contains(opType)

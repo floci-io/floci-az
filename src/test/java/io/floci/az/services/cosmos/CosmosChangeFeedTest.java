@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import jakarta.inject.Inject;
 
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -230,6 +231,40 @@ class CosmosChangeFeedTest {
                         [
                           {"operationType":"Delete","id":"o-1"},
                           {"operationType":"Create","resourceBody":{"id":"o-1","customer":"alice","total":5}}
+                        ]""")
+                .when().post(DOCS).then().statusCode(200);
+
+        given().header("A-IM", A_IM).header("If-None-Match", "\"1\"")
+                .header("x-ms-cosmos-changefeed-wire-format-version", "2021-09-15")
+                .when().get(DOCS)
+                .then().statusCode(200)
+                .body("Documents.current.id", contains("o-1"))
+                .body("Documents.metadata.operationType", contains("create"));
+    }
+
+    @Test
+    void upsertingAnExpiredItemInABatchIsReportedAsACreate() {
+        given().when().delete(COLL).then().statusCode(204);
+        given().contentType("application/json")
+                .body("{\"id\":\"orders\",\"defaultTtl\":-1,\"partitionKey\":{\"paths\":[\"/customer\"],\"kind\":\"Hash\"}}")
+                .when().post(BASE + "/dbs/" + DB + "/colls").then().statusCode(201);
+        given().contentType("application/json").header("x-ms-documentdb-partitionkey", "[\"alice\"]")
+                .body("{\"id\":\"o-1\",\"customer\":\"alice\",\"total\":1,\"ttl\":60}")
+                .when().post(DOCS).then().statusCode(201);
+        // Age the stored item past its ttl without waiting for it.
+        StorageBackend<String, StoredObject> store = storageFactory.create("cosmos");
+        for (StoredObject item : store.scan(key -> key.contains("|doc|" + DB + "|orders|"))) {
+            String json = new String(item.data(), StandardCharsets.UTF_8).replaceFirst("\"_ts\":\\d+", "\"_ts\":1");
+            store.put(item.key(), new StoredObject(item.key(), json.getBytes(StandardCharsets.UTF_8), item.metadata(),
+                    item.lastModified(), item.etag()));
+        }
+
+        given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", "[\"alice\"]")
+                .header("x-ms-cosmos-is-batch-request", "true")
+                .body("""
+                        [
+                          {"operationType":"Upsert","resourceBody":{"id":"o-1","customer":"alice","total":5}}
                         ]""")
                 .when().post(DOCS).then().statusCode(200);
 
