@@ -459,6 +459,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     Optional<PostgresState.ServerEntry> attached = state.attachContainer(entry);
                     if (attached.isPresent()) {
                         entry = attached.get();
+                        createRecordedDatabases(entry);
                     } else {
                         // Deleted while its container started: writing it back would resurrect
                         // a name another subscription may have claimed since.
@@ -474,6 +475,21 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                 .build());
         }
         return Optional.of(created(request, entry));
+    }
+
+    /**
+     * Creates in a freshly started container the databases state already holds for it: a database PUT that took the
+     * server's lock after the claim but before this start stored its record with no container to create it in. A
+     * database the container refuses is logged and left recorded; the server itself is up.
+     */
+    private void createRecordedDatabases(PostgresState.ServerEntry entry) {
+        for (PostgresState.DatabaseEntry db : state.listDatabases(entry.serverName())) {
+            try {
+                serverManager.createDatabase(entry, db.databaseName());
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Error creating database %s on server %s", db.databaseName(), entry.serverName());
+            }
+        }
     }
 
     /**
@@ -572,17 +588,25 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
             // On Azure the database exists once the PUT completes, so a running server creates it now. charset
             // and collation are kept as sent; the database takes the server's defaults. The engine change and the
             // state write happen under the server's lock, so a concurrent PUT or DELETE cannot leave them apart.
+            // The server is read again inside the lock: a create holds it while the container starts, and the
+            // entry read before the wait still has no container.
             PostgresState.DatabaseEntry db;
+            PostgresState.ServerEntry live;
             synchronized (serverLock(serverName)) {
+                Optional<PostgresState.ServerEntry> current = server(request, serverName);
+                if (current.isEmpty()) {
+                    return notFound("Server '" + serverName + "' not found");
+                }
+                live = current.get();
                 String name = storedDatabaseName(serverName, dbName);
-                if (hasDataPlane(serverOpt.get())) {
-                    serverManager.createDatabase(serverOpt.get(), name);
+                if (hasDataPlane(live)) {
+                    serverManager.createDatabase(live, name);
                 }
                 db = PostgresState.DatabaseEntry.create(name, serverName, charset, collation);
                 state.putDatabase(serverName, db);
             }
 
-            Map<String, Object> resp = databaseResponse(db, serverOpt.get());
+            Map<String, Object> resp = databaseResponse(db, live);
             return accepted(request, String.valueOf(resp.get("id")), resp);
         } catch (Exception e) {
             LOG.errorf(e, "Error creating database %s on server %s", dbName, serverName);
@@ -602,11 +626,17 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         Optional<PostgresState.ServerEntry> serverOpt = server(request, serverName);
         if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
         synchronized (serverLock(serverName)) {
-            if (!state.databaseExists(serverName, dbName))
+            // Read again inside the lock, for the container a create may have attached during the wait.
+            Optional<PostgresState.ServerEntry> current = server(request, serverName);
+            if (current.isEmpty()) {
+                return notFound("Server '" + serverName + "' not found");
+            }
+            if (!state.databaseExists(serverName, dbName)) {
                 return notFound("Database '" + dbName + "' not found");
-            if (hasDataPlane(serverOpt.get())) {
+            }
+            if (hasDataPlane(current.get())) {
                 try {
-                    serverManager.dropDatabase(serverOpt.get(), storedDatabaseName(serverName, dbName));
+                    serverManager.dropDatabase(current.get(), storedDatabaseName(serverName, dbName));
                 } catch (RuntimeException e) {
                     LOG.errorf(e, "Error dropping database %s on server %s", dbName, serverName);
                     return Response.status(500).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
@@ -633,7 +663,6 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     private boolean hasDataPlane(PostgresState.ServerEntry server) {
         return !config.services().postgres().mocked() && server.containerId() != null;
     }
-
 
     private Response handleDatabaseList(AzureRequest request, String serverName) {
         Optional<PostgresState.ServerEntry> serverOpt = server(request, serverName);
