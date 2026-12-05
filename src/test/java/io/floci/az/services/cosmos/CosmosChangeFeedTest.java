@@ -1,15 +1,21 @@
 package io.floci.az.services.cosmos;
 
+import io.floci.az.core.StoredObject;
+import io.floci.az.core.storage.StorageBackend;
+import io.floci.az.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import jakarta.inject.Inject;
+
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -35,6 +41,9 @@ class CosmosChangeFeedTest {
     private static final String COLL = BASE + "/dbs/" + DB + "/colls/orders";
     private static final String DOCS = COLL + "/docs";
     private static final String A_IM = "Incremental Feed";
+
+    @Inject
+    StorageFactory storageFactory;
 
     @BeforeEach
     void reset() {
@@ -243,6 +252,38 @@ class CosmosChangeFeedTest {
         Response empty = feed(null);
         assertEquals(304, empty.statusCode());
         assertEquals("\"0\"", empty.header("etag"));
+    }
+
+    @Test
+    void itemsStoredBeforePositionsExistedGetPositionsSoEveryPageResumesAndLaterWritesFollow() {
+        for (int i = 1; i <= 3; i++) {
+            create("o-" + i, "alice", i);
+        }
+        // What an upgraded store holds: items, and no change feed metadata at all.
+        StorageBackend<String, StoredObject> store = storageFactory.create("cosmos");
+        for (StoredObject item : store.scan(key -> key.contains("|doc|" + DB + "|orders|"))) {
+            store.put(item.key(), new StoredObject(item.key(), item.data(), Map.of(), item.lastModified(), item.etag()));
+        }
+        for (StoredObject position : store.scan(key -> key.endsWith("|lsn|" + DB + "|orders"))) {
+            store.delete(position.key());
+        }
+
+        Response first = given().header("A-IM", A_IM).header("x-ms-max-item-count", "2").when().get(DOCS);
+        assertEquals(List.of("o-1", "o-2"), first.jsonPath().getList("Documents.id"));
+        assertEquals("\"2\"", first.header("etag"));
+
+        Response second = given().header("A-IM", A_IM).header("x-ms-max-item-count", "2")
+                .header("If-None-Match", first.header("etag")).when().get(DOCS);
+        assertEquals(List.of("o-3"), second.jsonPath().getList("Documents.id"));
+        assertEquals("\"3\"", second.header("etag"));
+        for (StoredObject item : store.scan(key -> key.contains("|doc|" + DB + "|orders|"))) {
+            assertTrue(item.metadata().containsKey(CosmosChangeFeed.META_LSN), "position persisted for " + item.key());
+        }
+
+        create("o-4", "alice", 4);
+        Response later = feed(second.header("etag"));
+        assertEquals(List.of("o-4"), later.jsonPath().getList("Documents.id"));
+        assertEquals("\"4\"", later.header("etag"));
     }
 
     private static void create(String id, String customer, int total) {

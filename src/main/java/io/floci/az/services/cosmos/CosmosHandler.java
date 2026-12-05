@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -661,13 +662,19 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         String prefix = req.accountName() + K_DOC + dbName + "|" + collName + "|";
         Object defaultTtl = collMeta.get("defaultTtl");
         long now = Instant.now().getEpochSecond();
-        List<CosmosChangeFeed.Change> changes = new ArrayList<>();
+        List<StoredObject> live = new ArrayList<>();
         for (StoredObject obj : store.scan(k -> k.startsWith(prefix))) {
-            Map<String, Object> doc = parseData(obj);
-            if (CosmosTtl.isExpired(doc, defaultTtl, now)) {
+            if (CosmosTtl.isExpired(parseData(obj), defaultTtl, now)) {
                 store.delete(obj.key());
                 continue;
             }
+            live.add(obj);
+        }
+        live = withBackfilledLsns(req.accountName(), dbName, collName, live);
+
+        List<CosmosChangeFeed.Change> changes = new ArrayList<>();
+        for (StoredObject obj : live) {
+            Map<String, Object> doc = parseData(obj);
             Map<String, String> meta = obj.metadata() == null ? Map.of() : obj.metadata();
             long lsn = parseLong(meta.get(CosmosChangeFeed.META_LSN));
             String operation = meta.getOrDefault(CosmosChangeFeed.META_OPERATION, CosmosChangeFeed.OPERATION_CREATE);
@@ -692,6 +699,32 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         }
         Response feed = listResponse("Documents", page.items(), String.valueOf(collMeta.getOrDefault("_rid", "")));
         return Response.fromResponse(feed).header("etag", etag).build();
+    }
+
+    /**
+     * Gives the items stored before change feed positions existed (no LSN in their metadata) the container's next
+     * positions, oldest {@code _ts} first, and persists them before the feed is served, so every item has a distinct
+     * position a continuation can resume after, and later writes land after them. Runs under the documents lock, as
+     * every item write does.
+     */
+    private List<StoredObject> withBackfilledLsns(String account, String dbName, String collName,
+                                                  List<StoredObject> live) {
+        Map<String, StoredObject> unpositioned = new LinkedHashMap<>();
+        live.stream()
+                .filter(obj -> obj.metadata() == null || obj.metadata().get(CosmosChangeFeed.META_LSN) == null)
+                .sorted(Comparator.comparingLong((StoredObject obj) -> parseData(obj).get("_ts") instanceof Number ts
+                                ? ts.longValue() : 0L)
+                        .thenComparing(StoredObject::key))
+                .forEach(obj -> unpositioned.put(obj.key(), obj));
+        if (unpositioned.isEmpty()) {
+            return live;
+        }
+        Map<String, StoredObject> stamped = withLsns(account, dbName, collName, unpositioned,
+                key -> CosmosChangeFeed.OPERATION_CREATE);
+        store.applyBatch(stamped, Set.of());
+        LOG.debugv("Assigned change feed positions to {0} existing items of {1}/{2}", unpositioned.size(), dbName,
+                collName);
+        return live.stream().map(obj -> stamped.getOrDefault(obj.key(), obj)).toList();
     }
 
     /** Writes one item stamped with its container's next LSN, and the new position, in one batch. */
