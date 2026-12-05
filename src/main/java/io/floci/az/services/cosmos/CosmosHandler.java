@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -41,6 +42,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -696,17 +698,17 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private void putDocument(String account, String dbId, String collId, StoredObject document, boolean created) {
         Map<String, StoredObject> puts = new LinkedHashMap<>();
         puts.put(document.key(), document);
-        Set<String> previouslyStored = created ? Set.of() : Set.of(document.key());
-        store.applyBatch(withLsns(account, dbId, collId, puts, previouslyStored), Set.of());
+        String operation = created ? CosmosChangeFeed.OPERATION_CREATE : CosmosChangeFeed.OPERATION_REPLACE;
+        store.applyBatch(withLsns(account, dbId, collId, puts, key -> operation), Set.of());
     }
 
     /**
      * Stamps each written item with the container's next LSN, in write order, and adds the container's new position
-     * to the same batch, so a position is never handed out twice, even across a restart. An item whose key held one
-     * before is a replace, anything else a create.
+     * to the same batch, so a position is never handed out twice, even across a restart. {@code operationOf} names
+     * the change feed operation of each written key.
      */
     private Map<String, StoredObject> withLsns(String account, String dbId, String collId,
-                                               Map<String, StoredObject> puts, Set<String> previouslyStored) {
+                                               Map<String, StoredObject> puts, Function<String, String> operationOf) {
         if (puts.isEmpty()) {
             return puts;
         }
@@ -714,8 +716,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Map<String, StoredObject> stamped = new LinkedHashMap<>();
         for (StoredObject document : puts.values()) {
             lsn++;
-            String operation = previouslyStored.contains(document.key())
-                    ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE;
+            String operation = operationOf.apply(document.key());
             stamped.put(document.key(), new StoredObject(document.key(), document.data(),
                     Map.of(CosmosChangeFeed.META_LSN, Long.toString(lsn), CosmosChangeFeed.META_OPERATION, operation),
                     document.lastModified(), document.etag()));
@@ -1295,6 +1296,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         List<Map<String, Object>> results = new ArrayList<>();
         boolean failed = false;
+        // The change feed operation of each item's last write in this batch: a delete then a create is a create.
+        Map<String, String> lastWriteOperation = new HashMap<>();
         for (Map<String, Object> op : operations) {
             String opType = op.get("operationType") instanceof String t ? t : "";
             String docId  = op.get("id") instanceof String s ? s : null;
@@ -1302,6 +1305,10 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     ? (Map<String, Object>) m : null;
             String ifMatch = op.get("ifMatch") instanceof String value ? value : null;
             String ifNoneMatch = op.get("ifNoneMatch") instanceof String value ? value : null;
+            String targetId = docId != null ? docId
+                    : body != null && body.get("id") != null ? String.valueOf(body.get("id")) : null;
+            String targetKey = targetId == null ? null : docKey(req.accountName(), dbId, collId, pkEnc, targetId);
+            boolean targetExisted = targetKey != null && staged.containsKey(targetKey);
 
             StoredObject beforeWrite = staged.get(docKey(req.accountName(), dbId, collId, pkEnc, docId));
             boolean partitionMismatch = body != null && Set.of("Create", "Upsert", "Replace").contains(opType)
@@ -1331,6 +1338,16 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 }
             }
             results.add(result);
+            if (targetKey != null && ((Number) result.get("statusCode")).intValue() < 400) {
+                switch (opType) {
+                    case "Create" -> lastWriteOperation.put(targetKey, CosmosChangeFeed.OPERATION_CREATE);
+                    case "Upsert" -> lastWriteOperation.put(targetKey, targetExisted
+                            ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE);
+                    case "Replace", "Patch" -> lastWriteOperation.put(targetKey, CosmosChangeFeed.OPERATION_REPLACE);
+                    case "Delete" -> lastWriteOperation.remove(targetKey);
+                    default -> { }
+                }
+            }
 
             if (((Number) result.get("statusCode")).intValue() >= 400) {
                 for (int previous = 0; previous < results.size() - 1; previous++) {
@@ -1352,7 +1369,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .filter(entry -> !entry.getValue().equals(original.get(entry.getKey())))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
-            store.applyBatch(withLsns(req.accountName(), dbId, collId, puts, original.keySet()), deletes);
+            store.applyBatch(withLsns(req.accountName(), dbId, collId, puts, key -> lastWriteOperation.getOrDefault(key,
+                    original.containsKey(key) ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE)),
+                    deletes);
         }
 
         try {

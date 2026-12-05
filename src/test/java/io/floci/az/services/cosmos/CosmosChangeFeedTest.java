@@ -211,6 +211,28 @@ class CosmosChangeFeedTest {
     }
 
     @Test
+    void anItemDeletedAndCreatedAgainInOneBatchIsReportedAsACreate() {
+        create("o-1", "alice", 1);
+
+        given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", "[\"alice\"]")
+                .header("x-ms-cosmos-is-batch-request", "true")
+                .body("""
+                        [
+                          {"operationType":"Delete","id":"o-1"},
+                          {"operationType":"Create","resourceBody":{"id":"o-1","customer":"alice","total":5}}
+                        ]""")
+                .when().post(DOCS).then().statusCode(200);
+
+        given().header("A-IM", A_IM).header("If-None-Match", "\"1\"")
+                .header("x-ms-cosmos-changefeed-wire-format-version", "2021-09-15")
+                .when().get(DOCS)
+                .then().statusCode(200)
+                .body("Documents.current.id", contains("o-1"))
+                .body("Documents.metadata.operationType", contains("create"));
+    }
+
+    @Test
     void recreatingTheContainerStartsItsFeedOver() {
         create("o-1", "alice", 1);
         given().when().delete(COLL).then().statusCode(204);

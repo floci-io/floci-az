@@ -71,7 +71,8 @@ final class CosmosChangeFeed {
         if (start.equals("*")) {
             return new Page(List.of(), currentLsn);
         }
-        long after = parseLsn(start);
+        // From the beginning includes position 0: items stored before positions were kept carry none.
+        long after = start.isEmpty() ? -1 : parseLsn(start);
         Long modifiedSinceSeconds = parseHttpDate(ifModifiedSince);
         List<Change> selected = changes.stream()
             .filter(change -> change.lsn() > after)
@@ -81,7 +82,7 @@ final class CosmosChangeFeed {
             .limit(maxItemCount > 0 ? maxItemCount : Long.MAX_VALUE)
             .toList();
         if (selected.isEmpty()) {
-            return new Page(List.of(), Math.max(after, currentLsn));
+            return new Page(List.of(), Math.max(Math.max(after, 0), currentLsn));
         }
         List<Object> items = selected.stream().map(change -> item(change, wireFormat)).toList();
         return new Page(items, selected.getLast().lsn());
