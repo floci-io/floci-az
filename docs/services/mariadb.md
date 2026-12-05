@@ -17,7 +17,7 @@ Compatible with MariaDB Connector/J (JDBC), MySQL Connector/J, `mysqlclient` / `
 ## Features
 
 - **Servers**: create, get, list, update (PATCH), delete; one Docker container per logical server
-- **Databases**: create, get, list, delete (metadata only, see note below)
+- **Databases**: create, get, list, delete; created and dropped in the server (see [Databases](#databases))
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Configurations**: get, list, put (server parameters stored as metadata)
 - **Name availability check**: `POST .../checkNameAvailability`. A server name is a global DNS name: the first
@@ -39,12 +39,14 @@ deliberate local-only difference; your production connection string still uses T
 
 ---
 
-## Databases are metadata-only
+## Databases
 
-Creating a `Microsoft.DBforMariaDB/servers/databases` resource records the database in the
-management plane but does **not** run `CREATE DATABASE` inside the container (the same model
-floci-az uses for Azure SQL, PostgreSQL and MySQL). Create the real database and schema from
-your application or migration tooling using the connection details from `/connect`.
+Creating a `Microsoft.DBforMariaDB/servers/databases` resource runs `CREATE DATABASE IF NOT EXISTS` inside the
+server's container, so the database accepts connections as soon as the `PUT` completes, as on Azure. Deleting it
+runs `DROP DATABASE IF EXISTS`. `charset` and `collation` are kept as sent and read back, while the database itself
+takes the server's defaults. When a server's container starts again (after a restart with persistent storage), the
+databases in its state are created again, empty. With `mocked: true` there is no container, so databases are
+metadata only.
 
 ---
 
@@ -104,8 +106,8 @@ curl "http://localhost:4577/devstoreaccount1-mariadb/servers/my-server/connect"
 ```
 
 Every generated string selects **`floci`**, a database the container creates at init
-(`MARIADB_DATABASE=floci`). It is ready to use immediately, unlike the `databases` ARM
-resources below, which are metadata only.
+(`MARIADB_DATABASE=floci`). It is ready to use immediately; a database created through the `databases`
+ARM resource below is ready as soon as its `PUT` completes.
 
 In mocked mode `/connect` still answers, but the server was never started, so `port` is `0`
 and every string points at `localhost:0`.
@@ -125,7 +127,7 @@ mysql -h localhost -P 54322 -u mariaadmin -pStr0ng!Passw0rd floci
     ```java
     String url = "jdbc:mariadb://localhost:54322/floci?useSSL=false";
     try (Connection c = DriverManager.getConnection(url, "mariaadmin", "Str0ng!Passw0rd")) {
-        c.createStatement().execute("CREATE DATABASE IF NOT EXISTS appdb");
+        c.createStatement().execute("SELECT 1");
     }
     ```
 
@@ -139,7 +141,7 @@ mysql -h localhost -P 54322 -u mariaadmin -pStr0ng!Passw0rd floci
         user="mariaadmin", password="Str0ng!Passw0rd",
     )
     with conn.cursor() as cur:
-        cur.execute("CREATE DATABASE IF NOT EXISTS appdb")
+        cur.execute("SELECT 1")
     ```
 
 === ".NET (MySqlConnector)"
@@ -186,7 +188,7 @@ resource "azurerm_mariadb_server" "example" {
 
 | Method | Path | Description |
 |---|---|---|
-| PUT | `.../servers/{name}/databases/{db}` | Create a database record |
+| PUT | `.../servers/{name}/databases/{db}` | Create a database |
 | GET | `.../servers/{name}/databases/{db}` | Get a database |
 | GET | `.../servers/{name}/databases` | List databases |
 | DELETE | `.../servers/{name}/databases/{db}` | Delete a database record |

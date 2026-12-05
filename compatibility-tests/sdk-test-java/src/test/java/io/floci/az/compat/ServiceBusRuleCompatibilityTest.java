@@ -177,9 +177,6 @@ class ServiceBusRuleCompatibilityTest {
         assertEquals(List.of("m-red", "m-blue"), drain(topic, "or-sub", 2));
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
-
-    /** Azure SDK flow: add the new rule first, then delete the implicit $Default. */
     @Test
     @DisplayName("rule manager lists, adds and removes the rules the management plane serves")
     void ruleManagerManagesTheSubscriptionRules() throws Exception {
@@ -214,6 +211,9 @@ class ServiceBusRuleCompatibilityTest {
         assertEquals(List.of("m-red"), drain(topic, "amqp-sub", 1));
     }
 
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /** Azure SDK flow: add the new rule first, then delete the implicit $Default. */
     private static void replaceDefaultRule(String topic, String sub, String ruleName,
                                             String ruleXml) throws Exception {
         EmulatorConfig.ensureServiceBusRule(topic, sub, ruleName, ruleXml);

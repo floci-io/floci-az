@@ -872,6 +872,23 @@ public class QueueServiceTest {
             .extract().response();
     }
 
+    @Test
+    void aSasOutsideItsTimeWindowIsStillServedByDefault() {
+        String hourAgo = Instant.now().minusSeconds(3600).toString();
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        given()
+            .queryParam("comp", "list").queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("se", hourAgo).queryParam("sig", "c2lnbmF0dXJl")
+            .when().get("/{account}", ACCOUNT)
+            .then().statusCode(200);
+        given()
+            .queryParam("comp", "list").queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("st", inAnHour).queryParam("se", inAnHour).queryParam("sig", "c2lnbmF0dXJl")
+            .when().get("/{account}", ACCOUNT)
+            .then().statusCode(200);
+    }
+
     /**
      * Puts {@code count} messages through the pool and returns once all are stored. Put Message takes no
      * queue lock, so sending a round's setup in parallel changes nothing in the race the round then runs;

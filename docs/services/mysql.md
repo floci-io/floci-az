@@ -16,7 +16,7 @@ and any client that speaks the MySQL protocol.
 - **Server properties**: storage options, backup, high availability, maintenance window and replication role are
   stored and read back, with Azure's defaults for the ones not sent. They are metadata only: no backup is taken and
   no standby is started
-- **Databases**: create, get, list, delete (metadata only, see note below)
+- **Databases**: create, get, list, delete; created and dropped in the server (see [Databases](#databases))
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Configurations**: get, list, put (server parameters stored as metadata)
 - **Name availability check**: `POST .../checkNameAvailability`. A server name is a global DNS name: the first
@@ -40,13 +40,14 @@ production connection string still uses TLS.
 
 ---
 
-## Databases are metadata-only
+## Databases
 
-Creating a `Microsoft.DBforMySQL/flexibleServers/databases` resource records the database in
-the management plane but does **not** run `CREATE DATABASE` inside the container (the same
-model floci-az uses for Azure SQL and PostgreSQL). Create the real database and schema from
-your application or migration tooling (Flyway, Liquibase, EF Core, `mysql`) using the
-connection details from the `/connect` endpoint.
+Creating a `Microsoft.DBforMySQL/flexibleServers/databases` resource runs `CREATE DATABASE IF NOT EXISTS` inside
+the server's container, so the database accepts connections as soon as the `PUT` completes, as on Azure. Deleting
+it runs `DROP DATABASE IF EXISTS`. `charset` and `collation` are kept as sent and read back, while the database
+itself takes the server's defaults. When a server's container starts again (after a restart with persistent
+storage), the databases in its state are created again, empty. With `mocked: true` there is no container, so
+databases are metadata only.
 
 ---
 
@@ -106,8 +107,8 @@ curl "http://localhost:4577/devstoreaccount1-mysql/flexibleServers/my-server/con
 ```
 
 Every generated string selects **`floci`**, a database the container creates at init
-(`MYSQL_DATABASE=floci`). It is ready to use immediately, unlike the `databases` ARM
-resources below, which are metadata only.
+(`MYSQL_DATABASE=floci`). It is ready to use immediately; a database created through the `databases`
+ARM resource below is ready as soon as its `PUT` completes.
 
 `allowPublicKeyRetrieval=true` is not decoration: `mysql:8.0` authenticates with
 `caching_sha2_password`, which refuses to hand over its public key over a non-TLS socket
@@ -132,7 +133,7 @@ mysql -h localhost -P 54321 -u mysqladmin -pStr0ng!Passw0rd floci
     ```java
     String url = "jdbc:mysql://localhost:54321/floci?useSSL=false&allowPublicKeyRetrieval=true";
     try (Connection c = DriverManager.getConnection(url, "mysqladmin", "Str0ng!Passw0rd")) {
-        c.createStatement().execute("CREATE DATABASE IF NOT EXISTS appdb");
+        c.createStatement().execute("SELECT 1");
     }
     ```
 
@@ -146,7 +147,7 @@ mysql -h localhost -P 54321 -u mysqladmin -pStr0ng!Passw0rd floci
         user="mysqladmin", password="Str0ng!Passw0rd",
     )
     with conn.cursor() as cur:
-        cur.execute("CREATE DATABASE IF NOT EXISTS appdb")
+        cur.execute("SELECT 1")
     ```
 
 === ".NET (MySqlConnector)"
@@ -192,7 +193,7 @@ resource "azurerm_mysql_flexible_server" "example" {
 
 | Method | Path | Description |
 |---|---|---|
-| PUT | `.../flexibleServers/{name}/databases/{db}` | Create a database record |
+| PUT | `.../flexibleServers/{name}/databases/{db}` | Create a database |
 | GET | `.../flexibleServers/{name}/databases/{db}` | Get a database |
 | GET | `.../flexibleServers/{name}/databases` | List databases |
 | DELETE | `.../flexibleServers/{name}/databases/{db}` | Delete a database record |

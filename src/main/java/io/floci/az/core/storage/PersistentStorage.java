@@ -66,10 +66,12 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
         return removed;
     }
 
+    // Writers are serialised, but get, scan and keys read the map without locking, so a
+    // concurrent reader can see the deletes applied before the puts.
     @Override
-    public synchronized void applyBatch(Map<K, V> puts, Set<K> deletes) {
-        deletes.forEach(store::remove);
-        store.putAll(puts);
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        batch.deletes().forEach(store::remove);
+        store.putAll(batch.puts());
         persistToDisk();
     }
 
