@@ -1,6 +1,7 @@
 package io.floci.az.services.blob;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
@@ -12,6 +13,7 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
+import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
@@ -145,6 +147,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private final BlobLeaseService leaseService;
     private final BlobAccessGate accessGate;
+    private final AuthPipeline authPipeline;
     private final BlobEtags etags = new BlobEtags();
 
     @Inject
@@ -152,9 +155,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                               UserDelegationKeyService userDelegationKeyService,
                               StorageSasAuthorization sasAuthorization,
                               BlobLeaseService leaseService,
-                              BlobAccessGate accessGate) {
+                              BlobAccessGate accessGate,
+                              AuthPipeline authPipeline) {
         this.config = config;
         this.accessGate = accessGate;
+        this.authPipeline = authPipeline;
         this.userDelegationKeyService = userDelegationKeyService;
         this.sasAuthorization = sasAuthorization;
         this.leaseService = leaseService;
@@ -1290,13 +1295,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * with the source URL's query, in the source's account, and a failed check is answered
      * {@code CannotVerifyCopySource} with the status that read got. That read never passes the SAS verifier, so a
      * SAS outside its start and expiry times is refused here, as that verifier refuses it on a direct read. A source
-     * without a SAS needs no check, since floci-az enforces only SAS tokens and lets every other read through.
+     * without a SAS needs no check by default; with {@code strict-storage-access} see
+     * {@link #authorizeCopySourceWithoutSas}.
      */
     private Response authorizeCopySource(AzureRequest request, CopySource source) {
         Map<String, String> query = source.singleQuery();
         Optional<StorageSasToken> token = StorageSasToken.from(query);
         if (token.isEmpty()) {
-            return null;
+            return authorizeCopySourceWithoutSas(request, source);
         }
         if (!token.get().isValidAt(Instant.now())) {
             return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
@@ -1308,6 +1314,29 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get())
                 .map(denied -> cannotVerifyCopySourceSas(denied.getStatus()))
                 .orElse(null);
+    }
+
+    /**
+     * With {@code strict-storage-access}, a copy source that carries no SAS is read as Azure reads it: by the
+     * destination request's own identity when that is the account key (Shared Key) or a Bearer token and the source
+     * is in the same account, else anonymously, which only a source container with a public access level allows.
+     */
+    private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source) {
+        if (!config.strictStorageAccess()) {
+            return null;
+        }
+        if (publicAccessLevel(source.account(), source.container()).isPresent()) {
+            return null;
+        }
+        AuthContext auth = request.authContext();
+        boolean sameAccount = source.account().equals(request.accountName());
+        if (sameAccount && auth != null && auth.type() == AuthType.SHARED_KEY && auth.signingKey().isPresent()) {
+            return null;
+        }
+        if (sameAccount && auth != null && auth.type() == AuthType.BEARER) {
+            return null;
+        }
+        return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {
@@ -3178,11 +3207,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response batchDelete(AzureRequest request, BlobBatch.SubRequest subRequest) {
         String path = subRequest.container() + "/" + subRequest.blob();
-        AzureRequest subRequestScope = new AzureRequest("DELETE", request.accountName(), request.serviceType(), path,
+        AzureRequest unauthenticated = new AzureRequest("DELETE", request.accountName(), request.serviceType(), path,
                 new SyntheticHttpHeaders(subRequest.headers()), InputStream.nullInputStream(),
-                subRequest.singleQuery(), subRequest.query(), request.authContext(), request.secure(),
-                request.host(), request.remoteAddress(), path, null, request.authority());
-        Response deleted = deleteBlob(subRequestScope, subRequest.container(), subRequest.blob());
+                subRequest.singleQuery(), subRequest.query(), null, request.secure(),
+                request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority());
+        AzureRequest subRequestScope = unauthenticated.withAuthContext(subRequestAuth(request, unauthenticated));
+        Response deleted = subRequestRefusal(subRequestScope, path)
+                .orElseGet(() -> deleteBlob(subRequestScope, subRequest.container(), subRequest.blob()));
         // Each sub-response is a response in its own right, so it carries its own request id, version and
         // date: SDKs read x-ms-request-id per part, not from the batch's envelope. The version is the one
         // the sub-request sent, which is the one that operation ran under.
@@ -3197,6 +3228,37 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             subResponse.header("x-ms-version", version);
         }
         return subResponse.build();
+    }
+
+    /**
+     * The credential a sub-request runs with. By default that is the batch's own. With
+     * {@code parity-overrides.strict-storage-access} each sub-request is authenticated on its own, as Azure does: its
+     * own {@code Authorization} header, signed over its own headers and path, or a SAS in its own URL. One that
+     * carries neither runs with the batch's SAS, whose delete permission each sub-request's delete checks.
+     */
+    private AuthContext subRequestAuth(AzureRequest batch, AzureRequest subRequest) {
+        if (!config.strictStorageAccess()) {
+            return batch.authContext();
+        }
+        AuthContext own = authPipeline.resolve(subRequest);
+        if (own.type() == AuthType.ANONYMOUS && batch.authContext() != null
+                && batch.authContext().type() == AuthType.SAS) {
+            return batch.authContext();
+        }
+        return own;
+    }
+
+    /** With {@code strict-storage-access}, the refusal of a sub-request whose own credential does not pass. */
+    private Optional<Response> subRequestRefusal(AzureRequest subRequest, String path) {
+        if (!config.strictStorageAccess()) {
+            return Optional.empty();
+        }
+        AuthContext auth = subRequest.authContext();
+        if (!auth.isValid()) {
+            return Optional.of(AuthenticationFailed.xml(auth.failureDetail()));
+        }
+        return accessGate.refusal(subRequest, path,
+                container -> publicAccessLevel(subRequest.accountName(), container));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {

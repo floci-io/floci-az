@@ -282,6 +282,13 @@ refusals depend on the switch:
 | `blob` | a blob's content and properties (no `comp`) |
 | `container` | as `blob`, plus the container's properties and List Blobs |
 
+With the switch, each sub-request of a Blob Batch is checked with its own credential: its own `Authorization`
+header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the
+batch's SAS, if it has one, and is refused otherwise. A copy source without a SAS (Copy Blob, Put Blob From URL,
+Put Block From URL) is read with the destination request's Shared Key or Bearer token when both are in the same
+account, or anonymously when the source container's public access level allows it; else the copy gets
+`403 CannotVerifyCopySource`.
+
 The 403 codes follow Azurite. Shared Key date checks and Queue and Table refusals stay with
 `strict-storage-keys` ([Account keys](#account-keys)).
 

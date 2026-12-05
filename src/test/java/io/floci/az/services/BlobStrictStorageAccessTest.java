@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -230,6 +231,63 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
     }
 
+    @Test
+    void eachBatchSubRequestIsCheckedWithItsOwnCredential() {
+        createContainer("batch-c", null);
+        putBlob("batch-c", "a.txt", "a");
+        putBlob("batch-c", "b.txt", "b");
+        putBlob("batch-c", "c.txt", "c");
+        String boundary = "batch_strict";
+        String body = deletePart(boundary, 1, "batch-c", "a.txt", DEV_KEY)
+                + deletePart(boundary, 2, "batch-c", "b.txt", OTHER_KEY)
+                + deletePart(boundary, 3, "batch-c", "c.txt", null)
+                + "--" + boundary + "--\r\n";
+
+        String response = signedWith(new TreeMap<>(), "POST", "/batch-c",
+                Map.of("restype", "container", "comp", "batch"), body.getBytes(StandardCharsets.UTF_8),
+                "multipart/mixed; boundary=" + boundary, DEV_KEY)
+                .post("/" + ACCOUNT + "/batch-c?restype=container&comp=batch")
+                .then().statusCode(202).extract().asString();
+
+        assertThat(response, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 202"));
+        assertThat(response, containsString("Content-ID: 2\r\n\r\nHTTP/1.1 403"));
+        assertThat(response, containsString("Content-ID: 3\r\n\r\nHTTP/1.1 403"));
+        assertThat(response, containsString("AuthorizationFailure"));
+        signed("GET", "/batch-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/a.txt")
+                .then().statusCode(404);
+        signed("GET", "/batch-c/b.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/b.txt")
+                .then().statusCode(200);
+        signed("GET", "/batch-c/c.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/c.txt")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void aCopyFromAPrivateSourceWithoutASasNeedsTheAccountKey() {
+        createContainer("copy-src", null);
+        createContainer("copy-dst", null);
+        putBlob("copy-src", "a.txt", "source");
+        String source = "http://localhost/" + ACCOUNT + "/copy-src/a.txt";
+
+        given().queryParams(containerSas("copy-dst", "cw")).header("x-ms-copy-source", source)
+                .put("/" + ACCOUNT + "/copy-dst/by-sas.txt").then().statusCode(403)
+                .body(containsString("CannotVerifyCopySource"));
+
+        signedWith(new TreeMap<>(Map.of("x-ms-copy-source", source)), "PUT", "/copy-dst/by-key.txt", Map.of(),
+                null, DEV_KEY)
+                .put("/" + ACCOUNT + "/copy-dst/by-key.txt").then().statusCode(202);
+    }
+
+    @Test
+    void aCopyFromAPublicSourceNeedsNoSas() {
+        createContainer("copy-pub", "blob");
+        createContainer("copy-dst2", null);
+        putBlob("copy-pub", "a.txt", "source");
+
+        given().queryParams(containerSas("copy-dst2", "cw"))
+                .header("x-ms-copy-source", "http://localhost/" + ACCOUNT + "/copy-pub/a.txt")
+                .put("/" + ACCOUNT + "/copy-dst2/copied.txt").then().statusCode(202);
+    }
+
     private static void createContainer(String name, String publicAccess) {
         TreeMap<String, String> ms = new TreeMap<>();
         if (publicAccess != null) {
@@ -257,25 +315,38 @@ class BlobStrictStorageAccessTest {
      */
     private static RequestSpecification signedWith(TreeMap<String, String> msHeaders, String method, String resource,
                                                    Map<String, String> query, byte[] body, String key) {
+        return signedWith(msHeaders, method, resource, query, body, "application/octet-stream", key);
+    }
+
+    private static RequestSpecification signedWith(TreeMap<String, String> msHeaders, String method, String resource,
+                                                   Map<String, String> query, byte[] body, String bodyType,
+                                                   String key) {
         msHeaders.put("x-ms-date", now());
         msHeaders.put("x-ms-version", VERSION);
-        String contentType = body == null ? "" : "application/octet-stream";
+        String contentType = body == null ? "" : bodyType;
         String contentLength = body == null || body.length == 0 ? "" : Integer.toString(body.length);
+        String authorization = sharedKey(method, msHeaders, resource, query, contentLength, contentType, key);
+
+        RequestSpecification spec = given().config(RestAssured.config().encoderConfig(
+                EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)));
+        msHeaders.forEach(spec::header);
+        spec.header("Authorization", authorization);
+        if (body != null) {
+            spec.contentType(contentType).body(body);
+        }
+        return spec;
+    }
+
+    /** The {@code Authorization} value for a request with these x-ms- headers, signed with {@code key}. */
+    private static String sharedKey(String method, TreeMap<String, String> msHeaders, String resource,
+                                    Map<String, String> query, String contentLength, String contentType, String key) {
         StringBuilder toSign = new StringBuilder(method).append('\n')
                 .append("\n\n").append(contentLength).append("\n\n").append(contentType)
                 .append("\n\n\n\n\n\n\n");
         msHeaders.forEach((n, v) -> toSign.append(n).append(':').append(v).append('\n'));
         toSign.append('/').append(ACCOUNT).append('/').append(ACCOUNT).append(resource);
         new TreeMap<>(query).forEach((n, v) -> toSign.append('\n').append(n).append(':').append(v));
-
-        RequestSpecification spec = given().config(RestAssured.config().encoderConfig(
-                EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)));
-        msHeaders.forEach(spec::header);
-        spec.header("Authorization", "SharedKey " + ACCOUNT + ":" + hmac(key, toSign.toString()));
-        if (body != null) {
-            spec.contentType(contentType).body(body);
-        }
-        return spec;
+        return "SharedKey " + ACCOUNT + ":" + hmac(key, toSign.toString());
     }
 
     private static String tokenFor(String resource) {
@@ -312,6 +383,36 @@ class BlobStrictStorageAccessTest {
         String stringToSign = String.join("\n", "", "", "", "/blob/" + ACCOUNT + "/" + container, id, "", "",
                 version, "c", "", "", "", "", "", "", "");
         return Map.of("sv", version, "sr", "c", "si", id, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /**
+     * One Blob Delete part of a batch, signed with {@code key} over its own headers and path as the SDKs sign it, or
+     * with no {@code Authorization} header when {@code key} is null.
+     */
+    private static String deletePart(String boundary, int contentId, String container, String blob, String key) {
+        TreeMap<String, String> msHeaders = new TreeMap<>(Map.of("x-ms-date", now(), "x-ms-version", VERSION));
+        StringBuilder part = new StringBuilder("--").append(boundary).append("\r\n")
+                .append("Content-Type: application/http\r\n")
+                .append("Content-Transfer-Encoding: binary\r\n")
+                .append("Content-ID: ").append(contentId).append("\r\n\r\n")
+                .append("DELETE /").append(ACCOUNT).append('/').append(container).append('/').append(blob)
+                .append(" HTTP/1.1\r\n");
+        msHeaders.forEach((n, v) -> part.append(n).append(": ").append(v).append("\r\n"));
+        if (key != null) {
+            part.append("Authorization: ")
+                    .append(sharedKey("DELETE", msHeaders, "/" + container + "/" + blob, Map.of(), "", "", key))
+                    .append("\r\n");
+        }
+        return part.append("\r\n").toString();
+    }
+
+    /** A container service SAS (2020-12-06 layout) with {@code permissions}, valid for an hour. */
+    private static Map<String, String> containerSas(String container, String permissions) {
+        String version = "2020-12-06";
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry, "/blob/" + ACCOUNT + "/" + container, "",
+                "", "", version, "c", "", "", "", "", "", "", "");
+        return Map.of("sv", version, "sr", "c", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
     }
 
     private static String now() {
