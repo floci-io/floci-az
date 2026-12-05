@@ -26,8 +26,9 @@ destroy the model resources, and hand their endpoint and key to whatever depends
   the settings azurerm sends stored and read back
 - **Soft delete**: a deleted account is kept as a `deletedAccounts` record, which can be read, listed, restored
   with `properties.restore: true` and purged, as azurerm does on destroy
-- **Managed identity**: `SystemAssigned`, `UserAssigned` and `SystemAssigned, UserAssigned`, answered with a
-  generated principal
+- **Managed identity**: `SystemAssigned`, `UserAssigned` and `SystemAssigned, UserAssigned`. A system-assigned
+  identity gets a principal, kept across writes, and the subscription's tenant; each user-assigned identity answers
+  the principal and client ids of the [Managed Identity](managed-identity.md) it names
 
 ---
 

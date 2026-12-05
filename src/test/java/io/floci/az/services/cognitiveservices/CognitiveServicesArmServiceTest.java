@@ -6,17 +6,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The {@code Microsoft.CognitiveServices} management plane. The expected bodies are the ones Azure answered in the az
@@ -257,5 +266,63 @@ class CognitiveServicesArmServiceTest {
             .statusCode(200)
             .body("value.type", hasItem("Microsoft.CognitiveServices/accounts"))
             .body("value.type", not(hasItem("Microsoft.CognitiveServices/accounts/deployments")));
+    }
+
+    @Test
+    void aUserAssignedIdentityAnswersTheIdsOfTheManagedIdentity() {
+        String uami = "/subscriptions/" + SUB + "/resourceGroups/rg"
+            + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/aoai-uami";
+        Map<String, String> ids = given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(uami + "?api-version=2024-11-30")
+            .then().statusCode(anyOf(is(200), is(201)))
+            .extract().path("properties");
+        String body = AZURERM_OPENAI_BODY.replace("\"tags\":", "\"identity\": {\"type\": \"UserAssigned\", "
+            + "\"userAssignedIdentities\": {\"" + uami + "\": {}}}, \"tags\":");
+
+        put(account("rg", "aoai"), body).then().statusCode(201)
+            .body("identity.type", equalTo("UserAssigned"))
+            .body("identity.userAssignedIdentities.'" + uami + "'.principalId", equalTo(ids.get("principalId")))
+            .body("identity.userAssignedIdentities.'" + uami + "'.clientId", equalTo(ids.get("clientId")));
+        put(account("rg", "aoai"), body).then().statusCode(200)
+            .body("identity.userAssignedIdentities.'" + uami + "'.principalId", equalTo(ids.get("principalId")));
+    }
+
+    @Test
+    void aSystemAssignedIdentityKeepsItsPrincipalAndTakesTheSubscriptionsTenant() {
+        String tenant = given().get("/subscriptions/" + SUB + "?api-version=2022-12-01").then().statusCode(200)
+            .extract().path("tenantId");
+        String body = AZURERM_OPENAI_BODY.replace("\"tags\":", "\"identity\": {\"type\": \"SystemAssigned\"}, \"tags\":");
+        String principal = put(account("rg", "aoai"), body).then().statusCode(201)
+            .body("identity.tenantId", equalTo(tenant))
+            .extract().path("identity.principalId");
+        put(account("rg", "aoai"), body).then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+        put(account("rg", "aoai"), AZURERM_OPENAI_BODY).then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+    }
+
+    /** A deployment write racing its account's delete never leaves a deployment under a missing account. */
+    @Test
+    void deploymentWritesRacingAnAccountDeleteLeaveNoOrphans() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 15; round++) {
+                put(account("rg", "race"), AZURERM_OPENAI_BODY.replace("aoai-demo", "race")).then()
+                    .statusCode(anyOf(is(200), is(201)));
+                List<Future<Integer>> results = pool.invokeAll(List.of(
+                    () -> put(account("rg", "race") + "/deployments/chat", DEPLOYMENT_BODY).statusCode(),
+                    () -> given().delete(account("rg", "race") + API).statusCode()));
+                for (Future<Integer> result : results) {
+                    assertTrue(result.get() < 500, "status " + result.get());
+                }
+                put(account("rg", "race"), AZURERM_OPENAI_BODY.replace("aoai-demo", "race")).then()
+                    .statusCode(201);
+                given().get(account("rg", "race") + "/deployments" + API).then().statusCode(200)
+                    .body("value", empty());
+                given().delete(account("rg", "race") + API).then().statusCode(200);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

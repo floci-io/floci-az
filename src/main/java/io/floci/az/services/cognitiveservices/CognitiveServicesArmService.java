@@ -16,8 +16,9 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
-import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.core.cloud.ScopeContext;
 import io.floci.az.core.storage.StorageFactory;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -140,17 +141,26 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
     /** The {@code versionUpgradeOption} Azure fills in when a deployment does not set one. */
     private static final String DEFAULT_VERSION_UPGRADE = "OnceNewDefaultVersionAvailable";
 
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final EmulatorConfig config;
     private final ArmResourceStore<Map<String, Object>> accounts;
     private final ArmResourceStore<Map<String, Object>> deployments;
     private final ArmResourceStore<Map<String, Object>> deletedAccounts;
-    private final AzureDirectory directory;
+    private final ArmIdentities identities;
+
+    /** Created per instance, at run time: a static one would be built into the native image's heap. */
+    private final SecureRandom random = new SecureRandom();
+
+    /**
+     * Serializes every write: an account delete sweeps its deployments and records the deleted account, so a
+     * deployment write, an account create or a restore that interleaved with it could leave a deployment under a
+     * missing account or an account beside its own deleted record.
+     */
+    private final Object writeLock = new Object();
     private final CloudDefaults defaults;
 
     @Inject
-    public CognitiveServicesArmService(EmulatorConfig config, StorageFactory storageFactory, AzureDirectory directory,
+    public CognitiveServicesArmService(EmulatorConfig config, StorageFactory storageFactory, ArmIdentities identities,
                                        CloudDefaults defaults) {
         this.config = config;
         this.accounts = ArmResourceStore.create(storageFactory, STORE, ACCOUNT_TYPE, documentType(),
@@ -159,7 +169,7 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
             CognitiveServicesArmService::idOf, key -> false);
         this.deletedAccounts = ArmResourceStore.create(storageFactory, STORE, DELETED_ACCOUNT_ID_TYPE,
             documentType(), CognitiveServicesArmService::idOf, key -> false);
-        this.directory = directory;
+        this.identities = identities;
         this.defaults = defaults;
     }
 
@@ -189,6 +199,15 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
 
     @Override
     public Response handleArm(AzureRequest req, String path, String method, String sub) {
+        if ("GET".equals(method)) {
+            return dispatch(req, path, method, sub);
+        }
+        synchronized (writeLock) {
+            return dispatch(req, path, method, sub);
+        }
+    }
+
+    private Response dispatch(AzureRequest req, String path, String method, String sub) {
         // A deleted account's path names its resource group after the provider, so it is a subscription path.
         Matcher deleted = DELETED_ACCOUNT_PATH.matcher(path);
         if (deleted.matches()) {
@@ -301,7 +320,8 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
         CloudProfile cloud = cloud(req);
         String defaultLocation = defaults.defaultLocation(req.scope());
         ArmResourceStore.Written<Map<String, Object>> written = accounts.createOrUpdate(id,
-            existing -> accountDocument(body, existing.or(() -> restoredFrom), id, cloud, defaultLocation));
+            existing -> accountDocument(body, existing.or(() -> restoredFrom), id, cloud, defaultLocation,
+                req.scope()));
         deleted.ifPresent(stored -> deletedAccounts.delete(stored.id()));
         Map<String, Object> account = written.stored().value();
         LOG.infov("ARM: {0} cognitive services account {1} (endpoint={2})",
@@ -311,7 +331,8 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
     }
 
     private Map<String, Object> accountDocument(Map<String, Object> body, Optional<Map<String, Object>> existing,
-                                                ArmResourceId id, CloudProfile cloud, String defaultLocation) {
+                                                ArmResourceId id, CloudProfile cloud, String defaultLocation,
+                                                ScopeContext scope) {
         Map<String, Object> previous = existing.orElse(Map.of());
         Map<String, Object> previousProps = previous.get("properties") instanceof Map<?, ?> map
             ? ArmJson.cast(map) : Map.of();
@@ -347,7 +368,7 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
         if (body.get("tags") instanceof Map<?, ?> tags) {
             resource.put("tags", ArmJson.cast(tags));
         }
-        identity(body.get("identity"), previous.get("identity")).ifPresent(value -> resource.put("identity", value));
+        identity(body, previous.get("identity"), scope).ifPresent(value -> resource.put("identity", value));
         resource.put("properties", properties);
         resource.put("systemData", Map.of(
             "createdAt", previous.get("systemData") instanceof Map<?, ?> data
@@ -384,7 +405,8 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
             if (body.get("sku") instanceof Map<?, ?> sku) {
                 document.put("sku", ArmJson.cast(sku));
             }
-            identity(body.get("identity"), account.get("identity")).ifPresent(value -> document.put("identity", value));
+            document.remove("identity");
+            identity(body, account.get("identity"), req.scope()).ifPresent(value -> document.put("identity", value));
             return document;
         });
         return updated
@@ -426,33 +448,16 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
     }
 
     /**
-     * The {@code identity} to store: the request's, with a principal for a system-assigned one (kept across re-PUTs)
-     * and a principal and client id for each user-assigned one; the stored one when the request sends none.
+     * The {@code identity} to store, resolved by {@link ArmIdentities} as every provider taking a managed identity
+     * resolves it: a system-assigned principal kept across writes with the request's tenant, and each user-assigned
+     * identity's ids read from the Managed Identity store. A write that sends no identity keeps the stored one.
      */
-    private Optional<Map<String, Object>> identity(Object requested, Object stored) {
-        if (!(requested instanceof Map<?, ?> map)) {
-            return stored instanceof Map<?, ?> previous ? Optional.of(ArmJson.cast(previous)) : Optional.empty();
+    private Optional<Map<String, Object>> identity(Map<String, Object> body, Object stored, ScopeContext scope) {
+        Map<String, Object> previous = stored instanceof Map<?, ?> old ? ArmJson.cast(old) : null;
+        if (!body.containsKey("identity")) {
+            return Optional.ofNullable(previous);
         }
-        Map<String, Object> identity = new LinkedHashMap<>(ArmJson.cast(map));
-        String type = ArmJson.string(identity, "type", "None");
-        Map<String, Object> previous = stored instanceof Map<?, ?> old ? ArmJson.cast(old) : Map.of();
-        if (type.contains("SystemAssigned")) {
-            identity.put("principalId", ArmJson.string(previous, "principalId", UUID.randomUUID().toString()));
-            identity.put("tenantId", ArmJson.string(previous, "tenantId", directory.defaultTenantId()));
-        } else {
-            identity.remove("principalId");
-            identity.remove("tenantId");
-        }
-        if (identity.get("userAssignedIdentities") instanceof Map<?, ?> assigned) {
-            Map<String, Object> filled = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> entry : assigned.entrySet()) {
-                filled.put(String.valueOf(entry.getKey()), Map.of(
-                    "principalId", UUID.randomUUID().toString(),
-                    "clientId", UUID.randomUUID().toString()));
-            }
-            identity.put("userAssignedIdentities", filled);
-        }
-        return Optional.of(identity);
+        return Optional.ofNullable(identities.resolve(body.get("identity"), previous, scope));
     }
 
     // ── Keys ────────────────────────────────────────────────────────────────
@@ -669,10 +674,10 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
             + "/" + CognitiveServicesArmSurface.ACCOUNTS + "/" + name).orElseThrow();
     }
 
-    private static String hex(int bytes) {
-        byte[] random = new byte[bytes];
-        RANDOM.nextBytes(random);
-        return HexFormat.of().formatHex(random);
+    private String hex(int bytes) {
+        byte[] value = new byte[bytes];
+        random.nextBytes(value);
+        return HexFormat.of().formatHex(value);
     }
 
     // ── StoreIndexSource ────────────────────────────────────────────────────
