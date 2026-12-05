@@ -423,13 +423,31 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
             String charset   = props.path("charset").asString("");
             String collation = props.path("collation").asString("");
 
-            boolean isNew = !state.databaseExists(serverName, dbName);
-            MySqlState.DatabaseEntry db = MySqlState.DatabaseEntry.create(
-                dbName, serverName, charset, collation);
-            state.putDatabase(serverName, db);
+            // On Azure the database exists once the PUT completes, so a running server creates it now. charset
+            // and collation are kept as sent; the database takes the server's defaults. The engine change and the
+            // state write happen under the server's lock, so a concurrent PUT or DELETE cannot leave them apart.
+            // The server is read again inside the lock: a container that started while this request waited
+            // (a restored server brought up by /connect) is only visible there.
+            boolean isNew;
+            MySqlState.DatabaseEntry db;
+            MySqlState.ServerEntry server;
+            synchronized (serverLock(serverName)) {
+                Optional<MySqlState.ServerEntry> current = server(request, serverName);
+                if (current.isEmpty()) {
+                    return notFound("Server '" + serverName + "' not found");
+                }
+                server = current.get();
+                isNew = !state.databaseExists(serverName, dbName);
+                String name = storedDatabaseName(serverName, dbName);
+                if (hasDataPlane(server)) {
+                    serverManager.createDatabase(server, name);
+                }
+                db = MySqlState.DatabaseEntry.create(name, serverName, charset, collation);
+                state.putDatabase(serverName, db);
+            }
 
             return Response.status(isNew ? 201 : 200)
-                .entity(databaseResponse(db, serverOpt.get()))
+                .entity(databaseResponse(db, server))
                 .build();
         } catch (Exception e) {
             LOG.errorf(e, "Error creating database %s on server %s", dbName, serverName);
@@ -448,10 +466,58 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
     private Response deleteDatabase(AzureRequest request, String serverName, String dbName) {
         Optional<MySqlState.ServerEntry> serverOpt = server(request, serverName);
         if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
-        if (!state.databaseExists(serverName, dbName))
-            return notFound("Database '" + dbName + "' not found");
-        state.removeDatabase(serverName, dbName);
+        synchronized (serverLock(serverName)) {
+            // Read again inside the lock, for the container a concurrent start attached while this request waited.
+            Optional<MySqlState.ServerEntry> current = server(request, serverName);
+            if (current.isEmpty()) {
+                return notFound("Server '" + serverName + "' not found");
+            }
+            if (!state.databaseExists(serverName, dbName))
+                return notFound("Database '" + dbName + "' not found");
+            if (hasDataPlane(current.get())) {
+                try {
+                    serverManager.dropDatabase(current.get(), storedDatabaseName(serverName, dbName));
+                } catch (RuntimeException e) {
+                    LOG.errorf(e, "Error dropping database %s on server %s", dbName, serverName);
+                    return Response.status(500).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+                }
+            }
+            state.removeDatabase(serverName, dbName);
+        }
         return Response.status(204).build();
+    }
+
+    /**
+     * The spelling a database was created with. State matches names case-insensitively, as ARM does, but database
+     * names are case-sensitive in MySQL on Linux, so every statement names the database as it was first created.
+     */
+    private String storedDatabaseName(String serverName, String dbName) {
+        return state.getDatabase(serverName, dbName).map(MySqlState.DatabaseEntry::databaseName).orElse(dbName);
+    }
+
+    private Object serverLock(String serverName) {
+        return startLocks.computeIfAbsent(serverName.toLowerCase(), k -> new Object());
+    }
+
+    /** Whether the server has a running MySQL to apply database changes to. */
+    private boolean hasDataPlane(MySqlState.ServerEntry server) {
+        return !config.services().mysql().mocked() && server.containerId() != null;
+    }
+
+    /**
+     * Creates, in a restored server whose container just started, the databases its state holds: it comes back
+     * with its databases but a fresh, empty container. A failure is logged, not thrown: the server
+     * itself is up, and a later PUT of the database creates it.
+     */
+    private void replayDatabases(MySqlState.ServerEntry server) {
+        for (MySqlState.DatabaseEntry database : server.databases().values()) {
+            try {
+                serverManager.createDatabase(server, database.databaseName());
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Could not recreate database %s on MySQL server %s", database.databaseName(),
+                    server.serverName());
+            }
+        }
     }
 
     private Response handleDatabaseList(AzureRequest request, String serverName) {
@@ -571,6 +637,9 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                 return current;
             }
             MySqlState.ServerEntry started = serverManager.startServer(current);
+            // Replayed before the container is attached: a reader that sees a container id takes the early return
+            // above without this lock, so the id is published only once the saved databases exist in it.
+            replayDatabases(started);
             Optional<MySqlState.ServerEntry> attached = state.attachContainer(started);
             if (attached.isEmpty()) {
                 // Deleted while its container started, which delete does not wait for.
