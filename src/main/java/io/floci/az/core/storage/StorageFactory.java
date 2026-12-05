@@ -139,7 +139,8 @@ public class StorageFactory {
             case "queue"     -> Optional.of(config.storage().services().queue());
             case "table"     -> Optional.of(config.storage().services().table());
             case "appconfig"  -> Optional.of(config.storage().services().appConfig());
-            case "cosmos"     -> Optional.of(config.storage().services().cosmos());
+            // The Cosmos DB management plane keeps its accounts apart from the documents, in the Cosmos mode.
+            case "cosmos", "cosmos-arm" -> Optional.of(config.storage().services().cosmos());
             case "keyvault"   -> Optional.of(config.storage().services().keyVault());
             case "servicebus" -> Optional.of(config.storage().services().serviceBus());
             case "sql"        -> Optional.of(config.storage().services().sql());

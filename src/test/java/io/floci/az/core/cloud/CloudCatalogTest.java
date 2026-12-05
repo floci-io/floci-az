@@ -102,6 +102,8 @@ class CloudCatalogTest {
         assertEquals(Optional.of("search.azure.cn"), china.suffix(CloudSuffix.SEARCH));
         assertEquals(Optional.of("azure-devices.us"), gov.suffix(CloudSuffix.IOTHUB));
         assertEquals(Optional.empty(), china.suffix(CloudSuffix.IOTHUB));
+        assertEquals(Optional.of("documents.azure.us"), gov.suffix(CloudSuffix.COSMOS));
+        assertEquals(Optional.of("documents.azure.cn"), china.suffix(CloudSuffix.COSMOS));
     }
 
     @Test
