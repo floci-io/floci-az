@@ -19,11 +19,13 @@ import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.cosmos.CosmosHandler.ContainerWrite;
 import io.floci.az.services.cosmos.CosmosHandler.Refusal;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -108,14 +110,16 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     private final EmulatorConfig config;
     private final CloudDefaults defaults;
     private final CosmosHandler dataPlane;
+    private final ArmIdentities identities;
     private final ArmResourceStore<Map<String, Object>> accounts;
     /** What database and container PUTs sent that the data plane does not keep. */
     private final ChildSettings settings;
 
     @Inject
     public CosmosArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
-                            CosmosHandler dataPlane) {
+                            CosmosHandler dataPlane, ArmIdentities identities) {
         this.config = config;
+        this.identities = identities;
         this.defaults = defaults;
         this.dataPlane = dataPlane;
         this.accounts = store(storageFactory, CosmosArmSurface.ACCOUNTS);
@@ -265,6 +269,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
         String location = location(req, body);
         Map<String, Object> properties = sentProperties(body.get("properties"), cloud(req), location);
+        refuseMalformedIdentity(body);
 
         ArmResourceStore.Written<Map<String, Object>> written = accounts.createOrUpdate(id, existing -> {
             existing.ifPresent(stored -> refuseLocationChange(stored, location));
@@ -274,7 +279,9 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             account.put("location", location);
             account.put("kind", ArmJson.string(body, "kind", "GlobalDocumentDB"));
             account.put("tags", new LinkedHashMap<>(ArmJson.cast(body.get("tags"))));
-            if (body.get("identity") instanceof Map<?, ?> identity) {
+            Map<String, Object> identity = identities.resolve(body.get("identity"),
+                    existing.map(stored -> ArmJson.cast(stored.get("identity"))).orElse(null), req.scope());
+            if (identity != null) {
                 account.put("identity", identity);
             }
             account.put("properties", properties);
@@ -292,13 +299,20 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     /** {@code DatabaseAccounts_Update}: tags and identity replace the account's; properties merge key by key. */
     private Response patchAccount(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
+        refuseMalformedIdentity(body);
         return accounts.update(id, account -> {
                     Map<String, Object> updated = new LinkedHashMap<>(account);
                     if (body.containsKey("tags")) {
                         updated.put("tags", new LinkedHashMap<>(ArmJson.cast(body.get("tags"))));
                     }
-                    if (body.get("identity") instanceof Map<?, ?> identity) {
-                        updated.put("identity", identity);
+                    if (body.containsKey("identity")) {
+                        Map<String, Object> identity = identities.resolve(body.get("identity"),
+                                ArmJson.cast(account.get("identity")), req.scope());
+                        if (identity == null) {
+                            updated.remove("identity");
+                        } else {
+                            updated.put("identity", identity);
+                        }
                     }
                     if (body.get("properties") instanceof Map<?, ?>) {
                         Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(account.get("properties")));
@@ -548,6 +562,21 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     }
 
     /** Whether the account was created serverless, which gives its databases and containers no throughput. */
+    /** A system-assigned principal is the account's own, so a misspelt identity type must not remove it. */
+    private static void refuseMalformedIdentity(Map<String, Object> body) {
+        ArmIdentities.malformed(body.get("identity"), "a Cosmos DB account").ifPresent(message -> {
+            throw new Invalid(message);
+        });
+    }
+
+    /** Serverless accounts have no throughput: one a database or container PUT sets is refused before it writes. */
+    private static void refuseThroughputOnServerless(Scope scope, Optional<Map<String, Object>> sent) {
+        if (sent.isPresent() && serverless(scope.account())) {
+            throw new Invalid("Setting offer throughput or autopilot on a resource is not supported for serverless "
+                    + "accounts.");
+        }
+    }
+
     private static boolean serverless(Map<String, Object> account) {
         Object capabilities = ArmJson.cast(account.get("properties")).get("capabilities");
         if (!(capabilities instanceof List<?> list)) {
@@ -594,6 +623,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             throw new Invalid("The 'id' in properties.resource does not match the database name '" + name + "'.");
         }
         Optional<Map<String, Object>> sentThroughput = throughputOf(ArmJson.cast(properties.get("options")));
+        refuseThroughputOnServerless(scope, sentThroughput);
         Map<String, Object> database = dataPlane.ensureDatabase(scope.dataAccount(), name);
         String key = ChildSettings.databaseKey(scope.dataAccount(), name);
         Map<String, Object> previous = settings.of(key, database);
@@ -667,6 +697,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
                     + "missing or empty.");
         }
         Optional<Map<String, Object>> sentThroughput = throughputOf(ArmJson.cast(properties.get("options")));
+        refuseThroughputOnServerless(scope, sentThroughput);
         ContainerWrite written = dataPlane.putContainer(scope.dataAccount(), database, resource);
 
         String key = ChildSettings.containerKey(scope.dataAccount(), database, name);
@@ -802,6 +833,10 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             throughput.put("throughput", manual);
         }
         Integer max = integer(ArmJson.cast(source.get("autoscaleSettings")).get("maxThroughput"));
+        if (manual != null && max != null) {
+            throw new Invalid("Throughput is either manual or autoscale: send throughput or "
+                    + "autoscaleSettings.maxThroughput, not both.");
+        }
         if (max != null) {
             throughput.put("autoscaleSettings", Map.of("maxThroughput", max));
         }
@@ -809,20 +844,18 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     }
 
     /**
-     * A JSON number, or a string holding one: {@code az cosmosdb sql container create --throughput} sends the
-     * string, and Azure reads it as the number. Anything else is refused.
+     * A whole JSON number, or a string holding one: {@code az cosmosdb sql container create --throughput} sends the
+     * string, and Azure reads it as the number. A fraction, a value past an int, or anything else is refused rather
+     * than rounded.
      */
     private static Integer integer(Object value) {
         if (value == null) {
             return null;
         }
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
         try {
-            return Integer.parseInt(String.valueOf(value).trim());
-        } catch (NumberFormatException e) {
-            throw new Invalid("The throughput '" + value + "' is not a number.");
+            return new BigDecimal(String.valueOf(value).trim()).intValueExact();
+        } catch (NumberFormatException | ArithmeticException e) {
+            throw new Invalid("The throughput '" + value + "' is not a whole number of RU/s.");
         }
     }
 
