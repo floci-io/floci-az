@@ -1,0 +1,298 @@
+package io.floci.az.services;
+
+import io.floci.az.services.entra.EntraStore;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.not;
+
+/**
+ * {@code parity-overrides.strict-storage-access} for the Table service: every request needs a credential the
+ * account's keys or the emulator's Entra signed, and a table service SAS only reaches what it grants.
+ */
+@QuarkusTest
+@TestProfile(TableStrictAuthTest.StrictAuthProfile.class)
+class TableStrictAuthTest {
+
+    public static class StrictAuthProfile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("floci-az.parity-overrides.strict-storage-access", "true");
+        }
+    }
+
+    private static final String ACCOUNT = "devstoreaccount1";
+    private static final String BASE = "/" + ACCOUNT + "-table";
+    private static final String DEV_KEY =
+            "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+    private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
+    private static final String VERSION = "2019-02-02";
+    private static final String JSON = "application/json";
+
+    @BeforeEach
+    void reset() {
+        given().post("/_admin/reset").then().statusCode(204);
+    }
+
+    @Test
+    void anonymousRequestsAreRefused() {
+        createTable("anon");
+
+        given().contentType(JSON).body("{\"TableName\":\"anon2\"}").post(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().contentType(JSON).body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}").post(BASE + "/anon")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().get(BASE + "/anon").then().statusCode(403).body(containsString("AuthorizationFailure"))
+                .header("x-ms-request-id", not(emptyOrNullString()));
+    }
+
+    @Test
+    void sharedKeyCreatesInsertsAndQueries() {
+        createTable("keyed");
+        insert("keyed", "p", "r");
+
+        signed("GET", "keyed", null, null, DEV_KEY).get(BASE + "/keyed")
+                .then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+    }
+
+    @Test
+    void aSharedKeyFromTheWrongKeyIsRefused() {
+        signed("POST", "Tables", JSON, "{\"TableName\":\"wrong\"}", OTHER_KEY).post(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        signed("GET", "Tables", null, null, OTHER_KEY).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aServiceSasGrantsOnlyItsPermissions() {
+        createTable("adds");
+        Map<String, String> sas = serviceSas("adds", "a", Map.of());
+
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
+                .post(BASE + "/adds").then().statusCode(201);
+        given().queryParams(sas).get(BASE + "/adds")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        // Insert Or Replace may create the entity: it needs a and u.
+        given().queryParams(sas).contentType(JSON).body("{\"v\":1}")
+                .put(BASE + "/adds(PartitionKey='p',RowKey='x')")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(sas).get(BASE + "/Tables").then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void aServiceSasForOneTableCannotReadAnother() {
+        createTable("tablea");
+        createTable("tableb");
+
+        given().queryParams(serviceSas("tablea", "r", Map.of())).get(BASE + "/tableb")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(serviceSas("tablea", "r", Map.of())).get(BASE + "/TableA").then().statusCode(200);
+    }
+
+    @Test
+    void aTamperedServiceSasIsRefused() {
+        createTable("tamper");
+        Map<String, String> sas = new HashMap<>(serviceSas("tamper", "r", Map.of()));
+        sas.put("sp", "raud");
+
+        given().queryParams(sas).get(BASE + "/tamper")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aStoredPolicyGrantsUntilItIsRemoved() {
+        createTable("policy");
+        String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+        setAcl("policy", "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers><SignedIdentifier>"
+                + "<Id>p1</Id><AccessPolicy><Expiry>" + expiry + "</Expiry><Permission>a</Permission>"
+                + "</AccessPolicy></SignedIdentifier></SignedIdentifiers>");
+        Map<String, String> sas = storedPolicySas("policy", "p1");
+
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"p\",\"RowKey\":\"1\"}")
+                .post(BASE + "/policy").then().statusCode(201);
+
+        setAcl("policy", "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers></SignedIdentifiers>");
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"p\",\"RowKey\":\"2\"}")
+                .post(BASE + "/policy").then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aKeyRangeLimitsPointOperationsAndInserts() {
+        createTable("ranged");
+        insert("ranged", "a", "1");
+        insert("ranged", "z", "1");
+        Map<String, String> sas = serviceSas("ranged", "ra", Map.of("spk", "a", "epk", "b"));
+
+        given().queryParams(sas).get(BASE + "/ranged(PartitionKey='a',RowKey='1')").then().statusCode(200);
+        given().queryParams(sas).get(BASE + "/ranged(PartitionKey='z',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"b\",\"RowKey\":\"2\"}")
+                .post(BASE + "/ranged").then().statusCode(201);
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"c\",\"RowKey\":\"2\"}")
+                .post(BASE + "/ranged").then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void aBatchNeedsEveryOperationsPermission() {
+        createTable("batched");
+        insert("batched", "p", "seed");
+        Map<String, String> sas = serviceSas("batched", "a", Map.of());
+        String batch = "--batch_s\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_s\r\n\r\n"
+                + "--changeset_s\r\n" + operation("POST", "batched", "{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}")
+                + "--changeset_s\r\n" + operation("DELETE", "batched(PartitionKey='p',RowKey='seed')", "")
+                + "--changeset_s--\r\n--batch_s--\r\n";
+
+        given().queryParams(sas).contentType("multipart/mixed; boundary=batch_s")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch")
+                .then().statusCode(202)
+                .body(containsString("403 Forbidden"))
+                .body(containsString("1:This request is not authorized"))
+                .body(containsString("AuthorizationPermissionMismatch"));
+
+        signed("GET", "batched", null, null, DEV_KEY).get(BASE + "/batched")
+                .then().statusCode(200).body(containsString("seed")).body(not(containsString("\"new\"")));
+    }
+
+    @Test
+    void onlyABearerTokenTheEmulatorIssuedForStorageIsAccepted() {
+        createTable("bearer");
+
+        given().auth().oauth2(tokenFor("https://storage.azure.com")).get(BASE + "/Tables")
+                .then().statusCode(200).body(containsString("bearer"));
+        given().header("Authorization", "Bearer junk").get(BASE + "/Tables")
+                .then().statusCode(401).body(containsString("InvalidAuthenticationInfo"));
+    }
+
+    @Test
+    void anAccountSasMustGrantTheTableServiceAndResourceType() {
+        createTable("acct");
+        String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(accountSas("t", "s", expiry, DEV_KEY)).get(BASE + "/Tables").then().statusCode(200);
+        given().queryParams(accountSas("b", "s", expiry, DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
+        given().queryParams(accountSas("t", "s", expiry, DEV_KEY)).get(BASE + "/acct")
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        given().queryParams(accountSas("t", "o", expiry, OTHER_KEY)).get(BASE + "/acct")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    private static void createTable(String name) {
+        signed("POST", "Tables", JSON, "{\"TableName\":\"" + name + "\"}", DEV_KEY).post(BASE + "/Tables")
+                .then().statusCode(201);
+    }
+
+    private static void insert(String table, String pk, String rk) {
+        signed("POST", table, JSON, "{\"PartitionKey\":\"" + pk + "\",\"RowKey\":\"" + rk + "\"}", DEV_KEY)
+                .post(BASE + "/" + table).then().statusCode(201);
+    }
+
+    private static void setAcl(String table, String xml) {
+        signedWith("PUT", table, "acl", "application/xml", xml, DEV_KEY)
+                .put(BASE + "/" + table + "?comp=acl").then().statusCode(204);
+    }
+
+    private static RequestSpecification signed(String method, String path, String contentType, String body,
+                                               String key) {
+        return signedWith(method, path, null, contentType, body, key);
+    }
+
+    /**
+     * Table Shared Key: VERB, Content-MD5, Content-Type, Date (x-ms-date) and the canonicalized resource, which for
+     * the path-style endpoint repeats the account ({@code /devstoreaccount1/devstoreaccount1-table/...}).
+     */
+    private static RequestSpecification signedWith(String method, String path, String comp, String contentType,
+                                                   String body, String key) {
+        String date = DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC));
+        String resource = "/" + ACCOUNT + BASE + "/" + path + (comp == null ? "" : "?comp=" + comp);
+        String toSign = String.join("\n", method, "", contentType == null ? "" : contentType, date, resource);
+        RequestSpecification spec = given().config(RestAssured.config().encoderConfig(
+                        EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .header("x-ms-date", date)
+                .header("x-ms-version", VERSION)
+                .header("Authorization", "SharedKey " + ACCOUNT + ":" + hmac(key, toSign));
+        if (body != null) {
+            spec.contentType(contentType).body(body.getBytes(StandardCharsets.UTF_8));
+        }
+        return spec;
+    }
+
+    /** A table service SAS for {@code table} with these permissions, an hour long, plus any key range fields. */
+    private static Map<String, String> serviceSas(String table, String permissions, Map<String, String> range) {
+        String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry, "/table/" + ACCOUNT + "/" + table, "", "",
+                "", VERSION, range.getOrDefault("spk", ""), range.getOrDefault("srk", ""),
+                range.getOrDefault("epk", ""), range.getOrDefault("erk", ""));
+        Map<String, String> query = new HashMap<>(range);
+        query.put("sv", VERSION);
+        query.put("tn", table);
+        query.put("sp", permissions);
+        query.put("se", expiry);
+        query.put("sig", hmac(DEV_KEY, stringToSign));
+        return query;
+    }
+
+    /** A table service SAS that takes its permissions and expiry from stored access policy {@code id}. */
+    private static Map<String, String> storedPolicySas(String table, String id) {
+        String stringToSign = String.join("\n", "", "", "", "/table/" + ACCOUNT + "/" + table, id, "", "",
+                VERSION, "", "", "", "");
+        return Map.of("sv", VERSION, "tn", table, "si", id, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    private static Map<String, String> accountSas(String services, String resourceTypes, String expiry, String key) {
+        String fields = ACCOUNT + "\nrl\n" + services + "\n" + resourceTypes + "\n\n" + expiry + "\n\n\n" + VERSION
+                + "\n";
+        return Map.of("sv", VERSION, "ss", services, "srt", resourceTypes, "sp", "rl", "se", expiry,
+                "sig", hmac(key, fields));
+    }
+
+    private static String operation(String method, String path, String json) {
+        return "Content-Type: application/http\r\n"
+                + "Content-Transfer-Encoding: binary\r\n\r\n"
+                + method + " http://localhost" + BASE + "/" + path + " HTTP/1.1\r\n"
+                + "Content-Type: application/json\r\n\r\n"
+                + json + "\r\n";
+    }
+
+    private static String tokenFor(String resource) {
+        return given().formParam("grant_type", "client_credentials")
+                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
+                .formParam("scope", resource + "/.default")
+                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
+                .then().statusCode(200).extract().path("access_token");
+    }
+
+    private static String hmac(String key, String value) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(Base64.getDecoder().decode(key), "HmacSHA256"));
+            return Base64.getEncoder().encodeToString(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

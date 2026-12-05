@@ -1,0 +1,347 @@
+package io.floci.az.services.table;
+
+import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.AuthContext;
+import io.floci.az.core.AuthType;
+import io.floci.az.core.AzureRequest;
+import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.az.core.auth.StorageAccountKeys;
+import io.floci.az.core.auth.StorageSasAuthorization;
+import io.floci.az.core.auth.StorageSasToken;
+import io.floci.az.services.entra.TokenValidator;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+
+/**
+ * {@code parity-overrides.strict-storage-access} for the Table service: the credential check Azure makes before any
+ * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
+ * table service SAS whose signature, table, permissions and key range cover the operation, or a Bearer token this
+ * emulator's Entra issued for storage. Tables have no public access, so an anonymous request is always refused.
+ * Without the switch every request passes, as before.
+ */
+@ApplicationScoped
+public class TableAccessGate {
+
+    /** What a Table request addresses, in the order {@link TableServiceHandler#handle} routes it. */
+    enum Target {
+        BATCH, SERVICE_PROPERTIES, TABLES_READ, TABLES_WRITE, ACL, ENTITY
+    }
+
+    private final EmulatorConfig config;
+    private final StorageAccountKeys keys;
+    private final TokenValidator tokenValidator;
+
+    @Inject
+    public TableAccessGate(EmulatorConfig config, StorageAccountKeys keys, TokenValidator tokenValidator) {
+        this.config = config;
+        this.keys = keys;
+        this.tokenValidator = tokenValidator;
+    }
+
+    /**
+     * The refusal for a request that carries no credential the Table service accepts, or empty when it may go on.
+     * Each operation of a {@code $batch} is checked on its own with {@link #batchOperationRefusal}.
+     *
+     * @param acl the stored access policies of a table in the request's account, empty when it has none
+     */
+    public Optional<StorageAccessRefusal> refusal(AzureRequest request,
+                                                  Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
+        if (!config.strictStorageAccess()) {
+            return Optional.empty();
+        }
+        AuthContext auth = request.authContext();
+        if (auth == null || auth.type() == AuthType.ANONYMOUS) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        if (auth.type() == AuthType.SHARED_KEY) {
+            return keySigned(auth);
+        }
+        if (auth.type() == AuthType.BEARER) {
+            return bearerRefusal(request);
+        }
+        return sasRefusal(request, auth, acl);
+    }
+
+    /**
+     * One operation of a {@code $batch} under a service SAS: the table it names must be the SAS's, and the SAS must
+     * grant the operation's permission and cover the entity's keys. Other credentials were checked on the batch.
+     */
+    public Optional<StorageAccessRefusal> batchOperationRefusal(
+            AzureRequest request, String table, String method, String pkRkPart, Map<String, Object> body,
+            String ifMatch, Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
+        Optional<StorageSasToken> token = serviceSas(request);
+        if (token.isEmpty()) {
+            return Optional.empty();
+        }
+        String tableName = request.queryParams().get("tn");
+        if (tableName == null || !tableName.equalsIgnoreCase(table)) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        Optional<StorageSasToken> effective = effectiveToken(token.get(), acl.apply(tableName));
+        if (effective.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        boolean insert = "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
+        if (!grants(effective.get(), requiredPermissions(method, insert, ifMatch))) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch());
+        }
+        String pk = bodyKey(body, "PartitionKey").orElse(TableServiceHandler.extractValue(pkRkPart, "PartitionKey"));
+        String rk = bodyKey(body, "RowKey").orElse(TableServiceHandler.extractValue(pkRkPart, "RowKey"));
+        return keyRangeRefusal(request, pk, rk);
+    }
+
+    /**
+     * {@code AuthorizationFailure} when the request's service SAS limits the partition and row keys it reaches
+     * ({@code spk}, {@code srk}, {@code epk}, {@code erk}, all inclusive) and this entity is outside them.
+     */
+    public Optional<StorageAccessRefusal> keyRangeRefusal(AzureRequest request, String pk, String rk) {
+        if (serviceSas(request).isEmpty()) {
+            return Optional.empty();
+        }
+        Map<String, String> query = request.queryParams();
+        if (!atOrAfter(pk, rk, query.get("spk"), query.get("srk"))) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        if (!atOrBefore(pk, rk, query.get("epk"), query.get("erk"))) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        return Optional.empty();
+    }
+
+    static Target target(AzureRequest request) {
+        String path = request.resourcePath();
+        String method = request.method();
+        Map<String, String> query = request.queryParams();
+        if ("$batch".equals(path) && "POST".equalsIgnoreCase(method)) {
+            return Target.BATCH;
+        }
+        boolean root = path.isEmpty() || "/".equals(path);
+        if (root && "service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
+            return Target.SERVICE_PROPERTIES;
+        }
+        if (path.startsWith("Tables")) {
+            return "GET".equalsIgnoreCase(method) ? Target.TABLES_READ : Target.TABLES_WRITE;
+        }
+        if ("acl".equals(query.get("comp")) && !path.contains("(")) {
+            return Target.ACL;
+        }
+        return Target.ENTITY;
+    }
+
+    /**
+     * The permissions a table service SAS needs for an entity operation: query {@code r}, insert {@code a},
+     * update or merge {@code u}, delete {@code d}. Without {@code If-Match} a replace or merge is an upsert (Insert
+     * Or Replace, Insert Or Merge), which may create the entity and needs {@code a} and {@code u}.
+     */
+    static String requiredPermissions(String method, boolean insert, String ifMatch) {
+        if ("GET".equalsIgnoreCase(method)) {
+            return "r";
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return "d";
+        }
+        if (insert) {
+            return "a";
+        }
+        if (ifMatch == null || ifMatch.isBlank()) {
+            return "au";
+        }
+        return "u";
+    }
+
+    private static Optional<StorageAccessRefusal> keySigned(AuthContext auth) {
+        if (auth.signingKey().isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+    }
+
+    private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
+        String account = request.accountName() == null ? "" : request.accountName().toLowerCase(Locale.ROOT);
+        Set<String> audiences = Set.of("https://storage.azure.com", "https://storage.azure.com/",
+                "https://" + account + ".table.core.windows.net", "https://" + account + ".table.core.windows.net/");
+        return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
+                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()));
+    }
+
+    private Optional<StorageAccessRefusal> sasRefusal(AzureRequest request, AuthContext auth,
+                                                      Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
+        if (!auth.isValid() || auth.storageSas().isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        StorageSasToken token = auth.storageSas().get();
+        Target target = target(request);
+        if (token.isAccountSas()) {
+            return accountSasRefusal(auth, token, target);
+        }
+        return serviceSasRefusal(request, token, target, acl);
+    }
+
+    /**
+     * An account SAS: signed by one of the account's keys, granting the Table service ({@code ss}) and the level
+     * the request addresses ({@code srt}). Its permissions are not checked yet.
+     */
+    private static Optional<StorageAccessRefusal> accountSasRefusal(AuthContext auth, StorageSasToken token,
+                                                                    Target target) {
+        if (auth.signingKey().isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (token.services().indexOf('t') < 0) {
+            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationServiceMismatch", "service"));
+        }
+        if (token.resourceTypes().indexOf(resourceType(target)) < 0) {
+            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationResourceTypeMismatch", "resource type"));
+        }
+        return Optional.empty();
+    }
+
+    private static char resourceType(Target target) {
+        return switch (target) {
+            case SERVICE_PROPERTIES, TABLES_READ -> 's';
+            case TABLES_WRITE, ACL -> 'c';
+            case BATCH, ENTITY -> 'o';
+        };
+    }
+
+    /**
+     * A table service SAS reaches entities of the one table its {@code tn} names: never the service, the list of
+     * tables, a table's creation or deletion, or its ACL.
+     */
+    private Optional<StorageAccessRefusal> serviceSasRefusal(
+            AzureRequest request, StorageSasToken token, Target target,
+            Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
+        if (target != Target.ENTITY && target != Target.BATCH) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        String tableName = request.queryParams().get("tn");
+        if (tableName == null || tableName.isBlank()) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        String path = request.resourcePath();
+        int paren = path.indexOf('(');
+        String table = paren < 0 ? path : path.substring(0, paren);
+        if (target == Target.ENTITY && !tableName.equalsIgnoreCase(table)) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        Optional<StorageSasToken> effective = effectiveToken(token, acl.apply(tableName));
+        if (effective.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        Optional<StorageAccessRefusal> unauthenticated = signatureRefusal(request, token, effective.get(), tableName);
+        if (unauthenticated.isPresent() || target == Target.BATCH) {
+            return unauthenticated;
+        }
+        String pkRkPart = paren < 0 ? "" : path.substring(paren + 1, Math.max(paren + 1, path.lastIndexOf(')')));
+        String method = TableServiceHandler.effectiveMethod(request.method(),
+                request.headers().getHeaderString("X-HTTP-Method"));
+        boolean insert = "POST".equalsIgnoreCase(method) && pkRkPart.isEmpty();
+        String required = requiredPermissions(method, insert, request.headers().getHeaderString("If-Match"));
+        if (!grants(effective.get(), required)) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch());
+        }
+        if (pkRkPart.isEmpty()) {
+            return Optional.empty();
+        }
+        return keyRangeRefusal(request, TableServiceHandler.extractValue(pkRkPart, "PartitionKey"),
+                TableServiceHandler.extractValue(pkRkPart, "RowKey"));
+    }
+
+    /**
+     * {@code token} is the SAS as the request carries it, which is what its signature covers; {@code effective} is
+     * the same SAS with any stored access policy applied, which the time window is checked on.
+     */
+    private Optional<StorageAccessRefusal> signatureRefusal(AzureRequest request, StorageSasToken token,
+                                                            StorageSasToken effective, String tableName) {
+        if (effective.permissions() == null || effective.expiryTime() == null) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (!effective.isValidAt(Instant.now())) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        Map<String, String> query = request.queryParams();
+        String canonicalName = "/table/" + request.accountName() + "/" + tableName.toLowerCase(Locale.ROOT);
+        String stringToSign = String.join("\n", raw(query, "sp"), raw(query, "st"), raw(query, "se"),
+                canonicalName, raw(query, "si"), raw(query, "sip"), raw(query, "spr"), raw(query, "sv"),
+                raw(query, "spk"), raw(query, "srk"), raw(query, "epk"), raw(query, "erk"));
+        if (keys.signer(request.accountName(), stringToSign, token.signature()).isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(
+                    Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));
+        }
+        return Optional.empty();
+    }
+
+    /** The SAS with the table's stored access policy applied when it names one ({@code si}); empty when refused. */
+    private static Optional<StorageSasToken> effectiveToken(StorageSasToken token,
+                                                            List<SignedIdentifiers.SignedIdentifier> policies) {
+        if (token.identifier() == null) {
+            return Optional.of(token);
+        }
+        return token.withStoredPolicy(policies.stream()
+                .filter(policy -> token.identifier().equals(policy.id()))
+                .findFirst());
+    }
+
+    /** The request's table service SAS, when the switch is on and that is its credential. */
+    private Optional<StorageSasToken> serviceSas(AzureRequest request) {
+        if (!config.strictStorageAccess()) {
+            return Optional.empty();
+        }
+        AuthContext auth = request.authContext();
+        if (auth == null || auth.type() != AuthType.SAS) {
+            return Optional.empty();
+        }
+        return auth.storageSas().filter(token -> !token.isAccountSas());
+    }
+
+    private static boolean grants(StorageSasToken token, String required) {
+        for (char permission : required.toCharArray()) {
+            if (!token.hasPermission(permission)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean atOrAfter(String pk, String rk, String startPk, String startRk) {
+        if (startPk == null) {
+            return true;
+        }
+        int compared = pk.compareTo(startPk);
+        if (compared != 0) {
+            return compared > 0;
+        }
+        return startRk == null || rk.compareTo(startRk) >= 0;
+    }
+
+    private static boolean atOrBefore(String pk, String rk, String endPk, String endRk) {
+        if (endPk == null) {
+            return true;
+        }
+        int compared = pk.compareTo(endPk);
+        if (compared != 0) {
+            return compared < 0;
+        }
+        return endRk == null || rk.compareTo(endRk) <= 0;
+    }
+
+    private static Optional<String> bodyKey(Map<String, Object> body, String name) {
+        if (body == null || !(body.get(name) instanceof String value)) {
+            return Optional.empty();
+        }
+        return Optional.of(value);
+    }
+
+    private static String raw(Map<String, String> query, String name) {
+        String value = query.get(name);
+        return value == null ? "" : value;
+    }
+}

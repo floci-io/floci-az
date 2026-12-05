@@ -28,8 +28,9 @@ authentication.
   `POST` with `X-HTTP-Method: MERGE` whenever the endpoint host is `localhost`
 - **Table ACL**: Get and Set Table ACL (`{table}?comp=acl`) store up to five stored access policies
   as `SignedIdentifiers` XML on the table; a sixth policy, or a permission outside `raud`, is
-  rejected with `400 InvalidXmlDocument`. The policies are stored and returned but not enforced
-  (see SAS below)
+  rejected with `400 InvalidXmlDocument`. A service SAS that names a policy (`si`) takes its
+  permissions, start and expiry from it only with `parity-overrides.strict-storage-access` (see
+  [Access checks](#access-checks))
 - **Service properties**: `restype=service&comp=properties` returns a static
   `<StorageServiceProperties>` document (logging and metrics disabled); Set is accepted as a no-op
 
@@ -81,6 +82,33 @@ floci-az:
 | `storage.services.table.mode` | `FLOCI_AZ_STORAGE_SERVICES_TABLE_MODE` | *(inherits `storage.mode`)* | Per-service backend override (`memory` / `persistent` / `hybrid` / `wal`) |
 | `storage.services.table.flush-interval-ms` | `FLOCI_AZ_STORAGE_SERVICES_TABLE_FLUSH_INTERVAL_MS` | `5000` | Background flush-to-disk interval for the `hybrid` mode only; ignored by `memory` / `persistent` / `wal` (`wal` compacts on `storage.wal.compaction-interval-ms` instead) |
 
+## Access checks
+
+By default the Table service serves any request: one with no credential, or with a SAS or Bearer token it does
+not check, is answered like one signed with the account key. With `parity-overrides.strict-storage-access` (on
+from `parity: strict`) every request needs a credential the service accepts before the operation runs:
+
+| Credential | With `parity-overrides.strict-storage-access` |
+|---|---|
+| Shared Key, Shared Key Lite | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
+| Account SAS | Signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties and Query Tables, `c` for Create Table, Delete Table and the table ACL, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`) |
+| Table service SAS | Reaches only the entities of the table its `tn` names (any case), else `403 AuthorizationFailure`; the service, Query Tables, Create and Delete Table and the ACL are always `403 AuthorizationFailure`. Its signature, and its time window with any stored access policy applied, are checked, else `403 AuthenticationFailed`; a policy the table no longer holds revokes it. The operation needs its permission, else `403 AuthorizationPermissionMismatch` |
+| Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.table.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
+| None (anonymous) | `403 AuthorizationFailure`: tables have no public access |
+
+A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`. A replace
+or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. When the SAS
+sets a key range (`spk`, `srk`, `epk`, `erk`, inclusive), a point operation, an insert and every write in a
+`$batch` must name keys inside it, else `403 AuthorizationFailure`.
+
+A `$batch` is checked once with its own credential. Under a service SAS each operation in the change set also
+needs its permission, its table and its keys in range; a refused operation fails the change set as any failed
+operation does, with nothing applied.
+
+Not checked yet: the permissions of an account SAS (only its service and resource types are), and the key range of
+a service SAS on queries. A query with such a SAS returns every entity that matches the filter, not only those in
+the range.
+
 ## Intentional deviations
 
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
@@ -88,6 +116,7 @@ floci-az:
 - **The `$filter` grammar is a practical subset**: equality, numeric comparison, and basic
   boolean composition are supported; full OData functions (`substringof`, `startswith`, datetime
   arithmetic) are not.
-- **No SAS permission enforcement**: a SAS's permissions are not checked, and a service SAS's
-  signature is not verified. Its start and expiry time are checked only with
-  `parity-overrides.strict-storage-keys`.
+- **SAS checks need a switch**: by default a SAS's permissions are not checked and a service SAS's
+  signature is not verified; its start and expiry time are checked with
+  `parity-overrides.strict-storage-keys`. `parity-overrides.strict-storage-access` checks all of
+  them, with the gaps listed under [Access checks](#access-checks).

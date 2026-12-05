@@ -11,6 +11,7 @@ import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -65,12 +66,14 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private final EmulatorConfig config;
+    private final TableAccessGate accessGate;
     private final Object writeLock = new Object();
 
 
     @Inject
-    public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config) {
+    public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config, TableAccessGate accessGate) {
         this.config = config;
+        this.accessGate = accessGate;
         this.store = storageFactory.create("table");
         TableEntityKeys.migrateLegacyKeys(store, NS_PREFIX, objectMapper);
         TableEntityKeys.migrateTableNameCase(store, NS_PREFIX);
@@ -111,6 +114,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
                     .header("DataServiceVersion", "3.0;")
                     .build();
+        }
+
+        Optional<StorageAccessRefusal> refused = accessGate.refusal(request,
+                table -> tableAcl(request.accountName(), table));
+        if (refused.isPresent()) {
+            return withRefusalHeaders(request, refused.get().toOData());
         }
 
         // Feature 6: $batch routing
@@ -172,6 +181,31 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
                 .header("DataServiceVersion", "3.0;")
                 .build();
+    }
+
+    /** A refusal with the headers every Table response carries; AuthenticationFailed has its own request id. */
+    private static Response withRefusalHeaders(AzureRequest request, Response refusal) {
+        Response.ResponseBuilder builder = Response.fromResponse(refusal)
+                .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
+                .header("DataServiceVersion", "3.0;");
+        if (refusal.getHeaderString("x-ms-request-id") == null) {
+            builder.header("x-ms-request-id", UUID.randomUUID().toString());
+        }
+        return builder.build();
+    }
+
+    /** The stored access policies of a table, empty when the table or its ACL is missing or unreadable. */
+    private List<SignedIdentifiers.SignedIdentifier> tableAcl(String accountName, String tableName) {
+        Optional<StoredObject> table = store.get(nsKey(accountName, tableName));
+        if (table.isEmpty() || table.get().data().length == 0) {
+            return List.of();
+        }
+        try {
+            return SignedIdentifiers.parse(new String(table.get().data(), StandardCharsets.UTF_8));
+        } catch (XMLStreamException e) {
+            LOGGER.debugv("Ignoring unreadable ACL of table {0}: {1}", tableName, e.getMessage());
+            return List.of();
+        }
     }
 
     private static boolean isEntityMethod(String method) {
@@ -459,6 +493,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                         "PartitionKey and RowKey are required.")
                         .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
             }
+            Optional<StorageAccessRefusal> outsideRange = accessGate.keyRangeRefusal(request, pk, rk);
+            if (outsideRange.isPresent()) {
+                return outsideRange.get().toOData();
+            }
             String key = TableEntityKeys.entityKey(pk, rk);
             String storeKey = objKey(request.accountName(), tableName, key);
             if (store.get(storeKey).isPresent()) {
@@ -689,6 +727,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("PropertiesNeedValue",
                         "PartitionKey and RowKey are required.")
                         .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+            }
+            Optional<StorageAccessRefusal> outsideRange = accessGate.keyRangeRefusal(request, pk, rk);
+            if (outsideRange.isPresent()) {
+                return outsideRange.get().toOData();
             }
             String key = TableEntityKeys.entityKey(pk, rk);
             String storeKey = objKey(request.accountName(), tableName, key);
@@ -947,8 +989,13 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
                 for (int i = 0; i < ops.size(); i++) {
                     BatchOp op = ops.get(i);
-                    Response opResponse = executeBatchOp(op.accountName(), op.tableName(),
-                            op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch());
+                    Optional<StorageAccessRefusal> refusedOp = accessGate.batchOperationRefusal(request,
+                            op.tableName(), op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch(),
+                            table -> tableAcl(op.accountName(), table));
+                    Response opResponse = refusedOp.isPresent()
+                            ? refusedOp.get().toOData()
+                            : executeBatchOp(op.accountName(), op.tableName(),
+                                    op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch());
                     results.add(opResponse);
                     if (opResponse.getStatus() >= 400) {
                         failed = true;
@@ -1335,6 +1382,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             case 201 -> "Created";
             case 204 -> "No Content";
             case 400 -> "Bad Request";
+            case 403 -> "Forbidden";
             case 404 -> "Not Found";
             case 409 -> "Conflict";
             case 412 -> "Precondition Failed";
@@ -1353,7 +1401,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return "";
     }
 
-    private String extractValue(String part, String key) {
+    static String extractValue(String part, String key) {
         int start = part.indexOf(key + "='");
         if (start == -1) return "";
         start += key.length() + 2;
