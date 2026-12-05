@@ -78,6 +78,19 @@ public class StorageSasAuthorization {
         return authorize(request, container, null, token, Operation.FILTER);
     }
 
+    /**
+     * Whether the SAS is one the service would accept as a credential for this container and path: well formed and
+     * signed by one of the account's keys (or, for a user delegation SAS, by a valid delegation key). Resource,
+     * service and permission checks are left to the operation; {@code parity-overrides.strict-storage-access} runs
+     * this on every Blob request so that an operation with no permission check cannot be reached with a forged SAS.
+     */
+    public Optional<Response> authenticate(AzureRequest request, String container, String path, StorageSasToken token) {
+        if (token.isAccountSas()) {
+            return authenticateAccountSas(request, token);
+        }
+        return authenticateServiceSas(request, container, path, token);
+    }
+
     private Optional<Response> authorize(
             AzureRequest request,
             String container,
@@ -88,6 +101,25 @@ public class StorageSasAuthorization {
         if (token.isAccountSas()) {
             return authorizeAccountSas(request, container, path, token, operation);
         }
+        Optional<Response> unauthenticated = authenticateServiceSas(request, container, path, token);
+        if (unauthenticated.isPresent()) {
+            return unauthenticated;
+        }
+        if (!resourceCoversPath(request, token, path)) {
+            return Optional.of(authorizationPermissionMismatch());
+        }
+        if (!operation.allowedBy(token)) {
+            return Optional.of(authorizationPermissionMismatch());
+        }
+        return Optional.empty();
+    }
+
+    private Optional<Response> authenticateServiceSas(
+            AzureRequest request,
+            String container,
+            String path,
+            StorageSasToken token
+    ) {
         if (token.resource() == null || token.permissions() == null || token.expiryTime() == null) {
             return Optional.of(authenticationFailed());
         }
@@ -110,12 +142,6 @@ public class StorageSasAuthorization {
         Optional<String> mismatch = signatureMismatch(request, container, path, token);
         if (mismatch.isPresent()) {
             return Optional.of(AuthenticationFailed.xml(mismatch));
-        }
-        if (!resourceCoversPath(request, token, path)) {
-            return Optional.of(authorizationPermissionMismatch());
-        }
-        if (!operation.allowedBy(token)) {
-            return Optional.of(authorizationPermissionMismatch());
         }
         return Optional.empty();
     }
@@ -153,12 +179,9 @@ public class StorageSasAuthorization {
             StorageSasToken token,
             Operation operation
     ) {
-        if (token.permissions() == null || token.expiryTime() == null) {
-            return Optional.of(authenticationFailed());
-        }
-        String stringToSign = token.accountStringToSign(request.accountName());
-        if (keys.signer(request.accountName(), stringToSign, token.signature()).isEmpty()) {
-            return Optional.of(AuthenticationFailed.xml(Optional.of(signatureMismatch(stringToSign))));
+        Optional<Response> unauthenticated = authenticateAccountSas(request, token);
+        if (unauthenticated.isPresent()) {
+            return unauthenticated;
         }
         if (token.services().indexOf('b') < 0) {
             return Optional.of(mismatch("AuthorizationServiceMismatch", "service"));
@@ -170,6 +193,17 @@ public class StorageSasAuthorization {
         }
         if (!operation.allowedBy(token)) {
             return Optional.of(authorizationPermissionMismatch());
+        }
+        return Optional.empty();
+    }
+
+    private Optional<Response> authenticateAccountSas(AzureRequest request, StorageSasToken token) {
+        if (token.permissions() == null || token.expiryTime() == null) {
+            return Optional.of(authenticationFailed());
+        }
+        String stringToSign = token.accountStringToSign(request.accountName());
+        if (keys.signer(request.accountName(), stringToSign, token.signature()).isEmpty()) {
+            return Optional.of(AuthenticationFailed.xml(Optional.of(signatureMismatch(stringToSign))));
         }
         return Optional.empty();
     }

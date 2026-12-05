@@ -90,6 +90,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
     private static final String USER_METADATA_PREFIX = "UserMeta:";
     private static final String CREATION_TIME_KEY = "CreationTime";
+    /** Container record metadata: the {@code x-ms-blob-public-access} level, absent when the container is private. */
+    private static final String PUBLIC_ACCESS_KEY = "PublicAccess";
     private static final String ACCESS_TIER_KEY = "AccessTier";
     private static final String ACCESS_TIER_CHANGE_TIME_KEY = "AccessTierChangeTime";
     private static final String CUSTOMER_PROVIDED_KEY_SHA256 = "CustomerProvidedKeySha256";
@@ -135,14 +137,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final DataLakePathOperations dataLakePathOperations;
 
     private final BlobLeaseService leaseService;
+    private final BlobAccessGate accessGate;
     private final BlobEtags etags = new BlobEtags();
 
     @Inject
     public BlobServiceHandler(StorageFactory storageFactory, EmulatorConfig config,
                               UserDelegationKeyService userDelegationKeyService,
                               StorageSasAuthorization sasAuthorization,
-                              BlobLeaseService leaseService) {
+                              BlobLeaseService leaseService,
+                              BlobAccessGate accessGate) {
         this.config = config;
+        this.accessGate = accessGate;
         this.userDelegationKeyService = userDelegationKeyService;
         this.sasAuthorization = sasAuthorization;
         this.leaseService = leaseService;
@@ -179,9 +184,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         LOGGER.infof("BlobService handling: %s %s", method, path);
 
+        Optional<Response> refusal = accessGate.refusal(request, path,
+                container -> publicAccessLevel(request.accountName(), container));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
+        } else if (refusal.isPresent()) {
+            response = refusal.get();
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listContainers(request);
@@ -556,6 +565,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return Response.ok()
                 .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
                 .header("ETag", effectiveEtag(container.get(), key))
+                .header("x-ms-blob-public-access", container.get().metadata().get(PUBLIC_ACCESS_KEY))
                 // Get Container Properties always reports the lease state, and strict SDK clients
                 // read it unconditionally. Leases are not modelled, so a container is always available.
                 .header("x-ms-lease-state", "available")
@@ -580,7 +590,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("ContainerAlreadyExists", "The specified container already exists.")
                         .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
             }
-            StoredObject container = newContainerRecord();
+            StoredObject container = newContainerRecord(
+                    request.headers().getHeaderString("x-ms-blob-public-access"));
             store.put(key, container);
             return Response.status(Response.Status.CREATED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(container.lastModified()))
@@ -4544,6 +4555,27 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /** A container's stored record: the ETag and Last-Modified it keeps until the container changes. */
     private StoredObject newContainerRecord() {
         return new StoredObject("", new byte[0], Map.of(), Instant.now(), etags.next());
+    }
+
+    /**
+     * A new container's record, keeping the {@code x-ms-blob-public-access} level it was created with. Only
+     * {@code blob} and {@code container} are levels; any other value leaves the container private.
+     */
+    private StoredObject newContainerRecord(String publicAccess) {
+        if (publicAccess == null) {
+            return newContainerRecord();
+        }
+        String level = publicAccess.trim().toLowerCase(Locale.ROOT);
+        if (!BlobAccessGate.PUBLIC_ACCESS_LEVELS.contains(level)) {
+            return newContainerRecord();
+        }
+        return new StoredObject("", new byte[0], Map.of(PUBLIC_ACCESS_KEY, level), Instant.now(), etags.next());
+    }
+
+    /** The public access level a container was created with; empty when it is private or does not exist. */
+    private Optional<String> publicAccessLevel(String accountName, String containerName) {
+        return readContainer(nsKey(accountName, containerName))
+                .map(container -> container.metadata().get(PUBLIC_ACCESS_KEY));
     }
 
     /**

@@ -253,6 +253,33 @@ The account is the one the URL addresses: a header that names another account fa
 URLs the account name appears twice in the canonicalized resource (`/devstoreaccount1/devstoreaccount1/...`),
 as for the Azure storage emulators. Queue and Table service SAS are not verified.
 
+## Access checks
+
+By default the Blob service serves any request: one with no credential, or with a Bearer token it does
+not check, is answered like one signed with the account key. With `parity-overrides.strict-storage-access`
+(on from `parity: strict`) every request needs a credential the service accepts before the operation
+runs:
+
+| Credential | With `parity-overrides.strict-storage-access` |
+|---|---|
+| Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
+| Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container) is `403 AuthorizationFailure` |
+| Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.core.windows.net` or `https://{account}.dfs.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
+| None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
+
+A container's public access level is the `x-ms-blob-public-access` header it was created with (`blob`
+or `container`; any other value or none keeps it private). Create Container stores it and Get Container
+Properties returns it whether or not the switch is on; only the refusals depend on the switch:
+
+| Level | Anonymous `GET`/`HEAD` allowed |
+|---|---|
+| none (private) | nothing |
+| `blob` | a blob's content and properties (no `comp`) |
+| `container` | as `blob`, plus the container's properties and List Blobs |
+
+The 403 codes follow Azurite. Shared Key date checks and Queue and Table refusals stay with
+`strict-storage-keys` ([Account keys](#account-keys)).
+
 ## Intentional deviations
 
 - **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and
@@ -261,6 +288,10 @@ as for the Azure storage emulators. Queue and Table service SAS are not verified
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**: by
   default any well-formed `Authorization` header is honored, and floci-az only records which
   account key signed it. See [Account keys](#account-keys).
+- **Anonymous requests are served by default**, private container or not. `parity-overrides.strict-storage-access`
+  turns the [access checks](#access-checks) on. Set Container ACL is not implemented, so the public access
+  level can only be set when the container is created. List Containers and the ARM container resource
+  (`publicAccess`) do not report it.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for

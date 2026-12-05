@@ -191,7 +191,9 @@ floci-az:
 `auth.mode` is not read by any service today. Setting it to `strict` does not turn on Shared Key
 signature validation: `parity-overrides.strict-storage-keys` does. Every SAS the Blob service serves
 is validated against the account's keys whatever either setting says
-([Account keys](../../services/blob.md#account-keys)).
+([Account keys](../../services/blob.md#account-keys)). Refusing anonymous Blob requests, and checking a
+SAS or Bearer token on every Blob operation, is `parity-overrides.strict-storage-access`
+([Access checks](../../services/blob.md#access-checks)).
 
 An account's `key1` is configured per account (independent of `auth.mode`); its `key2` is random:
 

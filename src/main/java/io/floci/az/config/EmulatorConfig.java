@@ -217,6 +217,17 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether the Blob data plane refuses a request it cannot tie to a credential: an anonymous request the
+     * container's public access level does not allow, a Shared Key or account SAS no current account key signed, a
+     * service or user delegation SAS whose signature does not match (on every operation, not only those that check
+     * SAS permissions), and a Bearer token this emulator's Entra did not issue for storage. On from
+     * {@code parity: strict}; {@code parity-overrides.strict-storage-access} overrides it either way.
+     */
+    default boolean strictStorageAccess() {
+        return parityOverrides().strictStorageAccess().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -262,6 +273,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictDiagnosticSettings()}. */
         Optional<Boolean> strictDiagnosticSettings();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageAccess()}. */
+        Optional<Boolean> strictStorageAccess();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */
