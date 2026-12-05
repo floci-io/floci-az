@@ -345,13 +345,13 @@ class MariaDbCompatibilityTest {
         // Read the connection string again: an earlier test rotated the admin password.
         HttpResponse<String> connectResp = send("GET",
             BASE + "/devstoreaccount1-mariadb/servers/" + SERVER + "/connect", null);
+        assertEquals(200, connectResp.statusCode(), "/connect failed: " + connectResp.body());
         String jdbcUrl = extractField(connectResp.body(), "jdbcUrl");
-        if (jdbcUrl != null) {
-            try (Connection admin = DriverManager.getConnection(jdbcUrl);
-                 Statement st = admin.createStatement();
-                 ResultSet rs = st.executeQuery("SHOW DATABASES LIKE '" + DB + "'")) {
-                assertFalse(rs.next(), "the ARM DELETE should have dropped database " + DB);
-            }
+        assertNotNull(jdbcUrl, "jdbcUrl missing from /connect response");
+        try (Connection admin = DriverManager.getConnection(jdbcUrl);
+             Statement st = admin.createStatement();
+             ResultSet rs = st.executeQuery("SHOW DATABASES LIKE '" + DB + "'")) {
+            assertFalse(rs.next(), "the ARM DELETE should have dropped database " + DB);
         }
     }
 

@@ -16,7 +16,7 @@ and any client that speaks the MySQL protocol.
 - **Server properties**: storage options, backup, high availability, maintenance window and replication role are
   stored and read back, with Azure's defaults for the ones not sent. They are metadata only: no backup is taken and
   no standby is started
-- **Databases**: create, get, list, delete (metadata only, see note below)
+- **Databases**: create, get, list, delete; created and dropped in the server (see [Databases](#databases))
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Configurations**: get, list, put (server parameters stored as metadata)
 - **Name availability check**: `POST .../checkNameAvailability`. A server name is a global DNS name: the first
@@ -107,8 +107,8 @@ curl "http://localhost:4577/devstoreaccount1-mysql/flexibleServers/my-server/con
 ```
 
 Every generated string selects **`floci`**, a database the container creates at init
-(`MYSQL_DATABASE=floci`). It is ready to use immediately, unlike the `databases` ARM
-resources below, which are metadata only.
+(`MYSQL_DATABASE=floci`). It is ready to use immediately; a database created through the `databases`
+ARM resource below is ready as soon as its `PUT` completes.
 
 `allowPublicKeyRetrieval=true` is not decoration: `mysql:8.0` authenticates with
 `caching_sha2_password`, which refuses to hand over its public key over a non-TLS socket
@@ -193,7 +193,7 @@ resource "azurerm_mysql_flexible_server" "example" {
 
 | Method | Path | Description |
 |---|---|---|
-| PUT | `.../flexibleServers/{name}/databases/{db}` | Create a database record |
+| PUT | `.../flexibleServers/{name}/databases/{db}` | Create a database |
 | GET | `.../flexibleServers/{name}/databases/{db}` | Get a database |
 | GET | `.../flexibleServers/{name}/databases` | List databases |
 | DELETE | `.../flexibleServers/{name}/databases/{db}` | Delete a database record |
