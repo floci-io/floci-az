@@ -15,8 +15,8 @@ protocol with Shared Key authentication and XML responses.
   returns the Azure `404 QueueNotFound` shape
 - **Queue ACL**: Get and Set Queue ACL (`{queue}?comp=acl`) store up to five stored access
   policies as `SignedIdentifiers` XML on the queue, alongside its metadata; a sixth policy, or a
-  permission outside `raup`, is rejected with `400 InvalidXmlDocument`. The policies are stored and
-  returned but not enforced (see SAS below)
+  permission outside `raup`, is rejected with `400 InvalidXmlDocument`. A service SAS that names a
+  policy (`si`) uses it only with `parity-overrides.strict-storage-access` ([Access checks](#access-checks))
 - **Messages**: Enqueue (send), Dequeue (receive), Delete, Peek; multiple in-flight messages
 - **Peek is non-consuming**: `?peekonly=true` returns messages without advancing the dequeue count
   or hiding them
@@ -87,11 +87,51 @@ floci-az:
 | `storage.services.queue.mode` | `FLOCI_AZ_STORAGE_SERVICES_QUEUE_MODE` | *(inherits `storage.mode`)* | Per-service backend override (`memory` / `persistent` / `hybrid` / `wal`) |
 | `storage.services.queue.flush-interval-ms` | `FLOCI_AZ_STORAGE_SERVICES_QUEUE_FLUSH_INTERVAL_MS` | `5000` | Background flush-to-disk interval for the `hybrid` mode only; ignored by `memory` / `persistent` / `wal` (`wal` compacts on `storage.wal.compaction-interval-ms` instead) |
 
+## Access checks
+
+By default the Queue service serves any request: one with no credential, or with a Bearer token it
+does not check, is answered like one signed with the account key. With
+`parity-overrides.strict-storage-access` (on from `parity: strict`) every request needs a credential the
+service accepts before the operation runs:
+
+| Credential | With `parity-overrides.strict-storage-access` |
+|---|---|
+| Shared Key, Shared Key Lite | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
+| Account SAS | Signed by one of the account's current keys, else `403 AuthenticationFailed`. Its `ss` must include `q`, else `403 AuthorizationServiceMismatch`, and its `srt` must include the level the request addresses, else `403 AuthorizationResourceTypeMismatch`. Its permissions (`sp`) are not checked yet |
+| Service SAS | Accepted for the queue it was signed for, inside its time window, when its permissions cover the operation; see below |
+| Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.queue.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
+| None (anonymous) | Always `403 AuthenticationFailed`, as Azurite answers it. Queues have no public access |
+
+The account SAS levels are `s` for the service (List Queues, Get and Set Queue Service Properties),
+`c` for a queue (Create, Delete, Get Properties, Get and Set Metadata, Get and Set ACL) and `o` for
+its messages.
+
+A service SAS reaches only one queue's properties, metadata and messages. On the service itself and
+for Create Queue, Delete Queue, Set Metadata, Get and Set Queue ACL and Clear Messages it gets
+`403 AuthorizationFailure`. When it names a stored access policy (`si`), the queue's ACL must hold that
+policy, and the policy supplies the start, expiry and permissions the SAS leaves out; a missing policy,
+or a field set in both, gets `403 AuthenticationFailed`, so removing a policy revokes every SAS signed
+against it. The SAS must then have permissions and an expiry and be inside its time window, and its
+signature over `sp`, `st`, `se`, `/queue/{account}/{queue}`, `si`, `sip`, `spr` and `sv` must match one
+of the account's keys, else `403 AuthenticationFailed`. A SAS signed for one queue therefore fails on
+any other. Last, the operation needs its permission, else `403 AuthorizationPermissionMismatch`:
+
+| Operation | Permission |
+|---|---|
+| Get Queue Properties, Get Metadata, Peek Messages | `r` |
+| Put Message | `a` |
+| Update Message | `u` |
+| Get Messages, Delete Message | `p` |
+
+The 403 codes follow Azurite. Without the switch, Queue refusals stay with `strict-storage-keys`
+([Account keys](blob.md#account-keys)).
+
 ## Intentional deviations
 
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
   account SAS signatures; see [Account keys](blob.md#account-keys).
-- **No SAS permission enforcement**: a SAS's permissions are not checked, and a service SAS's
-  signature is not verified. Its start and expiry time are checked only with
-  `parity-overrides.strict-storage-keys`.
+- **No SAS permission enforcement by default**: without `parity-overrides.strict-storage-access` a
+  SAS's permissions are not checked, and a service SAS's signature is not verified. Its start and
+  expiry time are checked only with `parity-overrides.strict-storage-keys`. With the switch, see
+  [Access checks](#access-checks); account SAS permissions are not checked even then.
 - **Message dequeue count** is tracked but `maxDequeueCount` poison-message handling is not modeled.

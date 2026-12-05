@@ -12,6 +12,7 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -71,6 +72,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private final XmlMapper xmlMapper = JacksonConfig.xmlMapperBuilder().build();
 
     private final EmulatorConfig config;
+    private final QueueAccessGate accessGate;
     // Set Queue Metadata and Set Queue ACL each rewrite one half of the queue record; serialise them
     // so neither drops the other's half. Create and delete take the same lock, so a rewrite cannot
     // bring back a queue deleted between its read and its write.
@@ -84,8 +86,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private final Object[] messageLocks = new Object[MESSAGE_LOCK_COUNT];
 
     @Inject
-    public QueueServiceHandler(StorageFactory storageFactory, EmulatorConfig config) {
+    public QueueServiceHandler(StorageFactory storageFactory, EmulatorConfig config, QueueAccessGate accessGate) {
         this.config = config;
+        this.accessGate = accessGate;
         this.store = storageFactory.create("queue");
         Arrays.setAll(messageLocks, i -> new Object());
     }
@@ -120,9 +123,12 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         LOGGER.infof("QueueService handling: %s %s", method, path);
 
         Response response;
+        Optional<StorageAccessRefusal> refusal = accessGate.refusal(request, queue -> storedPolicies(request, queue));
         // Behind the switch: without it, floci-az has always served a SAS outside its time window here.
         if (config.strictStorageKeys() && request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
+        } else if (refusal.isPresent()) {
+            response = refusal.get().toXml();
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listQueues(request);
@@ -375,6 +381,24 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             store.put(key, new StoredObject("", acl, queue.get().metadata(), Instant.now(), ""));
         }
         return Response.status(Response.Status.NO_CONTENT).build();
+    }
+
+    /** The queue's stored access policies, empty when the queue is missing or its ACL does not parse. */
+    private Optional<List<SignedIdentifiers.SignedIdentifier>> storedPolicies(AzureRequest request, String queueName) {
+        Optional<StoredObject> queue = store.get(nsKey(request.accountName(), queueName));
+        if (queue.isEmpty()) {
+            return Optional.empty();
+        }
+        byte[] stored = queue.get().data();
+        if (stored.length == 0) {
+            return Optional.of(List.of());
+        }
+        try {
+            return Optional.of(SignedIdentifiers.parse(new String(stored, StandardCharsets.UTF_8)));
+        } catch (XMLStreamException | JacksonException e) {
+            LOGGER.debugv("Stored ACL of queue {0} does not parse: {1}", queueName, e.getMessage());
+            return Optional.empty();
+        }
     }
 
     private static Response queueNotFound() {

@@ -1,0 +1,263 @@
+package io.floci.az.services.queue;
+
+import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.AuthContext;
+import io.floci.az.core.AuthType;
+import io.floci.az.core.AzureRequest;
+import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.az.core.auth.StorageAccountKeys;
+import io.floci.az.core.auth.StorageSasAuthorization;
+import io.floci.az.core.auth.StorageSasToken;
+import io.floci.az.services.entra.TokenValidator;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+
+/**
+ * {@code parity-overrides.strict-storage-access} for the Queue service: the credential check Azure makes before any
+ * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS granting
+ * the Queue service and the resource type), a service SAS for the queue whose signature matches and whose
+ * permissions cover the operation, or a Bearer token this emulator's Entra issued for storage. Queues have no public
+ * access, so an anonymous request is always refused (with {@code AuthenticationFailed}, as Azurite answers it). Without the switch every request passes, as before.
+ */
+@ApplicationScoped
+public class QueueAccessGate {
+
+    private static final String SHARED_KEY_MISMATCH =
+            "The MAC signature found in the HTTP request is not the same as any computed signature.";
+
+    /**
+     * What a request does, as far as access goes: the account SAS resource type it addresses ({@code s}, {@code c}
+     * or {@code o}) and the service SAS permission it needs, or {@code 0} when no service SAS reaches it.
+     */
+    enum Operation {
+        SERVICE('s', (char) 0),
+        QUEUE_ADMIN('c', (char) 0),
+        QUEUE_READ('c', 'r'),
+        PEEK_MESSAGES('o', 'r'),
+        PUT_MESSAGE('o', 'a'),
+        UPDATE_MESSAGE('o', 'u'),
+        GET_MESSAGES('o', 'p'),
+        DELETE_MESSAGE('o', 'p'),
+        MESSAGES_OTHER('o', (char) 0);
+
+        private final char resourceType;
+        private final char permission;
+
+        Operation(char resourceType, char permission) {
+            this.resourceType = resourceType;
+            this.permission = permission;
+        }
+
+        char resourceType() {
+            return resourceType;
+        }
+
+        boolean reachableByServiceSas() {
+            return permission != 0;
+        }
+
+        char permission() {
+            return permission;
+        }
+    }
+
+    private final EmulatorConfig config;
+    private final StorageAccountKeys keys;
+    private final TokenValidator tokenValidator;
+
+    @Inject
+    public QueueAccessGate(EmulatorConfig config, StorageAccountKeys keys, TokenValidator tokenValidator) {
+        this.config = config;
+        this.keys = keys;
+        this.tokenValidator = tokenValidator;
+    }
+
+    /**
+     * The refusal for a request that carries no credential the Queue service accepts, or empty when it may go on.
+     *
+     * @param storedPolicies the stored access policies of a queue in this account, empty when the queue is missing
+     */
+    public Optional<StorageAccessRefusal> refusal(
+            AzureRequest request, Function<String, Optional<List<SignedIdentifiers.SignedIdentifier>>> storedPolicies) {
+        if (!config.strictStorageAccess()) {
+            return Optional.empty();
+        }
+        AuthContext auth = request.authContext();
+        if (auth == null || auth.type() == AuthType.ANONYMOUS) {
+            // Azurite answers an anonymous queue request this way, not with AuthorizationFailure.
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (!auth.isValid()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(auth.failureDetail()));
+        }
+        if (auth.type() == AuthType.SHARED_KEY) {
+            return keyRefusal(auth, Optional.of(SHARED_KEY_MISMATCH));
+        }
+        if (auth.type() == AuthType.BEARER) {
+            return bearerRefusal(request);
+        }
+        return sasRefusal(request, auth, storedPolicies);
+    }
+
+    private static Optional<StorageAccessRefusal> keyRefusal(AuthContext auth, Optional<String> detail) {
+        if (auth.signingKey().isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(StorageAccessRefusal.authenticationFailed(detail));
+    }
+
+    private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
+        String account = request.accountName() == null ? "" : request.accountName().toLowerCase(Locale.ROOT);
+        Set<String> audiences = Set.of("https://storage.azure.com", "https://storage.azure.com/",
+                "https://" + account + ".queue.core.windows.net", "https://" + account + ".queue.core.windows.net/");
+        return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
+                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()));
+    }
+
+    private Optional<StorageAccessRefusal> sasRefusal(
+            AzureRequest request, AuthContext auth,
+            Function<String, Optional<List<SignedIdentifiers.SignedIdentifier>>> storedPolicies) {
+        Optional<StorageSasToken> token = auth.storageSas();
+        if (token.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        String[] parts = pathParts(request);
+        Operation operation = operation(request.method(), parts, request.queryParams());
+        if (token.get().isAccountSas()) {
+            return accountSasRefusal(auth, token.get(), operation);
+        }
+        return serviceSasRefusal(request, token.get(), parts[0], operation, storedPolicies);
+    }
+
+    /**
+     * An account SAS: signed by one of the account's keys, then granting the Queue service ({@code ss}) and the
+     * level the request addresses ({@code srt}). Its permissions ({@code sp}) are not checked yet.
+     */
+    private static Optional<StorageAccessRefusal> accountSasRefusal(
+            AuthContext auth, StorageSasToken token, Operation operation) {
+        Optional<StorageAccessRefusal> unsigned = keyRefusal(auth, Optional.empty());
+        if (unsigned.isPresent()) {
+            return unsigned;
+        }
+        if (token.services().indexOf('q') < 0) {
+            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationServiceMismatch", "service"));
+        }
+        if (token.resourceTypes().indexOf(operation.resourceType()) < 0) {
+            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationResourceTypeMismatch", "resource type"));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * A service SAS names one queue and reaches only its properties and messages. Its signature covers the fields
+     * as the SAS carries them; the time window and permissions come from the SAS merged with the stored access
+     * policy its {@code si} names.
+     */
+    private Optional<StorageAccessRefusal> serviceSasRefusal(
+            AzureRequest request, StorageSasToken presented, String queue, Operation operation,
+            Function<String, Optional<List<SignedIdentifiers.SignedIdentifier>>> storedPolicies) {
+        if (queue.isEmpty() || !operation.reachableByServiceSas()) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
+        Optional<StorageSasToken> effective = withStoredPolicy(presented, queue, storedPolicies);
+        if (effective.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (effective.get().permissions() == null || effective.get().expiryTime() == null) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (!effective.get().isValidAt(Instant.now())) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        String stringToSign = String.join("\n", value(presented.permissions()), value(presented.startTime()),
+                value(presented.expiryTime()), "/queue/" + request.accountName() + "/" + queue,
+                value(presented.identifier()), value(presented.ipRange()), value(presented.protocol()),
+                value(presented.version()));
+        if (keys.signer(request.accountName(), stringToSign, presented.signature()).isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(
+                    Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));
+        }
+        if (!effective.get().hasPermission(operation.permission())) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch());
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<StorageSasToken> withStoredPolicy(
+            StorageSasToken presented, String queue,
+            Function<String, Optional<List<SignedIdentifiers.SignedIdentifier>>> storedPolicies) {
+        if (presented.identifier() == null) {
+            return Optional.of(presented);
+        }
+        Optional<SignedIdentifiers.SignedIdentifier> policy = storedPolicies.apply(queue).orElse(List.of()).stream()
+                .filter(identifier -> presented.identifier().equals(identifier.id()))
+                .findFirst();
+        return presented.withStoredPolicy(policy);
+    }
+
+    /** The queue and what follows it ({@code messages}, a message id), or one empty part at the service. */
+    private static String[] pathParts(AzureRequest request) {
+        String path = request.resourcePath();
+        if (path == null || path.isEmpty() || "/".equals(path)) {
+            return new String[] {""};
+        }
+        return path.split("/");
+    }
+
+    /** Mirrors the routing of {@link QueueServiceHandler#handle}. */
+    static Operation operation(String method, String[] parts, Map<String, String> query) {
+        if (parts[0].isEmpty()) {
+            return Operation.SERVICE;
+        }
+        String subPath = parts.length > 1 ? parts[1] : "";
+        if (subPath.isEmpty()) {
+            return queueOperation(method, query);
+        }
+        if (!"messages".equals(subPath)) {
+            return Operation.MESSAGES_OTHER;
+        }
+        return messageOperation(method, parts.length > 2, query);
+    }
+
+    private static Operation queueOperation(String method, Map<String, String> query) {
+        if ("acl".equals(query.get("comp"))) {
+            return Operation.QUEUE_ADMIN;
+        }
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            return Operation.QUEUE_READ;
+        }
+        return Operation.QUEUE_ADMIN;
+    }
+
+    private static Operation messageOperation(String method, boolean hasMessageId, Map<String, String> query) {
+        if ("POST".equalsIgnoreCase(method)) {
+            return Operation.PUT_MESSAGE;
+        }
+        if ("GET".equalsIgnoreCase(method) && "true".equals(query.get("peekonly"))) {
+            return Operation.PEEK_MESSAGES;
+        }
+        if ("GET".equalsIgnoreCase(method)) {
+            return Operation.GET_MESSAGES;
+        }
+        if ("PUT".equalsIgnoreCase(method) && hasMessageId) {
+            return Operation.UPDATE_MESSAGE;
+        }
+        if ("DELETE".equalsIgnoreCase(method) && hasMessageId) {
+            return Operation.DELETE_MESSAGE;
+        }
+        return Operation.MESSAGES_OTHER;
+    }
+
+    private static String value(String field) {
+        return field == null ? "" : field;
+    }
+}

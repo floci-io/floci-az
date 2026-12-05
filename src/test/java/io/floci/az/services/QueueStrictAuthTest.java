@@ -1,0 +1,260 @@
+package io.floci.az.services;
+
+import io.floci.az.services.entra.EntraStore;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.TreeMap;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+
+/**
+ * {@code parity-overrides.strict-storage-access} on its own: every Queue request needs a credential the account's
+ * keys or the emulator's Entra signed. Queues have no public access.
+ */
+@QuarkusTest
+@TestProfile(QueueStrictAuthTest.StrictAuthProfile.class)
+class QueueStrictAuthTest {
+
+    public static class StrictAuthProfile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("floci-az.parity-overrides.strict-storage-access", "true");
+        }
+    }
+
+    private static final String ACCOUNT = "devstoreaccount1";
+    /** The path-style queue endpoint the SDKs use against the emulator. */
+    private static final String ENDPOINT = ACCOUNT + "-queue";
+    private static final String DEV_KEY =
+            "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+    private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
+    private static final String VERSION = "2025-01-05";
+    private static final String MESSAGE = "<QueueMessage><MessageText>hello</MessageText></QueueMessage>";
+
+    @BeforeEach
+    void reset() {
+        given().post("/_admin/reset").then().statusCode(204);
+    }
+
+    @Test
+    void anonymousRequestsAreRefused() {
+        given().put("/" + ENDPOINT + "/anon-q").then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        createQueue("anon-q");
+        given().contentType("application/xml").body(MESSAGE).post("/" + ENDPOINT + "/anon-q/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().get("/" + ENDPOINT + "/anon-q/messages").then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void sharedKeyCanCreatePutAndGet() {
+        createQueue("key-q");
+        putMessage("key-q", DEV_KEY).then().statusCode(201);
+        signed("GET", "/key-q/messages", Map.of(), null, DEV_KEY).get("/" + ENDPOINT + "/key-q/messages")
+                .then().statusCode(200).body(containsString("hello"));
+    }
+
+    @Test
+    void sharedKeyWithTheWrongKeyIsRefused() {
+        signed("PUT", "/wrong-q", Map.of(), null, OTHER_KEY).put("/" + ENDPOINT + "/wrong-q")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        createQueue("wrong-q");
+        putMessage("wrong-q", OTHER_KEY).then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aServiceSasGrantsOnlyItsPermissions() {
+        createQueue("sas-q");
+        given().queryParams(queueSas("sas-q", "a")).contentType("application/xml").body(MESSAGE)
+                .post("/" + ENDPOINT + "/sas-q/messages").then().statusCode(201);
+        given().queryParams(queueSas("sas-q", "a")).get("/" + ENDPOINT + "/sas-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(queueSas("sas-q", "p")).get("/" + ENDPOINT + "/sas-q/messages")
+                .then().statusCode(200).body(containsString("hello"));
+    }
+
+    @Test
+    void aServiceSasDoesNotReachTheAccountOrQueueAdministration() {
+        createQueue("admin-q");
+        given().queryParams(queueSas("admin-q", "raup")).get("/" + ENDPOINT + "?comp=list")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(queueSas("admin-q", "raup")).delete("/" + ENDPOINT + "/admin-q")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(queueSas("admin-q", "raup")).delete("/" + ENDPOINT + "/admin-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(queueSas("admin-q", "raup")).get("/" + ENDPOINT + "/admin-q?comp=metadata")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void aServiceSasForOneQueueDoesNotOpenAnother() {
+        createQueue("queue-a");
+        createQueue("queue-b");
+        putMessage("queue-b", DEV_KEY).then().statusCode(201);
+        given().queryParams(queueSas("queue-a", "rp")).get("/" + ENDPOINT + "/queue-b/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aStoredPolicyGrantsUntilItIsRemoved() {
+        createQueue("policy-q");
+        putMessage("policy-q", DEV_KEY).then().statusCode(201);
+        setAcl("policy-q", "p1");
+        Map<String, String> sas = storedPolicySas("policy-q", "p1");
+
+        given().queryParams(sas).get("/" + ENDPOINT + "/policy-q/messages")
+                .then().statusCode(200).body(containsString("hello"));
+        given().queryParams(sas).contentType("application/xml").body(MESSAGE)
+                .post("/" + ENDPOINT + "/policy-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+
+        setAcl("policy-q", "p2");
+        given().queryParams(sas).get("/" + ENDPOINT + "/policy-q/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void onlyABearerTokenTheEmulatorIssuedForStorageIsAccepted() {
+        String token = tokenFor("https://storage.azure.com");
+        given().auth().oauth2(token).put("/" + ENDPOINT + "/bearer-q").then().statusCode(201);
+        given().auth().oauth2(token).contentType("application/xml").body(MESSAGE)
+                .post("/" + ENDPOINT + "/bearer-q/messages").then().statusCode(201);
+        given().header("Authorization", "Bearer anything").get("/" + ENDPOINT + "/bearer-q/messages")
+                .then().statusCode(401).body(containsString("InvalidAuthenticationInfo"));
+        given().auth().oauth2(tokenFor("https://vault.azure.net")).get("/" + ENDPOINT + "/bearer-q/messages")
+                .then().statusCode(401);
+    }
+
+    @Test
+    void anAccountSasMustGrantTheQueueServiceAndTheResourceType() {
+        createQueue("acct-q");
+        given().queryParams(accountSas("b", "sco")).get("/" + ENDPOINT + "?comp=list")
+                .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
+        given().queryParams(accountSas("q", "c")).get("/" + ENDPOINT + "/acct-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        given().queryParams(accountSas("q", "s")).get("/" + ENDPOINT + "?comp=list")
+                .then().statusCode(200).body(containsString("acct-q"));
+        given().queryParams(accountSas("q", "o")).get("/" + ENDPOINT + "/acct-q/messages")
+                .then().statusCode(200);
+    }
+
+    private static void createQueue(String name) {
+        signed("PUT", "/" + name, Map.of(), null, DEV_KEY).put("/" + ENDPOINT + "/" + name).then().statusCode(201);
+    }
+
+    private static io.restassured.response.Response putMessage(String queue, String key) {
+        byte[] body = MESSAGE.getBytes(StandardCharsets.UTF_8);
+        return signed("POST", "/" + queue + "/messages", Map.of(), body, key)
+                .post("/" + ENDPOINT + "/" + queue + "/messages");
+    }
+
+    /** Sets the queue's ACL to one policy {@code id}: read and process, valid for an hour. */
+    private static void setAcl(String queue, String id) {
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers><SignedIdentifier><Id>" + id
+                + "</Id><AccessPolicy><Expiry>" + expiry + "</Expiry><Permission>rp</Permission></AccessPolicy>"
+                + "</SignedIdentifier></SignedIdentifiers>";
+        signed("PUT", "/" + queue, Map.of("comp", "acl"), xml.getBytes(StandardCharsets.UTF_8), DEV_KEY)
+                .put("/" + ENDPOINT + "/" + queue + "?comp=acl").then().statusCode(204);
+    }
+
+    /**
+     * Signs like the Azure SDKs do for the path-style emulator URL: the canonicalized resource is the account and
+     * then the path ({@code /devstoreaccount1/devstoreaccount1-queue/queue}).
+     */
+    private static RequestSpecification signed(String method, String resource, Map<String, String> query,
+                                               byte[] body, String key) {
+        TreeMap<String, String> msHeaders = new TreeMap<>();
+        msHeaders.put("x-ms-date", now());
+        msHeaders.put("x-ms-version", VERSION);
+        String contentType = body == null ? "" : "application/xml";
+        String contentLength = body == null || body.length == 0 ? "" : Integer.toString(body.length);
+        StringBuilder toSign = new StringBuilder(method).append('\n')
+                .append("\n\n").append(contentLength).append("\n\n").append(contentType)
+                .append("\n\n\n\n\n\n\n");
+        msHeaders.forEach((n, v) -> toSign.append(n).append(':').append(v).append('\n'));
+        toSign.append('/').append(ACCOUNT).append('/').append(ENDPOINT).append(resource);
+        new TreeMap<>(query).forEach((n, v) -> toSign.append('\n').append(n).append(':').append(v));
+
+        RequestSpecification spec = given().config(RestAssured.config().encoderConfig(
+                EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)));
+        msHeaders.forEach(spec::header);
+        spec.header("Authorization", "SharedKey " + ACCOUNT + ":" + hmac(key, toSign.toString()));
+        if (body != null) {
+            spec.contentType(contentType).body(body);
+        }
+        return spec;
+    }
+
+    private static String tokenFor(String resource) {
+        return given().formParam("grant_type", "client_credentials")
+                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
+                .formParam("scope", resource + "/.default")
+                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
+                .then().statusCode(200).extract().path("access_token");
+    }
+
+    /** A queue service SAS with {@code permissions}, valid for an hour. */
+    private static Map<String, String> queueSas(String queue, String permissions) {
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry, "/queue/" + ACCOUNT + "/" + queue, "", "",
+                "", VERSION);
+        return Map.of("sv", VERSION, "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** A queue service SAS that takes its permissions and expiry from stored policy {@code id}. */
+    private static Map<String, String> storedPolicySas(String queue, String id) {
+        String stringToSign = String.join("\n", "", "", "", "/queue/" + ACCOUNT + "/" + queue, id, "", "", VERSION);
+        return Map.of("sv", VERSION, "si", id, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** An account SAS for services {@code ss} and resource types {@code srt}, every permission, valid an hour. */
+    private static Map<String, String> accountSas(String services, String resourceTypes) {
+        String permissions = "rwdlacup";
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", ACCOUNT, permissions, services, resourceTypes, "", expiry, "", "",
+                VERSION, "") + "\n";
+        Map<String, String> query = new HashMap<>();
+        query.put("sv", VERSION);
+        query.put("ss", services);
+        query.put("srt", resourceTypes);
+        query.put("sp", permissions);
+        query.put("se", expiry);
+        query.put("sig", hmac(DEV_KEY, stringToSign));
+        return query;
+    }
+
+    private static String now() {
+        return DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.now().atOffset(ZoneOffset.UTC));
+    }
+
+    private static String hmac(String key, String value) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(Base64.getDecoder().decode(key), "HmacSHA256"));
+            return Base64.getEncoder().encodeToString(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
