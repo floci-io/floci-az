@@ -83,6 +83,19 @@ public record StorageSasToken(
         ));
     }
 
+    /**
+     * This SAS with the start, expiry and permissions a stored access policy supplied. Only the checks use it: the
+     * signature covers the fields as the SAS itself carries them.
+     */
+    public StorageSasToken withAccessPolicy(String start, String expiry, String granted) {
+        return new StorageSasToken(version, signature, granted, resource, start, expiry, signedObjectId,
+                signedTenantId, signedKeyStart, signedKeyExpiry, signedKeyService, signedKeyVersion, protocol, ipRange,
+                identifier, preauthorizedAgentObjectId, agentObjectId, correlationId, directoryDepth, cacheControl,
+                contentDisposition, contentEncoding, contentLanguage, contentType, encryptionScope, snapshotTime,
+                delegatedUserTenantId, delegatedUserObjectId, signedRequestHeaders, signedRequestQueryParameters,
+                services, resourceTypes);
+    }
+
     public Optional<OffsetDateTime> parsedStartTime() {
         return parseDate(startTime);
     }

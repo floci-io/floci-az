@@ -14,6 +14,10 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
   `409 ContainerAlreadyExists`
+- **Container ACL**: Get and Set Container ACL (`?restype=container&comp=acl`) keep the public access
+  level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header
+  makes the container private, and an empty body removes every policy. Only the account owner (Shared
+  Key, Bearer, account SAS) may call them; a service SAS gets `403 AuthorizationFailure`
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
 - **Block blobs**: staged block upload (`?comp=block`) followed by commit (`?comp=blocklist`) for
   large payloads, in addition to single-request `Put Blob`
@@ -267,9 +271,10 @@ runs:
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.core.windows.net` or `https://{account}.dfs.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
 
-A container's public access level is the `x-ms-blob-public-access` header it was created with (`blob`
-or `container`; any other value or none keeps it private). Create Container stores it and Get Container
-Properties returns it whether or not the switch is on; only the refusals depend on the switch:
+A container's public access level is the `x-ms-blob-public-access` header of Create Container or of the
+latest Set Container ACL (`blob` or `container`; any other value or none makes it private). Both store it
+and Get Container Properties and Get Container ACL return it whether or not the switch is on; only the
+refusals depend on the switch:
 
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
@@ -289,9 +294,8 @@ The 403 codes follow Azurite. Shared Key date checks and Queue and Table refusal
   default any well-formed `Authorization` header is honored, and floci-az only records which
   account key signed it. See [Account keys](#account-keys).
 - **Anonymous requests are served by default**, private container or not. `parity-overrides.strict-storage-access`
-  turns the [access checks](#access-checks) on. Set Container ACL is not implemented, so the public access
-  level can only be set when the container is created. List Containers and the ARM container resource
-  (`publicAccess`) do not report it.
+  turns the [access checks](#access-checks) on. List Containers and the ARM container resource
+  (`publicAccess`) do not report the public access level.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for
@@ -313,7 +317,10 @@ The 403 codes follow Azurite. Shared Key date checks and Queue and Table refusal
   `sdd` and version 2020-02-10 or later. SDK-generated user delegation SAS tokens
   for container (`sr=c`), blob (`sr=b`), Blob snapshot (`sr=bs`), and ADLS directory (`sr=d`)
   resources are validated.
-  Account SAS, stored access policies, IP/protocol restrictions, and the full SAS feature matrix
+  A service SAS that names a stored access policy (`si`) takes its start, expiry and permissions from
+  the container's policy ([Container ACL](#features)). It is refused when the container no longer holds
+  that policy, so removing a policy revokes the SAS, and when the SAS repeats a field the policy sets.
+  Account SAS, IP/protocol restrictions, and the full SAS feature matrix
   are not fully modeled. User delegation keys are protected by a process-local secret, so SAS
   tokens issued by a previous emulator process are invalid after restart.
 - **Copies complete at once and stay inside the emulator.** Copy Blob reports `success` in its

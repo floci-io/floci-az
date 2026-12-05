@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Map;
 import java.util.TreeMap;
@@ -191,6 +192,44 @@ class BlobStrictStorageAccessTest {
         given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
     }
 
+    @Test
+    void anonymousCallersCannotReadOrChangeAContainerAcl() {
+        createContainer("acl-public", "container");
+
+        given().get("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+        given().put("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(403);
+    }
+
+    @Test
+    void makingAContainerPrivateThroughItsAclEndsAnonymousReads() {
+        createContainer("acl-flip", "blob");
+        putBlob("acl-flip", "a.txt", "open");
+        given().get("/" + ACCOUNT + "/acl-flip/a.txt").then().statusCode(200);
+
+        signed("PUT", "/acl-flip", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
+                .put("/" + ACCOUNT + "/acl-flip?restype=container&comp=acl").then().statusCode(200);
+
+        given().get("/" + ACCOUNT + "/acl-flip/a.txt").then().statusCode(403);
+    }
+
+    @Test
+    void aSasNamingAStoredPolicyPassesTheGateOnlyWhileThePolicyExists() {
+        createContainer("acl-si", null);
+        putBlob("acl-si", "a.txt", "kept");
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        byte[] acl = ("<SignedIdentifiers><SignedIdentifier><Id>p1</Id><AccessPolicy><Expiry>" + expiry
+                + "</Expiry><Permission>r</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>")
+                .getBytes(StandardCharsets.UTF_8);
+        signed("PUT", "/acl-si", Map.of("restype", "container", "comp", "acl"), acl, DEV_KEY)
+                .put("/" + ACCOUNT + "/acl-si?restype=container&comp=acl").then().statusCode(200);
+
+        given().queryParams(storedPolicySas("acl-si", "p1")).get("/" + ACCOUNT + "/acl-si/a.txt")
+                .then().statusCode(200).body(equalTo("kept"));
+        given().queryParams(storedPolicySas("acl-si", "nope")).get("/" + ACCOUNT + "/acl-si/a.txt")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
     private static void createContainer(String name, String publicAccess) {
         TreeMap<String, String> ms = new TreeMap<>();
         if (publicAccess != null) {
@@ -262,6 +301,17 @@ class BlobStrictStorageAccessTest {
                 Map.entry("sktid", UserDelegationKeyMaterial.SIGNED_TENANT_ID), Map.entry("skt", st),
                 Map.entry("ske", se), Map.entry("sks", "b"), Map.entry("skv", version), Map.entry("sr", "b"),
                 Map.entry("sp", "r"), Map.entry("sig", hmac(key, stringToSign)));
+    }
+
+    /**
+     * A container service SAS (2020-12-06 layout) that takes its permissions and expiry from stored policy
+     * {@code id}.
+     */
+    private static Map<String, String> storedPolicySas(String container, String id) {
+        String version = "2020-12-06";
+        String stringToSign = String.join("\n", "", "", "", "/blob/" + ACCOUNT + "/" + container, id, "", "",
+                version, "c", "", "", "", "", "", "", "");
+        return Map.of("sv", version, "sr", "c", "si", id, "sig", hmac(DEV_KEY, stringToSign));
     }
 
     private static String now() {

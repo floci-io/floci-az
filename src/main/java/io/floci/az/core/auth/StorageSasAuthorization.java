@@ -2,6 +2,7 @@ package io.floci.az.core.auth;
 
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.SignedIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -28,11 +29,14 @@ public class StorageSasAuthorization {
 
     private final UserDelegationKeyMaterial keyMaterial;
     private final StorageAccountKeys keys;
+    private final StoredAccessPolicies policies;
 
     @Inject
-    public StorageSasAuthorization(UserDelegationKeyMaterial keyMaterial, StorageAccountKeys keys) {
+    public StorageSasAuthorization(UserDelegationKeyMaterial keyMaterial, StorageAccountKeys keys,
+                                   StoredAccessPolicies policies) {
         this.keyMaterial = keyMaterial;
         this.keys = keys;
+        this.policies = policies;
     }
 
     /** The {@code AuthenticationErrorDetail} of a SAS no key signed: the string the service signed. */
@@ -88,7 +92,11 @@ public class StorageSasAuthorization {
         if (token.isAccountSas()) {
             return authenticateAccountSas(request, token);
         }
-        return authenticateServiceSas(request, container, path, token);
+        Optional<StorageSasToken> effective = withStoredPolicy(request, container, token);
+        if (effective.isEmpty()) {
+            return Optional.of(authenticationFailed());
+        }
+        return authenticateServiceSas(request, container, path, token, effective.get());
     }
 
     private Optional<Response> authorize(
@@ -101,26 +109,80 @@ public class StorageSasAuthorization {
         if (token.isAccountSas()) {
             return authorizeAccountSas(request, container, path, token, operation);
         }
-        Optional<Response> unauthenticated = authenticateServiceSas(request, container, path, token);
+        Optional<StorageSasToken> effective = withStoredPolicy(request, container, token);
+        if (effective.isEmpty()) {
+            return Optional.of(authenticationFailed());
+        }
+        Optional<Response> unauthenticated = authenticateServiceSas(request, container, path, token, effective.get());
         if (unauthenticated.isPresent()) {
             return unauthenticated;
         }
-        if (!resourceCoversPath(request, token, path)) {
+        if (!resourceCoversPath(request, effective.get(), path)) {
             return Optional.of(authorizationPermissionMismatch());
         }
-        if (!operation.allowedBy(token)) {
+        if (!operation.allowedBy(effective.get())) {
             return Optional.of(authorizationPermissionMismatch());
         }
         return Optional.empty();
     }
 
+    /**
+     * A service SAS that names a stored access policy ({@code si}) takes its start, expiry and permissions from the
+     * container's policy. Empty when the container holds no such policy (removing a policy revokes every SAS signed
+     * against it) or when the SAS repeats a field the policy already sets, which Azure refuses too.
+     */
+    private Optional<StorageSasToken> withStoredPolicy(AzureRequest request, String container, StorageSasToken token) {
+        if (token.identifier() == null || token.isUserDelegation()) {
+            return Optional.of(token);
+        }
+        Optional<SignedIdentifiers.SignedIdentifier> stored =
+                policies.find(request.accountName(), container, token.identifier());
+        if (stored.isEmpty()) {
+            return Optional.empty();
+        }
+        SignedIdentifiers.AccessPolicy policy = stored.get().accessPolicy();
+        if (policy == null) {
+            return Optional.of(token);
+        }
+        if (bothSet(policy.start(), token.startTime()) || bothSet(policy.expiry(), token.expiryTime())
+                || bothSet(policy.permission(), token.permissions())) {
+            return Optional.empty();
+        }
+        return Optional.of(token.withAccessPolicy(
+                firstSet(token.startTime(), policy.start()),
+                firstSet(token.expiryTime(), policy.expiry()),
+                firstSet(token.permissions(), policy.permission())));
+    }
+
+    private static boolean bothSet(String fromPolicy, String fromToken) {
+        return fromPolicy != null && !fromPolicy.isBlank() && fromToken != null;
+    }
+
+    private static String firstSet(String fromToken, String fromPolicy) {
+        if (fromToken != null) {
+            return fromToken;
+        }
+        if (fromPolicy == null || fromPolicy.isBlank()) {
+            return null;
+        }
+        return fromPolicy.trim();
+    }
+
+    /**
+     * Checks a service SAS: {@code token} is the SAS as the request carries it, which is what its signature covers;
+     * {@code effective} is the same SAS with any stored access policy applied.
+     */
     private Optional<Response> authenticateServiceSas(
             AzureRequest request,
             String container,
             String path,
-            StorageSasToken token
+            StorageSasToken token,
+            StorageSasToken effective
     ) {
-        if (token.resource() == null || token.permissions() == null || token.expiryTime() == null) {
+        if (effective.resource() == null || effective.permissions() == null || effective.expiryTime() == null) {
+            return Optional.of(authenticationFailed());
+        }
+        if (!effective.isValidAt(Instant.now())) {
             return Optional.of(authenticationFailed());
         }
         if (!isSupportedResource(token.resource()) || layoutFor(token.version()) == null
@@ -128,10 +190,6 @@ public class StorageSasAuthorization {
             return Optional.of(authenticationFailed());
         }
         if (token.isUserDelegation() && !delegationKeyValid(token)) {
-            return Optional.of(authenticationFailed());
-        }
-        if (!token.isUserDelegation() && token.identifier() != null) {
-            // Stored access policies need their own lookup and revocation semantics.
             return Optional.of(authenticationFailed());
         }
         if (!token.isUserDelegation() && "d".equals(token.resource())

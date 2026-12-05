@@ -231,7 +231,7 @@ public class BlobCompDispatchTest {
      * {@code containerClient.setMetadata()}.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"metadata", "acl", "lease"})
+    @ValueSource(strings = {"metadata", "lease"})
     void unimplementedContainerCompIsNotMistakenForCreateContainer(String comp) {
         given()
                 .when().put("/{account}/{container}?restype=container&comp={comp}",
@@ -244,7 +244,7 @@ public class BlobCompDispatchTest {
      * which the SDK then failed to deserialise as SignedIdentifiers.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"acl", "metadata"})
+    @ValueSource(strings = {"metadata"})
     void unimplementedContainerCompOnGetIsNotMistakenForGetContainer(String comp) {
         given()
                 .when().get("/{account}/{container}?restype=container&comp={comp}",

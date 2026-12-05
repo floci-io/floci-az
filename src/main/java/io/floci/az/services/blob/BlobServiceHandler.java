@@ -7,6 +7,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
+import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
@@ -24,6 +25,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+
+import javax.xml.stream.XMLStreamException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -92,6 +95,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String CREATION_TIME_KEY = "CreationTime";
     /** Container record metadata: the {@code x-ms-blob-public-access} level, absent when the container is private. */
     private static final String PUBLIC_ACCESS_KEY = "PublicAccess";
+    /** Container record metadata: the stored access policies, as the {@code SignedIdentifiers} document. */
+    static final String SIGNED_IDENTIFIERS_KEY = "SignedIdentifiers";
+    /** The permission letters a container's stored access policy may grant. */
+    private static final String CONTAINER_POLICY_PERMISSIONS = "racwdxyltfmeopi";
     private static final String ACCESS_TIER_KEY = "AccessTier";
     private static final String ACCESS_TIER_CHANGE_TIME_KEY = "AccessTierChangeTime";
     private static final String CUSTOMER_PROVIDED_KEY_SHA256 = "CustomerProvidedKeySha256";
@@ -293,6 +300,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     response = findBlobsByTags(request, containerName);
                 } else if ("POST".equalsIgnoreCase(method) && "batch".equals(comp)) {
                     response = submitBatch(request, containerName);
+                } else if ("acl".equals(comp) && "container".equals(query.get("restype"))) {
+                    response = containerAcl(request, containerName);
                 } else if (comp != null) {
                     // Container ops are multiplexed onto the same URL by `comp` (metadata, acl,
                     // lease, ...). None are implemented. This branch must stay ABOVE the
@@ -573,6 +582,106 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .header("x-ms-has-immutability-policy", "false")
                 .header("x-ms-has-legal-hold", "false")
                 .build();
+    }
+
+    private Response containerAcl(AzureRequest request, String containerName) {
+        String method = request.method();
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            return getContainerAcl(request, containerName, "HEAD".equalsIgnoreCase(method));
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return setContainerAcl(request, containerName);
+        }
+        return notImplemented();
+    }
+
+    /** Get Container ACL: the public access level as a header and the stored access policies as the body. */
+    private Response getContainerAcl(AzureRequest request, String containerName, boolean headOnly) {
+        Response authFailure = authorizeContainerAcl(request, containerName, false);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        String key = nsKey(request.accountName(), containerName);
+        Optional<StoredObject> container = readContainer(key);
+        if (container.isEmpty()) {
+            return containerNotFound();
+        }
+        Map<String, String> metadata = container.get().metadata();
+        String xml = metadata.getOrDefault(SIGNED_IDENTIFIERS_KEY, SignedIdentifiers.emptyXml());
+        Response.ResponseBuilder builder = headOnly ? Response.ok() : Response.ok(xml, MediaType.APPLICATION_XML);
+        return builder
+                .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
+                .header("ETag", effectiveEtag(container.get(), key))
+                .header("x-ms-blob-public-access", metadata.get(PUBLIC_ACCESS_KEY))
+                .build();
+    }
+
+    /**
+     * Set Container ACL replaces both halves of the container's access policy: the public access level (no
+     * {@code x-ms-blob-public-access} header makes the container private) and the stored access policies (an empty
+     * body removes them all, which revokes every SAS signed against one).
+     */
+    private Response setContainerAcl(AzureRequest request, String containerName) {
+        Response authFailure = authorizeContainerAcl(request, containerName, true);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        List<SignedIdentifiers.SignedIdentifier> identifiers;
+        try {
+            identifiers = SignedIdentifiers.parse(
+                    new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+        } catch (IOException | XMLStreamException | JacksonException e) {
+            LOGGER.debugv("Rejecting container ACL body for {0}: {1}", containerName, e.getMessage());
+            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (!SignedIdentifiers.isValid(identifiers, CONTAINER_POLICY_PERMISSIONS)) {
+            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        Optional<String> level = publicAccessLevelOf(request.headers().getHeaderString("x-ms-blob-public-access"));
+        String key = nsKey(request.accountName(), containerName);
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> current = readContainer(key);
+            if (current.isEmpty()) {
+                return containerNotFound();
+            }
+            Map<String, String> metadata = new HashMap<>(current.get().metadata());
+            metadata.remove(PUBLIC_ACCESS_KEY);
+            metadata.remove(SIGNED_IDENTIFIERS_KEY);
+            level.ifPresent(value -> metadata.put(PUBLIC_ACCESS_KEY, value));
+            if (!identifiers.isEmpty()) {
+                metadata.put(SIGNED_IDENTIFIERS_KEY, SignedIdentifiers.toXml(identifiers));
+            }
+            Instant now = Instant.now();
+            String etag = etags.next();
+            store.put(key, new StoredObject(current.get().key(), current.get().data(), metadata, now, etag));
+            return Response.ok()
+                    .header("Last-Modified", RFC1123_DATE_TIME.format(now))
+                    .header("ETag", etag)
+                    .build();
+        });
+    }
+
+    /**
+     * Only the account owner manages a container's access policy, so a service SAS grants neither ACL operation. An
+     * account SAS needs the read or write permission at the container level, as for the other container operations.
+     */
+    private Response authorizeContainerAcl(AzureRequest request, String containerName, boolean write) {
+        Optional<StorageSasToken> token = storageSas(request);
+        if (token.isEmpty()) {
+            return null;
+        }
+        if (!token.get().isAccountSas()) {
+            return BlobAccessGate.authorizationFailure();
+        }
+        if (write) {
+            return authorizeWrite(request, containerName, null);
+        }
+        return authorizeRead(request, containerName, null);
+    }
+
+    private static Response containerNotFound() {
+        return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
+                .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
     }
 
     private Response createContainer(AzureRequest request, String containerName) {
@@ -4562,14 +4671,23 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@code blob} and {@code container} are levels; any other value leaves the container private.
      */
     private StoredObject newContainerRecord(String publicAccess) {
-        if (publicAccess == null) {
+        Optional<String> level = publicAccessLevelOf(publicAccess);
+        if (level.isEmpty()) {
             return newContainerRecord();
         }
-        String level = publicAccess.trim().toLowerCase(Locale.ROOT);
+        return new StoredObject("", new byte[0], Map.of(PUBLIC_ACCESS_KEY, level.get()), Instant.now(), etags.next());
+    }
+
+    /** The level an {@code x-ms-blob-public-access} header names: only {@code blob} and {@code container} are levels. */
+    private static Optional<String> publicAccessLevelOf(String header) {
+        if (header == null) {
+            return Optional.empty();
+        }
+        String level = header.trim().toLowerCase(Locale.ROOT);
         if (!BlobAccessGate.PUBLIC_ACCESS_LEVELS.contains(level)) {
-            return newContainerRecord();
+            return Optional.empty();
         }
-        return new StoredObject("", new byte[0], Map.of(PUBLIC_ACCESS_KEY, level), Instant.now(), etags.next());
+        return Optional.of(level);
     }
 
     /** The public access level a container was created with; empty when it is private or does not exist. */
@@ -4629,7 +4747,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 config.services().blob().hierarchicalNamespaceAccounts().contains(accountName));
     }
 
-    private static String nsKey(String accountName, String containerName) {
+    static String nsKey(String accountName, String containerName) {
         return NS_PREFIX + accountName + "/" + containerName;
     }
 

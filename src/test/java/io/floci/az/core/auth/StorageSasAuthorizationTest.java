@@ -48,7 +48,7 @@ class StorageSasAuthorizationTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(StorageAccountKeys.STORE)).thenReturn(new InMemoryStorage<>());
         StorageSasAuthorization authorization = new StorageSasAuthorization(new UserDelegationKeyMaterial(),
-                new StorageAccountKeys(storageFactory, config));
+                new StorageAccountKeys(storageFactory, config), (owner, container, id) -> Optional.empty());
         String expiry = Instant.now().plusSeconds(3600).toString();
         String fields = "r\n\n" + expiry + "\n/blob/" + account + "/container/file\n\n\n\n2020-12-06\nb\n\n\n\n\n\n\n";
         Mac mac = Mac.getInstance("HmacSHA256");
