@@ -68,6 +68,7 @@ public class StorageAccountArmService
     private static final String NAMESPACE = "Microsoft.Storage";
     private static final String ACCOUNT_TYPE = NAMESPACE + "/storageAccounts";
     private static final String MANAGEMENT_POLICY_TYPE = ACCOUNT_TYPE + "/managementPolicies";
+    private static final String ACCOUNT_MIGRATION_TYPE = ACCOUNT_TYPE + "/accountMigrations";
     private static final String BLOB_SERVICE_TYPE = ACCOUNT_TYPE + "/blobServices";
     /** What {@code StorageAccountProperties} marks readOnly and the create parameters do not accept. */
     private static final Set<String> READ_ONLY_PROPERTIES = Set.of(
@@ -108,7 +109,8 @@ public class StorageAccountArmService
         BLOB_CONTAINER("blobServices/default/containers/[^/]+"),
         QUEUE_SERVICE("queueServices/default"),
         QUEUE("queueServices/default/queues/[^/]+"),
-        FILE_SERVICE("fileServices/default");
+        FILE_SERVICE("fileServices/default"),
+        ACCOUNT_MIGRATION("accountMigrations/default");
 
         private final Pattern pattern;
 
@@ -257,6 +259,7 @@ public class StorageAccountArmService
             case BLOB_SERVICE -> handleBlobService(req, path, method, accountId(sub, rg, account));
             case QUEUE_SERVICE -> serviceProperties(path, "queueServices");
             case FILE_SERVICE -> serviceProperties(path, "fileServices");
+            case ACCOUNT_MIGRATION -> accountMigration(path, method, accountId(sub, rg, account));
         };
     }
 
@@ -351,6 +354,27 @@ public class StorageAccountArmService
     }
 
     /** A body that parsed but has the wrong shape: refused before either store changes. */
+    /**
+     * {@code StorageAccounts_GetCustomerInitiatedMigration} (2025-08-01): GET only, 200 the one declared status.
+     * azurerm 5.4 and later read it on every create, update and refresh of a storage account and fail on anything
+     * else, so an account that never migrated answers 200 too: its current SKU as {@code targetSkuName} and no
+     * {@code migrationStatus}, which azurerm reads as no migration in progress. Customer-initiated migrations are not
+     * emulated, so there is nothing to store.
+     */
+    private Response accountMigration(String path, String method, ArmResourceId accountId) {
+        if (!"GET".equals(method)) {
+            return Response.status(405).build();
+        }
+        return accounts.get(accountId)
+                .map(stored -> {
+                    Map<String, Object> sku = ArmJson.cast(stored.value().get("sku"));
+                    Map<String, Object> properties = new LinkedHashMap<>();
+                    properties.put("targetSkuName", ArmJson.string(sku, "name", "Standard_LRS"));
+                    return Response.ok(childDocument(childId(path).id(), ACCOUNT_MIGRATION_TYPE, properties)).build();
+                })
+                .orElseGet(() -> armNotFound("storageAccounts/" + accountId.name()));
+    }
+
     private static Response invalidContent(String detail) {
         return ArmErrors.error(400, "InvalidRequestContent",
                 "The request content was invalid and could not be deserialized: " + detail);

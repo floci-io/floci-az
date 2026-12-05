@@ -121,7 +121,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = ">= 3.0"   # works with the 3.x and 4.x provider lines
+      version = ">= 3.0"   # works with the 3.x, 4.x and 5.x provider lines
     }
   }
 }
