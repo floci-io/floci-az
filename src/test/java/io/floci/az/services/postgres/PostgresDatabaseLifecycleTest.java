@@ -171,4 +171,18 @@ class PostgresDatabaseLifecycleTest {
         assertTrue(starting.await(10, TimeUnit.SECONDS), "container startup never began");
         return create;
     }
+
+    @Test
+    void aRestoredServerStartsItsContainerAndRecreatesItsDatabasesOnConnect() {
+        given().contentType("application/json").body(DATABASE_BODY)
+                .when().put(BASE + "db-pg/databases/appdb" + API).then().statusCode(202);
+        // What a restart with persistent storage leaves: the server and its databases, no container.
+        PostgresState.ServerEntry stored = state.getServer("db-pg").orElseThrow();
+        state.putServer(stored.withContainer(null, 0, null));
+
+        given().when().get("/devstoreaccount1-postgres/flexibleServers/db-pg/connect").then().statusCode(200);
+
+        verify(serverManager, times(2)).startServer(any());
+        verify(serverManager, times(2)).createDatabase(any(), eq("appdb"));
+    }
 }

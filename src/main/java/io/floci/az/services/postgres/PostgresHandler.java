@@ -406,6 +406,9 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     return notFound("Server '" + serverName + "' not found");
                 }
             }
+            if (!config.services().postgres().mocked()) {
+                updated = ensureStarted(updated);
+            }
             return accepted(request, updated.armId(), serverResponse(updated));
 
         } catch (Exception e) {
@@ -761,7 +764,18 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     // ── Convenience /connect ──────────────────────────────────────────────────
 
     private Response handleServerConnect(AzureRequest request, String serverName) {
-        return server(request, serverName)
+        Optional<PostgresState.ServerEntry> found = server(request, serverName);
+        if (found.isPresent() && !config.services().postgres().mocked()) {
+            try {
+                found = Optional.of(ensureStarted(found.get()));
+            } catch (Exception e) {
+                LOG.errorf(e, "Failed to restart PostgreSQL container for server=%s", serverName);
+                return Response.status(500)
+                    .entity(Map.of("error", "ContainerStartFailed", "message", String.valueOf(e.getMessage())))
+                    .build();
+            }
+        }
+        return found
             .map(s -> {
                 PostgresConnectionInfo info = PostgresConnectionInfo.of(
                     s.fullyQualifiedDomainName(), s.hostPort(),
@@ -1016,6 +1030,38 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
 
     // ── Standard error responses ──────────────────────────────────────────────
 
+
+    /**
+     * Starts the container of a server that has none: one restored from persistent storage, which comes back with
+     * {@code containerId=null}. Its recorded databases are created in the fresh container before it is returned, so
+     * a client that connects next finds them. A server with a live container passes through untouched; callers skip
+     * this in mocked mode. Mirrors {@code MySqlHandler.ensureStarted}.
+     */
+    private PostgresState.ServerEntry ensureStarted(PostgresState.ServerEntry entry) {
+        if (entry.containerId() != null) {
+            return entry;
+        }
+        synchronized (serverLock(entry.serverName())) {
+            Optional<PostgresState.ServerEntry> found = state.getServer(PostgresState.serverId(entry));
+            if (found.isEmpty()) {
+                // Deleted since the caller read it: starting a container would bring it back.
+                return entry;
+            }
+            PostgresState.ServerEntry current = found.get();
+            if (current.containerId() != null) {
+                return current;
+            }
+            PostgresState.ServerEntry started = serverManager.startServer(current);
+            Optional<PostgresState.ServerEntry> attached = state.attachContainer(started);
+            if (attached.isEmpty()) {
+                // Deleted while its container started, which delete does not wait for.
+                stopQuietly(started);
+                return entry;
+            }
+            createRecordedDatabases(attached.get());
+            return attached.get();
+        }
+    }
 
     private void stopQuietly(PostgresState.ServerEntry entry) {
         try {
