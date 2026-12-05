@@ -1,5 +1,7 @@
 package io.floci.az.core.auth;
 
+import io.floci.az.core.SignedIdentifiers;
+
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
@@ -94,6 +96,41 @@ public record StorageSasToken(
                 contentDisposition, contentEncoding, contentLanguage, contentType, encryptionScope, snapshotTime,
                 delegatedUserTenantId, delegatedUserObjectId, signedRequestHeaders, signedRequestQueryParameters,
                 services, resourceTypes);
+    }
+
+    /**
+     * This SAS with the stored access policy its {@code si} names applied: the policy supplies the start, expiry and
+     * permissions the SAS leaves out. Empty when the resource holds no such policy (removing a policy revokes every
+     * SAS signed against it) or when the SAS repeats a field the policy already sets, which Azure refuses too.
+     */
+    public Optional<StorageSasToken> withStoredPolicy(Optional<SignedIdentifiers.SignedIdentifier> stored) {
+        if (stored.isEmpty()) {
+            return Optional.empty();
+        }
+        SignedIdentifiers.AccessPolicy policy = stored.get().accessPolicy();
+        if (policy == null) {
+            return Optional.of(this);
+        }
+        if (bothSet(policy.start(), startTime) || bothSet(policy.expiry(), expiryTime)
+                || bothSet(policy.permission(), permissions)) {
+            return Optional.empty();
+        }
+        return Optional.of(withAccessPolicy(firstSet(startTime, policy.start()), firstSet(expiryTime, policy.expiry()),
+                firstSet(permissions, policy.permission())));
+    }
+
+    private static boolean bothSet(String fromPolicy, String fromToken) {
+        return fromPolicy != null && !fromPolicy.isBlank() && fromToken != null;
+    }
+
+    private static String firstSet(String fromToken, String fromPolicy) {
+        if (fromToken != null) {
+            return fromToken;
+        }
+        if (fromPolicy == null || fromPolicy.isBlank()) {
+            return null;
+        }
+        return fromPolicy.trim();
     }
 
     public Optional<OffsetDateTime> parsedStartTime() {

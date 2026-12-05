@@ -2,7 +2,6 @@ package io.floci.az.core.auth;
 
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.SignedIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -135,37 +134,7 @@ public class StorageSasAuthorization {
         if (token.identifier() == null || token.isUserDelegation()) {
             return Optional.of(token);
         }
-        Optional<SignedIdentifiers.SignedIdentifier> stored =
-                policies.find(request.accountName(), container, token.identifier());
-        if (stored.isEmpty()) {
-            return Optional.empty();
-        }
-        SignedIdentifiers.AccessPolicy policy = stored.get().accessPolicy();
-        if (policy == null) {
-            return Optional.of(token);
-        }
-        if (bothSet(policy.start(), token.startTime()) || bothSet(policy.expiry(), token.expiryTime())
-                || bothSet(policy.permission(), token.permissions())) {
-            return Optional.empty();
-        }
-        return Optional.of(token.withAccessPolicy(
-                firstSet(token.startTime(), policy.start()),
-                firstSet(token.expiryTime(), policy.expiry()),
-                firstSet(token.permissions(), policy.permission())));
-    }
-
-    private static boolean bothSet(String fromPolicy, String fromToken) {
-        return fromPolicy != null && !fromPolicy.isBlank() && fromToken != null;
-    }
-
-    private static String firstSet(String fromToken, String fromPolicy) {
-        if (fromToken != null) {
-            return fromToken;
-        }
-        if (fromPolicy == null || fromPolicy.isBlank()) {
-            return null;
-        }
-        return fromPolicy.trim();
+        return token.withStoredPolicy(policies.find(request.accountName(), container, token.identifier()));
     }
 
     /**
