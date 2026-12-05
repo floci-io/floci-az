@@ -7,8 +7,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -27,6 +38,8 @@ class MySqlDatabaseLifecycleTest {
     private static final String BASE = "/subscriptions/mysql-db-sub/resourceGroups/mysql-db-rg"
             + "/providers/Microsoft.DBforMySQL/flexibleServers/";
     private static final String API = "?api-version=2023-06-30";
+    private static final String CONNECT = "/devstoreaccount1-mysql/flexibleServers/db-mysql/connect";
+    private static final String CONTAINER_ID = "cid-db-mysql";
     private static final String SERVER_BODY = "{\"location\":\"eastus\","
             + "\"sku\":{\"name\":\"Standard_B1ms\",\"tier\":\"Burstable\"},"
             + "\"properties\":{\"administratorLogin\":\"myadmin\","
@@ -43,7 +56,7 @@ class MySqlDatabaseLifecycleTest {
     void setUp() {
         given().post("/_floci/state/reset").then().statusCode(200);
         doAnswer(invocation -> ((MySqlState.ServerEntry) invocation.getArgument(0))
-                .withContainer("cid-db-mysql", 3306, "localhost"))
+                .withContainer(CONTAINER_ID, 3306, "localhost"))
                 .when(serverManager).startServer(any());
         given().contentType("application/json").body(SERVER_BODY)
                 .when().put(BASE + "db-mysql" + API).then().statusCode(201);
@@ -76,14 +89,114 @@ class MySqlDatabaseLifecycleTest {
 
     @Test
     void aRestoredServerRecreatesItsDatabasesWhenItsContainerStarts() {
-        given().contentType("application/json").body(DATABASE_BODY)
-                .when().put(BASE + "db-mysql/databases/appdb" + API).then().statusCode(201);
-        // What a restart with persistent storage leaves: the server and its databases, no container.
-        MySqlState.ServerEntry stored = state.getServer("db-mysql").orElseThrow();
-        state.putServer(stored.withContainer(null, 0, null));
+        putDatabase("appdb", 201);
+        restoreWithoutContainer();
 
-        given().when().get("/devstoreaccount1-mysql/flexibleServers/db-mysql/connect").then().statusCode(200);
+        given().when().get(CONNECT).then().statusCode(200);
 
         verify(serverManager, times(2)).createDatabase(any(), eq("appdb"));
+    }
+
+    @Test
+    void aDatabaseDeletedWhileItsServerStartsIsDroppedFromTheNewContainer() throws Exception {
+        putDatabase("appdb", 201);
+        restoreWithoutContainer();
+        CountDownLatch release = holdStartup();
+
+        CompletableFuture<Integer> connect = async(() -> given().get(CONNECT).statusCode());
+        awaitRequestIn("ensureStarted", false);
+        CompletableFuture<Integer> delete = async(() -> given()
+                .delete(BASE + "db-mysql/databases/appdb" + API).statusCode());
+        awaitRequestIn("deleteDatabase", true);
+        release.countDown();
+
+        assertEquals(200, connect.get(20, TimeUnit.SECONDS));
+        assertEquals(204, delete.get(20, TimeUnit.SECONDS));
+        verify(serverManager).dropDatabase(argThat(entry -> CONTAINER_ID.equals(entry.containerId())), eq("appdb"));
+    }
+
+    @Test
+    void aDatabaseCreatedWhileItsServerStartsIsCreatedInTheNewContainer() throws Exception {
+        restoreWithoutContainer();
+        CountDownLatch release = holdStartup();
+
+        CompletableFuture<Integer> connect = async(() -> given().get(CONNECT).statusCode());
+        awaitRequestIn("ensureStarted", false);
+        CompletableFuture<Integer> put = async(() -> given().contentType("application/json").body(DATABASE_BODY)
+                .put(BASE + "db-mysql/databases/newdb" + API).statusCode());
+        awaitRequestIn("createOrUpdateDatabase", true);
+        release.countDown();
+
+        assertEquals(200, connect.get(20, TimeUnit.SECONDS));
+        assertEquals(201, put.get(20, TimeUnit.SECONDS));
+        verify(serverManager).createDatabase(argThat(entry -> CONTAINER_ID.equals(entry.containerId())), eq("newdb"));
+    }
+
+    @Test
+    void aConnectWaitsUntilTheRestoredDatabasesExist() throws Exception {
+        putDatabase("appdb", 201);
+        restoreWithoutContainer();
+        CountDownLatch replaying = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            replaying.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS), "replay was never released");
+            return null;
+        }).when(serverManager).createDatabase(any(), eq("appdb"));
+
+        CompletableFuture<Integer> first = async(() -> given().get(CONNECT).statusCode());
+        assertTrue(replaying.await(10, TimeUnit.SECONDS), "replay never began");
+        CompletableFuture<Integer> second = async(() -> given().get(CONNECT).statusCode());
+        // The second connect must queue behind the replay, not see the container and return early.
+        awaitRequestIn("ensureStarted", true);
+        release.countDown();
+
+        assertEquals(200, first.get(20, TimeUnit.SECONDS));
+        assertEquals(200, second.get(20, TimeUnit.SECONDS));
+    }
+
+    private static void putDatabase(String name, int status) {
+        given().contentType("application/json").body(DATABASE_BODY)
+                .when().put(BASE + "db-mysql/databases/" + name + API).then().statusCode(status);
+    }
+
+    /** What a restart with persistent storage leaves: the server and its databases, no container. */
+    private void restoreWithoutContainer() {
+        MySqlState.ServerEntry stored = state.getServer("db-mysql").orElseThrow();
+        state.putServer(stored.withContainer(null, 0, null));
+    }
+
+    /** Makes the next container start wait for the returned latch. */
+    private CountDownLatch holdStartup() {
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            assertTrue(release.await(10, TimeUnit.SECONDS), "startup was never released");
+            return ((MySqlState.ServerEntry) invocation.getArgument(0)).withContainer(CONTAINER_ID, 3306, "localhost");
+        }).when(serverManager).startServer(any());
+        return release;
+    }
+
+    private static <T> CompletableFuture<T> async(Supplier<T> call) {
+        return CompletableFuture.supplyAsync(call);
+    }
+
+    /**
+     * Waits until a request thread is inside {@code method} of the handler: blocked on the server's lock when
+     * {@code blocked}, or holding it (any state) otherwise.
+     */
+    private static void awaitRequestIn(String method, boolean blocked) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            for (Map.Entry<Thread, StackTraceElement[]> thread : Thread.getAllStackTraces().entrySet()) {
+                boolean inMethod = Arrays.stream(thread.getValue()).anyMatch(frame ->
+                        frame.getClassName().equals(MySqlHandler.class.getName())
+                                && frame.getMethodName().equals(method));
+                if (inMethod && (!blocked || thread.getKey().getState() == Thread.State.BLOCKED)) {
+                    return;
+                }
+            }
+            Thread.sleep(10);
+        }
+        fail("No request thread reached " + method + (blocked ? " blocked on the server lock" : ""));
     }
 }
