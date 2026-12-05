@@ -36,6 +36,7 @@ export REDIS_NAME="floci-test-redis"
 export SEARCH_NAME="floci-test-search"
 export IOTHUB_NAME="floci-test-iothub"
 export SB_NAMESPACE_NAME="floci-test-azcli-sbns"
+export COSMOS_NAME="floci-test-azcli-cosmos"
 
 # Dev storage key (well-known Azurite key floci-az accepts) — used to build a
 # data-plane connection string, mirroring azfloci/azfloci.py.

@@ -809,6 +809,10 @@
           "source": "azure-rest-api-specs/specification/app/resource-manager/Microsoft.App/ContainerApps/stable/2024-03-01/examples/Revisions_Get.json (fqdn {app}.{env}.{location}.azurecontainerapps.io)",
           "value": "azurecontainerapps.io"
         },
+        "COSMOS": {
+          "source": "go-azure-sdk/sdk/environments/azure_public.go; azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Azure Cosmos DB, Azure Public)",
+          "value": "documents.azure.com"
+        },
         "DFS": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "dfs.core.windows.net"
@@ -1181,6 +1185,10 @@
           "source": "UNSETTLED: CONTAINERAPPS host suffix in AzureUSGovernment; no local source",
           "value": null
         },
+        "COSMOS": {
+          "source": "go-azure-sdk/sdk/environments/azure_gov.go; azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Azure Cosmos DB, Azure Government)",
+          "value": "documents.azure.us"
+        },
         "DFS": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "dfs.core.usgovcloudapi.net"
@@ -1551,6 +1559,10 @@
         "CONTAINERAPPS": {
           "source": "UNSETTLED: CONTAINERAPPS host suffix in AzureChinaCloud; no local source",
           "value": null
+        },
+        "COSMOS": {
+          "source": "go-azure-sdk/sdk/environments/azure_china.go",
+          "value": "documents.azure.cn"
         },
         "DFS": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",

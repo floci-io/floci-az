@@ -383,6 +383,46 @@ setup() {
     assert_failure
 }
 
+@test "OpenTofu: Cosmos DB account created Succeeded, with its data-plane endpoint" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DocumentDB/databaseAccounts/${COSMOS_NAME}?api-version=2024-05-15"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.DocumentDB/databaseAccounts"
+    assert_equal "$(echo "$output" | jq -r '.kind')" "GlobalDocumentDB"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    endpoint="$(echo "$output" | jq -r '.properties.documentEndpoint')"
+    assert_equal "${endpoint##*/${COSMOS_NAME}}" "-cosmos/"
+
+    run tofu -chdir="$TOFU_DIR" output -raw cosmos_endpoint
+    assert_success
+    # azurerm reaches floci-az over https and the curl above over http: the endpoint follows the caller's scheme.
+    assert_equal "${output#*://}" "${endpoint#*://}"
+}
+
+@test "OpenTofu: a Cosmos DB database and container created through ARM are the ones the data plane serves" {
+    run curl -sf "${FLOCI_AZ_ENDPOINT}/${COSMOS_NAME}-cosmos/dbs/floci-db/colls/floci-items"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.partitionKey.paths[0]')" "/category"
+    assert_equal "$(echo "$output" | jq -r '.defaultTtl')" "3600"
+}
+
+@test "OpenTofu: the Cosmos DB primary key is the one the account lists" {
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DocumentDB/databaseAccounts/${COSMOS_NAME}/listKeys?api-version=2024-05-15"
+    assert_success
+    listed="$(echo "$output" | jq -r '.primaryMasterKey')"
+    run tofu -chdir="$TOFU_DIR" output -raw cosmos_primary_key
+    assert_success
+    assert_equal "$output" "$listed"
+}
+
+@test "OpenTofu: a plan after apply leaves the Cosmos DB resources unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_cosmosdb_account.cosmos \
+        -target=azurerm_cosmosdb_sql_database.cosmos -target=azurerm_cosmosdb_sql_container.cosmos
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: Service Bus namespace created Succeeded, with its endpoint and the root rule" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.ServiceBus/namespaces/${SB_NAMESPACE_NAME}?api-version=2024-01-01"
     assert_success
