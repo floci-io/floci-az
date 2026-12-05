@@ -305,12 +305,11 @@ class PostgresCompatibilityTest {
             ARM_BASE + "/flexibleServers/" + SERVER + "/databases/" + DB + API, null);
         assertEquals(404, getResp.statusCode());
 
-        if (defaultJdbcUrl != null) {
-            try (Connection admin = DriverManager.getConnection(defaultJdbcUrl);
-                 Statement st = admin.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT 1 FROM pg_database WHERE datname = '" + DB + "'")) {
-                assertFalse(rs.next(), "the ARM DELETE should have dropped database " + DB);
-            }
+        assertNotNull(defaultJdbcUrl, "server setup did not record a jdbcUrl");
+        try (Connection admin = DriverManager.getConnection(defaultJdbcUrl);
+             Statement st = admin.createStatement();
+             ResultSet rs = st.executeQuery("SELECT 1 FROM pg_database WHERE datname = '" + DB + "'")) {
+            assertFalse(rs.next(), "the ARM DELETE should have dropped database " + DB);
         }
     }
 

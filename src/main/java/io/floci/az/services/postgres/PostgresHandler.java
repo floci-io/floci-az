@@ -459,7 +459,6 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
                     Optional<PostgresState.ServerEntry> attached = state.attachContainer(entry);
                     if (attached.isPresent()) {
                         entry = attached.get();
-                        replayDatabases(entry);
                     } else {
                         // Deleted while its container started: writing it back would resurrect
                         // a name another subscription may have claimed since.
@@ -571,13 +570,17 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
             String collation = props.path("collation").asString("");
 
             // On Azure the database exists once the PUT completes, so a running server creates it now. charset
-            // and collation are kept as sent; the database takes the server's defaults.
-            if (hasDataPlane(serverOpt.get())) {
-                serverManager.createDatabase(serverOpt.get(), dbName);
+            // and collation are kept as sent; the database takes the server's defaults. The engine change and the
+            // state write happen under the server's lock, so a concurrent PUT or DELETE cannot leave them apart.
+            PostgresState.DatabaseEntry db;
+            synchronized (serverLock(serverName)) {
+                String name = storedDatabaseName(serverName, dbName);
+                if (hasDataPlane(serverOpt.get())) {
+                    serverManager.createDatabase(serverOpt.get(), name);
+                }
+                db = PostgresState.DatabaseEntry.create(name, serverName, charset, collation);
+                state.putDatabase(serverName, db);
             }
-            PostgresState.DatabaseEntry db = PostgresState.DatabaseEntry.create(
-                dbName, serverName, charset, collation);
-            state.putDatabase(serverName, db);
 
             Map<String, Object> resp = databaseResponse(db, serverOpt.get());
             return accepted(request, String.valueOf(resp.get("id")), resp);
@@ -598,18 +601,32 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     private Response deleteDatabase(AzureRequest request, String serverName, String dbName) {
         Optional<PostgresState.ServerEntry> serverOpt = server(request, serverName);
         if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");
-        if (!state.databaseExists(serverName, dbName))
-            return notFound("Database '" + dbName + "' not found");
-        if (hasDataPlane(serverOpt.get())) {
-            try {
-                serverManager.dropDatabase(serverOpt.get(), dbName);
-            } catch (RuntimeException e) {
-                LOG.errorf(e, "Error dropping database %s on server %s", dbName, serverName);
-                return Response.status(500).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+        synchronized (serverLock(serverName)) {
+            if (!state.databaseExists(serverName, dbName))
+                return notFound("Database '" + dbName + "' not found");
+            if (hasDataPlane(serverOpt.get())) {
+                try {
+                    serverManager.dropDatabase(serverOpt.get(), storedDatabaseName(serverName, dbName));
+                } catch (RuntimeException e) {
+                    LOG.errorf(e, "Error dropping database %s on server %s", dbName, serverName);
+                    return Response.status(500).entity(Map.of("error", String.valueOf(e.getMessage()))).build();
+                }
             }
+            state.removeDatabase(serverName, dbName);
         }
-        state.removeDatabase(serverName, dbName);
         return Response.status(204).build();
+    }
+
+    /**
+     * The spelling a database was created with. State matches names case-insensitively, as ARM does, but a quoted
+     * PostgreSQL identifier is case-sensitive, so every statement names the database as it was first created.
+     */
+    private String storedDatabaseName(String serverName, String dbName) {
+        return state.getDatabase(serverName, dbName).map(PostgresState.DatabaseEntry::databaseName).orElse(dbName);
+    }
+
+    private Object serverLock(String serverName) {
+        return startLocks.computeIfAbsent(serverName.toLowerCase(), k -> new Object());
     }
 
     /** Whether the server has a running PostgreSQL to apply database changes to. */
@@ -617,21 +634,6 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
         return !config.services().postgres().mocked() && server.containerId() != null;
     }
 
-    /**
-     * Creates, in a server whose container just started, the databases its state already holds: a server restored
-     * from storage comes back with its databases but a fresh container. A failure is logged, not thrown: the server
-     * itself is up, and a later PUT of the database creates it.
-     */
-    private void replayDatabases(PostgresState.ServerEntry server) {
-        for (PostgresState.DatabaseEntry database : server.databases().values()) {
-            String name = database.databaseName();
-            try {
-                serverManager.createDatabase(server, name);
-            } catch (RuntimeException e) {
-                LOG.errorf(e, "Could not recreate database %s on PostgreSQL server %s", name, server.serverName());
-            }
-        }
-    }
 
     private Response handleDatabaseList(AzureRequest request, String serverName) {
         Optional<PostgresState.ServerEntry> serverOpt = server(request, serverName);
