@@ -1,0 +1,3289 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Fast, free, open-source local Azure emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-az/services/iothub/">
+      
+      
+        <link rel="prev" href="../search/">
+      
+      
+        <link rel="next" href="../managed-identity/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Azure IoT Hub - Floci-AZ</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <!-- Umami analytics — tracks docs visits (privacy-friendly, cookieless) -->
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#azure-iot-hub" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Floci-AZ" class="md-header__button md-logo" aria-label="Floci-AZ" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Floci-AZ
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Azure IoT Hub
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-az" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-az
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/docker-compose/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../ui/" class="md-tabs__link">
+          
+  
+  
+  Web Console
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../changelog/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Changelog
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Floci-AZ" class="md-nav__button md-logo" aria-label="Floci-AZ" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    Floci-AZ
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-az" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-az
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/azure-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../terraform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Terraform / OpenTofu
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-compose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Compose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-images/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Images
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/ports/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ports Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/endpoints/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Emulator Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_6" id="__nav_3_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/application-yml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    application.yml Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Web Console
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Web Console
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ui/console-contract/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Console Contract v2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../arm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Resource Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../blob/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blob Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../queue/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Queue Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../table/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Table Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../app-config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../signalr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure SignalR Service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../key-vault/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Key Vault
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../entra/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microsoft Entra ID
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microsoft Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../event-hub/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Event Hubs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../service-bus/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Service Bus
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cosmos/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cosmos DB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure SQL Database
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../postgresql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Database for PostgreSQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mysql/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Database for MySQL
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mariadb/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Database for MariaDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../aks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Kubernetes Service
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../container-apps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Container Apps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../apim/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Management
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../network/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Virtual Network
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../vm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Virtual Machines
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../redis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Cache for Redis
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../acr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Container Registry
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../aci/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Container Instances
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../event-grid/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Event Grid
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Monitor / Log Analytics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../email/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Communication Services Email
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../search/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure AI Search
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure IoT Hub
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure IoT Hub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#features" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Features
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#endpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Endpoints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Quickstart">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#azure-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Azure CLI
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#terraform-opentofu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Terraform / OpenTofu
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#response-shape" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Response shape
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Response shape">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-a-put-keeps-and-replaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a PUT keeps and replaces
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#device-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Device registry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mqtt-telemetry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MQTT telemetry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#https-telemetry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        HTTPS telemetry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#message-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Message routing
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes &amp; limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-identity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Identity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../authorization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure RBAC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resourcegraph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Resource Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managementgroups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Azure Management Groups
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../deployments/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ARM Template Deployments
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Changelog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#features" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Features
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#endpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Endpoints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quickstart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quickstart
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Quickstart">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#azure-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Azure CLI
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#terraform-opentofu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Terraform / OpenTofu
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#response-shape" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Response shape
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Response shape">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-a-put-keeps-and-replaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a PUT keeps and replaces
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#device-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Device registry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mqtt-telemetry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MQTT telemetry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#https-telemetry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        HTTPS telemetry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#message-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Message routing
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes &amp; limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="azure-iot-hub">Azure IoT Hub</h1>
+<p>Compatible with the <code>Microsoft.Devices</code> ARM management plane as the <code>azurerm_iothub</code> Terraform resource, the
+<code>azure-mgmt-iothub</code> SDKs and the <code>az iot hub</code> and <code>az iot hub policy</code> commands use it, and with the device
+identity registry of the IoT Hub service API as <code>az iot hub device-identity</code> (the <code>azure-iot</code> extension) uses
+it. Floci AZ serves IoT hubs with their shared access policies and keys, and each hub's devices on its
+<code>hostName</code>. Devices send telemetry over HTTPS, and over MQTT when it is turned on. Message routing evaluates
+each message against the hub's routes, though no endpoint delivers yet: see <a href="#message-routing">Message routing</a>.</p>
+<blockquote>
+<p><strong>Device telemetry over HTTPS and MQTT.</strong> Devices can send telemetry over HTTPS with their SAS tokens (see
+<a href="#https-telemetry">HTTPS telemetry</a>), and with <code>mqtt.enabled</code> over MQTT on <code>{hub}.azure-devices.net:8883</code>
+(see <a href="#mqtt-telemetry">MQTT telemetry</a>). AMQP is not served, and neither are the HTTPS device endpoints for
+cloud-to-device messages and file uploads.</p>
+<p><strong>No Docker by default.</strong> Hubs are in-process ARM state. MQTT telemetry, off by default, runs one Artemis
+container per hub.</p>
+</blockquote>
+<hr />
+<h2 id="features">Features</h2>
+<ul>
+<li><strong>Hubs</strong>: <code>Microsoft.Devices/IotHubs</code> CreateOrUpdate, Update (<code>PATCH</code>, tags only), Get, Delete, and List
+  by resource group and by subscription. A hub is <code>Active</code> and <code>Succeeded</code> as soon as the <code>PUT</code> answers;
+  there is no provisioning delay</li>
+<li><strong>Shared access policies</strong>: a new hub has Azure's five default policies (<code>iothubowner</code>, <code>service</code>,
+  <code>device</code>, <code>registryRead</code>, <code>registryReadWrite</code>) with generated keys. <code>listkeys</code> lists them all and
+  <code>IotHubKeys/{keyName}/listkeys</code> answers one. Policies are added, changed and removed through
+  <code>properties.authorizationPolicies</code> on a <code>PUT</code>, as <code>az iot hub policy</code> and
+  <code>azurerm_iothub_shared_access_policy</code> do</li>
+<li><strong>ETags</strong>: every write changes the hub's <code>etag</code>. A <code>PUT</code>, <code>PATCH</code> or <code>DELETE</code> whose <code>If-Match</code> names an
+  older one is refused with <code>412 PreconditionFailed</code>; <code>*</code> and no <code>If-Match</code> at all both pass. A <code>PUT</code>
+  with an ETag for a hub that no longer exists is refused the same way, so a delayed update cannot
+  bring a deleted hub back. An <code>authorizationPolicies</code> that
+  is not a list of policy objects is refused with <code>400 InvalidRequestContent</code>; <code>null</code> keeps the policies</li>
+<li><strong>Name availability</strong>: <code>checkNameAvailability</code> reports a taken name as <code>AlreadyExists</code> and a malformed
+  one as <code>Invalid</code>. Hub names are global, so a second hub with a taken name is refused with
+  <code>409 Conflict</code> in any subscription</li>
+<li><strong>Consumer groups</strong>: the consumer groups of the built-in <code>events</code> endpoint, as <code>az iot hub consumer-group</code>
+  and <code>azurerm_iothub_consumer_group</code> manage them: create, show, list and delete. Every hub has <code>$Default</code>
+  from its creation. The groups are names only for now: the <code>events</code> endpoint itself is not served, so
+  nothing reads through them</li>
+<li><strong>Read-only views</strong>: a hub's valid SKUs (<code>skus</code>), its quota metrics (<code>quotaMetrics</code>) and its registry
+  statistics (<code>IotHubStats</code>), as <code>az iot hub list-skus</code>, <code>show-quota-metrics</code> and <code>show-stats</code> read them,
+  and the provider's operations (<code>/providers/Microsoft.Devices/operations</code>)</li>
+<li><strong>Managed identity</strong>: <code>SystemAssigned</code>, <code>UserAssigned</code> and <code>SystemAssigned, UserAssigned</code>, answered as
+  <a href="../search/">Azure AI Search</a> answers them. A hub without one answers <code>"identity": {"type": "None"}</code></li>
+<li><strong>Device identity registry</strong>: on <code>https://{hub}.azure-devices.net</code> (<code>.us</code> in the US Government cloud), devices are created, read, updated
+  (status, keys, thumbprints) and deleted as <code>az iot hub device-identity create</code>, <code>show</code>, <code>update</code>,
+  <code>renew-key</code>, <code>list</code> and <code>delete</code> do, with symmetric keys generated when none are sent. Every request is
+  checked against the hub's shared access policies. See <a href="#device-registry">Device registry</a></li>
+<li><strong>Device telemetry over MQTT</strong> (opt in, needs Docker): devices connect to <code>{hub}.azure-devices.net:8883</code>
+  with SAS tokens signed with their own keys, as the Azure IoT device SDKs and an ESP32 do, and publish
+  telemetry with its property bag. Sessions end when the token expires or the device is disabled, deleted or
+  renews its key. See <a href="#mqtt-telemetry">MQTT telemetry</a></li>
+<li><strong>Device telemetry over HTTPS</strong>: <code>POST /devices/{deviceId}/messages/events</code> on the hub's host, one
+  message or a batch, signed with the device's own key, as the device SDKs' HTTP transports send it. No Docker
+  needed. See <a href="#https-telemetry">HTTPS telemetry</a></li>
+<li><strong>Message routing</strong>: custom endpoints, routes and the fallback route are stored and checked as the spec
+  describes them, and each message is matched against the routes' conditions in the IoT Hub routing query
+  syntax. No endpoint delivers yet, so a routed message is dropped. See <a href="#message-routing">Message routing</a></li>
+</ul>
+<hr />
+<h2 id="endpoints">Endpoints</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>PUT/GET/PATCH/DELETE .../providers/Microsoft.Devices/IotHubs/{name}
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Devices/IotHubs
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>GET    /subscriptions/{sub}/providers/Microsoft.Devices/IotHubs
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>POST   /subscriptions/{sub}/providers/Microsoft.Devices/checkNameAvailability
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>POST   .../IotHubs/{name}/listkeys
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>POST   .../IotHubs/{name}/IotHubKeys/{keyName}/listkeys
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>GET    .../IotHubs/{name}/eventHubEndpoints/events/ConsumerGroups
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>PUT/GET/DELETE .../IotHubs/{name}/eventHubEndpoints/events/ConsumerGroups/{group}
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>GET    .../IotHubs/{name}/skus
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>GET    .../IotHubs/{name}/quotaMetrics
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>GET    .../IotHubs/{name}/IotHubStats
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>GET    /providers/Microsoft.Devices/operations
+</code></pre></div>
+<p>The service API, on <code>https://{hub}.azure-devices.net</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>GET    /devices
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>PUT/GET/DELETE /devices/{deviceId}
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>POST   /devices/query
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>POST   /devices/keys/regenerate
+</code></pre></div>
+<p>Device telemetry over HTTPS, on the same host (see <a href="#https-telemetry">HTTPS telemetry</a>):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>POST   /devices/{deviceId}/messages/events
+</code></pre></div>
+<p>Device telemetry, with <code>mqtt.enabled</code> (see <a href="#mqtt-telemetry">MQTT telemetry</a>):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>MQTT 3.1.1 over TLS  {hub}.azure-devices.net:8883
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>  CONNECT  client ID {deviceId}, user name {hub host}/{deviceId}/?api-version=..., password a SAS token
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>  PUBLISH  devices/{deviceId}/messages/events/{property bag}
+</code></pre></div>
+<p>Every api-version Azure lists for <code>Microsoft.Devices/IotHubs</code> is accepted and served the same way, and so is
+every api-version of the service API.</p>
+<hr />
+<h2 id="quickstart">Quickstart</h2>
+<h3 id="azure-cli">Azure CLI</h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>az<span class="w"> </span>group<span class="w"> </span>create<span class="w"> </span>-n<span class="w"> </span>my-rg<span class="w"> </span>-l<span class="w"> </span>eastus
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>create<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>--sku<span class="w"> </span>S1<span class="w"> </span>--partition-count<span class="w"> </span><span class="m">2</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>show<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>--query<span class="w"> </span>properties.hostName<span class="w"> </span>-o<span class="w"> </span>tsv<span class="w">   </span><span class="c1"># my-hub.azure-devices.net</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>policy<span class="w"> </span>list<span class="w"> </span>--hub-name<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>policy<span class="w"> </span>create<span class="w"> </span>--hub-name<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-n<span class="w"> </span>backend<span class="w"> </span>--permissions<span class="w"> </span>RegistryRead<span class="w"> </span>ServiceConnect
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>policy<span class="w"> </span>renew-key<span class="w"> </span>--hub-name<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-n<span class="w"> </span>backend<span class="w"> </span>--renew-key<span class="w"> </span>Primary
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>update<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>--retention-day<span class="w"> </span><span class="m">3</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>consumer-group<span class="w"> </span>create<span class="w"> </span>--hub-name<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-n<span class="w"> </span>analytics
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>consumer-group<span class="w"> </span>list<span class="w"> </span>--hub-name<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>show-quota-metrics<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>az<span class="w"> </span>extension<span class="w"> </span>add<span class="w"> </span>--name<span class="w"> </span>azure-iot
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>device-identity<span class="w"> </span>create<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-d<span class="w"> </span>esp32-1
+<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>device-identity<span class="w"> </span>connection-string<span class="w"> </span>show<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-d<span class="w"> </span>esp32-1
+<a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>device-identity<span class="w"> </span>update<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-d<span class="w"> </span>esp32-1<span class="w"> </span>--set<span class="w"> </span><span class="nv">status</span><span class="o">=</span>disabled
+<a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>device-identity<span class="w"> </span>list<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg
+<a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>device-identity<span class="w"> </span>delete<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg<span class="w"> </span>-d<span class="w"> </span>esp32-1
+<a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>az<span class="w"> </span>iot<span class="w"> </span>hub<span class="w"> </span>delete<span class="w"> </span>-n<span class="w"> </span>my-hub<span class="w"> </span>-g<span class="w"> </span>my-rg
+</code></pre></div>
+<p>The <code>device-identity</code> commands call <code>https://my-hub.azure-devices.net</code>, so that name must reach floci-az,
+over TLS with its certificate trusted: point it at floci-az in <code>/etc/hosts</code> (or the embedded DNS), as the
+az CLI compatibility tests do. floci-az's generated certificate covers <code>*.azure-devices.net</code> and
+<code>*.azure-devices.us</code>.</p>
+<h3 id="terraform-opentofu">Terraform / OpenTofu</h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kr">resource</span><span class="w"> </span><span class="nc">"azurerm_iothub"</span><span class="w"> </span><span class="nv">"hub"</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="na">name</span><span class="w">                </span><span class="o">=</span><span class="w"> </span><span class="s2">"my-hub"</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="na">resource_group_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nv">azurerm_resource_group.rg.name</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="na">location</span><span class="w">            </span><span class="o">=</span><span class="w"> </span><span class="nv">azurerm_resource_group.rg.location</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="nb">sku</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">    </span><span class="na">name</span><span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="s2">"S1"</span>
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="na">capacity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">  </span><span class="p">}</span>
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="p">}</span>
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="kr">resource</span><span class="w"> </span><span class="nc">"azurerm_iothub_consumer_group"</span><span class="w"> </span><span class="nv">"analytics"</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="w">  </span><span class="na">name</span><span class="w">                   </span><span class="o">=</span><span class="w"> </span><span class="s2">"analytics"</span>
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="w">  </span><span class="na">iothub_name</span><span class="w">            </span><span class="o">=</span><span class="w"> </span><span class="nv">azurerm_iothub.hub.name</span>
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="w">  </span><span class="na">eventhub_endpoint_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"events"</span>
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="w">  </span><span class="na">resource_group_name</span><span class="w">    </span><span class="o">=</span><span class="w"> </span><span class="nv">azurerm_resource_group.rg.name</span>
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="p">}</span>
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a><span class="kr">output</span><span class="w"> </span><span class="nv">"owner_key"</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a><span class="w">  </span><span class="na">value</span><span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="err">one</span><span class="p">([</span><span class="err">for</span><span class="w"> </span><span class="err">p</span><span class="w"> </span><span class="err">in</span><span class="w"> </span><span class="nv">azurerm_iothub.hub.shared_access_policy</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="nv">p.primary_key</span><span class="w"> </span><span class="err">if</span><span class="w"> </span><span class="nv">p.key_name</span><span class="w"> </span><span class="p">==</span><span class="w"> </span><span class="s2">"iothubowner"</span><span class="p">])</span>
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="w">  </span><span class="na">sensitive</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="no">true</span>
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="p">}</span>
+</code></pre></div>
+<hr />
+<h2 id="response-shape">Response shape</h2>
+<p>The shapes follow the resource-manager spec (2023-06-30) and the responses Azure gave the az CLI's <code>iot</code>
+test recordings:</p>
+<ul>
+<li><code>location</code> is the canonical name (<code>westus2</code>), and <code>properties.locations</code> lists it as the <code>primary</code> by its
+  display name. No secondary location is listed</li>
+<li><code>properties.hostName</code> is <code>{name}.azure-devices.net</code>, from the cloud's own IoT Hub suffix under
+  <code>floci-az.cloud</code>. It is derived when the hub is read, not stored</li>
+<li><code>properties.eventHubEndpoints.events</code> carries the <code>partitionIds</code>, <code>path</code> and <code>endpoint</code> Azure generates
+  (<code>sb://iothub-ns-{name}-{digits}-{hex}.servicebus.windows.net/</code>). The names are fixed when the hub is
+  created and kept across updates and restarts. The endpoint is not served</li>
+<li><code>subscriptionid</code> and <code>resourcegroup</code> are answered as Azure answers them, in lower case</li>
+<li>A <code>PUT</code> answers <code>201</code> for an update as well as a create, as Azure does. Azure answers it with
+  <code>provisioningState: Accepted</code> and an <code>Azure-AsyncOperation</code> header; floci-az completes the write first,
+  so it answers <code>Succeeded</code> with no header, which ends the clients' polling at once. <code>DELETE</code> answers <code>200</code>
+  for a hub that existed and <code>204</code> for one that did not</li>
+<li>A <code>GET</code> never carries <code>authorizationPolicies</code>: Azure sets security properties to null there, and the
+  keys are read through <code>listkeys</code></li>
+<li>Connection strings the hub holds for other resources (the file-upload storage endpoint and the routing
+  endpoints) are answered with their secret masked, as Azure answers them: <code>AccountKey=****</code>,
+  <code>SharedAccessKey=****</code> and <code>SharedAccessSignature=****</code>. A Cosmos DB routing endpoint's <code>primaryKey</code> and
+  <code>secondaryKey</code> are answered as <code>****</code>. A <code>PUT</code> that sends a masked secret back keeps the stored one,
+  which is what <code>az iot hub update</code> relies on when it writes back the hub it read. A routing endpoint is
+  matched by its <code>name</code>, so a masked secret sent under a new name, or with nothing stored, is refused with
+  <code>400 InvalidRequestContent</code> rather than stored as <code>****</code></li>
+<li>A consumer group answers as Azure answered the az CLI: <code>properties.created</code> in RFC 1123
+  (<code>Mon, 22 Sep 2025 10:49:41 GMT</code>), <code>etag: null</code>, and the name URL-encoded in its <code>id</code>
+  (<code>.../ConsumerGroups/%24Default</code>). A <code>PUT</code> takes the body the spec requires,
+  <code>{"properties": {"name": "&lt;name&gt;"}}</code>, with the path's name in any casing, and refuses any other body with
+  <code>400 InvalidRequestContent</code>. Only a <code>PUT</code> echoes the body's name, under <code>properties.properties.name</code>.
+  The spec's examples show a string <code>etag</code>; the recorded answers have <code>null</code>. A <code>PUT</code> answers <code>200</code>, and a <code>PUT</code> of a group that exists answers it
+  unchanged, with its creation time. Writing a group does not change the hub's <code>etag</code>, and a hub <code>PUT</code>
+  keeps the hub's groups</li>
+<li>The <code>etag</code> is in the body only, with no <code>ETag</code> header, as in Azure's recorded answers. It changes on
+  every write, and a hub created again under a deleted hub's id never answers the deleted hub's <code>etag</code></li>
+</ul>
+<h3 id="what-a-put-keeps-and-replaces">What a PUT keeps and replaces</h3>
+<p>A <code>PUT</code> replaces the hub. Each property it leaves out falls back to Azure's default: the <code>events</code>
+endpoint (1 day, 4 partitions, 2 on <code>F1</code>), the <code>$fallback</code> route, an empty <code>$default</code> storage endpoint,
+the cloud-to-device and file-notification settings, <code>features: None</code>, and no IP filter rules. A section
+that is sent replaces its default whole, even when it is sent empty: <code>azurerm_iothub</code> sends
+<code>"storageEndpoints": {}</code> for a hub without file upload, and reads a <code>$default</code> storage endpoint back as a
+<code>file_upload</code> block. Read-only properties sent in the body (<code>hostName</code>, <code>state</code>, the endpoint's <code>path</code>)
+are ignored.</p>
+<p>The shared access policies are the exception, as <code>az iot hub update</code> relies on:</p>
+<table>
+<thead>
+<tr>
+<th>The <code>PUT</code> sends</th>
+<th>The policies afterwards</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>no <code>authorizationPolicies</code></td>
+<td>unchanged, keys included</td>
+</tr>
+<tr>
+<td>a policy with its keys</td>
+<td>that policy, with those keys</td>
+</tr>
+<tr>
+<td>a policy without a key</td>
+<td>that policy, with a new key in place of each one left out</td>
+</tr>
+<tr>
+<td>a list without some existing policy</td>
+<td>the list as sent: the missing policy is gone</td>
+</tr>
+</tbody>
+</table>
+<p><code>az iot hub policy renew-key</code> relies on the third row: it sends the policy without the key to renew.</p>
+<h3 id="errors">Errors</h3>
+<p>Errors the hub itself reports use the IoT Hub <code>ErrorDetails</code> shape with Azure's codes:</p>
+<table>
+<thead>
+<tr>
+<th>Request</th>
+<th>Answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>F1</code> with a partition count other than 2, or a Basic or Standard SKU outside 2 to 32 (Learn's maximum; azurerm's own check allows 128). A hub saved by an earlier floci-az with more keeps its count, so an update that sends it back passes</td>
+<td><code>400 {"code": 400016, "httpStatusCode": 400, "message": "Invalid PartitionCount 4 - value must be between 2 and 2."}</code></td>
+</tr>
+<tr>
+<td><code>minTlsVersion</code> other than <code>1.0</code> or <code>1.2</code></td>
+<td><code>400 {"code": 400089, ...}</code></td>
+</tr>
+</tbody>
+</table>
+<p>The following are refused with ARM's <code>{"error": {...}}</code> envelope:</p>
+<ul>
+<li>a missing or unknown SKU, or more units than the SKU allows (1 on <code>F1</code>, 10 on <code>S3</code> and <code>B3</code>, 200 on the
+  others)</li>
+<li>a SKU change Azure does not allow: a hub changes SKU within its tier, or from Basic to Standard, as
+  its <code>skus</code> list says</li>
+<li>a <code>retentionTimeInDays</code> outside 1 to 7 days (1 day on <code>F1</code>)</li>
+<li>a partition count other than the one the hub was created with (a <code>PUT</code> that leaves it out keeps it)</li>
+<li>an <code>identity</code> type outside the spec's <code>ResourceIdentityType</code> values</li>
+<li>rights outside the spec's <code>AccessRights</code> values, or a repeated policy name</li>
+<li>a change of location</li>
+<li>routing the spec's rules refuse: see <a href="#message-routing">Message routing</a></li>
+</ul>
+<p>Under <code>parity-overrides.strict-names</code>, a hub name outside the spec's pattern (3 to 50 letters, digits and
+hyphens, not all digits, no leading or trailing hyphen) is refused with <code>400 InvalidResourceName</code>.</p>
+<hr />
+<h2 id="device-registry">Device registry</h2>
+<p>The registry answers on the hub's <code>hostName</code>, routed by the <code>Host</code> header: <code>{hub}.azure-devices.net</code>, or
+<code>{hub}.azure-devices.us</code> for a hub in the US Government cloud. A hub answers only on its own cloud's host
+name, and a request to another hub host finds no hub. The host serves the registry only: an ARM path sent to
+it answers <code>404</code>, since ARM requests go to the management endpoint. Its shapes follow the IoT Hub service
+API's <code>Device</code> and the field list on Learn's identity registry page:</p>
+<ul>
+<li><strong>Device IDs</strong> are 1 to 128 ASCII letters and digits plus <code>- . % _ * ? ! ( ) , : = @ $ '</code>, as Learn
+  gives them, and are case-sensitive: <code>Sensor</code> and <code>sensor</code> are two devices. Any other ID is refused
+  with <code>400 ArgumentInvalid</code></li>
+<li><strong>A <code>PUT</code> without <code>If-Match</code></strong> creates the device, and answers <code>409 DeviceAlreadyExists</code> for one that
+  exists. <strong>With <code>If-Match</code></strong> it replaces the device: <code>*</code> or its current <code>etag</code> pass, any other ETag is
+  refused with <code>412 PreconditionFailed</code>, and a missing device answers <code>404 DeviceNotFound</code>. A <code>DELETE</code>
+  checks <code>If-Match</code> the same way and answers <code>204</code></li>
+<li><strong>Keys</strong>: a <code>sas</code> identity (the default) gets a new 32-byte key in place of each key it leaves out. A key
+  that is sent must be base64 of 16 to 64 bytes. A <code>selfSigned</code> identity needs a <code>primaryThumbprint</code>.
+  <code>renew-key --key-type primary</code>, <code>secondary</code> and <code>both</code> call <code>POST /devices/keys/regenerate</code>, which
+  renews those keys of the listed devices and answers <code>{"policyKey", "errors", "rotatedKeys"}</code>: a device
+  that is missing or does not use symmetric keys is listed in <code>errors</code> and the rest are renewed.
+  <code>--key-type swap</code> sends the identity back with its keys swapped, one device at a time, as the CLI does
+  it: the bulk endpoint refuses a <code>policyKey</code> of <code>swap</code> with <code>400 ArgumentInvalid</code>, and the CLI never sends one
+  there ("bulk key swap is not supported")</li>
+<li><strong>Generated values</strong>: <code>generationId</code> is fixed when the device is created, and the <code>etag</code> changes on
+  every write. An IoT Edge device gets its own <code>deviceScope</code>, <code>ms-azure-iot-edge://{id}-{generationId}</code>.
+  <code>parentScopes</code> follows Learn's identity registry table: an edge device always has it, <code>[]</code> without a
+  parent, and any other device has it only when it has a parent.
+  <code>connectionState</code> is <code>Disconnected</code> and the activity times are <code>0001-01-01T00:00:00Z</code>: they are not
+  tracked, even for a device connected over MQTT</li>
+<li><strong>Queries</strong>: <code>POST /devices/query</code> answers the two queries <code>device-identity list</code> sends,
+  <code>select * from devices</code> and <code>select * from devices where capabilities.iotEdge = true</code> (any case and
+  spacing), with each device's twin. Pages follow <code>x-ms-max-item-count</code> (100 by default, at most 1000)
+  and <code>x-ms-continuation</code>. Any other query is refused with <code>400 SqlQueryInvalid</code>. The twins' desired and
+  reported properties are empty, as twins are not served yet</li>
+<li><strong>Shared access signatures</strong>: every request must carry
+  <code>Authorization: SharedAccessSignature sr={host}&amp;sig={signature}&amp;se={expiry}&amp;skn={policy}</code>, signed with
+  the primary or secondary key of one of the hub's policies, for the hub's host name (or something under
+  it), and not expired. Reading needs <code>RegistryRead</code> or <code>RegistryWrite</code>, and writing <code>RegistryWrite</code>, so
+  <code>iothubowner</code> and <code>registryReadWrite</code> do both, <code>registryRead</code> only reads, and <code>service</code> and <code>device</code>
+  do neither. A device's own token (no <code>skn</code>) is refused too. A refusal answers
+  <code>401 IotHubUnauthorizedAccess</code>. The check runs whatever the parity overrides say</li>
+<li><strong>Errors</strong> are answered as the IoT Hub service SDKs parse them:
+  <code>{"Message": "ErrorCode:DeviceNotFound;...", "ExceptionMessage": "Tracking ID:..."}</code>, with the code in
+  the <code>iothub-errorcode</code> header. An unknown hub answers <code>404 IotHubNotFound</code></li>
+<li><strong>A hub's devices go with it</strong>: deleting the hub, or its resource group, deletes its registry, so a hub
+  created again under the name starts empty. Devices are kept per hub, not per name, so this holds even
+  when a restart interrupts the cleanup, and a request that a deleted hub authorized changes nothing in
+  its successor's registry. <code>IotHubStats</code> and the <code>TotalDeviceCount</code> of <code>quotaMetrics</code> count the registry</li>
+</ul>
+<hr />
+<h2 id="configuration">Configuration</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">floci-az</span><span class="p">:</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">services</span><span class="p">:</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="nt">iothub</span><span class="p">:</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">      </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">      </span><span class="nt">mqtt</span><span class="p">:</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">        </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span><span class="w">                    </span><span class="c1"># device telemetry over MQTT, see below</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">        </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8883</span><span class="w">                        </span><span class="c1"># the TLS port devices connect to</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">        </span><span class="nt">artemis-image</span><span class="p">:</span><span class="w"> </span><span class="s">"apache/artemis:2.57.0"</span>
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">        </span><span class="nt">max-pending-bytes</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10485760</span>
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">  </span><span class="nt">storage</span><span class="p">:</span>
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">    </span><span class="nt">services</span><span class="p">:</span>
+<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">      </span><span class="nt">iothub</span><span class="p">:</span>
+<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">        </span><span class="nt">mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">persistent</span><span class="w">   </span><span class="c1"># optional; follows floci-az.storage.mode by default</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Env var</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FLOCI_AZ_SERVICES_IOTHUB_ENABLED</code></td>
+<td><code>true</code></td>
+<td>Enable/disable the service</td>
+</tr>
+<tr>
+<td><code>FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED</code></td>
+<td><code>false</code></td>
+<td>Serve device telemetry over MQTT, with a broker per hub (needs Docker and TLS)</td>
+</tr>
+<tr>
+<td><code>FLOCI_AZ_SERVICES_IOTHUB_MQTT_PORT</code></td>
+<td><code>8883</code></td>
+<td>The TLS port devices connect to</td>
+</tr>
+<tr>
+<td><code>FLOCI_AZ_SERVICES_IOTHUB_MQTT_ARTEMIS_IMAGE</code></td>
+<td><code>apache/artemis:2.57.0</code></td>
+<td>The broker image</td>
+</tr>
+<tr>
+<td><code>FLOCI_AZ_SERVICES_IOTHUB_MQTT_MAX_PENDING_BYTES</code></td>
+<td><code>10485760</code></td>
+<td>Telemetry a hub's broker holds before floci-az takes it</td>
+</tr>
+<tr>
+<td><code>FLOCI_AZ_STORAGE_SERVICES_IOTHUB_MODE</code></td>
+<td>global mode</td>
+<td>Storage mode for hubs, their keys and their devices</td>
+</tr>
+</tbody>
+</table>
+<h3 id="mqtt-telemetry">MQTT telemetry</h3>
+<p>With <code>mqtt.enabled</code>, devices send device-to-cloud telemetry over MQTT 3.1.1, as the Azure IoT device SDKs and
+plain MQTT clients do. floci-az listens on port <code>8883</code> (<code>mqtt.port</code>) with TLS. Each hub runs an Artemis broker
+in its own container, started in the background when the hub is created (or at boot, for a hub persistence
+kept) and removed when it is deleted. A broker that fails to start makes <code>/health</code> report it down; the hub
+itself keeps working.</p>
+<p><strong>Setting it up</strong></p>
+<ol>
+<li>Turn on TLS: <code>FLOCI_AZ_TLS_ENABLED=true</code>. Devices check the server certificate, which comes from the
+   emulator CA and names <code>*.azure-devices.net</code> (and <code>*.azure-devices.us</code> for the US Government cloud).</li>
+<li>Publish the port: add <code>8883:8883</code> to the floci-az service's <code>ports:</code> in Docker Compose. The brokers' own
+   ports are not for devices: they refuse any client but floci-az, and are bound to <code>127.0.0.1</code> when the
+   Docker daemon is local.</li>
+<li>Resolve the hub's host name, <code>{hub}.azure-devices.net</code>, to the machine running floci-az: an <code>/etc/hosts</code>
+   entry, or a DNS record on your LAN for devices such as an ESP32. A device that connects by another name,
+   such as <code>localhost</code> or an IP address, gets its hub from the MQTT user name instead, but most device SDKs
+   connect by the hub's host name.</li>
+<li>Have the device trust the CA from <code>GET /_floci/tls-cert</code> (see <a href="../../configuration/endpoints/#tls-certificate">TLS certificate</a>).
+   On an ESP32 sample, put that PEM where the sample keeps Azure's root certificates.</li>
+<li>Sync the device's clock: a SAS token is checked against its <code>se</code> expiry, so a device whose clock is
+   unset (1970) signs tokens that look expired.</li>
+</ol>
+<p><strong>What the front door checks.</strong> floci-az reads the CONNECT packet and answers a refusal itself:</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Refusal (CONNACK)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Protocol level 4 (MQTT 3.1.1)</td>
+<td><code>1</code> unacceptable protocol version</td>
+</tr>
+<tr>
+<td>The client identifier is the device ID</td>
+<td><code>2</code> identifier rejected</td>
+</tr>
+<tr>
+<td>A user name and a password are sent</td>
+<td><code>4</code> bad user name or password</td>
+</tr>
+<tr>
+<td>The user name is <code>{hub host}/{deviceId}/?api-version=...</code>, for the hub the device connected to (SNI)</td>
+<td><code>5</code> not authorized</td>
+</tr>
+<tr>
+<td>The password is a SAS token for <code>{hub host}/devices/{deviceId}</code>, signed with the device's primary or secondary key, unexpired, without <code>skn</code></td>
+<td><code>5</code> not authorized</td>
+</tr>
+<tr>
+<td>The device exists, is enabled and uses SAS authentication</td>
+<td><code>5</code> not authorized</td>
+</tr>
+<tr>
+<td>The hub's broker is running</td>
+<td><code>3</code> server unavailable</td>
+</tr>
+</tbody>
+</table>
+<p>A hub's broker starts in the background after the hub's <code>PUT</code> answers and takes a few seconds, so a device
+that connects right after <code>az iot hub create</code> or <code>terraform apply</code> can get <code>3</code> first. Device SDKs retry it as a
+transient error; a script that connects once should retry too.</p>
+<p>A token signed with a shared access policy, such as <code>iothubowner</code>, cannot connect a device. Module identities
+and X.509 devices are not served. Tokens are not logged, and the broker never sees them.</p>
+<p><strong>When a session ends.</strong> Besides the device disconnecting, floci-az ends its session when the token expires,
+when the device is disabled, deleted or created again, when the key its token was signed with is renewed
+(renewing the other key leaves it connected), when the device connects again, and when the hub is deleted.
+The device then reconnects with a new token, as the SDKs do.</p>
+<p><strong>What the broker does with telemetry</strong></p>
+<ul>
+<li>A device publishes to <code>devices/{deviceId}/messages/events/</code>, with an optional property bag after it
+  (<code>$.ct=application%2Fjson&amp;$.ce=utf-8&amp;room=lab</code>). floci-az takes each message from the broker with the
+  device, the payload and the decoded properties, and hands it to <a href="#message-routing">message routing</a>.</li>
+<li>A QoS 1 PUBACK means the message is in the broker's journal, which is what Azure's PUBACK means: it does
+  not wait for routing. A full backlog (<code>max-pending-bytes</code>) closes the device's connection without a
+  PUBACK, so the device publishes again. A message published with RETAIN gets the <code>mqtt-retain</code>
+  application property.</li>
+<li>A publish to another device's topic, or to any topic but the device's telemetry topic, closes the
+  connection without a PUBACK, and so does a message over 256 KB, Azure's
+  <a href="https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-quotas-throttling">device-to-cloud limit</a>,
+  counting the payload and the property bag. A QoS 2 publish closes the connection too, as
+  <a href="https://learn.microsoft.com/en-us/azure/iot/iot-mqtt-connect-to-iot-hub">it does on Azure</a>.</li>
+<li>A subscription to anything but the device's own <code>devices/{deviceId}/messages/devicebound/#</code> is refused
+  (SUBACK <code>0x80</code>); that one is granted and receives nothing, since cloud-to-device messages are not served. It
+  is granted the QoS it asked for, where Azure grants at most QoS 1. A subscription that would read one of the
+  broker's existing queues instead, such as a shared (<code>$share/...</code>) subscription or one whose topic names the
+  broker's telemetry queue, closes the connection.</li>
+<li>The same device ID can connect to two hubs at once: each hub has its own broker.</li>
+<li>Telemetry a broker holds when floci-az stops is lost. A message floci-az fails to take 30 times, once a second,
+  is dropped, so it cannot hold up the hub's later telemetry.</li>
+<li>A broker that failed to start is started again by the hub's next PUT or the next device that connects;
+  one whose container stopped is replaced when a device cannot reach it.</li>
+</ul>
+<h3 id="https-telemetry">HTTPS telemetry</h3>
+<p>A device sends telemetry with <code>POST https://{hub}.azure-devices.net/devices/{deviceId}/messages/events</code>, as the
+Azure IoT device SDKs' HTTP transports do. It needs no Docker and no <code>mqtt.enabled</code>, and the host name must reach
+floci-az as for the <a href="#device-registry">device registry</a>. The request is signed with a SAS token for
+<code>{hub host}/devices/{deviceId}</code> made with the device's primary or secondary key, in the <code>Authorization</code> header.</p>
+<p>The Java device SDK's HTTPS transport (<code>IotHubClientProtocol.HTTPS</code>, <code>iot-device-client</code> 2.5.1) is tested against it,
+sending one message, a batch, and a token signed with the wrong key. The SDK always connects to
+<code>{hub}.azure-devices.net:443</code>; without a DNS entry, give it an HTTP proxy through <code>ClientOptions.proxySettings</code> that
+tunnels that host to floci-az, and floci-az's CA through <code>ClientOptions.sslContext</code>, as the compatibility test does.</p>
+<ul>
+<li><strong>One message</strong>: the request body is the message body. Application properties are <code>iothub-app-{name}</code>
+  headers. The system properties are the <code>iothub-messageid</code>, <code>iothub-correlationid</code>, <code>iothub-userid</code>,
+  <code>iothub-contenttype</code>, <code>iothub-contentencoding</code> and <code>iothub-creation-time-utc</code> headers; the request's own
+  <code>Content-Type</code> is not the message's.</li>
+<li><strong>A batch</strong>: <code>Content-Type: application/vnd.microsoft.iothub.json</code> and a JSON array of
+  <code>{"body": "...", "base64Encoded": true, "properties": {"iothub-app-level": "high", "iothub-messageid": "m-1"}}</code>.
+  The body is base64 unless <code>base64Encoded</code> is <code>false</code>, in which case it is the text itself. A creation time
+  sent as the application property <code>iothub-app-iothub-creation-time-utc</code> is read as the message's creation time.</li>
+<li>Application property names and values hold only ASCII letters and digits and <code>! # $ % &amp; ' * + - . ^ _ ` | ~</code>,
+  as Learn's <a href="https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-messages-construct">message format</a>
+  allows over HTTPS.</li>
+<li>A batch's size counts 384 bytes for each message and 16 for each property on top of the bodies and properties,
+  as the Azure IoT C SDK's HTTP transport budgets them, so a batch holds at most 682 messages. Azure's own
+  formula is not public. A request body over 1 MB is refused whatever it holds: floci-az's limit, not Azure's.</li>
+<li>The answer is <code>204</code> once <a href="#message-routing">message routing</a> has taken every message.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Request</th>
+<th>Answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No token, a token for another device or hub, an expired token, a token signed with a shared access policy (<code>skn</code>: floci-az accepts device keys only, as it does over MQTT), or a device that is not registered, is disabled or does not use symmetric keys</td>
+<td><code>401 IotHubUnauthorizedAccess</code>, in the same words whatever the reason, so the answer does not tell which device IDs exist. The reason is logged at DEBUG by <code>io.floci.az.services.iothub.IotHubDeviceMessages</code></td>
+</tr>
+<tr>
+<td>A message, or a batch's messages together, over 256 KB, counting bodies and property names and values (and a batch's per-message and per-property overhead), or a request body over 1 MB</td>
+<td><code>413 MessageTooLarge</code></td>
+</tr>
+<tr>
+<td>A batch that is not one JSON array of messages (nothing may follow it), a body that is not base64, or an application property outside the HTTPS character set</td>
+<td><code>400 ArgumentInvalid</code></td>
+</tr>
+<tr>
+<td>Message routing fails</td>
+<td><code>500 ServerError</code>; the device sends the request again, so the messages of a batch routed before the failure arrive twice</td>
+</tr>
+<tr>
+<td>A method other than <code>POST</code></td>
+<td><code>405</code></td>
+</tr>
+</tbody>
+</table>
+<p>The error codes come from the IoT Hub error shape floci-az already answers; Azure's codes for a message that is too
+large and for an unreadable batch are not recorded in a public source, so these are floci-az's choice. Unlike
+Azure, which accepts a message durably and routes it afterwards, floci-az routes it before answering.</p>
+<h3 id="message-routing">Message routing</h3>
+<p><code>properties.routing</code> is stored as sent, after these checks from the <code>Microsoft.Devices</code> spec (2023-06-30). A
+request that fails a check is refused with <code>400 InvalidRequestContent</code> and changes nothing:</p>
+<ul>
+<li>Endpoint and route names are 1 to 64 letters, digits, periods, underscores and hyphens. Endpoint names are
+  unique across endpoint types, and <code>events</code>, <code>fileNotifications</code> and <code>$default</code> are reserved. Route names
+  are unique. Names are compared ignoring case.</li>
+<li>A hub has at most 10 custom endpoints across all types and 100 routes, or 1 and 5 on <code>F1</code>.</li>
+<li>A route has a <code>name</code>, a <code>source</code> from <code>RoutingSource</code> (other than its <code>Invalid</code> placeholder), <code>isEnabled</code>, and
+  exactly one endpoint in <code>endpointNames</code>. The fallback route's only source is <code>DeviceMessages</code>. A Cosmos DB
+  endpoint needs <code>endpointUri</code>, <code>databaseName</code> and <code>containerName</code>, and a storage endpoint <code>containerName</code>.</li>
+<li>An endpoint's <code>authenticationType</code> is <code>keyBased</code>, the default, or <code>identityBased</code>. A key-based endpoint needs
+  its <code>connectionString</code>, or for Cosmos DB a <code>primaryKey</code> or <code>secondaryKey</code>. An identity-based one needs its
+  <code>endpointUri</code>, and for Service Bus and Event Hubs its <code>entityPath</code>. An <code>endpointUri</code> includes the protocol the
+  spec gives: <code>sb://</code> for Service Bus and Event Hubs, <code>https://</code> for storage and Cosmos DB. A field the spec
+  types as a string, such as <code>endpointUri</code> or <code>connectionString</code>, is refused when it is another type. Whether
+  the target exists, and whether the credentials or identity can reach it, is not checked.</li>
+<li>An enabled route names an endpoint the hub has: a custom one, or the built-in <code>events</code>.</li>
+<li>A condition is valid <a href="https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-routing-query-syntax">routing query syntax</a>,
+  as Learn requires for a route to be saved. It nests at most 100 levels (parentheses, <code>NOT</code>, function
+  arguments) and holds at most 500 values: Learn states no limit for route conditions, so these are floci-az's.</li>
+</ul>
+<p>The spec's versions differ in what routing holds, but floci-az applies the same checks at every <code>api-version</code>:</p>
+<ul>
+<li>Both shapes of Cosmos DB endpoint are accepted: <code>cosmosDBSqlContainers</code> with <code>containerName</code> (2023-06-30-preview
+  and later) and <code>cosmosDBSqlCollections</code> with <code>collectionName</code> (2022-04-30-preview and 2022-11-15-preview, which
+  azurerm sends). Each is stored and read back in the list it was sent in, whatever version reads it; floci-az does
+  not convert one into the other.</li>
+<li>Route sources include <code>DigitalTwinChangeEvents</code> and <code>MqttBrokerMessages</code>, which only the preview versions define.</li>
+<li>A request that uses a field or source its own version does not define is accepted, where Azure may refuse it.</li>
+</ul>
+<p>Each telemetry message goes to the endpoint of every enabled <code>DeviceMessages</code> route whose condition holds,
+once per endpoint even when several routes name it. The fallback route, when it is enabled, takes a message no
+route took. A hub's new routes apply from the next message. Conditions support:</p>
+<ul>
+<li>system properties by their routing keyword: <code>$contentType</code>, <code>$contentEncoding</code>, <code>$messageId</code>,
+  <code>$correlationId</code>, <code>$userId</code>, <code>$creation-time-utc</code> (from the MQTT property bag's <code>$.ct</code>, <code>$.ce</code>, <code>$.mid</code>,
+  <code>$.cid</code>, <code>$.uid</code> and <code>$.ctime</code>, or the HTTPS <code>iothub-*</code> headers), and the ones the hub stamps:
+  <code>$connectionDeviceId</code>, <code>$connectionDeviceGenerationId</code> (the <code>generationId</code> of the device that sent it,
+  even when the device has since been created again under its ID),
+  <code>$connectionAuthMethod</code> (always <code>{"scope":"device","type":"sas","issuer":"iothub","acceptingIpFilterRule":null}</code>,
+  as floci-az accepts devices' own SAS tokens only) and <code>$enqueuedTime</code>: when the hub's broker received an MQTT
+  publish, or when the HTTPS request arrived. Another <code>$name</code> reads the system property of that name, and then
+  the application property <code>$name</code>, as Learn describes</li>
+<li>application properties by name, matched ignoring case</li>
+<li>the body with <code>$body.path</code> and array indexes (<code>$body.readings[0].value</code>), when <code>$contentType</code> is
+  <code>application/json</code> and <code>$contentEncoding</code> is <code>utf-8</code>, <code>utf-16</code> or <code>utf-32</code>. Otherwise, and for a body that
+  is not one JSON document, <code>$body</code> is undefined. Member names in a <code>$body</code> path match exactly: Learn says
+  names in IoT Hub messaging ignore case, but no source says that extends to the body's JSON</li>
+<li><code>AND</code>, <code>OR</code>, <code>NOT</code>, the comparisons <code>= != &lt;&gt; &lt; &gt; &lt;= &gt;=</code>, <code>+ - * / %</code>, string, number, <code>true</code>, <code>false</code>,
+  <code>null</code> and <code>undefined</code> literals, and the query language's type, string and math functions (<code>IS_DEFINED</code>,
+  <code>AS_NUMBER</code>, <code>LOWER</code>, <code>STARTS_WITH</code>, <code>CONTAINS</code>, <code>SUBSTRING</code>, <code>ABS</code>, ...)</li>
+</ul>
+<p>A comparison of different types, or one with an undefined side, is undefined, and a route matches only when
+its condition is <code>true</code>. A number literal too large for a double is refused as a condition, and such a number in
+a body is undefined. <code>CONCAT</code> takes two arguments or more, as Learn writes it. A string function's result may
+be at most 256 KB, and the string functions of all the routes evaluated for one message may build at most 4M
+characters together: past either limit the function is undefined. These limits are floci-az's, so one message cannot
+make the router allocate without bound. Learn does not say whether string comparison ignores case: floci-az compares
+strings exactly. <code>$twin</code> paths are undefined, since twins are not served, and so is <code>topic_matches</code>, which
+reads MQTT 5 topics.</p>
+<p>No endpoint delivers yet: a message routed to the built-in <code>events</code> endpoint or to a custom endpoint is
+dropped, which is logged at DEBUG by <code>io.floci.az.services.iothub.routing.IotHubRouter</code>. Enrichments
+are stored and not applied, and only <code>DeviceMessages</code> routes run: the other sources' events are not raised.</p>
+<hr />
+<h2 id="notes-limitations">Notes &amp; limitations</h2>
+<ul>
+<li><strong>Telemetry over HTTPS and MQTT only.</strong> Devices send telemetry over HTTPS (see
+  <a href="#https-telemetry">HTTPS telemetry</a>), and with <code>mqtt.enabled</code> over MQTT (see <a href="#mqtt-telemetry">MQTT telemetry</a>).
+  AMQP, the HTTPS endpoints for cloud-to-device messages and file uploads, twins, direct methods and
+  cloud-to-device messaging are not served. Of the service API only the
+  identity registry is served: twins, modules, jobs, configurations and import and export of devices answer
+  <code>404</code>. The registry holds any number of devices; Azure's <code>TotalDeviceCount</code> limit is reported, not
+  enforced.</li>
+<li><strong>Routing matches, but nothing is delivered.</strong> Routes are evaluated and their endpoints checked, but no
+  endpoint delivers messages yet. See <a href="#message-routing">Message routing</a>.</li>
+<li><strong>Consumer groups are management plane only.</strong> Nothing reads messages through them: the built-in
+  <code>events</code> endpoint (AMQP, as <code>EventHubConsumerClient</code>, the Functions IoT Hub trigger and
+  <code>az iot hub monitor-events</code> use it) is not served. Only the <code>events</code> endpoint has groups: any other
+  endpoint name answers <code>404</code>. A hub has at most 20, <code>$Default</code> included, as Learn states for every
+  tier. <code>$Default</code> cannot be deleted. Group names are 1 to 50 letters, digits, hyphens, periods and
+  underscores, as Learn's <a href="https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-name-rules">resource naming rules</a>
+  give them for <code>IotHubs / eventHubEndpoints / ConsumerGroups</code>, and match ignoring case.</li>
+<li><strong>The read-only views count devices, not messages.</strong> <code>IotHubStats</code> and the <code>TotalDeviceCount</code> of
+  <code>quotaMetrics</code> count the hub's registry; <code>TotalMessages</code> has a <code>currentValue</code> of 0, since messages
+  are not counted, even those devices send over MQTT. The maximums follow the hub's SKU and units: <code>TotalMessages</code> is the SKU's daily message quota per unit (8,000 on <code>F1</code>, 400,000
+  on <code>S1</code> and <code>B1</code>, 6,000,000 on <code>S2</code> and <code>B2</code>, 300,000,000 on <code>S3</code> and <code>B3</code>) times the units, and
+  <code>TotalDeviceCount</code> is 1,000,000 (500 on <code>F1</code>). <code>skus</code> lists the SKUs the hub can move to, each with
+  the units it allows: those of its own tier, as Azure answered for an <code>S1</code> hub (<code>S1</code>, <code>S2</code>, <code>S3</code>), and
+  for a Basic hub the Standard ones after them. The Basic and <code>F1</code> answers (<code>F1</code> alone, with a
+  <code>scaleType</code> of <code>None</code>) are unrecorded. <code>operations</code> lists the IoT Hub entries of the spec's example,
+  without the Device Provisioning Service's.</li>
+<li><strong>Not served:</strong> certificates, private endpoint connections, endpoint health, route testing, failover,
+  import and export of devices, and the Device Provisioning Service
+  (<code>Microsoft.Devices/provisioningServices</code>).</li>
+<li><strong>Terraform waits about two minutes per hub write.</strong> After every create and update, <code>azurerm_iothub</code>
+  3.x waits a fixed minute before its first <code>GET</code> and then polls once a minute, working around a <code>404</code> Azure
+  can answer for a while after an update (azure-rest-api-specs#27183). That wait is in the provider, so it
+  is the same against floci-az as against Azure.</li>
+<li><strong>Unverified answers.</strong> No public source gives Azure's answer to a duplicate hub name on <code>PUT</code> or to a
+  stale <code>If-Match</code>, so ARM's generic <code>409 Conflict</code> and <code>412 PreconditionFailed</code> stand in. The answers
+  to an unknown endpoint, a missing or badly named consumer group, a 21st group and a <code>$Default</code> delete
+  are unrecorded as well, so ARM's <code>NotFound</code> and <code>InvalidRequestContent</code> stand in. The codes for
+  too many units, a SKU change Azure does not allow (any but within a tier or from Basic to Standard),
+  a retention period out of range, a partition count change and an unknown policy on
+  <code>IotHubKeys/{keyName}/listkeys</code> are unrecorded too, so ARM's <code>InvalidRequestContent</code> and <code>NotFound</code>
+  stand in. Whether Azure masks Cosmos DB keys as <code>****</code> or leaves them out is also unrecorded. The spec marks a Cosmos DB
+  endpoint's <code>id</code> read-only without giving its format: floci-az ignores a sent one, gives each endpoint a UUID,
+  and keeps it, by endpoint name, across updates. Learn's
+  20-group limit does not say whether <code>$Default</code> counts toward it; floci-az counts it. The registry's error
+  body is the shape the IoT Hub service SDKs parse rather than a recorded answer, and its codes and messages
+  for an invalid device ID or key, a body whose <code>deviceId</code> differs from the path's, an unsupported query and
+  a refused signature are unrecorded. So is the answer to a key regeneration that leaves some devices out:
+  floci-az answers <code>200</code> with them in <code>errors</code>. The key length rule (16 to 64 bytes) is unrecorded too.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
