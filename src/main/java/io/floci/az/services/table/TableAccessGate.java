@@ -192,6 +192,9 @@ public class TableAccessGate {
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(AuthContext auth, StorageSasToken token,
                                                                     Target target) {
+        if (token.permissions() == null || token.expiryTime() == null) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
         if (auth.signingKey().isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }

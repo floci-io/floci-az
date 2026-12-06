@@ -200,6 +200,15 @@ class TableStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
     }
 
+    @Test
+    void anAccountSasWithoutPermissionsOrExpiryIsRefused() {
+        String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+        given().queryParams(accountSas("t", "s", "", expiry, DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("t", "s", "rl", "", DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
     private static void createTable(String name) {
         signed("POST", "Tables", JSON, "{\"TableName\":\"" + name + "\"}", DEV_KEY).post(BASE + "/Tables")
                 .then().statusCode(201);
@@ -263,10 +272,19 @@ class TableStrictAuthTest {
     }
 
     private static Map<String, String> accountSas(String services, String resourceTypes, String expiry, String key) {
-        String fields = ACCOUNT + "\nrl\n" + services + "\n" + resourceTypes + "\n\n" + expiry + "\n\n\n" + VERSION
-                + "\n";
-        return Map.of("sv", VERSION, "ss", services, "srt", resourceTypes, "sp", "rl", "se", expiry,
-                "sig", hmac(key, fields));
+        return accountSas(services, resourceTypes, "rl", expiry, key);
+    }
+
+    /** A signed account SAS; an empty {@code permissions} or {@code expiry} leaves that field out of the query. */
+    private static Map<String, String> accountSas(
+            String services, String resourceTypes, String permissions, String expiry, String key) {
+        String fields = ACCOUNT + "\n" + permissions + "\n" + services + "\n" + resourceTypes + "\n\n" + expiry
+                + "\n\n\n" + VERSION + "\n";
+        Map<String, String> query = new HashMap<>(Map.of("sv", VERSION, "ss", services, "srt", resourceTypes,
+                "sp", permissions, "se", expiry));
+        query.values().removeIf(String::isEmpty);
+        query.put("sig", hmac(key, fields));
+        return query;
     }
 
     private static String operation(String method, String path, String json) {

@@ -144,6 +144,9 @@ public class QueueAccessGate {
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
+        if (token.permissions() == null || token.expiryTime() == null) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
         Optional<StorageAccessRefusal> unsigned = keyRefusal(auth, Optional.empty());
         if (unsigned.isPresent()) {
             return unsigned;

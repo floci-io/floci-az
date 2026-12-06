@@ -228,10 +228,25 @@ class QueueStrictAuthTest {
         return Map.of("sv", VERSION, "si", id, "sig", hmac(DEV_KEY, stringToSign));
     }
 
+    @Test
+    void anAccountSasWithoutPermissionsOrExpiryIsRefused() {
+        createQueue("acct-bare");
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        given().queryParams(accountSas("q", "o", "", expiry)).get("/" + ENDPOINT + "/acct-bare/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("q", "o", "rwdlacup", "")).get("/" + ENDPOINT + "/acct-bare/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
     /** An account SAS for services {@code ss} and resource types {@code srt}, every permission, valid an hour. */
     private static Map<String, String> accountSas(String services, String resourceTypes) {
-        String permissions = "rwdlacup";
-        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        return accountSas(services, resourceTypes, "rwdlacup",
+                Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString());
+    }
+
+    /** A signed account SAS; an empty {@code permissions} or {@code expiry} leaves that field out of the query. */
+    private static Map<String, String> accountSas(
+            String services, String resourceTypes, String permissions, String expiry) {
         String stringToSign = String.join("\n", ACCOUNT, permissions, services, resourceTypes, "", expiry, "", "",
                 VERSION, "") + "\n";
         Map<String, String> query = new HashMap<>();
@@ -240,6 +255,7 @@ class QueueStrictAuthTest {
         query.put("srt", resourceTypes);
         query.put("sp", permissions);
         query.put("se", expiry);
+        query.values().removeIf(String::isEmpty);
         query.put("sig", hmac(DEV_KEY, stringToSign));
         return query;
     }
