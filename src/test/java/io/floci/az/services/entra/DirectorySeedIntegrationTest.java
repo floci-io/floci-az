@@ -1,7 +1,8 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.az.core.StoredObject;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -61,7 +62,7 @@ class DirectorySeedIntegrationTest {
         String keyId = given().get("/v1.0/applications/aaaaaaaa-0000-0000-0000-000000000001")
                 .then().statusCode(200).extract().path("passwordCredentials[0].keyId");
         assertEquals(keyId, UUID.fromString(keyId).toString());
-        storage.create("entra").scan(key -> true).forEach(entry ->
+        storage.<StoredObject>create("entra").scan(key -> true).forEach(entry ->
                 assertFalse(new String(entry.data(), StandardCharsets.UTF_8).contains(SECRET)));
         given().contentType("application/x-www-form-urlencoded")
                 .formParam("grant_type", "client_credentials").formParam("client_id", CLIENT)

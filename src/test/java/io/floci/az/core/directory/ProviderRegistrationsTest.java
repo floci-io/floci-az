@@ -1,8 +1,8 @@
 package io.floci.az.core.directory;
 
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageBackend;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

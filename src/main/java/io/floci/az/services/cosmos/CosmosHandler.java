@@ -9,8 +9,9 @@ import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
@@ -721,7 +722,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         }
         Map<String, StoredObject> stamped = withLsns(account, dbName, collName, unpositioned,
                 key -> CosmosChangeFeed.OPERATION_CREATE);
-        store.applyBatch(stamped, Set.of());
+        store.apply(StorageBatch.of(stamped, Set.of()));
         LOG.debugv("Assigned change feed positions to {0} existing items of {1}/{2}", unpositioned.size(), dbName,
                 collName);
         return live.stream().map(obj -> stamped.getOrDefault(obj.key(), obj)).toList();
@@ -732,7 +733,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Map<String, StoredObject> puts = new LinkedHashMap<>();
         puts.put(document.key(), document);
         String operation = created ? CosmosChangeFeed.OPERATION_CREATE : CosmosChangeFeed.OPERATION_REPLACE;
-        store.applyBatch(withLsns(account, dbId, collId, puts, key -> operation), Set.of());
+        store.apply(StorageBatch.of(withLsns(account, dbId, collId, puts, key -> operation), Set.of()));
     }
 
     /**
@@ -1403,9 +1404,10 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .filter(entry -> !entry.getValue().equals(original.get(entry.getKey())))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
-            store.applyBatch(withLsns(req.accountName(), dbId, collId, puts, key -> lastWriteOperation.getOrDefault(key,
-                    original.containsKey(key) ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE)),
-                    deletes);
+            store.apply(StorageBatch.of(withLsns(req.accountName(), dbId, collId, puts,
+                    key -> lastWriteOperation.getOrDefault(key, original.containsKey(key)
+                            ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE)),
+                    deletes));
         }
 
         try {

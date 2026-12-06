@@ -3,7 +3,7 @@ package io.floci.az.services.mysql;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmResourceStore;
 import io.floci.az.core.arm.ArmScope;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

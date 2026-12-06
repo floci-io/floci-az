@@ -1,7 +1,8 @@
 package io.floci.az.services.table;
 
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -77,7 +78,7 @@ final class TableEntityKeys {
             });
         }
         if (!puts.isEmpty()) {
-            store.applyBatch(puts, deletes);
+            store.apply(StorageBatch.of(puts, deletes));
             LOGGER.infov("Migrated {0} table entities to the collision-free storage key encoding", puts.size());
         }
         return puts.size();
@@ -155,7 +156,7 @@ final class TableEntityKeys {
         }));
         if (moves.isEmpty()) {
             if (!puts.isEmpty()) {
-                store.applyBatch(puts, deletes);
+                store.apply(StorageBatch.of(puts, deletes));
             }
             return 0;
         }
@@ -176,7 +177,7 @@ final class TableEntityKeys {
                 });
             }
         }
-        store.applyBatch(puts, deletes);
+        store.apply(StorageBatch.of(puts, deletes));
         LOGGER.infov("Moved {0} tables to case-insensitive storage keys", moves.size());
         return moves.size();
     }

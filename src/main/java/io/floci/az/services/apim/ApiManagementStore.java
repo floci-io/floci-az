@@ -2,8 +2,8 @@ package io.floci.az.services.apim;
 
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -130,7 +130,9 @@ public class ApiManagementStore {
 
         @Override
         public V remove(Object key) {
-            Optional<StoredObject> removed = backend.remove(prefix + key);
+            String stored = prefix + key;
+            Optional<StoredObject> removed = backend.get(stored);
+            removed.ifPresent(object -> backend.delete(stored));
             return removed.map(this::decode).orElse(null);
         }
 

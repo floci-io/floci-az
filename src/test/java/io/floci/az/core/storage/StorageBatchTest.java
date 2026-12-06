@@ -1,5 +1,13 @@
 package io.floci.az.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageException;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalFormat;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -12,6 +20,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -30,7 +39,7 @@ class StorageBatchTest {
         PersistentStorage<String, String> storage = new PersistentStorage<>(file, STRING_MAP);
         storage.put("old", "value");
 
-        storage.applyBatch(Map.of("new", "value"), Set.of("old"));
+        storage.apply(StorageBatch.of(Map.of("new", "value"), Set.of("old")));
 
         PersistentStorage<String, String> recovered = new PersistentStorage<>(file, STRING_MAP);
         recovered.load();
@@ -43,7 +52,7 @@ class StorageBatchTest {
         HybridStorage<String, String> storage = new HybridStorage<>(file, STRING_MAP, 60_000);
         try {
             storage.put("old", "value");
-            storage.applyBatch(Map.of("new", "value"), Set.of("old"));
+            storage.apply(StorageBatch.of(Map.of("new", "value"), Set.of("old")));
             storage.flush();
 
             HybridStorage<String, String> recovered =
@@ -64,14 +73,15 @@ class StorageBatchTest {
         Path snapshot = tempDir.resolve("snapshot.json");
         Path wal = tempDir.resolve("storage.wal");
         WalStorage<String, String> storage =
-                new WalStorage<>(snapshot, wal, STRING_MAP, 60_000);
+                new WalStorage<>(snapshot, wal, STRING_MAP, 60_000, WalDialect.AZURE_BINARY);
         try {
             storage.load();
-            storage.applyBatch(Map.of("new", "value"), Set.of("old"));
+            storage.apply(StorageBatch.of(Map.of("new", "value"), Set.of("old")));
 
             assertBatchApplied(storage);
             try (DataInputStream input = new DataInputStream(Files.newInputStream(wal))) {
-                assertEquals(WalStorage.OP_BATCH, input.readByte());
+                assertArrayEquals(WalFormat.header(), input.readNBytes(WalFormat.HEADER_LENGTH));
+                assertEquals(WalFormat.OP_MIXED_BATCH, input.readByte());
                 int payloadLength = input.readInt();
                 assertEquals(payloadLength, input.readAllBytes().length);
             }
@@ -85,12 +95,12 @@ class StorageBatchTest {
         Path snapshot = tempDir.resolve("incomplete-snapshot.json");
         Path wal = tempDir.resolve("incomplete-storage.wal");
         ByteBuffer incompleteEntry = ByteBuffer.allocate(7)
-                .put(WalStorage.OP_BATCH)
+                .put(WalFormat.OP_BATCH)
                 .putInt(10)
                 .putShort((short) 1);
         Files.write(wal, incompleteEntry.array());
         WalStorage<String, String> storage =
-                new WalStorage<>(snapshot, wal, STRING_MAP, 60_000);
+                new WalStorage<>(snapshot, wal, STRING_MAP, 60_000, WalDialect.AZURE_BINARY);
         try {
             storage.load();
             assertTrue(storage.keys().isEmpty());
@@ -103,10 +113,10 @@ class StorageBatchTest {
     void walStorageRejectsBatchBeforeWriterIsOpen() {
         WalStorage<String, String> storage = new WalStorage<>(
                 tempDir.resolve("unopened-snapshot.json"),
-                tempDir.resolve("unopened-storage.wal"), STRING_MAP, 60_000);
+                tempDir.resolve("unopened-storage.wal"), STRING_MAP, 60_000, WalDialect.AZURE_BINARY);
         try {
-            assertThrows(IllegalStateException.class,
-                    () -> storage.applyBatch(Map.of("new", "value"), Set.of()));
+            assertThrows(StorageException.class,
+                    () -> storage.apply(StorageBatch.of(Map.of("new", "value"), Set.of())));
             assertTrue(storage.keys().isEmpty());
         } finally {
             storage.shutdown();

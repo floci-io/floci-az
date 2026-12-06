@@ -2,9 +2,9 @@ package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -24,7 +24,7 @@ class RefreshTokenStoreTest {
     }
 
     private EntraStore store(Clock clock) {
-        when(factory.create("entra")).thenReturn(backend);
+        when(factory.<StoredObject>create("entra")).thenReturn(backend);
         when(config.services().entra().defaultTenantId()).thenReturn("tenant");
         return new EntraStore(factory, config, clock);
     }

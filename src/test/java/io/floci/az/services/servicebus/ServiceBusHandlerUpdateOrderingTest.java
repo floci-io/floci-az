@@ -4,8 +4,8 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,7 +70,7 @@ class ServiceBusHandlerUpdateOrderingTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.maxDeliveryCount()).thenReturn(10);
         when(serviceBus.lockDurationSeconds()).thenReturn(60L);
-        when(storageFactory.create("servicebus")).thenReturn(store);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
         when(store.get(anyString())).thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0))));
         doAnswer(call -> {
             stored.put(call.getArgument(0), call.getArgument(1));

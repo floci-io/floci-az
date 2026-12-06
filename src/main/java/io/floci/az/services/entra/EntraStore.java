@@ -4,11 +4,12 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.entra.EntraModels.AuthorizationCode;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
 import io.floci.az.services.entra.EntraModels.Tenant;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -97,7 +98,7 @@ public class EntraStore implements Resettable {
                 doomed.add(key);
             }
         }
-        store.applyBatch(Map.of(), doomed);
+        store.apply(StorageBatch.of(Map.of(), doomed));
         nextRefreshCleanup = Instant.MIN;
         seed();
     }
@@ -115,9 +116,15 @@ public class EntraStore implements Resettable {
         write(AUTHCODE_PREFIX + code.code(), code);
     }
 
-    /** Atomically removes the code, enforcing single use even under concurrent redemption attempts. */
-    public Optional<AuthorizationCode> consumeAuthorizationCode(String code) {
-        return store.remove(AUTHCODE_PREFIX + code).map(obj -> parse(obj.data(), AuthorizationCode.class, obj.key()));
+    /**
+     * Removes the code and returns it, enforcing single use even under concurrent redemption attempts: the read and
+     * the delete happen under this store's lock, so only one caller can see the code.
+     */
+    public synchronized Optional<AuthorizationCode> consumeAuthorizationCode(String code) {
+        String key = AUTHCODE_PREFIX + code;
+        Optional<StoredObject> stored = store.get(key);
+        stored.ifPresent(obj -> store.delete(key));
+        return stored.map(obj -> parse(obj.data(), AuthorizationCode.class, obj.key()));
     }
 
     public synchronized String issueRefreshToken(RefreshToken grant) {
@@ -142,7 +149,7 @@ public class EntraStore implements Resettable {
             }
         }
         if (!expired.isEmpty()) {
-            store.applyBatch(Map.of(), expired);
+            store.apply(StorageBatch.of(Map.of(), expired));
         }
         nextRefreshCleanup = now.plusSeconds(60);
     }
@@ -160,7 +167,7 @@ public class EntraStore implements Resettable {
     }
 
     public synchronized void revokeRefreshToken(String token) {
-        store.remove(refreshKey(token));
+        store.delete(refreshKey(token));
     }
 
     private static String refreshKey(String token) {

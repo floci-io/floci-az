@@ -2,8 +2,8 @@ package io.floci.az.services.cosmos;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
@@ -26,7 +26,7 @@ class CosmosHandlerConcurrencyTest {
     void clearAllWaitsForInFlightDocumentOperation() throws Exception {
         StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create("cosmos")).thenReturn(store);
+        when(factory.<StoredObject>create("cosmos")).thenReturn(store);
         CosmosHandler handler = new CosmosHandler(factory, mock(EmulatorConfig.class));
 
         CountDownLatch clearStarted = new CountDownLatch(1);

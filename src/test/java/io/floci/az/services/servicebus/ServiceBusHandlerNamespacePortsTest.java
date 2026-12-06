@@ -2,8 +2,8 @@ package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.servicebus.ServiceBusNamespaceManager.NamespaceState;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;

@@ -1,6 +1,6 @@
 package io.floci.az.services.sql;
 
-import io.floci.az.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 

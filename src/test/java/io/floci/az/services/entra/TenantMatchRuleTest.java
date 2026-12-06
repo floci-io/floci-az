@@ -12,7 +12,7 @@ import io.floci.az.core.cloud.ScopeContext;
 import io.floci.az.core.cloud.ScopeSource;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.DirectorySeed;
-import io.floci.az.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

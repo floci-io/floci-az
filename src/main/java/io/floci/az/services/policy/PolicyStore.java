@@ -3,8 +3,8 @@ package io.floci.az.services.policy;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmResourceStore;
 import io.floci.az.core.arm.ArmResourceStore.Written;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.policy.PolicyPath.Type;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

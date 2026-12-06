@@ -3,8 +3,8 @@ package io.floci.az.services.servicebus;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -49,7 +49,7 @@ class ServiceBusHandlerBrokerRestoreTest {
         StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
         StorageFactory storageFactory = mock(StorageFactory.class);
         namespaceManager = mock(ServiceBusNamespaceManager.class);
-        when(storageFactory.create("servicebus")).thenReturn(store);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
         when(store.get(anyString())).thenAnswer(call ->
                 Optional.ofNullable(stored.get(call.<String>getArgument(0))));
         when(store.scan(any())).thenAnswer(call -> {
