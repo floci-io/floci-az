@@ -7,13 +7,13 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,6 +53,8 @@ public class CosmosQueryEngine {
 
     private static final Logger LOG = Logger.getLogger(CosmosQueryEngine.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** A property that is not there, as opposed to one set to null. */
+    private static final Object UNDEFINED = new Object();
     private static final String QUOTED_STRING = "'(?:\\\\.|''|[^'\\\\])*'|\"(?:\\\\.|\"\"|[^\"\\\\])*\"";
 
     public record OrderByField(String path, boolean asc) {}
@@ -114,7 +116,7 @@ public class CosmosQueryEngine {
                 AggregateExpr agg = parseAggregateExpr(expr);
                 String alias = ALIAS_PATTERN.matcher(expr).find() ? agg.alias() : "$" + (i + 1);
                 Object value = computeAggregate(agg.type(), agg.field(), filtered);
-                if (value != null) {
+                if (value != UNDEFINED && (value != null || isMinMax(agg.type()))) {
                     row.put(alias, value);
                 }
             }
@@ -133,10 +135,11 @@ public class CosmosQueryEngine {
         // SUM / AVG / MIN / MAX without GROUP BY — scalar aggregate
         if (q.aggregateType() != null && q.groupBy().isEmpty()) {
             Object value = computeAggregate(q.aggregateType(), q.aggregateField(), filtered);
-            if (value == null && isMinMax(q.aggregateType())) {
+            if (value == UNDEFINED) {
                 return new QueryResult(List.of(), 0); // MIN / MAX of no values is undefined
             }
-            return new QueryResult(List.of(value != null ? value : 0L), 1);
+            Object item = value == null && !isMinMax(q.aggregateType()) ? 0L : value;
+            return new QueryResult(Collections.singletonList(item), 1);
         }
 
         // GROUP BY — group and aggregate
@@ -648,6 +651,12 @@ public class CosmosQueryEngine {
     }
 
     Object resolve(Map<String, Object> doc, String path) {
+        Object value = resolveOrUndefined(doc, path);
+        return value == UNDEFINED ? null : value;
+    }
+
+    /** Like resolve, but a property that is not there is UNDEFINED, not null. */
+    private Object resolveOrUndefined(Map<String, Object> doc, String path) {
         if (doc instanceof QueryScope scope && scope.hasBinding(path)) {
             return scope.binding(path);
         }
@@ -658,12 +667,12 @@ public class CosmosQueryEngine {
         }
         List<String> names = propertyNames(path);
         for (String name : names) {
-            if (!(current instanceof Map<?, ?> map)) {
-                return null;
+            if (!(current instanceof Map<?, ?> map) || !map.containsKey(name)) {
+                return UNDEFINED;
             }
             current = map.get(name);
         }
-        return names.isEmpty() ? null : current;
+        return names.isEmpty() ? UNDEFINED : current;
     }
 
     /** Shared by evaluation and composite-index validation so quoted dots stay within a member. */
@@ -1269,21 +1278,24 @@ public class CosmosQueryEngine {
         };
     }
 
-    // MIN / MAX take strings and booleans too; across types: boolean < number < string
+    // MIN / MAX take null, booleans and strings too; across types: null < boolean < number < string.
+    // A missing property is skipped, and no values at all give UNDEFINED.
     private Object minMax(String type, String field, List<Map<String, Object>> docs) {
         Comparator<Object> order = Comparator.comparingInt(this::minMaxTypeRank).thenComparing(this::compareValues);
-        Stream<Object> values = docs.stream()
-                .map(doc -> resolve(doc, field))
-                .filter(v -> minMaxTypeRank(v) >= 0);
-        Optional<Object> result = "MIN".equals(type) ? values.min(order) : values.max(order);
-        return result.map(v -> v instanceof Number n && isWholeNumber(n.doubleValue())
-                ? (Object) n.longValue() : v).orElse(null);
+        List<Object> values = docs.stream()
+                .map(doc -> resolveOrUndefined(doc, field))
+                .filter(v -> minMaxTypeRank(v) >= 0)
+                .toList();
+        if (values.isEmpty()) return UNDEFINED;
+        Object result = "MIN".equals(type) ? Collections.min(values, order) : Collections.max(values, order);
+        return result instanceof Number n && isWholeNumber(n.doubleValue()) ? n.longValue() : result;
     }
 
     private int minMaxTypeRank(Object v) {
-        if (v instanceof Boolean) return 0;
-        if (v instanceof Number) return 1;
-        if (v instanceof String) return 2;
+        if (v == null) return 0;
+        if (v instanceof Boolean) return 1;
+        if (v instanceof Number) return 2;
+        if (v instanceof String) return 3;
         return -1;
     }
 
@@ -1336,8 +1348,8 @@ public class CosmosQueryEngine {
                     AggregateExpr agg = parseAggregateExpr(expr);
                     if (agg != null) {
                         Object val = computeAggregate(agg.type(), agg.field(), group);
-                        if (val != null || !isMinMax(agg.type())) {
-                            row.put(agg.alias(), val != null ? val : 0L);
+                        if (val != UNDEFINED) {
+                            row.put(agg.alias(), val == null && !isMinMax(agg.type()) ? 0L : val);
                         }
                     }
                 }

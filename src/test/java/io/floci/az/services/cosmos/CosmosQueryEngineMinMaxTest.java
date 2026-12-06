@@ -2,6 +2,8 @@ package io.floci.az.services.cosmos;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +40,24 @@ class CosmosQueryEngineMinMaxTest {
     @Test
     void maxOfNoValuesIsEmpty() {
         assertEquals(List.of(), query("SELECT VALUE MAX(c.total) FROM c WHERE c.customer = 'zzz'"));
+    }
+
+    @Test
+    void mixedTypesOrderNullBooleanNumberString() {
+        Map<String, Object> nullKey = new HashMap<>(Map.of("id", "n"));
+        nullKey.put("key", null);
+        List<Map<String, Object>> mixed = List.of(
+                Map.of("id", "a", "key", "xyz"), Map.of("id", "b", "key", 7),
+                Map.of("id", "c", "key", true), Map.of("id", "d", "key", false), nullKey);
+        assertEquals(Arrays.asList((Object) null),
+                engine.execute("SELECT VALUE MIN(r.key) FROM r", List.of(), mixed).items());
+        assertEquals(List.of("xyz"), engine.execute("SELECT VALUE MAX(r.key) FROM r", List.of(), mixed).items());
+    }
+
+    @Test
+    void missingPropertyIsSkippedNotNull() {
+        List<Map<String, Object>> some = List.of(Map.of("id", "a", "key", 7), Map.of("id", "b"));
+        assertEquals(List.of(7L), engine.execute("SELECT VALUE MIN(r.key) FROM r", List.of(), some).items());
     }
 
     @Test
