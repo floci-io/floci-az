@@ -686,6 +686,30 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: event hubs namespace created Succeeded with its network rule set" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.sku.name')" "Standard"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns/networkRuleSets/default?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.defaultAction')" "Allow"
+}
+
+@test "OpenTofu: the event hubs namespace connection string is the root rule's" {
+    run tofu -chdir="$TOFU_DIR" output -raw eventhub_namespace_connection_string
+    assert_success
+    assert_output --partial "SharedAccessKeyName=RootManageSharedAccessKey"
+}
+
+@test "OpenTofu: a plan after apply leaves the event hubs namespace unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_eventhub_namespace.eh
+    assert_success
+    assert_output --partial "No changes"
+}
+
 # Runs last: the destroy in teardown_file ignores failures, and leaves nothing to do when this passes.
 @test "OpenTofu: destroying everything removes the resource group and purges the key vault and the API Management service" {
     cd "$TOFU_DIR"
