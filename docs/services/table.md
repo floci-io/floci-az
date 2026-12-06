@@ -112,8 +112,8 @@ A `$batch` is checked once with its own credential. Under a SAS each operation i
 permission, and under a service SAS its table and its keys in range too; a refused operation fails the change set
 as any failed operation does, with nothing applied.
 
-Not checked yet: the key range of a service SAS on queries. A query with such a SAS returns every entity that matches the filter, not only those in
-the range.
+Not checked yet: the key range of a service SAS on queries. A query with such a SAS returns every entity that
+matches the filter, not only those in the range.
 
 ## Intentional deviations
 
