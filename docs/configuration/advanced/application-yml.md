@@ -128,6 +128,14 @@ floci-az:
         image: solr:10.1.0-slim
         heap: 256m
         start-timeout-seconds: 120
+      vectorizer:
+        # Turns the text and images of vector queries into vectors. mock: deterministic vectors from
+        # the text or the image's bytes. proxy: the text of azureOpenAI vectorizers goes to proxy-url.
+        mode: mock
+        # proxy-url: http://localhost:11434/v1   # an OpenAI-compatible base URL
+        # proxy-api-key: ...                     # sent as Authorization: Bearer
+        # proxy-model: nomic-embed-text          # default: the vectorizer's modelName or deploymentId
+        timeout-seconds: 30
 ```
 
 ## Key Environment Variables
@@ -161,6 +169,11 @@ floci-az:
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_IMAGE` | `solr:10.1.0-slim` | Solr image of the AI Search sidecar |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_HEAP` | `256m` | JVM heap of the AI Search sidecar |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_START_TIMEOUT_SECONDS` | `120` | How long a search waits for the sidecar to start, the image pull included |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_MODE` | `mock` | How AI Search vectorizes the text and images of vector queries: `mock`, or `proxy` to send the text of `azureOpenAI` vectorizers to an OpenAI-compatible endpoint |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_URL` | unset | Base URL of the OpenAI-compatible endpoint (`{url}/embeddings`) |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_API_KEY` | unset | Sent to the proxy as `Authorization: Bearer` |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_MODEL` | unset | Model to ask the proxy for; by default the vectorizer's own |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_TIMEOUT_SECONDS` | `30` | How long an embedding call or an image download may take |
 | `FLOCI_AZ_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
 | `FLOCI_AZ_DOCKER_ENDPOINT_MODE` | `auto` | How sidecar containers are addressed: `auto` (container name or IP and internal port inside Docker, `localhost` and the published port otherwise) or `published` (the Docker daemon's host and the published port, for remote daemons such as docker-in-docker or kubedock) |
 | `FLOCI_AZ_DOCKER_RESOURCE_NAMESPACE` | _(unset)_ | Namespace inserted into the name of every container and volume floci-az creates (`floci-az-<ns>-...`) and added as the `floci_namespace` label, so parallel emulator instances on one Docker host don't collide |

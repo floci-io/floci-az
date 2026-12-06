@@ -157,7 +157,9 @@ public class SearchDataPlane {
         Response response;
         if (onDocuments && SearchQueries.addresses(rest)) {
             // A search starts Solr itself when it needs it.
-            return queries.handle(req, cloud, service, name.get(), rest, serviceUrl(req, service));
+            Optional<SearchServiceResource> known = declared;
+            return queries.handle(req, cloud, service, name.get(), rest, serviceUrl(req, service),
+                    () -> semanticEnabled(known.isPresent() ? known : arm.findByName(req, service)));
         } else if (onDocuments && SearchSuggest.addresses(rest)) {
             return suggest.handle(req, cloud, service, name.get(), rest);
         } else if (INDEXES.equals(operation) && name.isPresent() && SearchAnalyze.addresses(rest)) {
@@ -197,6 +199,15 @@ public class SearchDataPlane {
      * {@link SearchDocuments#usage}), and the index quota is the SKU's; the counters of what floci-az does not serve
      * yet are zero.
      */
+    /**
+     * Whether a service ranks semantically: unless its {@code semanticSearch} is {@code disabled}. A service only
+     * the data plane knows has the default, {@code free}.
+     */
+    private static boolean semanticEnabled(Optional<SearchServiceResource> service) {
+        return service.map(found -> !"disabled".equalsIgnoreCase(String.valueOf(found.properties()
+                .get("semanticSearch")))).orElse(true);
+    }
+
     private Response serviceStatistics(AzureRequest req, String cloud, String service,
                                        Optional<SearchServiceResource> declared) {
         String apiVersion = req.queryParams().get("api-version");

@@ -225,6 +225,8 @@ public class BannerLogger {
                     ? String.format("     %-10s [enabled ] startup:%-10s image:%s\n", "queries", "on-service",
                             searchEngine.image())
                     : String.format("     %-10s [disabled]\n", "queries"));
+            sb.append(String.format("     %-10s [enabled ] mode:%s\n", "vectorizer",
+                    config.services().search().vectorizer().mode()));
         }
         if (config.services().iothub().enabled()) {
             sb.append(config.services().iothub().mqtt().enabled()

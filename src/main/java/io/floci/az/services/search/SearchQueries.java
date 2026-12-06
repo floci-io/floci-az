@@ -6,6 +6,11 @@ import io.floci.az.services.search.SearchDocuments.Refused;
 import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.TextField;
+import io.floci.az.services.search.SearchSolrSchema.VectorField;
+import io.floci.az.services.search.SearchVectors.Fused;
+import io.floci.az.services.search.SearchVectors.Match;
+import io.floci.az.services.search.SearchVectors.Ranked;
+import io.floci.az.services.search.SearchVectors.VectorQuery;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -20,12 +25,19 @@ import java.nio.charset.StandardCharsets;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -48,8 +60,9 @@ import java.util.regex.Pattern;
  * <p>{@code filter} ({@link SearchFilter}), {@code orderby} ({@link SearchOrderBy}), {@code facets}
  * ({@link SearchFacets}) and a scoring profile's functions ({@link SearchScoring}) run on the value fields and child
  * documents of {@link SearchSolrSchema}; the query goes to Solr as a JSON query with the filter, so its parts never
- * need escaping. Vector queries and semantic ranking answer {@code 400} until they are served. A property this
- * api-version does not know is ignored, so a newer SDK's request still runs.
+ * need escaping. {@code vectorQueries} ({@link SearchVectors}) run as Solr k-nearest-neighbour queries, one per field
+ * of each query, fused with the text query's matches when there is text. A property this api-version does not know
+ * is ignored, so a newer SDK's request still runs.
  *
  * <p>Paging follows the spec and Microsoft Learn: with no {@code top}, a page holds 50 results; a page never holds more
  * than 1000. When a query has more results than its page holds, the answer carries {@code @search.nextPageParameters}
@@ -73,7 +86,6 @@ public class SearchQueries {
     private static final String DOUBLE = "Edm.Double";
     private static final String STRING = "Edm.String";
     private static final String COLLECTION = "Collection(Edm.String)";
-    private static final String NOT_SUPPORTED = "FeatureNotSupportedInService";
     private static final String UNAVAILABLE = "ServiceUnavailable";
 
     /** Azure's simple syntax: Lucene's simple parser without the fuzzy and proximity operators. */
@@ -116,7 +128,16 @@ public class SearchQueries {
     /** The enumerations of {@code SearchRequest} this class reads, with their values. */
     private static final Map<String, List<String>> ENUMS = Map.of(
             "searchMode", List.of("any", "all"),
-            "queryType", List.of("simple", "full", "semantic"));
+            "queryType", List.of("simple", "full", "semantic"),
+            "vectorFilterMode", List.of(SearchVectors.POST_FILTER, SearchVectors.PRE_FILTER,
+                    SearchVectors.STRICT_POST_FILTER));
+    /** The most documents an exact vector comparison reads. */
+    private static final int MAX_EXACT = 100000;
+    /** The values of {@code debug} (QueryDebugMode), lower-cased. */
+    private static final List<String> DEBUG_MODES = List.of("disabled", "semantic", "vector", "queryrewrites",
+            "innerhits", "all");
+    /** The tag of the request's filter in a vector query that applies it after the nearest neighbours. */
+    private static final String POST_FILTER_TAG = "azf";
 
     /**
      * What a search asks Solr, read and checked from the request.
@@ -138,15 +159,17 @@ public class SearchQueries {
     private final SearchIndexSync sync;
     private final SearchSynonymMaps synonymMaps;
     private final SearchSolrClient client;
+    private final SearchVectorizer vectorizer;
 
     @Inject
     public SearchQueries(SearchIndexes indexes, SearchDocuments documents, SearchIndexSync sync,
-                         SearchSolrClient client, SearchSynonymMaps synonymMaps) {
+                         SearchSolrClient client, SearchSynonymMaps synonymMaps, SearchVectorizer vectorizer) {
         this.indexes = indexes;
         this.documents = documents;
         this.sync = sync;
         this.client = client;
         this.synonymMaps = synonymMaps;
+        this.vectorizer = vectorizer;
     }
 
     /** Whether the path after the index is a search: {@code docs} alone, or {@code docs/search.post.search}. */
@@ -158,7 +181,7 @@ public class SearchQueries {
 
     /** Serves a search of {@code index}; {@link #addresses} said the path is one. */
     public Response handle(AzureRequest req, String cloud, String service, String index, List<String> rest,
-                           String serviceUrl) {
+                           String serviceUrl, BooleanSupplier semanticEnabled) {
         boolean post = rest.size() == 2;
         String method = req.method().toUpperCase(Locale.ROOT);
         if (!method.equals(post ? "POST" : "GET")) {
@@ -166,38 +189,134 @@ public class SearchQueries {
         }
         try {
             Map<String, Object> request = read(req, post, TYPES, GET_PARAMETERS, ENUMS);
+            debugModes(request);
+            // Calls to embedding endpoints and image URLs may be slow: they are made before the index is locked.
+            Map<String, List<Number>> embedded = embedded(request, cloud, service, index, semanticEnabled);
             // The definition is read under the index's lock, so the collection is built from the current one.
             return sync.locked(cloud, service, index, () -> {
                 Map<String, Object> definition = indexes.find(cloud, service, index)
                         .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
-                return search(req, request, definition, cloud, service, index, post, serviceUrl);
+                return search(req, request, definition, cloud, service, index, post, serviceUrl, semanticEnabled,
+                        embedded);
             });
         } catch (Refused refused) {
             return refused.response();
         }
     }
 
+    /**
+     * The vectors of the request's {@code text} and image queries, by {@link #embedKey}, vectorized outside the
+     * index's lock. Empty when there are none, or when the index does not exist (the search then says so).
+     */
+    private Map<String, List<Number>> embedded(Map<String, Object> request, String cloud, String service,
+                                               String index, BooleanSupplier semanticEnabled) {
+        if (!(request.get("vectorQueries") instanceof List<?> sent) || sent.isEmpty()) {
+            return Map.of();
+        }
+        Optional<Map<String, Object>> definition = indexes.find(cloud, service, index);
+        if (definition.isEmpty()) {
+            return Map.of();
+        }
+        List<VectorQuery> queries = SearchVectors.read(sent, SearchSolrSchema.layout(definition.get()));
+        if (queries.stream().noneMatch(query -> query.input() != null)) {
+            return Map.of();
+        }
+        // The rest of the request is checked first: one it refuses calls no endpoint.
+        if (SearchSemantic.asked(request)) {
+            SearchSemantic.read(request, definition.get(), semanticEnabled.getAsBoolean());
+        }
+        plan(request, definition.get());
+        SearchDocuments.selection((String) request.get("select"), SearchDocuments.fields(definition.get()));
+        Map<String, List<Number>> embedded = new HashMap<>();
+        for (int i = 0; i < queries.size(); i++) {
+            VectorQuery query = queries.get(i);
+            if (query.input() == null) {
+                continue;
+            }
+            for (VectorField field : query.fields()) {
+                embedded.computeIfAbsent(embedKey(i, field),
+                        ignored -> vectorizer.embed(definition.get(), field, query.input()));
+            }
+        }
+        return embedded;
+    }
+
+    /** The key of a query's vector for a field: fields with the same profile and shape share one. */
+    private static String embedKey(int query, VectorField field) {
+        return query + "\0" + field.profile() + "\0" + field.dimensions() + "\0" + field.element();
+    }
+
+    /** The modes {@code debug} names, lower-cased: one, or several joined by {@code |}. */
+    static Set<String> debugModes(Map<String, Object> request) {
+        if (!(request.get("debug") instanceof String sent) || sent.isBlank()) {
+            return Set.of();
+        }
+        Set<String> modes = new HashSet<>();
+        for (String mode : sent.split("\\|")) {
+            String named = mode.trim().toLowerCase(Locale.ROOT);
+            if (!DEBUG_MODES.contains(named)) {
+                throw new Refused(SearchErrors.invalid("Requested value '" + mode.trim() + "' was not found."));
+            }
+            modes.add(named);
+        }
+        return modes;
+    }
+
     private Response search(AzureRequest req, Map<String, Object> request, Map<String, Object> definition,
-                            String cloud, String service, String index, boolean post, String serviceUrl) {
+                            String cloud, String service, String index, boolean post, String serviceUrl,
+                            BooleanSupplier semanticEnabled, Map<String, List<Number>> embedded) {
+        SearchSemantic.Request semantic = SearchSemantic.asked(request)
+                ? SearchSemantic.read(request, definition, semanticEnabled.getAsBoolean()) : null;
         Plan plan = plan(request, definition);
         if (!matchesAll(request)) {
             refuseMissingSynonymMaps(plan.fields(), cloud, service);
         }
         Optional<Map<String, Object>> selection = SearchDocuments.selection((String) request.get("select"),
                 SearchDocuments.fields(definition));
+        // The semantic ranker reranks the query's first matches; the page is taken from what it answers.
+        Map<String, Object> matched = request;
+        Plan matching = plan;
+        if (semantic != null) {
+            matched = new LinkedHashMap<>(request);
+            matched.put("skip", 0);
+            matched.put("top", SearchSemantic.RERANKED);
+            matching = plan(matched, definition);
+        }
 
         Hits hits;
-        if (plan.fields().isEmpty() && !matchesAll(request)) {
+        if (matched.get("vectorQueries") instanceof List<?> vectorQueries && !vectorQueries.isEmpty()) {
+            hits = vectorHits(matched, vectorQueries, matching, definition, cloud, service, index, embedded);
+        } else if (matching.fields().isEmpty() && !matchesAll(matched)) {
             // Nothing to match text in, but a search still needs the engine, as every other one does.
             available();
-            hits = new Hits(0, List.of(), Map.of(), List.of(), plan.facets() == null ? null
-                    : plan.facets().read(MissingNode.getInstance(), Map.of()));
+            hits = new Hits(0, List.of(), Map.of(), List.of(), matching.facets() == null ? null
+                    : matching.facets().read(MissingNode.getInstance(), Map.of()), Map.of());
         } else {
-            hits = run(plan, cloud, service, index, definition);
+            hits = run(matching, cloud, service, index, definition);
+        }
+        long reachable = hits.total();
+        Map<String, SearchSemantic.Reranked> reranked = Map.of();
+        List<Map<String, Object>> answers = null;
+        Map<String, Map<String, Object>> stored = null;
+        if (semantic != null) {
+            stored = documents.stored(cloud, service, index, hits.keys());
+            SearchSemantic.Result result = SearchSemantic.rerank(semantic, hits.keys(), hits.scores(), stored);
+            answers = result.answers();
+            int rows = plan.top() == null ? DEFAULT_PAGE : Math.min(plan.top(), MAX_PAGE);
+            List<SearchSemantic.Reranked> page = result.documents().subList(
+                    Math.min(plan.skip(), result.documents().size()),
+                    Math.min(result.documents().size(), plan.skip() + rows));
+            reranked = new LinkedHashMap<>();
+            for (SearchSemantic.Reranked document : page) {
+                reranked.put(document.key(), document);
+            }
+            hits = new Hits(hits.total(), List.copyOf(reranked.keySet()), hits.highlights(),
+                    page.stream().map(SearchSemantic.Reranked::score).toList(), hits.facets(), hits.debug());
+            reachable = Math.min(hits.total(), SearchSemantic.RERANKED);
         }
 
         int wanted = plan.top() == null ? Integer.MAX_VALUE : plan.top();
-        int available = (int) Math.max(0, hits.total() - plan.skip());
+        int available = (int) Math.max(0, reachable - plan.skip());
         int shown = hits.keys().size();
         // No next page past the skip limit: a request for it would be refused.
         boolean more = Math.min(available, wanted) > shown && plan.skip() + shown <= MAX_SKIP;
@@ -214,6 +333,9 @@ public class SearchQueries {
         if (hits.facets() != null) {
             body.put("@search.facets", hits.facets());
         }
+        if (answers != null) {
+            body.put("@search.answers", answers);
+        }
         Map<String, Object> next = null;
         if (more) {
             next = new LinkedHashMap<>(request);
@@ -224,7 +346,9 @@ public class SearchQueries {
             body.put("@search.nextPageParameters", next);
         }
         List<Map<String, Object>> fields = SearchDocuments.fields(definition);
-        Map<String, Map<String, Object>> stored = documents.stored(cloud, service, index, hits.keys());
+        if (stored == null) {
+            stored = documents.stored(cloud, service, index, hits.keys());
+        }
         List<Map<String, Object>> value = new ArrayList<>();
         for (int i = 0; i < hits.keys().size(); i++) {
             String key = hits.keys().get(i);
@@ -235,9 +359,29 @@ public class SearchQueries {
             }
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("@search.score", hits.scores().get(i));
+            SearchSemantic.Reranked ranked = reranked.get(key);
+            if (ranked != null) {
+                if (ranked.reranker() != null) {
+                    result.put("@search.rerankerScore", ranked.reranker());
+                }
+                if (ranked.captions() != null) {
+                    result.put("@search.captions", ranked.captions());
+                }
+            }
             Map<String, List<String>> highlights = hits.highlights().getOrDefault(key, Map.of());
             if (!plan.highlight().isEmpty() && !highlights.isEmpty()) {
                 result.put("@search.highlights", highlights);
+            }
+            Map<String, Object> debug = new LinkedHashMap<>();
+            if (ranked != null && ranked.debug() != null) {
+                debug.put("semantic", ranked.debug());
+                debug.put("vectors", null);
+            }
+            if (hits.debug().containsKey(key)) {
+                debug.putAll(hits.debug().get(key));
+            }
+            if (!debug.isEmpty()) {
+                result.put("@search.documentDebugInfo", debug);
             }
             result.putAll(SearchDocuments.project(document, fields, selection));
             value.add(result);
@@ -254,11 +398,11 @@ public class SearchQueries {
     // ── Running the query ────────────────────────────────────────────────────
 
     /**
-     * The hits of a page: the total, the keys and scores in rank order, each key's highlights, and the facets, or null
-     * when none were asked for.
+     * The hits of a page: the total, the keys and scores in rank order, each key's highlights, the facets, or null
+     * when none were asked for, and each key's debug information when the request asks for it.
      */
     private record Hits(long total, List<String> keys, Map<String, Map<String, List<String>>> highlights,
-                        List<Double> scores, Map<String, Object> facets) {
+                        List<Double> scores, Map<String, Object> facets, Map<String, Map<String, Object>> debug) {
     }
 
     private void available() {
@@ -347,7 +491,8 @@ public class SearchQueries {
         }
         Map<String, Object> facets = plan.facets() == null ? null
                 : plan.facets().read(answer.path("facets"), intervals);
-        return new Hits(answer.path("response").path("numFound").asLong(), keys, highlights, scores, facets);
+        return new Hits(answer.path("response").path("numFound").asLong(), keys, highlights, scores, facets,
+                Map.of());
     }
 
     /** Runs the search's filter and query with no rows and no highlights, answering only {@code facets}. */
@@ -357,6 +502,351 @@ public class SearchQueries {
         params.add(param("rows", "0"));
         params.add(param("json", json(plan.json(), facets)));
         return client.select(target.engine().baseUrl(), target.collection(), params).path("facets");
+    }
+
+    // ── Vector and hybrid queries ────────────────────────────────────────────
+
+    /**
+     * The hits of a request with vector queries: each field of each query is a ranked list, and so is the text query
+     * when the request has text; the lists are fused ({@link SearchVectors#fuse}), ordered by {@code orderby} when
+     * it is set, and paged. Facets count the fused documents, and highlights mark the text query's terms in the page.
+     */
+    private Hits vectorHits(Map<String, Object> request, List<?> sent, Plan plan, Map<String, Object> definition,
+                            String cloud, String service, String index, Map<String, List<Number>> embedded) {
+        Layout layout = SearchSolrSchema.layout(definition);
+        List<VectorQuery> queries = SearchVectors.read(sent, layout);
+        boolean post = SearchVectors.POST_FILTER.equals(SearchVectors.filterMode(request.get("vectorFilterMode")));
+        String filter = request.get("filter") instanceof String text && !text.isBlank() ? text : null;
+
+        List<Ranked> lists = new ArrayList<>();
+        boolean text = !matchesAll(request);
+        if (text) {
+            List<Match> matches = new ArrayList<>();
+            if (!plan.fields().isEmpty()) {
+                Hits found = run(page(plan, SearchVectors.TEXT_RECALL, Part.RANKS), cloud, service, index,
+                        definition);
+                for (int i = 0; i < found.keys().size(); i++) {
+                    matches.add(new Match(found.keys().get(i), found.scores().get(i), found.scores().get(i)));
+                }
+            } else {
+                available();
+            }
+            lists.add(new Ranked(null, List.copyOf(matches), 1));
+        }
+        Candidates candidates = new Candidates(definition, layout, cloud, service, index);
+        List<List<Ranked>> byQuery = new ArrayList<>();
+        for (int i = 0; i < queries.size(); i++) {
+            VectorQuery query = queries.get(i);
+            List<Ranked> own = new ArrayList<>();
+            for (VectorField field : query.fields()) {
+                List<Number> vector = query.vector() != null ? query.vector() : embedded.get(embedKey(i, field));
+                if (vector == null || vector.size() != (SearchVectors.packed(field) ? field.dimensions() / Byte.SIZE
+                        : field.dimensions())) {
+                    // The index changed after the query was vectorized: vectorized again for the field it has now.
+                    vector = vectorizer.embed(definition, field, query.input());
+                }
+                String ownFilter = query.filterOverride() != null ? query.filterOverride() : filter;
+                List<Match> matches = field.indexed() && !query.exhaustive()
+                        ? knn(field, vector, query.k(), ownFilter, post, definition, layout, cloud, service, index)
+                        : exact(field, vector, query.k(), ownFilter, post, candidates);
+                own.add(new Ranked(field.path(), SearchVectors.above(matches, query.threshold(), field.metric()),
+                        query.weight()));
+            }
+            byQuery.add(own);
+            lists.addAll(own);
+        }
+        List<Fused> fused = SearchVectors.fuse(lists);
+        if (request.get("orderby") instanceof String orderby && !orderby.isBlank() && !fused.isEmpty()) {
+            fused = ordered(fused, plan, cloud, service, index, definition);
+        }
+
+        int rows = plan.top() == null ? DEFAULT_PAGE : Math.min(plan.top(), MAX_PAGE);
+        List<Fused> shown = fused.subList(Math.min(plan.skip(), fused.size()),
+                Math.min(fused.size(), plan.skip() + rows));
+        List<String> keys = shown.stream().map(Fused::key).toList();
+        Map<String, Map<String, List<String>>> highlights = Map.of();
+        if (text && !plan.highlight().isEmpty() && !keys.isEmpty()) {
+            highlights = run(withKeys(page(plan, keys.size(), Part.HIGHLIGHTS), keys, false), cloud, service, index,
+                    definition).highlights();
+        }
+        Map<String, Object> facets = null;
+        if (plan.facets() != null) {
+            facets = fused.isEmpty() ? plan.facets().read(MissingNode.getInstance(), Map.of())
+                    : run(withKeys(page(plan, 0, Part.FACETS), fused.stream().map(Fused::key).toList(), true), cloud,
+                    service, index, definition).facets();
+        }
+        Map<String, Map<String, Object>> debug = Map.of();
+        Set<String> modes = debugModes(request);
+        if (modes.contains("vector") || modes.contains("all")) {
+            debug = vectorDebug(keys, text ? lists.getFirst() : null, byQuery);
+        }
+        return new Hits(fused.size(), keys, highlights, shown.stream().map(Fused::score).toList(), facets, debug);
+    }
+
+    /**
+     * The {@code k} nearest neighbours of one field, from Solr: its k-nearest-neighbour query, which filters first,
+     * or, for {@code postFilter}, filters the {@code k} it found. Lucene's scores are turned into Azure's.
+     */
+    private List<Match> knn(VectorField field, List<Number> vector, int k, String filter, boolean post,
+                            Map<String, Object> definition, Layout layout, String cloud, String service,
+                            String index) {
+        Params refs = new Params();
+        List<Object> filters = vectorFilters(filter, post, definition, layout, refs);
+        List<Map.Entry<String, String>> params = new ArrayList<>(refs.entries());
+        // Lucene sizes its queue by k: no more than an index's documents are asked for.
+        int topK = Math.min(k, MAX_EXACT);
+        params.add(param("azv", vector.toString()));
+        params.add(param("fl", SearchSolrSchema.KEY + ",score"));
+        params.add(param("start", "0"));
+        params.add(param("rows", Integer.toString(topK)));
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("query", "{!knn f=" + field.solrName() + " topK=" + topK + " v=$azv"
+                + (post && filter != null ? " excludeTags=" + POST_FILTER_TAG : "") + "}");
+        json.put("filter", filters);
+        params.add(param("json", json(json, null)));
+        JsonNode answer = select(cloud, service, index, definition, params);
+        List<Match> matches = new ArrayList<>();
+        for (JsonNode doc : answer.path("response").path("docs")) {
+            double similarity = SearchVectors.similarityFromLucene(field.metric(), doc.path("score").asDouble());
+            matches.add(new Match(doc.path(SearchSolrSchema.KEY).asString(),
+                    SearchVectors.score(field.metric(), similarity), similarity));
+        }
+        return matches;
+    }
+
+    /**
+     * The {@code k} nearest neighbours of one field, compared exactly over the stored vectors of every document the
+     * filter keeps, or, for {@code postFilter}, of every document, then filtered.
+     */
+    private static List<Match> exact(VectorField field, List<Number> vector, int k, String filter, boolean post,
+                                     Candidates candidates) {
+        SearchVectors.Nearest nearest = new SearchVectors.Nearest(field, vector, k);
+        candidates.each(post ? null : filter, (key, document) ->
+                SearchSolrSchema.vector(document, field).ifPresent(found -> nearest.offer(key, found)));
+        List<Match> matches = nearest.matches();
+        if (!post || filter == null || matches.isEmpty()) {
+            return matches;
+        }
+        Set<String> kept = candidates.keys(filter, matches.stream().map(Match::key).toList());
+        return matches.stream().filter(match -> kept.contains(match.key())).toList();
+    }
+
+    /**
+     * The documents exact comparisons read in one request, page by page from Solr in key order, so every document a
+     * filter keeps is compared however many there are. A filter that keeps few documents is read once per request,
+     * however many fields and queries compare them; one that keeps more is read again for each.
+     */
+    private final class Candidates {
+        /** The documents read in one page. */
+        private static final int PAGE = 1000;
+        /** The most documents kept for the rest of the request. */
+        private static final int KEPT = 10000;
+
+        private final Map<String, Object> definition;
+        private final Layout layout;
+        private final String cloud;
+        private final String service;
+        private final String index;
+        private final Map<String, Map<String, Map<String, Object>>> byFilter = new HashMap<>();
+
+        Candidates(Map<String, Object> definition, Layout layout, String cloud, String service, String index) {
+            this.definition = definition;
+            this.layout = layout;
+            this.cloud = cloud;
+            this.service = service;
+            this.index = index;
+        }
+
+        /** Visits each stored document the filter keeps, or every document when there is none. */
+        void each(String filter, BiConsumer<String, Map<String, Object>> visit) {
+            String id = filter == null ? "" : "$" + filter;
+            Map<String, Map<String, Object>> known = byFilter.get(id);
+            if (known != null) {
+                known.forEach(visit);
+                return;
+            }
+            Map<String, Map<String, Object>> keeping = new LinkedHashMap<>();
+            boolean[] whole = {true};
+            pages(filter, null, keys -> {
+                Map<String, Map<String, Object>> page = documents.stored(cloud, service, index, keys);
+                page.forEach(visit);
+                if (whole[0] && keeping.size() + page.size() <= KEPT) {
+                    keeping.putAll(page);
+                } else {
+                    whole[0] = false;
+                    keeping.clear();
+                }
+            });
+            if (whole[0]) {
+                byFilter.put(id, keeping);
+            }
+        }
+
+        /** Which of {@code among} the filter keeps: keys only, no documents read. */
+        Set<String> keys(String filter, List<String> among) {
+            Set<String> kept = new HashSet<>();
+            pages(filter, among, kept::addAll);
+            return kept;
+        }
+
+        /** The keys a filter keeps, a page at a time, in key order, optionally only among some keys. */
+        private void pages(String filter, List<String> among, Consumer<List<String>> page) {
+            String cursor = "*";
+            while (true) {
+                Params refs = new Params();
+                List<Object> filters = new ArrayList<>(vectorFilters(filter, false, definition, layout, refs));
+                List<Map.Entry<String, String>> params = new ArrayList<>(refs.entries());
+                if (among != null) {
+                    params.add(param("azk", String.join(",", among)));
+                    filters.add("{!terms f=" + SearchSolrSchema.KEY + " v=$azk}");
+                }
+                params.add(param("fl", SearchSolrSchema.KEY));
+                params.add(param("rows", Integer.toString(PAGE)));
+                params.add(param("sort", SearchSolrSchema.KEY + " asc"));
+                params.add(param("cursorMark", cursor));
+                Map<String, Object> json = new LinkedHashMap<>();
+                json.put("query", "*:*");
+                json.put("filter", filters);
+                params.add(param("json", json(json, null)));
+                JsonNode answer = select(cloud, service, index, definition, params);
+                List<String> keys = new ArrayList<>();
+                answer.path("response").path("docs").forEach(doc -> keys.add(doc.path(SearchSolrSchema.KEY)
+                        .asString()));
+                if (!keys.isEmpty()) {
+                    page.accept(keys);
+                }
+                String next = answer.path("nextCursorMark").asString();
+                if (keys.size() < PAGE || next.isEmpty() || next.equals(cursor)) {
+                    return;
+                }
+                cursor = next;
+            }
+        }
+    }
+
+    /**
+     * The filters of a vector query: the documents themselves, and the request's filter, tagged when it applies after
+     * the nearest neighbours are found.
+     */
+    private static List<Object> vectorFilters(String filter, boolean post, Map<String, Object> definition,
+                                              Layout layout, Params refs) {
+        List<Object> filters = new ArrayList<>();
+        filters.add(SearchSolrSchema.DEPTH + ":0");
+        if (filter != null) {
+            List<TextField> searchable = layout.textFields();
+            Object query = SearchFilter.translate(filter, definition, layout,
+                    (search, searchFields, queryType, searchMode, sink) -> textQuery(search, searchFields, queryType,
+                            searchMode, definition, searchable, sink), refs).query();
+            filters.add(post ? Map.of("#" + POST_FILTER_TAG, query) : query);
+        }
+        return filters;
+    }
+
+    /** The fused documents in {@code orderby}'s order, each keeping its score. */
+    private List<Fused> ordered(List<Fused> fused, Plan plan, String cloud, String service, String index,
+                                Map<String, Object> definition) {
+        Map<String, Fused> byKey = new LinkedHashMap<>();
+        fused.forEach(document -> byKey.put(document.key(), document));
+        Plan sorted = withKeys(page(plan, fused.size(), Part.ORDER), byKey.keySet(), true);
+        List<Fused> ordered = new ArrayList<>();
+        for (String key : run(sorted, cloud, service, index, definition).keys()) {
+            if (byKey.containsKey(key)) {
+                ordered.add(byKey.get(key));
+            }
+        }
+        return ordered;
+    }
+
+    /** A ranked list's matches by key. */
+    private static Map<String, Match> byKey(Ranked list) {
+        Map<String, Match> matches = new HashMap<>();
+        list.matches().forEach(match -> matches.putIfAbsent(match.key(), match));
+        return matches;
+    }
+
+    /** What a part of a vector search keeps of the request's plan. */
+    private enum Part { RANKS, HIGHLIGHTS, FACETS, ORDER }
+
+    /**
+     * The plan for one part of a vector search, {@code rows} results from the first: the text query's own ranking
+     * ({@code RANKS}, by relevance, with no {@code orderby}), its highlights, its facets, or its {@code orderby}.
+     */
+    private static Plan page(Plan plan, int rows, Part part) {
+        List<Map.Entry<String, String>> params = new ArrayList<>();
+        for (Map.Entry<String, String> param : plan.params()) {
+            String name = param.getKey();
+            boolean highlight = name.startsWith("hl") || name.startsWith("f.");
+            if (!"start".equals(name) && !"rows".equals(name) && (part == Part.HIGHLIGHTS || !highlight)
+                    && (part == Part.ORDER || !"sort".equals(name))) {
+                params.add(param);
+            }
+        }
+        params.add(param("start", "0"));
+        params.add(param("rows", Integer.toString(rows)));
+        return new Plan(List.copyOf(params), plan.json(), part == Part.FACETS ? plan.facets() : null, plan.fields(),
+                part == Part.HIGHLIGHTS ? plan.highlight() : List.of(), 0, rows);
+    }
+
+    /**
+     * The plan kept to the documents with {@code keys}. {@code everything} replaces the text query by one that
+     * matches every document, as facets and ordering count the fused documents however they were found; the
+     * facets come back when they are kept.
+     */
+    private static Plan withKeys(Plan plan, Collection<String> keys, boolean everything) {
+        List<Map.Entry<String, String>> params = new ArrayList<>(plan.params());
+        params.add(param("azk", String.join(",", keys)));
+        Map<String, Object> json = new LinkedHashMap<>(plan.json());
+        List<Object> filters = new ArrayList<>();
+        if (everything) {
+            // The fused documents were already admitted, each vector query by its own filter or filterOverride:
+            // facets and orderby take them as they are, with no filter of the request's again.
+            json.put("query", "*:*");
+            filters.add(SearchSolrSchema.DEPTH + ":0");
+        } else {
+            filters.addAll((List<?>) plan.json().get("filter"));
+        }
+        filters.add("{!terms f=" + SearchSolrSchema.KEY + " v=$azk}");
+        json.put("filter", List.copyOf(filters));
+        return new Plan(List.copyOf(params), json, plan.facets(), plan.fields(), plan.highlight(), plan.skip(),
+                plan.top());
+    }
+
+    /**
+     * The {@code vectors} debug information of each document of the page: its text score and, for each vector query,
+     * the score and similarity of each field that found it (the spec's {@code QueryResultDocumentSubscores}).
+     */
+    private static Map<String, Map<String, Object>> vectorDebug(List<String> keys, Ranked text,
+                                                                 List<List<Ranked>> byQuery) {
+        Map<String, Match> textMatches = text == null ? Map.of() : byKey(text);
+        List<List<Map<String, Match>>> vectorMatches = byQuery.stream()
+                .map(query -> query.stream().map(SearchQueries::byKey).toList()).toList();
+        Map<String, Map<String, Object>> debug = new LinkedHashMap<>();
+        for (String key : keys) {
+            Map<String, Object> subscores = new LinkedHashMap<>();
+            if (textMatches.containsKey(key)) {
+                subscores.put("text", Map.of("searchScore", textMatches.get(key).score()));
+            }
+            List<Map<String, Object>> vectors = new ArrayList<>();
+            for (int q = 0; q < byQuery.size(); q++) {
+                Map<String, Object> fields = new LinkedHashMap<>();
+                for (int f = 0; f < byQuery.get(q).size(); f++) {
+                    Match match = vectorMatches.get(q).get(f).get(key);
+                    if (match != null) {
+                        Map<String, Object> result = new LinkedHashMap<>();
+                        result.put("searchScore", match.score());
+                        result.put("vectorSimilarity", match.similarity());
+                        fields.put(byQuery.get(q).get(f).field(), result);
+                    }
+                }
+                vectors.add(fields);
+            }
+            subscores.put("vectors", vectors);
+            subscores.put("documentBoost", 1.0);
+            Map<String, Object> info = new LinkedHashMap<>();
+            info.put("vectors", Map.of("subscores", subscores));
+            debug.put(key, info);
+        }
+        return debug;
     }
 
     /** The {@code json} parameter: the query, its filters and the facets, if any. */
@@ -392,7 +882,6 @@ public class SearchQueries {
      * reference ({@code v=$azq}), so it is never read as Solr local parameters.
      */
     static Plan plan(Map<String, Object> request, Map<String, Object> definition) {
-        refuseUnserved(request);
         Layout layout = SearchSolrSchema.layout(definition);
         List<TextField> searchable = layout.textFields();
         List<TextField> fields = chosen((String) request.get("searchFields"), searchable,
@@ -710,32 +1199,6 @@ public class SearchQueries {
         return values == null ? List.of(req.queryParams().get(parameter)) : values;
     }
 
-    /** Refuses what the request asks for that floci-az does not serve yet. */
-    private static void refuseUnserved(Map<String, Object> request) {
-        if ("semantic".equalsIgnoreCase((String) request.get("queryType"))) {
-            throw unserved("queryType 'semantic'");
-        }
-        for (String name : List.of("semanticConfiguration", "semanticQuery")) {
-            if (request.get(name) instanceof String text && !text.isBlank()) {
-                throw unserved("'" + name + "'");
-            }
-        }
-        if (request.get("vectorQueries") instanceof List<?> list && !list.isEmpty()) {
-            throw unserved("'vectorQueries'");
-        }
-        for (String name : List.of("answers", "captions", "debug")) {
-            if (request.get(name) instanceof String text && !text.isBlank()
-                    && !"none".equalsIgnoreCase(text) && !"disabled".equalsIgnoreCase(text)) {
-                throw unserved("'" + name + "'");
-            }
-        }
-    }
-
-    private static Refused unserved(String what) {
-        return new Refused(SearchErrors.error(400, NOT_SUPPORTED, "The search request uses " + what
-                + ", which floci-az does not serve yet."));
-    }
-
     /**
      * The fields a {@code highlight} list names, in order, each with its own limit or null for the default. A field
      * named twice keeps the last limit.
@@ -776,12 +1239,6 @@ public class SearchQueries {
                 throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: '" + path
                         + "' is not a searchable field. Only searchable string fields can be used in " + parameter
                         + ".\r\nParameter name: " + parameter));
-            }
-            if ("highlight".equals(parameter) && Boolean.FALSE.equals(fieldAt(fields, path).get("retrievable"))) {
-                // A fragment shows the field's text, which a non-retrievable field never answers (verify wording).
-                throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: '" + path
-                        + "' is not a retrievable field. Only retrievable fields can be used in highlight."
-                        + "\r\nParameter name: highlight"));
             }
             if (!chosen.contains(text.get())) {
                 chosen.add(text.get());

@@ -91,6 +91,12 @@ class SearchIndexesTest {
                 + " \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}]}}";
     }
 
+    /** An index with a key, the fields given, and the {@code vectorSearch} section's lists given. */
+    private static String withVectorSection(String name, String fields, String lists) {
+        return "{\"name\": \"" + name + "\", \"fields\": [{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}, "
+                + fields + "], \"vectorSearch\": {" + lists + "}}";
+    }
+
     /** A vector field of 4 dimensions on profile {@code p}, with {@code attributes} added. */
     private static String vector(String attributes) {
         return "{\"name\": \"v\", \"type\": \"Collection(Edm.Single)\", \"dimensions\": 4,"
@@ -405,8 +411,6 @@ class SearchIndexesTest {
                     + " \"vectorSearchProfile\": \"p\"}"),
             withFields("noprofile", key + ", {\"name\": \"v\", \"type\": \"Collection(Edm.Single)\","
                     + " \"dimensions\": 4}"),
-            withFields("unknownprofile", key + ", {\"name\": \"v\", \"type\": \"Collection(Edm.Single)\","
-                    + " \"dimensions\": 4, \"vectorSearchProfile\": \"undeclared\"}"),
             // complex fields
             withFields("emptycomplex", key + ", {\"name\": \"c\", \"type\": \"Edm.ComplexType\"}"),
             withFields("subkey", "{\"name\": \"c\", \"type\": \"Edm.ComplexType\", \"fields\": [" + key + "]}"),
@@ -435,12 +439,72 @@ class SearchIndexesTest {
             withFields("hiddenkey", "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true, \"retrievable\": false}"),
             withFields("unstoredkey", "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true, \"stored\": false}"),
             withFields("unstoredtext", key + ", {\"name\": \"t\", \"type\": \"Edm.String\", \"stored\": false}"),
-            withVectorProfile("unstoredretrievable", vector(", \"stored\": false, \"retrievable\": true")),
+            // the vectorSearch section
+            withVectorSection("noalgorithm", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"x\"}]"),
+            withVectorSection("novectorizer", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\","
+                    + " \"vectorizer\": \"x\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}]"),
+            withVectorSection("noparameters", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\","
+                    + " \"vectorizer\": \"z\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}],"
+                    + " \"vectorizers\": [{\"name\": \"z\", \"kind\": \"customWebApi\"}]"),
+            withVectorSection("hammingfloats", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\"}],"
+                    + " \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\", \"hnswParameters\": {\"metric\":"
+                    + " \"hamming\"}}]"),
+            withVectorProfile("unpackedbytes", "{\"name\": \"v\", \"type\": \"Collection(Edm.Byte)\", \"dimensions\": 16,"
+                    + " \"vectorSearchProfile\": \"p\"}"),
         };
         for (String body : refused) {
             post(body).then().statusCode(400).body("error.code", equalTo("OperationNotAllowed"));
         }
         given().when().get(BASE + "/indexes" + API).then().statusCode(200).body("value", empty());
+    }
+
+    @Test
+    void aCustomVectorizersSecretsAreReadAsRedactedAndAnUpdateCanSendThemBack() {
+        String index = withVectorSection("secret", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\":"
+                + " \"a\", \"vectorizer\": \"z\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}],"
+                + " \"vectorizers\": [{\"name\": \"z\", \"kind\": \"customWebApi\", \"customWebApiParameters\":"
+                + " {\"uri\": \"https://fn.example/api/embed?code=secret\", \"httpHeaders\": {\"api-key\": \"k\"}}}]");
+        post(index).then().statusCode(201)
+            .body("vectorSearch.vectorizers[0].customWebApiParameters.uri",
+                    equalTo("https://fn.example/api/embed?code=<redacted>"))
+            .body("vectorSearch.vectorizers[0].customWebApiParameters.httpHeaders.'api-key'", equalTo("<redacted>"));
+        // What a read answered, sent back, changes nothing: Azure answers no ETag then.
+        String read = get("secret").then().statusCode(200).extract().asString();
+        put("secret", read).then().statusCode(200).header("ETag", nullValue());
+        put("secret", read.replace("https://fn.example", "https://other.example")).then().statusCode(400)
+            .body("error.message", containsString("Send the actual secret value"));
+        // An algorithm with no kind is refused, not a crash.
+        post(withVectorSection("nokind", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\"}],"
+                + " \"algorithms\": [{\"name\": \"a\"}]")).then().statusCode(400)
+            .body("error.message", containsString("needs a 'kind' of hnsw, exhaustiveKnn"));
+    }
+
+    @Test
+    void anUnknownProfileAndARetrievableUnstoredVectorAreRefusedAsRecorded() {
+        String unknown = "The field 'v' uses a vector search algorithm configuration 'undeclared' which is not defined.";
+        post(withFields("unknownprofile", "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}, {\"name\":"
+                + " \"v\", \"type\": \"Collection(Edm.Single)\", \"dimensions\": 4, \"vectorSearchProfile\":"
+                + " \"undeclared\"}")).then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", equalTo("The request is invalid. Details: definition : " + unknown))
+            .body("error.details[0].code", equalTo("UnknownVectorAlgorithmConfiguration"))
+            .body("error.details[0].message", equalTo(unknown + " Parameters: definition"));
+        post(withVectorProfile("unstoredretrievable", vector(", \"stored\": false, \"retrievable\": true")))
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", equalTo("The request is invalid. Details: definition : The field 'v' is marked as"
+                    + " not stored but is marked as retrievable. A retrievable field must be stored. Either set"
+                    + " 'stored=false' and 'retrievable=false' or 'stored=true'."))
+            .body("error.details[0].code", equalTo("InvalidField"));
+    }
+
+    @Test
+    void binaryVectorsArePackedBytesComparedByHamming() {
+        post(withVectorSection("binary", "{\"name\": \"v\", \"type\": \"Collection(Edm.Byte)\", \"dimensions\": 16,"
+                + " \"vectorEncoding\": \"packedBit\", \"vectorSearchProfile\": \"p\"}", "\"profiles\": [{\"name\":"
+                + " \"p\", \"algorithm\": \"a\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"exhaustiveKnn\","
+                + " \"exhaustiveKnnParameters\": {\"metric\": \"hamming\"}}]")).then().statusCode(201)
+            .body("fields[1].vectorEncoding", equalTo("packedBit"));
     }
 
     @Test
