@@ -168,8 +168,8 @@ class TlsConfigSourceCaLifecycleTest {
                 "host.docker.internal", "172.18.0.5")) {
             assertTrue(CertificateGenerator.permits(ca, sidecar), sidecar);
         }
-        for (String unrelated : List.of("github.com", "login.microsoftonline.com", "evil.vault.azure.net.example",
-                "8.8.8.8", "floci-az-redis-abc123")) {
+        for (String unrelated : List.of("github.com", "login.microsoftonline.com", "management.core.windows.net",
+                "evil.vault.azure.net.example", "8.8.8.8", "floci-az-redis-abc123")) {
             assertFalse(CertificateGenerator.permits(ca, unrelated), unrelated);
         }
     }

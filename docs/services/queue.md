@@ -36,7 +36,9 @@ http://127.0.0.1:4577/{account}-queue/{queue}?comp=acl           # queue ACL
 ```
 
 The account also answers at the host-style address `{account}.queue.core.windows.net` when the
-`Host` header is set.
+`Host` header is set. When TLS is enabled (`floci-az.tls.enabled=true`), the generated server
+certificate covers `*.queue.core.windows.net`, and ARM `primaryEndpoints` advertises
+`https://{account}.queue.core.windows.net/`.
 
 ## Quickstart
 
