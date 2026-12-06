@@ -1,7 +1,7 @@
 package io.floci.az.services.blob;
 
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
 
 import java.time.Instant;
 import java.time.ZoneId;

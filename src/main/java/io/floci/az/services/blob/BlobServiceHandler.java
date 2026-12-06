@@ -14,8 +14,9 @@ import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -2031,7 +2032,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             deletes.add(appendKey);
         }
 
-        store.applyBatch(puts, deletes);
+        store.apply(StorageBatch.of(puts, deletes));
 
         StoredObject destinationRoot = puts.get(plan.destinationKey());
         String etag = destinationRoot != null
@@ -4084,10 +4085,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 Set<String> stagedKeys = new HashSet<>(store.keys().stream()
                         .filter(k -> k.startsWith(stagePrefix))
                         .toList());
-                store.applyBatch(
+                store.apply(StorageBatch.of(
                         Map.of(objKey(request.accountName(), containerName, blobName),
                                 new StoredObject(blobName, assembled, metadata, Instant.now(), etag)),
-                        stagedKeys);
+                        stagedKeys));
 
                 return Response.status(Response.Status.CREATED)
                         .header("Last-Modified", RFC1123_DATE_TIME.format(Instant.now()))

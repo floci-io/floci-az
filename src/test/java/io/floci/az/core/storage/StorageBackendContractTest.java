@@ -1,5 +1,12 @@
 package io.floci.az.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,7 +24,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,8 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The {@link StorageBackend#apply} contract, run against every backend: puts and deletes land
- * together, deletes run before puts, an empty batch changes nothing, a reload sees the batch, and the
- * {@code applyBatch} name reaches {@code apply}.
+ * together, deletes run before puts, an empty batch changes nothing and a reload sees the batch.
  */
 class StorageBackendContractTest {
 
@@ -45,7 +50,8 @@ class StorageBackendContractTest {
                 case MEMORY -> new InMemoryStorage<>();
                 case HYBRID -> new HybridStorage<>(dir.resolve("hybrid.json"), STRING_MAP, 3_600_000);
                 case PERSISTENT -> new PersistentStorage<>(dir.resolve("persistent.json"), STRING_MAP);
-                case WAL -> new WalStorage<>(dir.resolve("wal.json"), dir.resolve("wal.wal"), STRING_MAP, 3_600_000);
+                case WAL -> new WalStorage<>(dir.resolve("wal.json"), dir.resolve("wal.wal"), STRING_MAP, 3_600_000,
+                        WalDialect.AZURE_BINARY);
             };
             storage.load();
             return storage;
@@ -141,18 +147,6 @@ class StorageBackendContractTest {
 
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void applyBatchMatchesApply(Kind kind) {
-        StorageBackend<String, String> storage = open(kind);
-        storage.put("a", "1");
-        storage.put("both", "old");
-
-        storage.applyBatch(Map.of("both", "new", "c", "3"), Set.of("a", "both"));
-
-        assertEquals(Map.of("both", "new", "c", "3"), contents(storage));
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
     void batchIsCopiedWhenBuilt(Kind kind) {
         StorageBackend<String, String> storage = open(kind);
         Map<String, String> puts = new HashMap<>(Map.of("a", "1"));
@@ -165,30 +159,11 @@ class StorageBackendContractTest {
     }
 
     @Test
-    void applyBatchReachesApply() {
-        AtomicReference<StorageBatch<String, String>> seen = new AtomicReference<>();
-        StorageBackend<String, String> recording = new InMemoryStorage<>() {
-            @Override
-            public synchronized void apply(StorageBatch<String, String> batch) {
-                seen.set(batch);
-                super.apply(batch);
-            }
-        };
-
-        recording.applyBatch(Map.of("p", "1"), Set.of("d"));
-
-        assertEquals(new StorageBatch<>(Map.of("p", "1"), Set.of("d")), seen.get());
-        assertEquals(Optional.of("1"), recording.get("p"));
-    }
-
-    @Test
     void defaultsOfABackendWithoutBatches() {
         BareStorage bare = new BareStorage();
 
         assertThrows(UnsupportedOperationException.class,
                 () -> bare.apply(StorageBatch.puts(Map.of("a", "1"))));
-        assertThrows(UnsupportedOperationException.class,
-                () -> bare.applyBatch(Map.of("a", "1"), Set.of()));
         assertTrue(bare.isEmpty());
     }
 
@@ -246,6 +221,5 @@ class StorageBackendContractTest {
         @Override public void flush() { flushes++; }
         @Override public void load() {}
         @Override public void clear() {}
-        @Override public Optional<String> remove(String key) { return Optional.empty(); }
     }
 }

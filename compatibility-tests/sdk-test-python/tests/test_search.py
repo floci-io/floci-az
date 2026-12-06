@@ -1,4 +1,4 @@
-"""Azure AI Search compatibility test: index management, documents, queries, synonyms and analysis.
+"""Azure AI Search compatibility test: index management, documents, queries, suggestions, synonyms and analysis.
 
 Creates a search service through the ARM management plane, reads its admin key, manages
 indexes on the service's data plane with ``SearchIndexClient``, and searches them with
@@ -326,6 +326,21 @@ def test_search_filters_sorts_and_facets(query_client):
     facets = faceted.get_facets()
     assert [(b.get("from"), b.get("to"), b["count"]) for b in facets["rating"]] == [(None, 3, 1), (3, None, 2)]
     assert [b["count"] for b in facets["opened"]] == [1, 1, 1]
+
+
+def test_suggest_and_autocomplete_use_the_suggester(query_client):
+    suggestions = query_client.suggest("fancy se", "sg", highlight_pre_tag="<b>", highlight_post_tag="</b>")
+    assert [s["hotelId"] for s in suggestions] == ["1"]
+    assert suggestions[0].text == "<b>Fancy</b> <b>seaside</b> hotel"
+    # The key alone: 12.1.0 sends select, search_fields and order_by of a suggestion as JSON arrays, where the spec
+    # (every api-version) has comma-separated strings, so they are left out here.
+    filtered = query_client.suggest("fancy", "sg", filter="rating ge 5")
+    assert [dict(s) for s in filtered] == [{"@search.text": "Fancy resort", "hotelId": "3"}]
+
+    completed = query_client.autocomplete("fa", "sg")
+    assert [(c.text, c.query_plus_text) for c in completed] == [("fancy", "fancy")]
+    pairs = query_client.autocomplete("fancy", "sg", mode="twoTerms")
+    assert [c.text for c in pairs] == ["fancy resort", "fancy seaside"]
 
 
 def test_synonym_maps_expand_searches_and_analyze_breaks_text_into_tokens(index_client):

@@ -2,11 +2,11 @@ package io.floci.az.services.entra;
 
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageBackend;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
 import io.floci.az.services.entra.EntraModels.AuthorizationCode;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;

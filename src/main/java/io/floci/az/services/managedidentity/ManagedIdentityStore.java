@@ -3,9 +3,9 @@ package io.floci.az.services.managedidentity;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmResourceStore;
 import io.floci.az.core.arm.ArmScope;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.FederatedIdentityCredential;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

@@ -5,9 +5,9 @@ import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.core.cloud.CloudDefaults;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.redis.RedisModels.RedisCache;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -52,7 +52,7 @@ class RedisShadowedDuplicatesTest {
         put(backend, "sub-dup/RG/cache1", cache("RG", "older001"), Instant.now().minusSeconds(60));
         put(backend, "sub-dup/rg/cache1", cache("rg", "newer001"), Instant.now());
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create("redis")).thenReturn(backend);
+        when(factory.<StoredObject>create("redis")).thenReturn(backend);
         RedisCacheManager containers = mock(RedisCacheManager.class);
         RedisHandler handler = new RedisHandler(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containers, factory,
             mock(GlobalNameRegistry.class), CloudDefaults.catalogOnly());

@@ -19,8 +19,9 @@ import java.util.regex.Pattern;
 
 /**
  * The data plane of a search service, as {@code https://{service}.search.windows.net} serves it: index management,
- * documents (upload, merge, delete, lookup, count), searches, analysis, synonym maps and the service statistics so
- * far. Suggestions and indexers are not served yet and answer {@code 404}.
+ * documents (upload, merge, delete, lookup, count), searches, suggestions and autocomplete, analysis, synonym maps,
+ * aliases and the service statistics so far. Indexers are not served yet and answer {@code 404}. An alias stands for
+ * its index on the document operations.
  */
 @ApplicationScoped
 public class SearchDataPlane {
@@ -32,6 +33,7 @@ public class SearchDataPlane {
     private static final String SERVICE_STATS = "servicestats";
     private static final String INDEXES = "indexes";
     private static final String SYNONYM_MAPS = "synonymmaps";
+    private static final String ALIASES = "aliases";
 
     /** The limits Azure documents for every tier; they are reported, not enforced. */
     private static final int MAX_FIELDS_PER_INDEX = 1000;
@@ -79,22 +81,27 @@ public class SearchDataPlane {
     private final SearchAuth auth;
     private final SearchIndexes indexes;
     private final SearchSynonymMaps synonymMaps;
+    private final SearchAliases aliases;
     private final SearchDocuments documents;
     private final SearchQueries queries;
+    private final SearchSuggest suggest;
     private final SearchAnalyze analyze;
     private final SearchSolrManager engine;
 
     @Inject
     public SearchDataPlane(EmulatorConfig config, SearchArmService arm, SearchAuth auth, SearchIndexes indexes,
-                           SearchSynonymMaps synonymMaps, SearchDocuments documents, SearchQueries queries,
-                           SearchAnalyze analyze, SearchSolrManager engine) {
+                           SearchSynonymMaps synonymMaps, SearchAliases aliases, SearchDocuments documents,
+                           SearchQueries queries,
+                           SearchSuggest suggest, SearchAnalyze analyze, SearchSolrManager engine) {
         this.config = config;
         this.arm = arm;
         this.auth = auth;
         this.indexes = indexes;
         this.synonymMaps = synonymMaps;
+        this.aliases = aliases;
         this.documents = documents;
         this.queries = queries;
+        this.suggest = suggest;
         this.analyze = analyze;
         this.engine = engine;
     }
@@ -137,6 +144,9 @@ public class SearchDataPlane {
         }
 
         String cloud = SearchArmService.cloud(req).name();
+        if (onDocuments) {
+            name = Optional.of(aliases.resolve(cloud, service, name.get()));
+        }
         if (statistics) {
             if (name.isPresent()) {
                 return SearchErrors.notFound("The resource 'servicestats/" + name.get() + "' does not exist.");
@@ -148,6 +158,8 @@ public class SearchDataPlane {
         if (onDocuments && SearchQueries.addresses(rest)) {
             // A search starts Solr itself when it needs it.
             return queries.handle(req, cloud, service, name.get(), rest, serviceUrl(req, service));
+        } else if (onDocuments && SearchSuggest.addresses(rest)) {
+            return suggest.handle(req, cloud, service, name.get(), rest);
         } else if (INDEXES.equals(operation) && name.isPresent() && SearchAnalyze.addresses(rest)) {
             // Analysis runs in Solr too, and changes nothing.
             return analyze.handle(req, cloud, service, name.get(), serviceUrl(req, service));
@@ -157,6 +169,9 @@ public class SearchDataPlane {
             response = indexes.handle(req, cloud, service, name, rest, serviceUrl(req, service));
         } else if (SYNONYM_MAPS.equals(operation)) {
             response = synonymMaps.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+        } else if (ALIASES.equals(operation)) {
+            // An alias needs nothing of Solr: its index is built when it is queried.
+            return aliases.handle(req, cloud, service, name, rest, serviceUrl(req, service));
         } else {
             return SearchErrors.notFound("This Azure AI Search operation is not served yet: " + collection);
         }
@@ -178,7 +193,7 @@ public class SearchDataPlane {
     }
 
     /**
-     * {@code GetServiceStatistics}. The index and document counts are real, the storage sizes approximate (see
+     * {@code GetServiceStatistics}. The index, alias and document counts are real, the storage sizes approximate (see
      * {@link SearchDocuments#usage}), and the index quota is the SKU's; the counters of what floci-az does not serve
      * yet are zero.
      */
@@ -188,7 +203,7 @@ public class SearchDataPlane {
         Quotas quotas = quotas(declared);
         Map<String, Object> counters = new LinkedHashMap<>();
         if (hasAliasesCounter(apiVersion)) {
-            counters.put("aliasesCount", counter(0, null));
+            counters.put("aliasesCount", counter(aliases.count(cloud, service), null));
         }
         SearchDocuments.Usage usage = documents.usage(cloud, service);
         counters.put("documentCount", counter(usage.documents(), null));

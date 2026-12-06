@@ -8,8 +8,9 @@ import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmPaths;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -1268,7 +1269,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
                 .filter(key -> !desiredObjects.containsKey(key))
                 .collect(Collectors.toUnmodifiableSet());
         try {
-            store.applyBatch(desiredObjects, deletedKeys);
+            store.apply(StorageBatch.of(desiredObjects, deletedKeys));
         } catch (RuntimeException e) {
             LOG.errorf(e, "Failed to persist rules for subscription '%s/%s' in namespace '%s'",
                     topicName, subName, namespace);

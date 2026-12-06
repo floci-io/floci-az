@@ -3,10 +3,10 @@ package io.floci.az.services.managedidentity;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmScope;
-import io.floci.az.core.storage.PersistentStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.FederatedIdentityCredential;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,7 +38,7 @@ class ManagedIdentityStoreRestartTest {
         PersistentStorage<String, StoredObject> backend = new PersistentStorage<>(file, TYPE_REF);
         backend.load();
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create(ManagedIdentityStore.STORE_NAME)).thenReturn(backend);
+        when(factory.<StoredObject>create(ManagedIdentityStore.STORE_NAME)).thenReturn(backend);
         return new ManagedIdentityStore(factory);
     }
 

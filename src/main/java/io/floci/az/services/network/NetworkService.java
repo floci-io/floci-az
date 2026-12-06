@@ -10,7 +10,7 @@ import io.floci.az.core.arm.ArmResourceStore.Stored;
 import io.floci.az.core.arm.ArmResourceStore.Written;
 import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;

@@ -4,10 +4,12 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.DirectorySeed;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.az.core.storage.EmulatorStorageSettings;
 import io.floci.az.services.managementgroups.ManagementGroupStore.Group;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +30,9 @@ import static org.mockito.Mockito.when;
 
 @DisplayName("Management groups: groups and placements written through to the directory store survive a restart")
 class ManagementGroupStorePersistenceTest {
+
+    /** The factory that holds the data directory now. */
+    private StorageFactory running;
 
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
     private static final String OTHER_TENANT = "aaaaaaaa-0000-0000-0000-0000000000d9";
@@ -192,10 +197,24 @@ class ManagementGroupStorePersistenceTest {
 
     /** A factory whose {@code directory} store is persistent under the temp dir while the global mode is memory. */
     private StorageFactory directoryPersistentFactory() {
+        // The data directory is locked by one factory at a time: the previous one stops first, as a restarted
+        // emulator's previous process has.
+        if (running != null) {
+            running.shutdownAll();
+        }
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("memory");
         when(config.storage().services().directory().mode()).thenReturn(Optional.of("persistent"));
-        return new StorageFactory(config);
+        running = new StorageFactory(new EmulatorStorageSettings(config));
+        return running;
+    }
+
+    @AfterEach
+    void stopFactory() {
+        if (running != null) {
+            running.shutdownAll();
+            running = null;
+        }
     }
 }
