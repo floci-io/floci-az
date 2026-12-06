@@ -24,7 +24,8 @@ import java.util.function.Function;
  * any operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
  * anonymously when the container's public access level allows the read. Permission checks of a SAS stay with each
- * operation. Without the switch every request passes, as before.
+ * operation; for an account SAS this gate also checks the few operations that have none of their own (service
+ * properties, Lease Blob, Data Lake rename). Without the switch every request passes, as before.
  */
 @ApplicationScoped
 public class BlobAccessGate {
@@ -83,7 +84,43 @@ public class BlobAccessGate {
             // A service SAS names a container or blob; nothing at the service level is reachable with one.
             return Optional.of(authorizationFailure());
         }
-        return sasAuthorization.authenticate(request, container.isEmpty() ? null : container, blob, token.get());
+        String scope = container.isEmpty() ? null : container;
+        Optional<Response> unauthenticated = sasAuthorization.authenticate(request, scope, blob, token.get());
+        if (unauthenticated.isPresent() || !token.get().isAccountSas()) {
+            return unauthenticated;
+        }
+        String[] permissions = uncheckedOperationPermissions(request, container, blob);
+        if (permissions.length == 0) {
+            return Optional.empty();
+        }
+        return sasAuthorization.authorizeAccountSas(request, scope, blob, token.get(), permissions);
+    }
+
+    /**
+     * The account SAS permissions, any one of which will do, for the operations that have no permission check of
+     * their own: Get and Set Blob Service Properties ({@code r}, {@code w}), Lease Blob ({@code w} or {@code d}) and
+     * a Data Lake rename, which writes the new path and removes the old one (create or write, and delete). Empty for
+     * every other operation, which checks its permission where it runs.
+     */
+    static String[] uncheckedOperationPermissions(AzureRequest request, String container, String blob) {
+        String method = request.method();
+        Map<String, String> query = request.queryParams();
+        boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        boolean serviceProperties = "service".equals(query.get("restype")) && "properties".equals(query.get("comp"));
+        if (container.isEmpty() && serviceProperties) {
+            return new String[] {read ? "r" : "w"};
+        }
+        if (blob == null || !"PUT".equalsIgnoreCase(method)) {
+            return new String[0];
+        }
+        boolean rename = request.headers().getHeaderString("x-ms-rename-source") != null;
+        if (rename && BlobServiceHandler.isDataLakeRequest(request)) {
+            return new String[] {"cd", "wd"};
+        }
+        if ("lease".equals(query.get("comp"))) {
+            return new String[] {"w", "d"};
+        }
+        return new String[0];
     }
 
     private Optional<Response> bearerRefusal(AzureRequest request) {

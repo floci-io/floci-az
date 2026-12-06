@@ -268,6 +268,97 @@ class TableStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
     }
 
+    @Test
+    void anAccountSasMustGrantTheTablePermissions() {
+        given().queryParams(accountSas("t", "c", "rld", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"TableName\":\"denied\"}").post(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "c", "c", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"TableName\":\"created\"}").post(BASE + "/Tables").then().statusCode(201);
+        given().queryParams(accountSas("t", "c", "w", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"TableName\":\"written\"}").post(BASE + "/Tables").then().statusCode(201);
+        given().queryParams(accountSas("t", "s", "r", hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "s", "l", hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(200).body(containsString("written"));
+        given().queryParams(accountSas("t", "c", "rwc", hourFromNow(), DEV_KEY)).delete(BASE + "/Tables('created')")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "c", "d", hourFromNow(), DEV_KEY)).delete(BASE + "/Tables('created')")
+                .then().statusCode(204);
+        given().queryParams(accountSas("t", "c", "w", hourFromNow(), DEV_KEY)).get(BASE + "/written?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "s", "l", hourFromNow(), DEV_KEY))
+                .get(BASE + "/?restype=service&comp=properties")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "s", "r", hourFromNow(), DEV_KEY))
+                .get(BASE + "/?restype=service&comp=properties").then().statusCode(200);
+    }
+
+    @Test
+    void anAccountSasMustGrantTheEntityPermissions() {
+        createTable("acctent");
+        insert("acctent", "p", "seed");
+        String entity = BASE + "/acctent(PartitionKey='p',RowKey='seed')";
+
+        given().queryParams(accountSas("t", "o", "rud", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}").post(BASE + "/acctent")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "o", "a", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}").post(BASE + "/acctent")
+                .then().statusCode(201);
+        given().queryParams(accountSas("t", "o", "aud", hourFromNow(), DEV_KEY)).get(BASE + "/acctent")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "o", "r", hourFromNow(), DEV_KEY)).get(BASE + "/acctent")
+                .then().statusCode(200).body(containsString("seed"));
+        // Insert Or Replace may create the entity: it needs a and u.
+        given().queryParams(accountSas("t", "o", "a", hourFromNow(), DEV_KEY)).contentType(JSON).body("{\"v\":1}")
+                .put(BASE + "/acctent(PartitionKey='p',RowKey='up')")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "o", "au", hourFromNow(), DEV_KEY)).contentType(JSON).body("{\"v\":1}")
+                .put(BASE + "/acctent(PartitionKey='p',RowKey='up')").then().statusCode(204);
+        given().queryParams(accountSas("t", "o", "rau", hourFromNow(), DEV_KEY)).header("If-Match", "*")
+                .delete(entity).then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "o", "d", hourFromNow(), DEV_KEY)).header("If-Match", "*")
+                .delete(entity).then().statusCode(204);
+    }
+
+    @Test
+    void anAccountSasBatchNeedsEveryOperationsPermission() {
+        createTable("acctbatch");
+        insert("acctbatch", "p", "seed");
+        String batch = "--batch_s\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_s\r\n\r\n"
+                + "--changeset_s\r\n" + operation("POST", "acctbatch", "{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}")
+                + "--changeset_s\r\n" + operation("DELETE", "acctbatch(PartitionKey='p',RowKey='seed')", "")
+                + "--changeset_s--\r\n--batch_s--\r\n";
+
+        given().queryParams(accountSas("t", "o", "a", hourFromNow(), DEV_KEY))
+                .contentType("multipart/mixed; boundary=batch_s")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch")
+                .then().statusCode(202)
+                .body(containsString("1:This request is not authorized"))
+                .body(containsString("AuthorizationPermissionMismatch"));
+        signed("GET", "acctbatch", null, null, DEV_KEY).get(BASE + "/acctbatch")
+                .then().statusCode(200).body(containsString("seed")).body(not(containsString("\"new\"")));
+    }
+
+    @Test
+    void anAccountSasOutsideItsTimeWindowIsRefused() {
+        String soon = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(accountSas("t", "s", "l", soon, hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("t", "s", "l", "", past, DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("t", "s", "l", past, hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(200);
+    }
+
+    private static String hourFromNow() {
+        return Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+    }
+
     private static void createTable(String name) {
         signed("POST", "Tables", JSON, "{\"TableName\":\"" + name + "\"}", DEV_KEY).post(BASE + "/Tables")
                 .then().statusCode(201);
@@ -334,13 +425,21 @@ class TableStrictAuthTest {
         return accountSas(services, resourceTypes, "rl", expiry, key);
     }
 
-    /** A signed account SAS; an empty {@code permissions} or {@code expiry} leaves that field out of the query. */
     private static Map<String, String> accountSas(
             String services, String resourceTypes, String permissions, String expiry, String key) {
-        String fields = ACCOUNT + "\n" + permissions + "\n" + services + "\n" + resourceTypes + "\n\n" + expiry
-                + "\n\n\n" + VERSION + "\n";
+        return accountSas(services, resourceTypes, permissions, "", expiry, key);
+    }
+
+    /**
+     * A signed account SAS; an empty {@code permissions}, {@code start} or {@code expiry} leaves that field out of
+     * the query.
+     */
+    private static Map<String, String> accountSas(
+            String services, String resourceTypes, String permissions, String start, String expiry, String key) {
+        String fields = ACCOUNT + "\n" + permissions + "\n" + services + "\n" + resourceTypes + "\n" + start + "\n"
+                + expiry + "\n\n\n" + VERSION + "\n";
         Map<String, String> query = new HashMap<>(Map.of("sv", VERSION, "ss", services, "srt", resourceTypes,
-                "sp", permissions, "se", expiry));
+                "sp", permissions, "st", start, "se", expiry));
         query.values().removeIf(String::isEmpty);
         query.put("sig", hmac(key, fields));
         return query;

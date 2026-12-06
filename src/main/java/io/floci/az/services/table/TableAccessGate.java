@@ -23,8 +23,8 @@ import java.util.function.Function;
 
 /**
  * {@code parity-overrides.strict-storage-access} for the Table service: the credential check Azure makes before any
- * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
- * table service SAS whose signature, table, permissions and key range cover the operation, or a Bearer token this
+ * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, or an account SAS
+ * granting the Table service, the resource type and the operation's permission), a table service SAS whose signature, table, permissions and key range cover the operation, or a Bearer token this
  * emulator's Entra issued for storage. Tables have no public access, so an anonymous request is always refused.
  * Without the switch every request passes, as before.
  */
@@ -72,12 +72,18 @@ public class TableAccessGate {
     }
 
     /**
-     * One operation of a {@code $batch} under a service SAS: the table it names must be the SAS's, and the SAS must
-     * grant the operation's permission and cover the entity's keys. Other credentials were checked on the batch.
+     * One operation of a {@code $batch} under a SAS. An account SAS must grant the operation's permission. A service
+     * SAS must also name the operation's table and cover the entity's keys. Other credentials were checked on the
+     * batch.
      */
     public Optional<StorageAccessRefusal> batchOperationRefusal(
             AzureRequest request, String table, String method, String pkRkPart, Map<String, Object> body,
             String ifMatch, Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
+        boolean insert = "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
+        Optional<StorageSasToken> account = requestSas(request).filter(StorageSasToken::isAccountSas);
+        if (account.isPresent() && !grants(account.get(), requiredPermissions(method, insert, ifMatch))) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch());
+        }
         Optional<StorageSasToken> token = serviceSas(request);
         if (token.isEmpty()) {
             return Optional.empty();
@@ -90,7 +96,6 @@ public class TableAccessGate {
         if (effective.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
-        boolean insert = "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
         if (!grants(effective.get(), requiredPermissions(method, insert, ifMatch))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
@@ -181,17 +186,18 @@ public class TableAccessGate {
         StorageSasToken token = auth.storageSas().get();
         Target target = target(request);
         if (token.isAccountSas()) {
-            return accountSasRefusal(auth, token, target);
+            return accountSasRefusal(request, auth, token, target);
         }
         return serviceSasRefusal(request, token, target, acl);
     }
 
     /**
-     * An account SAS: signed by one of the account's keys, granting the Table service ({@code ss}) and the level
-     * the request addresses ({@code srt}). Its permissions are not checked yet.
+     * An account SAS: signed by one of the account's keys, granting the Table service ({@code ss}), the level the
+     * request addresses ({@code srt}) and the operation's permission ({@code sp}) as Azure's account SAS table lists
+     * it. The operations of a {@code $batch} are checked one by one in {@link #batchOperationRefusal}.
      */
-    private static Optional<StorageAccessRefusal> accountSasRefusal(AuthContext auth, StorageSasToken token,
-                                                                    Target target) {
+    private static Optional<StorageAccessRefusal> accountSasRefusal(AzureRequest request, AuthContext auth,
+                                                                    StorageSasToken token, Target target) {
         if (token.permissions() == null || token.expiryTime() == null) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
@@ -204,7 +210,56 @@ public class TableAccessGate {
         if (token.resourceTypes().indexOf(resourceType(target)) < 0) {
             return Optional.of(StorageAccessRefusal.mismatch("AuthorizationResourceTypeMismatch", "resource type"));
         }
+        if (!token.grantsAnyOf(accountPermissions(request, target))) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch());
+        }
         return Optional.empty();
+    }
+
+    /**
+     * The permission sets an account SAS may grant for the request, any one of which will do: Get and Set Table
+     * Service Properties {@code r} and {@code w}, Query Tables {@code l}, Create Table {@code c} or {@code w},
+     * Delete Table {@code d}, and the entity permissions of {@link #requiredPermissions}. Azure's table leaves out the
+     * ACL operations; Get Table ACL needs read and Set Table ACL write, as Blob's container ACL does. A batch needs
+     * none of its own, and neither does a shape the service does not route.
+     */
+    static String[] accountPermissions(AzureRequest request, Target target) {
+        String method = request.method();
+        boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        return switch (target) {
+            case BATCH -> new String[0];
+            case TABLES_READ -> new String[] {"l"};
+            case TABLES_WRITE -> tablesWritePermissions(method);
+            case SERVICE_PROPERTIES, ACL -> new String[] {read ? "r" : "w"};
+            case ENTITY -> new String[] {entityPermissions(request, entityKeys(request.resourcePath()))};
+        };
+    }
+
+    private static String[] tablesWritePermissions(String method) {
+        if ("POST".equalsIgnoreCase(method)) {
+            return new String[] {"c", "w"};
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return new String[] {"d"};
+        }
+        return new String[0];
+    }
+
+    /** The permissions an entity request needs, with its method override and {@code If-Match} applied. */
+    private static String entityPermissions(AzureRequest request, String pkRkPart) {
+        String method = TableServiceHandler.effectiveMethod(request.method(),
+                request.headers().getHeaderString("X-HTTP-Method"));
+        boolean insert = "POST".equalsIgnoreCase(method) && pkRkPart.isEmpty();
+        return requiredPermissions(method, insert, request.headers().getHeaderString("If-Match"));
+    }
+
+    /** What is inside an entity path's parentheses ({@code PartitionKey='p',RowKey='r'}), or empty. */
+    private static String entityKeys(String path) {
+        int paren = path.indexOf('(');
+        if (paren < 0) {
+            return "";
+        }
+        return path.substring(paren + 1, Math.max(paren + 1, path.lastIndexOf(')')));
     }
 
     private static char resourceType(Target target) {
@@ -243,12 +298,8 @@ public class TableAccessGate {
         if (unauthenticated.isPresent() || target == Target.BATCH) {
             return unauthenticated;
         }
-        String pkRkPart = paren < 0 ? "" : path.substring(paren + 1, Math.max(paren + 1, path.lastIndexOf(')')));
-        String method = TableServiceHandler.effectiveMethod(request.method(),
-                request.headers().getHeaderString("X-HTTP-Method"));
-        boolean insert = "POST".equalsIgnoreCase(method) && pkRkPart.isEmpty();
-        String required = requiredPermissions(method, insert, request.headers().getHeaderString("If-Match"));
-        if (!grants(effective.get(), required)) {
+        String pkRkPart = entityKeys(path);
+        if (!grants(effective.get(), entityPermissions(request, pkRkPart))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         if (pkRkPart.isEmpty()) {
@@ -295,6 +346,11 @@ public class TableAccessGate {
 
     /** The request's table service SAS, when the switch is on and that is its credential. */
     private Optional<StorageSasToken> serviceSas(AzureRequest request) {
+        return requestSas(request).filter(token -> !token.isAccountSas());
+    }
+
+    /** The request's SAS, account or service, when the switch is on and a SAS is its credential. */
+    private Optional<StorageSasToken> requestSas(AzureRequest request) {
         if (!config.strictStorageAccess()) {
             return Optional.empty();
         }
@@ -302,7 +358,7 @@ public class TableAccessGate {
         if (auth == null || auth.type() != AuthType.SAS) {
             return Optional.empty();
         }
-        return auth.storageSas().filter(token -> !token.isAccountSas());
+        return auth.storageSas();
     }
 
     private static boolean grants(StorageSasToken token, String required) {

@@ -21,6 +21,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -286,6 +287,82 @@ class BlobStrictStorageAccessTest {
         given().queryParams(containerSas("copy-dst2", "cw"))
                 .header("x-ms-copy-source", "http://localhost/" + ACCOUNT + "/copy-pub/a.txt")
                 .put("/" + ACCOUNT + "/copy-dst2/copied.txt").then().statusCode(202);
+    }
+
+    @Test
+    void anAccountSasMustGrantTheServicePropertiesPermission() {
+        String properties = "/" + ACCOUNT + "?restype=service&comp=properties";
+
+        given().queryParams(accountSas("s", "lw")).get(properties)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("s", "r")).get(properties).then().statusCode(200);
+        given().queryParams(accountSas("s", "rl")).put(properties)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("s", "w")).put(properties).then().statusCode(202);
+    }
+
+    @Test
+    void anAccountSasMustGrantTheLeaseAndBlobPermissions() {
+        createContainer("acct-lease", null);
+        putBlob("acct-lease", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/acct-lease/a.txt";
+
+        given().queryParams(accountSas("o", "rcl")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(blob + "?comp=lease")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("o", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(blob + "?comp=lease").then().statusCode(201);
+        given().queryParams(accountSas("o", "d")).header("x-ms-lease-action", "break")
+                .put(blob + "?comp=lease").then().statusCode(202);
+        given().queryParams(accountSas("o", "wl")).get(blob)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("o", "r")).get(blob).then().statusCode(200).body(equalTo("secret"));
+    }
+
+    @Test
+    void anAccountSasRenameNeedsWriteAndDelete() {
+        createContainer("acct-ren", null);
+        putBlob("acct-ren", "old.txt", "moved");
+
+        given().queryParams(accountSas("o", "rwc")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/acct-ren/old.txt").put("/acct-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("o", "wd")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/acct-ren/old.txt").put("/acct-ren/new.txt")
+                .then().statusCode(201);
+    }
+
+    @Test
+    void anAccountSasOutsideItsTimeWindowIsRefused() {
+        String soon = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(accountSas("s", "l", soon, later)).get("/" + ACCOUNT + "?comp=list")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("s", "l", "", past)).get("/" + ACCOUNT + "?comp=list")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("s", "l", past, later)).get("/" + ACCOUNT + "?comp=list")
+                .then().statusCode(200);
+    }
+
+    /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */
+    private static Map<String, String> accountSas(String resourceTypes, String permissions) {
+        return accountSas(resourceTypes, permissions, "",
+                Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString());
+    }
+
+    /** A Blob account SAS; an empty {@code start} leaves it out. */
+    private static Map<String, String> accountSas(String resourceTypes, String permissions, String start,
+                                                  String expiry) {
+        String version = "2022-11-02";
+        String fields = String.join("\n", ACCOUNT, permissions, "b", resourceTypes, start, expiry, "",
+                "https,http", version, "") + "\n";
+        Map<String, String> query = new HashMap<>(Map.of("sv", version, "ss", "b", "srt", resourceTypes,
+                "sp", permissions, "st", start, "se", expiry, "spr", "https,http"));
+        query.values().removeIf(String::isEmpty);
+        query.put("sig", hmac(DEV_KEY, fields));
+        return query;
     }
 
     private static void createContainer(String name, String publicAccess) {

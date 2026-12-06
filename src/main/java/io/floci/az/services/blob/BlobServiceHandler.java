@@ -4644,7 +4644,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * filter uses to send the host here, covers both {@code .dfs.core.windows.net} and emulator hostnames
      * such as {@code {account}.dfs.localhost.floci.io}.
      */
-    private static boolean isDataLakeRequest(AzureRequest request) {
+    static boolean isDataLakeRequest(AzureRequest request) {
         String host = request.host();
         if (host == null || host.isBlank()) {
             return false;

@@ -169,6 +169,68 @@ class QueueStrictAuthTest {
                 .then().statusCode(200);
     }
 
+    @Test
+    void anAccountSasMustGrantTheOperationsPermission() {
+        createQueue("perm-q");
+        String queue = "/" + ENDPOINT + "/perm-q";
+
+        given().queryParams(accountSas("q", "o", "rdpu")).contentType("application/xml").body(MESSAGE)
+                .post(queue + "/messages").then().statusCode(403)
+                .body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "o", "a")).contentType("application/xml").body(MESSAGE)
+                .post(queue + "/messages").then().statusCode(201);
+        given().queryParams(accountSas("q", "o", "p")).get(queue + "/messages?peekonly=true")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "o", "r")).get(queue + "/messages?peekonly=true")
+                .then().statusCode(200).body(containsString("hello"));
+        given().queryParams(accountSas("q", "o", "r")).get(queue + "/messages")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "o", "rapu")).delete(queue + "/messages")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "o", "d")).delete(queue + "/messages").then().statusCode(204);
+    }
+
+    @Test
+    void anAccountSasMustGrantTheQueueAndServicePermissions() {
+        String base = "/" + ENDPOINT;
+
+        given().queryParams(accountSas("q", "c", "rld")).put(base + "/denied-q")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "c", "c")).put(base + "/create-q").then().statusCode(201);
+        given().queryParams(accountSas("q", "c", "w")).put(base + "/write-q").then().statusCode(201);
+        given().queryParams(accountSas("q", "c", "r")).put(base + "/create-q?comp=metadata")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "c", "w")).get(base + "/create-q?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "c", "r")).get(base + "/create-q?comp=acl").then().statusCode(200);
+        given().queryParams(accountSas("q", "c", "rwc")).delete(base + "/create-q")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "c", "d")).delete(base + "/create-q").then().statusCode(204);
+        given().queryParams(accountSas("q", "s", "r")).get(base + "?comp=list")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "s", "l")).get(base + "?comp=list")
+                .then().statusCode(200).body(containsString("write-q"));
+        given().queryParams(accountSas("q", "s", "l")).get(base + "?restype=service&comp=properties")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "s", "r")).get(base + "?restype=service&comp=properties")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void anAccountSasOutsideItsTimeWindowIsRefused() {
+        createQueue("window-q");
+        String queue = "/" + ENDPOINT + "/window-q/messages";
+        String soon = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(accountSas("q", "o", "rp", soon, later)).get(queue)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("q", "o", "rp", "", past)).get(queue)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("q", "o", "rp", past, later)).get(queue).then().statusCode(200);
+    }
+
     private static void createQueue(String name) {
         signed("PUT", "/" + name, Map.of(), null, DEV_KEY).put("/" + ENDPOINT + "/" + name).then().statusCode(201);
     }
@@ -252,20 +314,34 @@ class QueueStrictAuthTest {
 
     /** An account SAS for services {@code ss} and resource types {@code srt}, every permission, valid an hour. */
     private static Map<String, String> accountSas(String services, String resourceTypes) {
-        return accountSas(services, resourceTypes, "rwdlacup",
+        return accountSas(services, resourceTypes, "rwdlacup");
+    }
+
+    /** A signed account SAS with {@code permissions}, valid for an hour. */
+    private static Map<String, String> accountSas(String services, String resourceTypes, String permissions) {
+        return accountSas(services, resourceTypes, permissions,
                 Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString());
     }
 
-    /** A signed account SAS; an empty {@code permissions} or {@code expiry} leaves that field out of the query. */
     private static Map<String, String> accountSas(
             String services, String resourceTypes, String permissions, String expiry) {
-        String stringToSign = String.join("\n", ACCOUNT, permissions, services, resourceTypes, "", expiry, "", "",
-                VERSION, "") + "\n";
+        return accountSas(services, resourceTypes, permissions, "", expiry);
+    }
+
+    /**
+     * A signed account SAS; an empty {@code permissions}, {@code start} or {@code expiry} leaves that field out of
+     * the query.
+     */
+    private static Map<String, String> accountSas(
+            String services, String resourceTypes, String permissions, String start, String expiry) {
+        String stringToSign = String.join("\n", ACCOUNT, permissions, services, resourceTypes, start, expiry, "",
+                "", VERSION, "") + "\n";
         Map<String, String> query = new HashMap<>();
         query.put("sv", VERSION);
         query.put("ss", services);
         query.put("srt", resourceTypes);
         query.put("sp", permissions);
+        query.put("st", start);
         query.put("se", expiry);
         query.values().removeIf(String::isEmpty);
         query.put("sig", hmac(DEV_KEY, stringToSign));

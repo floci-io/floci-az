@@ -20,6 +20,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class StorageSasAuthorization {
@@ -106,7 +107,7 @@ public class StorageSasAuthorization {
             Operation operation
     ) {
         if (token.isAccountSas()) {
-            return authorizeAccountSas(request, container, path, token, operation);
+            return authorizeAccountSas(request, container, path, token, operation::allowedBy);
         }
         Optional<StorageSasToken> effective = withStoredPolicy(request, container, token);
         if (effective.isEmpty()) {
@@ -204,7 +205,7 @@ public class StorageSasAuthorization {
             String container,
             String path,
             StorageSasToken token,
-            Operation operation
+            Predicate<StorageSasToken> allowed
     ) {
         Optional<Response> unauthenticated = authenticateAccountSas(request, token);
         if (unauthenticated.isPresent()) {
@@ -218,10 +219,19 @@ public class StorageSasAuthorization {
         if (token.resourceTypes().indexOf(level) < 0) {
             return Optional.of(mismatch("AuthorizationResourceTypeMismatch", "resource type"));
         }
-        if (!operation.allowedBy(token)) {
+        if (!allowed.test(token)) {
             return Optional.of(authorizationPermissionMismatch());
         }
         return Optional.empty();
+    }
+
+    /**
+     * An account SAS for an operation with no permission check of its own: the same checks as the other operations,
+     * with the operation's permission being any one of {@code alternatives} (each a set of letters it needs all of).
+     */
+    public Optional<Response> authorizeAccountSas(
+            AzureRequest request, String container, String path, StorageSasToken token, String... alternatives) {
+        return authorizeAccountSas(request, container, path, token, sas -> sas.grantsAnyOf(alternatives));
     }
 
     private Optional<Response> authenticateAccountSas(AzureRequest request, StorageSasToken token) {

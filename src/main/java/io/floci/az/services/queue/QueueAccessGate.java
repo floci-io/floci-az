@@ -24,7 +24,7 @@ import java.util.function.Function;
 /**
  * {@code parity-overrides.strict-storage-access} for the Queue service: the credential check Azure makes before any
  * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS granting
- * the Queue service and the resource type), a service SAS for the queue whose signature matches and whose
+ * the Queue service, the resource type and the operation's permission), a service SAS for the queue whose signature matches and whose
  * permissions cover the operation, or a Bearer token this emulator's Entra issued for storage. Queues have no public
  * access, so an anonymous request is always refused (with {@code AuthenticationFailed}, as Azurite answers it). Without the switch every request passes, as before.
  */
@@ -36,25 +36,42 @@ public class QueueAccessGate {
 
     /**
      * What a request does, as far as access goes: the account SAS resource type it addresses ({@code s}, {@code c}
-     * or {@code o}) and the service SAS permission it needs, or {@code 0} when no service SAS reaches it.
+     * or {@code o}), the service SAS permission it needs, or {@code 0} when no service SAS reaches it, and the
+     * account SAS permissions that grant it (any one of them; none for a shape the service does not route).
      */
     enum Operation {
-        SERVICE('s', (char) 0),
-        QUEUE_ADMIN('c', (char) 0),
-        QUEUE_READ('c', 'r'),
-        PEEK_MESSAGES('o', 'r'),
-        PUT_MESSAGE('o', 'a'),
-        UPDATE_MESSAGE('o', 'u'),
-        GET_MESSAGES('o', 'p'),
-        DELETE_MESSAGE('o', 'p'),
+        LIST_QUEUES('s', (char) 0, "l"),
+        SERVICE_READ('s', (char) 0, "r"),
+        SERVICE_WRITE('s', (char) 0, "w"),
+        SERVICE_OTHER('s', (char) 0),
+        CREATE_QUEUE('c', (char) 0, "c", "w"),
+        DELETE_QUEUE('c', (char) 0, "d"),
+        SET_QUEUE_METADATA('c', (char) 0, "w"),
+        GET_QUEUE_ACL('c', (char) 0, "r"),
+        SET_QUEUE_ACL('c', (char) 0, "w"),
+        QUEUE_READ('c', 'r', "r"),
+        QUEUE_OTHER('c', (char) 0),
+        PEEK_MESSAGES('o', 'r', "r"),
+        PUT_MESSAGE('o', 'a', "a"),
+        UPDATE_MESSAGE('o', 'u', "u"),
+        GET_MESSAGES('o', 'p', "p"),
+        DELETE_MESSAGE('o', 'p', "p"),
+        CLEAR_MESSAGES('o', (char) 0, "d"),
         MESSAGES_OTHER('o', (char) 0);
 
         private final char resourceType;
         private final char permission;
+        private final String[] accountPermissions;
 
-        Operation(char resourceType, char permission) {
+        Operation(char resourceType, char permission, String... accountPermissions) {
             this.resourceType = resourceType;
             this.permission = permission;
+            this.accountPermissions = accountPermissions;
+        }
+
+        /** Whether an account SAS grants one of the permission sets this operation accepts. */
+        boolean allowedByAccountSas(StorageSasToken token) {
+            return token.grantsAnyOf(accountPermissions);
         }
 
         char resourceType() {
@@ -140,7 +157,9 @@ public class QueueAccessGate {
 
     /**
      * An account SAS: signed by one of the account's keys, then granting the Queue service ({@code ss}) and the
-     * level the request addresses ({@code srt}). Its permissions ({@code sp}) are not checked yet.
+     * level the request addresses ({@code srt}), then the operation's permission ({@code sp}) as Azure's account SAS
+     * table lists it. Azure's table leaves out the ACL operations; Get Queue ACL needs read and Set Queue ACL write,
+     * as Blob's container ACL does.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
@@ -156,6 +175,9 @@ public class QueueAccessGate {
         }
         if (token.resourceTypes().indexOf(operation.resourceType()) < 0) {
             return Optional.of(StorageAccessRefusal.mismatch("AuthorizationResourceTypeMismatch", "resource type"));
+        }
+        if (!operation.allowedByAccountSas(token)) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         return Optional.empty();
     }
@@ -219,7 +241,7 @@ public class QueueAccessGate {
     /** Mirrors the routing of {@link QueueServiceHandler#handle}. */
     static Operation operation(String method, String[] parts, Map<String, String> query) {
         if (parts[0].isEmpty()) {
-            return Operation.SERVICE;
+            return serviceOperation(method, query);
         }
         String subPath = parts.length > 1 ? parts[1] : "";
         if (subPath.isEmpty()) {
@@ -231,14 +253,44 @@ public class QueueAccessGate {
         return messageOperation(method, parts.length > 2, query);
     }
 
-    private static Operation queueOperation(String method, Map<String, String> query) {
-        if ("acl".equals(query.get("comp"))) {
-            return Operation.QUEUE_ADMIN;
+    private static Operation serviceOperation(String method, Map<String, String> query) {
+        boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
+            return Operation.LIST_QUEUES;
         }
-        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+        if (!"service".equals(query.get("restype")) || !"properties".equals(query.get("comp"))) {
+            return Operation.SERVICE_OTHER;
+        }
+        if (read) {
+            return Operation.SERVICE_READ;
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return Operation.SERVICE_WRITE;
+        }
+        return Operation.SERVICE_OTHER;
+    }
+
+    private static Operation queueOperation(String method, Map<String, String> query) {
+        boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        if ("acl".equals(query.get("comp")) && read) {
+            return Operation.GET_QUEUE_ACL;
+        }
+        if ("acl".equals(query.get("comp"))) {
+            return Operation.SET_QUEUE_ACL;
+        }
+        if ("PUT".equalsIgnoreCase(method) && "metadata".equals(query.get("comp"))) {
+            return Operation.SET_QUEUE_METADATA;
+        }
+        if (read) {
             return Operation.QUEUE_READ;
         }
-        return Operation.QUEUE_ADMIN;
+        if ("PUT".equalsIgnoreCase(method)) {
+            return Operation.CREATE_QUEUE;
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return Operation.DELETE_QUEUE;
+        }
+        return Operation.QUEUE_OTHER;
     }
 
     private static Operation messageOperation(String method, boolean hasMessageId, Map<String, String> query) {
@@ -256,6 +308,9 @@ public class QueueAccessGate {
         }
         if ("DELETE".equalsIgnoreCase(method) && hasMessageId) {
             return Operation.DELETE_MESSAGE;
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return Operation.CLEAR_MESSAGES;
         }
         return Operation.MESSAGES_OTHER;
     }

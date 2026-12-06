@@ -91,7 +91,7 @@ from `parity: strict`) every request needs a credential the service accepts befo
 | Credential | With `parity-overrides.strict-storage-access` |
 |---|---|
 | Shared Key, Shared Key Lite | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
-| Account SAS | Signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties and Query Tables, `c` for Create Table, Delete Table and the table ACL, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`) |
+| Account SAS | Signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties and Query Tables, `c` for Create Table, Delete Table and the table ACL, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`). Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
 | Table service SAS | Reaches only the entities of the table its `tn` names (any case), else `403 AuthorizationFailure`; the service, Query Tables, Create and Delete Table and the ACL are always `403 AuthorizationFailure`. Its signature, and its time window with any stored access policy applied, are checked, else `403 AuthenticationFailed`; a policy the table no longer holds revokes it. The operation needs its permission, else `403 AuthorizationPermissionMismatch` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.table.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | `403 AuthorizationFailure`: tables have no public access |
@@ -101,12 +101,18 @@ or merge without `If-Match` is an upsert that may create the entity, so it needs
 sets a key range (`spk`, `srk`, `epk`, `erk`, inclusive), a point operation, an insert and every write in a
 `$batch` must name keys inside it, else `403 AuthorizationFailure`.
 
-A `$batch` is checked once with its own credential. Under a service SAS each operation in the change set also
-needs its permission, its table and its keys in range; a refused operation fails the change set as any failed
-operation does, with nothing applied.
+An account SAS needs the permission Azure's account SAS table gives each operation: Get Table Service Properties
+`r`, Set Table Service Properties `w`, Query Tables `l`, Create Table `c` or `w`, Delete Table `d`, and for
+entities the same letters as a table service SAS (query `r`, insert `a`, update and merge `u`, delete `d`, upserts
+`a` and `u`). Azure's table leaves out the table ACL; here Get Table ACL needs `r` and Set Table ACL `w`, as Blob's
+container ACL does. An account SAS that starts in the future or has expired is refused with
+`403 AuthenticationFailed`.
 
-Not checked yet: the permissions of an account SAS (only its service and resource types are), and the key range of
-a service SAS on queries. A query with such a SAS returns every entity that matches the filter, not only those in
+A `$batch` is checked once with its own credential. Under a SAS each operation in the change set also needs its
+permission, and under a service SAS its table and its keys in range too; a refused operation fails the change set
+as any failed operation does, with nothing applied.
+
+Not checked yet: the key range of a service SAS on queries. A query with such a SAS returns every entity that matches the filter, not only those in
 the range.
 
 ## Intentional deviations

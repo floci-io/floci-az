@@ -268,7 +268,7 @@ runs:
 
 | Credential | With `parity-overrides.strict-storage-access` |
 |---|---|
-| Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
+| Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed`. An account SAS must also grant the Blob service (`ss`), the level (`srt`) and the operation's permission (`sp`) as Azure's account SAS table lists it, else `403 AuthorizationServiceMismatch`, `AuthorizationResourceTypeMismatch` or `AuthorizationPermissionMismatch` |
 | Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container) is `403 AuthorizationFailure` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.core.windows.net` or `https://{account}.dfs.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
@@ -290,6 +290,12 @@ batch's SAS, if it has one, and is refused otherwise. A copy source without a SA
 Put Block From URL) is read with the destination request's Shared Key or Bearer token when both are in the same
 account, or anonymously when the source container's public access level allows it; else the copy gets
 `403 CannotVerifyCopySource`.
+
+Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
+SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
+Set Blob Service Properties `w`, Lease Blob `w` or `d`, and a Data Lake rename `c` or `w` together with `d`. A SAS
+that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
+Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
 
 The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-keys`
 ([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch

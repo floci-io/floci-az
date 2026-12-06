@@ -191,6 +191,32 @@ public record StorageSasToken(
         return fields.toString();
     }
 
+    /** Whether the SAS grants every permission in {@code required}; an empty string needs none. */
+    public boolean grantsAll(String required) {
+        for (char permission : required.toCharArray()) {
+            if (!hasPermission(permission)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the SAS grants every permission of at least one of {@code alternatives}, as Azure's account SAS table
+     * reads ("Create or Write", "Add and Update"). No alternatives needs no permission.
+     */
+    public boolean grantsAnyOf(String... alternatives) {
+        if (alternatives.length == 0) {
+            return true;
+        }
+        for (String alternative : alternatives) {
+            if (grantsAll(alternative)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean hasAnyPermission(char... candidates) {
         for (char candidate : candidates) {
             if (hasPermission(candidate)) {
