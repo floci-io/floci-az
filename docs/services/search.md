@@ -670,7 +670,7 @@ A vector field (`Collection(Edm.Single)`, `Edm.Half`, `Edm.Int16`, `Edm.SByte`, 
 |---|---|
 | `vector` | `vector`, as many numbers as the field's `dimensions` (a packed-bit field takes one byte per eight) |
 | `text` | `text`, vectorized by the field profile's vectorizer |
-| `imageUrl`, `imageBinary` | `url` or `base64Image`, vectorized by the field profile's vectorizer. floci-az downloads an `imageUrl` itself, up to 16 MB |
+| `imageUrl`, `imageBinary` | `url` or `base64Image`, vectorized by the field profile's vectorizer. floci-az downloads an `imageUrl` itself, up to 16 MB, from public addresses only unless `allow-private-image-urls` is set |
 
 Each query names its `fields`, comma-separated, and `k` nearest neighbours (50 by default). `weight`,
 `exhaustive`, `oversampling`, `filterOverride` and `threshold` (`vectorSimilarity` or `searchScore`)
@@ -754,12 +754,15 @@ through the reranked 50, and `@odata.count` counts what the query matched.
   the start of the content fields, cut at a sentence end near 300 characters, with the sentence
   holding most of the query marked by `<em>` and `</em>`, or `""` when none does, as Azure answers
 - `answers: extractive` (with `|count-N` up to 10 and `threshold-X`, 1 and 0.7 by default) adds
-  `@search.answers`: the sentences that hold most of the query, each with its `key`, `text`,
+  `@search.answers`: the sentences that hold most of the query, from anywhere in the content fields
+  (not only the caption's passage), each with its `key`, `text`,
   `highlights` and a `score` from 0 to 1. A semantic response always has `@search.answers`, `[]` when
   none was asked for or none passed, as the recordings show
 - `debug: semantic` (or `all`) adds `@search.documentDebugInfo.semantic`: the title, content and
   keyword fields, each `used`, and the `rerankerInput` (keywords joined by `\r\n`), as recorded
 - A vector or hybrid query is reranked the same way, after fusion
+- A prioritized field that is `retrievable: false` is left out of the ranking, captions, answers and
+  debug information, so no search shows its text
 
 floci-az's ranker is a stand-in for Azure's language model: it measures how much of the query (less
 its most common words) the title, content and keyword fields hold, weighted 1, 2 and 1. A document that
@@ -924,11 +927,15 @@ its data, but its resource group answers `404`.
 - **A hybrid query fuses floci-az's own text ranking.** Fusion is Azure's, but the text list it fuses is
   ranked by Solr's BM25, which ranks some documents in another order than Azure (how Azure adds up the
   BM25 scores of several fields is not documented), so a hybrid score can differ from Azure's.
-- **Vectorizers and image URLs are called from floci-az.** A `customWebApi` or `openAICompatible`
-  vectorizer's `uri`, and an `imageUrl` query's `url`, are fetched by the emulator itself, on whatever
-  network it runs in, to any host the index or query names (`localhost` and private addresses included).
-  Anyone who can create an index or send a query can make floci-az send requests there: do not expose
-  the emulator to people you would not let reach that network.
+- **Vectorizers and image URLs are called from floci-az.** An `imageUrl` query's `url`, and each
+  redirect it follows, must resolve to public addresses: loopback, private, link-local (cloud metadata),
+  shared and unique-local addresses are refused, as Azure, which fetches from the internet, cannot reach
+  them. Set `vectorizer.allow-private-image-urls: true` to fetch images served on your machine or network.
+  The check is made when the host is looked up, so a name that resolves differently by the time of the
+  request is not caught. A `customWebApi` or `openAICompatible` vectorizer's `uri` is called wherever it
+  points, `localhost` included, as a local model is what it is for: anyone who can create an index can
+  make floci-az send requests there, so do not expose the emulator to people you would not let reach that
+  network. Its `code` and `sig` values are left out of error messages and logs.
 - **Compression is stored, not applied.** `scalarQuantization` and `binaryQuantization` compressions
   and their `rescoringOptions` are stored and answered, and queries search the full-precision vectors.
 - **Suggestions and autocomplete are close to Azure's, not equal.** `twoTerms` answers every pair

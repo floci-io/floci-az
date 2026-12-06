@@ -61,7 +61,10 @@ class SearchDocumentsTest {
             {"name": "vectors", "fields": [
               {"name": "id", "type": "Edm.String", "key": true},
               {"name": "embedding", "type": "Collection(Edm.Single)", "searchable": true, "dimensions": 4,
-               "vectorSearchProfile": "p"}],
+               "vectorSearchProfile": "p"},
+              {"name": "meta", "type": "Edm.ComplexType", "fields": [
+                {"name": "inner", "type": "Collection(Edm.Single)", "searchable": true, "dimensions": 2,
+                 "vectorSearchProfile": "p"}]}],
              "vectorSearch": {"profiles": [{"name": "p", "algorithm": "a"}],
                               "algorithms": [{"name": "a", "kind": "hnsw"}]}}""";
 
@@ -389,11 +392,14 @@ class SearchDocumentsTest {
                     + " vector dimensions. The vector field 'embedding', with dimension of '4', expects a length of"
                     + " '4'. However, the provided vector has a length of '3'."))
             .body("error.details[0].code", equalTo("IndexDocumentsFieldError"));
+        // A vector under a complex field is checked too.
+        batchTo(docs, "{\"id\": \"nested\", \"meta\": {\"inner\": [1, 2, 3]}}", "").then().statusCode(400)
+            .body("error.message", containsString("The vector field 'inner', with dimension of '2'"));
         batchTo(docs, "{\"id\": \"fits\", \"embedding\": [0.1, 0.2, 0.3, 0.4]}", "").then().statusCode(200);
 
-        // A vector field is not retrievable by default, so a lookup leaves it out.
+        // A vector field is not retrievable by default, so a lookup leaves it out (the complex field, unset, stays).
         given().when().get(docs + "('fits')" + API).then().statusCode(200)
-            .body("keySet()", contains("@odata.context", "id"));
+            .body("keySet()", contains("@odata.context", "id", "meta"));
         given().when().get(BASE + "/indexes('vectors')/search.stats" + API).then().statusCode(200)
             .body("documentCount", equalTo(1))
             .body("vectorIndexSize", equalTo(16));

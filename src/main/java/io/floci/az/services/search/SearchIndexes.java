@@ -234,7 +234,9 @@ public class SearchIndexes {
 
     /** {@code Indexes_Create}: {@code 201}, or {@code 400} for a name that is taken (Azure does not answer 409). */
     private Response create(AzureRequest req, Service service, Links links) {
-        Map<String, Object> definition = normalise(ArmJson.parseBodyStrict(req));
+        // A new index has no stored secrets: a placeholder for one is refused.
+        Map<String, Object> definition = normalise(SearchVectorizerSecrets.resolved(ArmJson.parseBodyStrict(req),
+                null));
         String name = (String) definition.get("name");
         synchronized (writeLock) {
             if (read(service, name).isPresent()) {

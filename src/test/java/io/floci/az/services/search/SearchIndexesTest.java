@@ -473,6 +473,10 @@ class SearchIndexesTest {
         put("secret", read).then().statusCode(200).header("ETag", nullValue());
         put("secret", read.replace("https://fn.example", "https://other.example")).then().statusCode(400)
             .body("error.message", containsString("Send the actual secret value"));
+        // A new index has no secret for a placeholder to keep, created by POST or by PUT.
+        post(index.replace("\"secret\", \"fields\"", "\"fresh\", \"fields\"").replace("code=secret",
+                "code=<redacted>")).then().statusCode(400)
+            .body("error.message", containsString("Send the actual secret value"));
         // An algorithm with no kind is refused, not a crash.
         post(withVectorSection("nokind", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\"}],"
                 + " \"algorithms\": [{\"name\": \"a\"}]")).then().statusCode(400)

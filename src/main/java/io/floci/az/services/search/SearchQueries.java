@@ -225,7 +225,10 @@ public class SearchQueries {
         if (SearchSemantic.asked(request)) {
             SearchSemantic.read(request, definition.get(), semanticEnabled.getAsBoolean());
         }
-        plan(request, definition.get());
+        Plan plan = plan(request, definition.get());
+        if (!matchesAll(request)) {
+            refuseMissingSynonymMaps(plan.fields(), cloud, service);
+        }
         SearchDocuments.selection((String) request.get("select"), SearchDocuments.fields(definition.get()));
         Map<String, List<Number>> embedded = new HashMap<>();
         for (int i = 0; i < queries.size(); i++) {
@@ -534,10 +537,12 @@ public class SearchQueries {
             lists.add(new Ranked(null, List.copyOf(matches), 1));
         }
         Candidates candidates = new Candidates(definition, layout, cloud, service, index);
-        List<List<Ranked>> byQuery = new ArrayList<>();
+        // Each field of each query: Solr's nearest neighbours at once, or a heap the exact pass below fills.
+        List<List<Slot>> found = new ArrayList<>();
+        Map<String, List<Exact>> exactByCandidates = new LinkedHashMap<>();
         for (int i = 0; i < queries.size(); i++) {
             VectorQuery query = queries.get(i);
-            List<Ranked> own = new ArrayList<>();
+            List<Slot> own = new ArrayList<>();
             for (VectorField field : query.fields()) {
                 List<Number> vector = query.vector() != null ? query.vector() : embedded.get(embedKey(i, field));
                 if (vector == null || vector.size() != (SearchVectors.packed(field) ? field.dimensions() / Byte.SIZE
@@ -546,9 +551,35 @@ public class SearchQueries {
                     vector = vectorizer.embed(definition, field, query.input());
                 }
                 String ownFilter = query.filterOverride() != null ? query.filterOverride() : filter;
-                List<Match> matches = field.indexed() && !query.exhaustive()
-                        ? knn(field, vector, query.k(), ownFilter, post, definition, layout, cloud, service, index)
-                        : exact(field, vector, query.k(), ownFilter, post, candidates);
+                if (field.indexed() && !query.exhaustive()) {
+                    own.add(new Slot(knn(field, vector, query.k(), ownFilter, post, definition, layout, cloud,
+                            service, index), null));
+                } else {
+                    Exact exact = new Exact(field, new SearchVectors.Nearest(field, vector, query.k()), ownFilter);
+                    String compared = post || ownFilter == null ? "" : "$" + ownFilter;
+                    exactByCandidates.computeIfAbsent(compared, ignored -> new ArrayList<>()).add(exact);
+                    own.add(new Slot(null, exact));
+                }
+            }
+            found.add(own);
+        }
+        // One pass over the documents each filter keeps, however many fields and queries compare them.
+        exactByCandidates.forEach((compared, exacts) -> candidates.each(compared.isEmpty() ? null
+                : compared.substring(1), (key, document) -> {
+                    for (Exact exact : exacts) {
+                        SearchSolrSchema.vector(document, exact.field())
+                                .ifPresent(stored -> exact.nearest().offer(key, stored));
+                    }
+                }));
+        List<List<Ranked>> byQuery = new ArrayList<>();
+        for (int i = 0; i < queries.size(); i++) {
+            VectorQuery query = queries.get(i);
+            List<Ranked> own = new ArrayList<>();
+            for (int f = 0; f < query.fields().size(); f++) {
+                VectorField field = query.fields().get(f);
+                Slot slot = found.get(i).get(f);
+                List<Match> matches = slot.exact() != null ? postFiltered(slot.exact(), post, candidates)
+                        : slot.matches();
                 own.add(new Ranked(field.path(), SearchVectors.above(matches, query.threshold(), field.metric()),
                         query.weight()));
             }
@@ -614,40 +645,40 @@ public class SearchQueries {
         return matches;
     }
 
+    /** One field of one query: Solr's matches, or an exact comparison still to be filled. */
+    private record Slot(List<Match> matches, Exact exact) {
+    }
+
+    /** One field of one query compared exactly: the best {@code k} kept so far, and the filter it applies. */
+    private record Exact(VectorField field, SearchVectors.Nearest nearest, String filter) {
+    }
+
     /**
-     * The {@code k} nearest neighbours of one field, compared exactly over the stored vectors of every document the
-     * filter keeps, or, for {@code postFilter}, of every document, then filtered.
+     * An exact comparison's nearest neighbours; for {@code postFilter}, those of every document, kept when the
+     * filter keeps them, which only their keys are asked of Solr for.
      */
-    private static List<Match> exact(VectorField field, List<Number> vector, int k, String filter, boolean post,
-                                     Candidates candidates) {
-        SearchVectors.Nearest nearest = new SearchVectors.Nearest(field, vector, k);
-        candidates.each(post ? null : filter, (key, document) ->
-                SearchSolrSchema.vector(document, field).ifPresent(found -> nearest.offer(key, found)));
-        List<Match> matches = nearest.matches();
-        if (!post || filter == null || matches.isEmpty()) {
+    private static List<Match> postFiltered(Exact exact, boolean post, Candidates candidates) {
+        List<Match> matches = exact.nearest().matches();
+        if (!post || exact.filter() == null || matches.isEmpty()) {
             return matches;
         }
-        Set<String> kept = candidates.keys(filter, matches.stream().map(Match::key).toList());
+        Set<String> kept = candidates.keys(exact.filter(), matches.stream().map(Match::key).toList());
         return matches.stream().filter(match -> kept.contains(match.key())).toList();
     }
 
     /**
      * The documents exact comparisons read in one request, page by page from Solr in key order, so every document a
-     * filter keeps is compared however many there are. A filter that keeps few documents is read once per request,
-     * however many fields and queries compare them; one that keeps more is read again for each.
+     * filter keeps is compared however many there are, and no more than a page is held at a time.
      */
     private final class Candidates {
         /** The documents read in one page. */
         private static final int PAGE = 1000;
-        /** The most documents kept for the rest of the request. */
-        private static final int KEPT = 10000;
 
         private final Map<String, Object> definition;
         private final Layout layout;
         private final String cloud;
         private final String service;
         private final String index;
-        private final Map<String, Map<String, Map<String, Object>>> byFilter = new HashMap<>();
 
         Candidates(Map<String, Object> definition, Layout layout, String cloud, String service, String index) {
             this.definition = definition;
@@ -659,27 +690,7 @@ public class SearchQueries {
 
         /** Visits each stored document the filter keeps, or every document when there is none. */
         void each(String filter, BiConsumer<String, Map<String, Object>> visit) {
-            String id = filter == null ? "" : "$" + filter;
-            Map<String, Map<String, Object>> known = byFilter.get(id);
-            if (known != null) {
-                known.forEach(visit);
-                return;
-            }
-            Map<String, Map<String, Object>> keeping = new LinkedHashMap<>();
-            boolean[] whole = {true};
-            pages(filter, null, keys -> {
-                Map<String, Map<String, Object>> page = documents.stored(cloud, service, index, keys);
-                page.forEach(visit);
-                if (whole[0] && keeping.size() + page.size() <= KEPT) {
-                    keeping.putAll(page);
-                } else {
-                    whole[0] = false;
-                    keeping.clear();
-                }
-            });
-            if (whole[0]) {
-                byFilter.put(id, keeping);
-            }
+            pages(filter, null, keys -> documents.stored(cloud, service, index, keys).forEach(visit));
         }
 
         /** Which of {@code among} the filter keeps: keys only, no documents read. */

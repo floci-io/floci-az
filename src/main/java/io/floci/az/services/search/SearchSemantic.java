@@ -178,39 +178,68 @@ final class SearchSemantic {
         if (wanted == null) {
             if (configurations.size() == 1 && configurations.getFirst() instanceof Map<?, ?> only) {
                 // One configuration and no default: Azure uses it.
-                return prioritized(SearchVectors.cast(only));
+                return prioritized(SearchVectors.cast(only), definition);
             }
             throw invalid("semanticConfiguration", "The request needs a 'semanticConfiguration', as the index has no"
                     + " default semantic configuration.");
         }
         for (Object item : configurations) {
             if (item instanceof Map<?, ?> map && wanted.equals(map.get("name"))) {
-                return prioritized(SearchVectors.cast(map));
+                return prioritized(SearchVectors.cast(map), definition);
             }
         }
         throw invalid("semanticConfiguration", "The semantic configuration '" + wanted + "' does not exist in the"
                 + " index.");
     }
 
-    private static Fields prioritized(Map<String, Object> configuration) {
+    /**
+     * The configuration's fields, less those a search never answers ({@code retrievable: false}, or under such a
+     * field): their text would otherwise come back in captions, answers and debug information.
+     */
+    private static Fields prioritized(Map<String, Object> configuration, Map<String, Object> definition) {
         Map<String, Object> prioritized = configuration.get("prioritizedFields") instanceof Map<?, ?> map
                 ? SearchVectors.cast(map) : Map.of();
         String title = prioritized.get("titleField") instanceof Map<?, ?> field
-                && field.get("fieldName") instanceof String named ? named : null;
-        return new Fields(title, names(prioritized.get("prioritizedContentFields")),
-                names(prioritized.get("prioritizedKeywordsFields")));
+                && field.get("fieldName") instanceof String named && retrievable(definition, named) ? named : null;
+        return new Fields(title, names(prioritized.get("prioritizedContentFields"), definition),
+                names(prioritized.get("prioritizedKeywordsFields"), definition));
     }
 
-    private static List<String> names(Object sent) {
+    private static List<String> names(Object sent, Map<String, Object> definition) {
         List<String> names = new ArrayList<>();
         if (sent instanceof List<?> list) {
             for (Object item : list) {
-                if (item instanceof Map<?, ?> field && field.get("fieldName") instanceof String named) {
+                if (item instanceof Map<?, ?> field && field.get("fieldName") instanceof String named
+                        && retrievable(definition, named)) {
                     names.add(named);
                 }
             }
         }
         return names;
+    }
+
+    /** Whether no field on the path, {@code address/city}, is {@code retrievable: false}. */
+    static boolean retrievable(Map<String, Object> definition, String path) {
+        Object fields = definition.get("fields");
+        for (String name : path.split("/")) {
+            Map<?, ?> found = null;
+            if (fields instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item instanceof Map<?, ?> field && name.equals(field.get("name"))) {
+                        found = field;
+                        break;
+                    }
+                }
+            }
+            if (found == null) {
+                return true;
+            }
+            if (Boolean.FALSE.equals(found.get("retrievable"))) {
+                return false;
+            }
+            fields = found.get("fields");
+        }
+        return true;
     }
 
     /** An answer count, any number of digits: one too large to read is out of range too. */
@@ -252,7 +281,9 @@ final class SearchSemantic {
             double reranker = MAX_RERANKER_SCORE * (0.25 * coverage(terms, title) + 0.5 * coverage(terms, content)
                     + 0.25 * coverage(terms, keywords));
             String passage = passage(content);
+            // The caption marks the best sentence of its passage; an answer may come from anywhere in the content.
             String best = bestSentence(passage, terms);
+            String answer = bestSentence(content, terms);
             List<Map<String, Object>> captions = null;
             if (request.captions() && !passage.isEmpty()) {
                 Map<String, Object> caption = new LinkedHashMap<>();
@@ -266,15 +297,15 @@ final class SearchSemantic {
             }
             documents.add(new Reranked(keys.get(i), scores.get(i), ranked ? Math.round(reranker * 1e6) / 1e6 : null,
                     captions, debug));
-            if (ranked && request.answers() > 0 && best != null) {
-                double score = Math.round(coverage(terms, best) * 1000) / 1000.0;
+            if (ranked && request.answers() > 0 && answer != null) {
+                double score = Math.round(coverage(terms, answer) * 1000) / 1000.0;
                 if (score >= request.threshold()) {
-                    Map<String, Object> answer = new LinkedHashMap<>();
-                    answer.put("key", keys.get(i));
-                    answer.put("text", best);
-                    answer.put("highlights", MARK_PRE + best + MARK_POST);
-                    answer.put("score", score);
-                    answers.add(answer);
+                    Map<String, Object> found = new LinkedHashMap<>();
+                    found.put("key", keys.get(i));
+                    found.put("text", answer);
+                    found.put("highlights", MARK_PRE + answer + MARK_POST);
+                    found.put("score", score);
+                    answers.add(found);
                 }
             }
         }

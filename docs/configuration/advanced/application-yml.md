@@ -136,6 +136,7 @@ floci-az:
         # proxy-api-key: ...                     # sent as Authorization: Bearer
         # proxy-model: nomic-embed-text          # default: the vectorizer's modelName or deploymentId
         timeout-seconds: 30
+        allow-private-image-urls: false   # true: imageUrl queries may fetch from loopback and private addresses
 ```
 
 ## Key Environment Variables
@@ -174,6 +175,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_API_KEY` | unset | Sent to the proxy as `Authorization: Bearer` |
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_MODEL` | unset | Model to ask the proxy for; by default the vectorizer's own |
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_TIMEOUT_SECONDS` | `30` | How long an embedding call or an image download may take |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_ALLOW_PRIVATE_IMAGE_URLS` | `false` | Let `imageUrl` vector queries, and the redirects they follow, fetch from loopback, private and link-local addresses, which Azure cannot reach |
 | `FLOCI_AZ_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
 | `FLOCI_AZ_DOCKER_ENDPOINT_MODE` | `auto` | How sidecar containers are addressed: `auto` (container name or IP and internal port inside Docker, `localhost` and the published port otherwise) or `published` (the Docker daemon's host and the published port, for remote daemons such as docker-in-docker or kubedock) |
 | `FLOCI_AZ_DOCKER_RESOURCE_NAMESPACE` | _(unset)_ | Namespace inserted into the name of every container and volume floci-az creates (`floci-az-<ns>-...`) and added as the `floci_namespace` label, so parallel emulator instances on one Docker host don't collide |
