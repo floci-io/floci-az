@@ -143,7 +143,9 @@ starts at the filesystem; a path-style `/{account}/{filesystem}` request is a Bl
 
 The account also answers at the host-style address `{account}.blob.core.windows.net` (and the Data
 Lake Gen2 alias `{account}.dfs.core.windows.net`, which maps to the same blob backend) when the
-`Host` header is set, matching how the SDKs address storage endpoints.
+`Host` header is set, matching how the SDKs address storage endpoints. When TLS is enabled
+(`floci-az.tls.enabled=true`), the generated server certificate covers `*.blob.core.windows.net`
+and `*.dfs.core.windows.net`, and ARM `primaryEndpoints` advertises `https://` URLs.
 
 The Data Lake Gen2 (DFS) and Blob APIs share URL shapes, so floci-az tells them apart by the host, as
 Azure does: a host whose second label is `dfs` selects the DFS API. Any `{account}.dfs.{host}` works, so

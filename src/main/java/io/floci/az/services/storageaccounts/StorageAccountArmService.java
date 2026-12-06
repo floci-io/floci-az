@@ -468,19 +468,19 @@ public class StorageAccountArmService
         String accountId = existing.map(StorageAccountArmService::idOf).orElse(id.id());
         Map<String, Object> written = accounts.createOrUpdate(id,
                 ignored -> document(accountId, account, body, existingProperties, hnsEnabled,
-                        defaults.defaultLocation(req.scope()))).stored().value();
+                        defaults.defaultLocation(req.scope()), config.tls().enabled())).stored().value();
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
         syncAccessTier(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
         return Response.ok(written).build();
     }
 
-    private static Map<String, Object> document(String id, String account, Map<String, Object> body,
-                                                Map<String, Object> existingProperties,
-                                                boolean hnsEnabled, String defaultLocation) {
+    static Map<String, Object> document(String id, String account, Map<String, Object> body,
+                                        Map<String, Object> existingProperties,
+                                        boolean hnsEnabled, String defaultLocation, boolean tlsEnabled) {
         String location = ArmJson.string(body, "location", defaultLocation);
-        // Return domain-based storage endpoints so the azurerm provider can parse the account name. No port, so
-        // storage URLs use the standard HTTP port 80: test containers forward port 80 to the emulator via socat.
+        // Return domain-based storage endpoints so the azurerm provider and SDKs can parse the account name.
+        // Advertise HTTPS when TLS is enabled (standard port 443) and HTTP otherwise.
         Map<String, Object> resource = new LinkedHashMap<>();
         resource.put("id", id);
         resource.put("name", account);
@@ -505,11 +505,12 @@ public class StorageAccountArmService
         properties.put("encryption", encryption(ArmJson.cast(requested.get("encryption"))));
         properties.put("provisioningState", "Succeeded");
         properties.put("isHnsEnabled", hnsEnabled);
+        String scheme = tlsEnabled ? "https://" : "http://";
         properties.put("primaryEndpoints", Map.of(
-                "blob",  "http://" + account + ".blob.core.windows.net/",
-                "dfs",   "http://" + account + ".dfs.core.windows.net/",
-                "queue", "http://" + account + ".queue.core.windows.net/",
-                "table", "http://" + account + ".table.core.windows.net/"));
+                "blob",  scheme + account + ".blob.core.windows.net/",
+                "dfs",   scheme + account + ".dfs.core.windows.net/",
+                "queue", scheme + account + ".queue.core.windows.net/",
+                "table", scheme + account + ".table.core.windows.net/"));
         properties.put("primaryLocation", location);
         properties.put("statusOfPrimary", "available");
         resource.put("properties", properties);

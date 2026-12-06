@@ -136,7 +136,9 @@ public class TlsConfigSource implements ConfigSource {
 
     private static List<String> permittedDns() {
         List<String> dns = new ArrayList<>(List.of("localhost", WILDCARD_DOMAIN, "floci-az.io",
-                publicSuffix(CloudSuffix.KEYVAULT), publicSuffix(CloudSuffix.MHSM), publicSuffix(CloudSuffix.ACR)));
+                publicSuffix(CloudSuffix.KEYVAULT), publicSuffix(CloudSuffix.MHSM), publicSuffix(CloudSuffix.ACR),
+                publicSuffix(CloudSuffix.BLOB), publicSuffix(CloudSuffix.DFS),
+                publicSuffix(CloudSuffix.QUEUE), publicSuffix(CloudSuffix.TABLE)));
         // A Redis cache and an IoT hub are named in their own cloud (RedisCacheManager.azureHostName, a hub's
         // hostName), so the CA covers every cloud's suffix the catalog settles for them.
         CloudCatalog.all().forEach(cloud -> cloud.suffix(CloudSuffix.REDIS).ifPresent(dns::add));
@@ -341,7 +343,9 @@ public class TlsConfigSource implements ConfigSource {
                 WILDCARD_DOMAIN, "*." + WILDCARD_DOMAIN,
                 LEGACY_WILDCARD_DOMAIN, "*." + LEGACY_WILDCARD_DOMAIN,
                 "*." + publicSuffix(CloudSuffix.KEYVAULT), "*." + publicSuffix(CloudSuffix.MHSM),
-                "*." + publicSuffix(CloudSuffix.ACR)));
+                "*." + publicSuffix(CloudSuffix.ACR),
+                "*." + publicSuffix(CloudSuffix.BLOB), "*." + publicSuffix(CloudSuffix.DFS),
+                "*." + publicSuffix(CloudSuffix.QUEUE), "*." + publicSuffix(CloudSuffix.TABLE)));
         // A hub's service API answers on the hostName its own cloud gives it.
         iotHubSuffixes().forEach(suffix -> all.add("*." + suffix));
         all.add("host.docker.internal");
