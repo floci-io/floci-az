@@ -268,7 +268,7 @@ public class StorageAccountArmService
             case "PUT"    -> createOrUpdate(req, id);
             case "PATCH"  -> update(req, id);
             case "GET"    -> accounts.get(id)
-                    .map(stored -> Response.ok(stored.value()).build())
+                    .map(stored -> Response.ok(served(stored.value())).build())
                     .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
             case "DELETE" -> delete(id);
             default       -> Response.status(405).build();
@@ -435,7 +435,7 @@ public class StorageAccountArmService
     private List<Map<String, Object>> documents(ArmScope scope) {
         return accounts.list(scope).stream()
                 .sorted(Comparator.comparing(stored -> stored.id().canonicalKey()))
-                .map(Stored::value)
+                .map(stored -> served(stored.value()))
                 .toList();
     }
 
@@ -472,7 +472,7 @@ public class StorageAccountArmService
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
         syncAccessTier(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
-        return Response.ok(written).build();
+        return Response.ok(served(written)).build();
     }
 
     static Map<String, Object> document(String id, String account, Map<String, Object> body,
@@ -505,16 +505,41 @@ public class StorageAccountArmService
         properties.put("encryption", encryption(ArmJson.cast(requested.get("encryption"))));
         properties.put("provisioningState", "Succeeded");
         properties.put("isHnsEnabled", hnsEnabled);
-        String scheme = tlsEnabled ? "https://" : "http://";
-        properties.put("primaryEndpoints", Map.of(
-                "blob",  scheme + account + ".blob.core.windows.net/",
-                "dfs",   scheme + account + ".dfs.core.windows.net/",
-                "queue", scheme + account + ".queue.core.windows.net/",
-                "table", scheme + account + ".table.core.windows.net/"));
+        properties.put("primaryEndpoints", primaryEndpoints(account, tlsEnabled));
         properties.put("primaryLocation", location);
         properties.put("statusOfPrimary", "available");
         resource.put("properties", properties);
         return resource;
+    }
+
+    private static Map<String, Object> primaryEndpoints(String account, boolean tlsEnabled) {
+        String scheme = tlsEnabled ? "https://" : "http://";
+        return Map.of(
+                "blob",  scheme + account + ".blob.core.windows.net/",
+                "dfs",   scheme + account + ".dfs.core.windows.net/",
+                "queue", scheme + account + ".queue.core.windows.net/",
+                "table", scheme + account + ".table.core.windows.net/");
+    }
+
+    /** {@code resource} as served now: its {@code primaryEndpoints} follow the current TLS setting. */
+    private Map<String, Object> served(Map<String, Object> resource) {
+        return withPrimaryEndpoints(resource, config.tls().enabled());
+    }
+
+    /**
+     * A copy of a stored account whose {@code primaryEndpoints} use the scheme {@code tlsEnabled} selects, so an
+     * account persisted before TLS was turned on or off advertises the scheme the emulator serves now.
+     */
+    static Map<String, Object> withPrimaryEndpoints(Map<String, Object> resource, boolean tlsEnabled) {
+        Map<String, Object> properties = ArmJson.cast(resource.get("properties"));
+        if (!properties.containsKey("primaryEndpoints")) {
+            return resource;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(resource);
+        Map<String, Object> servedProperties = new LinkedHashMap<>(properties);
+        servedProperties.put("primaryEndpoints", primaryEndpoints(String.valueOf(resource.get("name")), tlsEnabled));
+        copy.put("properties", servedProperties);
+        return copy;
     }
 
     /** Lays {@code requested} over {@code target}, leaving out explicit nulls and the {@code readOnly} names. */
@@ -557,7 +582,7 @@ public class StorageAccountArmService
         Optional<Stored<Map<String, Object>>> updated = accounts.update(id, resource -> patched(resource, body));
         updated.ifPresent(stored -> syncAccessTier(stored.id().name(), ArmJson.cast(stored.value().get("properties"))));
         return updated
-                .map(stored -> Response.ok(stored.value()).build())
+                .map(stored -> Response.ok(served(stored.value())).build())
                 .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
     }
 

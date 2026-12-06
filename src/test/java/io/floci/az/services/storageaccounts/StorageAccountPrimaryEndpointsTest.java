@@ -40,4 +40,33 @@ class StorageAccountPrimaryEndpointsTest {
         assertEquals("https://flocitestsa.queue.core.windows.net/", endpoints.get("queue"));
         assertEquals("https://flocitestsa.table.core.windows.net/", endpoints.get("table"));
     }
+
+    @Test
+    void storedHttpEndpointsAreServedAsHttpsOnceTlsIsEnabled() {
+        Map<String, Object> stored = StorageAccountArmService.document(
+                ACCOUNT_ID, "flocitestsa", Map.of("location", "eastus"), Map.of(), false, "eastus", false);
+
+        Map<String, Object> served = StorageAccountArmService.withPrimaryEndpoints(stored, true);
+
+        Map<String, Object> endpoints = ArmJson.cast(ArmJson.cast(served.get("properties")).get("primaryEndpoints"));
+        assertEquals("https://flocitestsa.blob.core.windows.net/", endpoints.get("blob"));
+        assertEquals("https://flocitestsa.dfs.core.windows.net/", endpoints.get("dfs"));
+        assertEquals("https://flocitestsa.queue.core.windows.net/", endpoints.get("queue"));
+        assertEquals("https://flocitestsa.table.core.windows.net/", endpoints.get("table"));
+        Map<String, Object> storedEndpoints =
+                ArmJson.cast(ArmJson.cast(stored.get("properties")).get("primaryEndpoints"));
+        assertEquals("http://flocitestsa.blob.core.windows.net/", storedEndpoints.get("blob"));
+    }
+
+    @Test
+    void storedHttpsEndpointsAreServedAsHttpOnceTlsIsDisabled() {
+        Map<String, Object> stored = StorageAccountArmService.document(
+                ACCOUNT_ID, "flocitestsa", Map.of("location", "eastus"), Map.of(), false, "eastus", true);
+
+        Map<String, Object> served = StorageAccountArmService.withPrimaryEndpoints(stored, false);
+
+        Map<String, Object> endpoints = ArmJson.cast(ArmJson.cast(served.get("properties")).get("primaryEndpoints"));
+        assertEquals("http://flocitestsa.blob.core.windows.net/", endpoints.get("blob"));
+        assertEquals("http://flocitestsa.table.core.windows.net/", endpoints.get("table"));
+    }
 }
