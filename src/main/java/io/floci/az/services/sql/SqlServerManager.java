@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -28,7 +29,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * engine providers.
  *
  * <p>The image only lets the {@code sa} password be set, so the server's administrator login is created
- * inside SQL Server once it accepts logins, and a password change is applied there too. Those statements
+ * inside SQL Server once it accepts logins, and a password change is applied there too. The databases ARM
+ * creates and deletes are created and dropped there as well. Those statements
  * run through the image's own {@code sqlcmd}, with every value passed as an environment scripting
  * variable so no secret reaches the exec's argv. There is no JDBC driver on the runtime classpath.
  */
@@ -39,6 +41,8 @@ public class SqlServerManager {
 
     private static final int SQL_CONTAINER_PORT = 1433;
     private static final String SQLCMD = "/opt/mssql-tools18/bin/sqlcmd";
+    /** Below the 60 seconds {@code ContainerLifecycleManager.execInContainer} waits for a command. */
+    private static final String QUERY_TIMEOUT_SECONDS = "45";
     private static final String SA_LOGIN = "sa";
     /** What SQL Server logs before it exits when MSSQL_SA_PASSWORD breaks its password policy. */
     private static final String PASSWORD_POLICY_FAILURE = "Password validation failed";
@@ -47,6 +51,8 @@ public class SqlServerManager {
     private static final long PROBE_INTERVAL_MILLIS = 1_000L;
     /** How long a password change whose exec outlived its wait gets to land before it is reported unknown. */
     static final long UNSETTLED_CHANGE_WAIT_MILLIS = 30_000L;
+    /** SQL Server's own databases, which an ARM database never creates or drops. */
+    private static final Set<String> SYSTEM_DATABASES = Set.of("master", "tempdb", "model", "msdb");
 
     private final EmulatorConfig config;
     private final ContainerLifecycleManager containerManager;
@@ -273,6 +279,49 @@ public class SqlServerManager {
         return stored;
     }
 
+    /**
+     * Creates a database the ARM resource names, inside the running server, unless it exists already: a retry, or
+     * the replay after a start. The system databases are never created or dropped here.
+     *
+     * @throws SqlStartupException when SQL Server refuses the statement
+     */
+    public void createDatabase(SqlState.SqlServerEntry entry, String name) {
+        if (isSystemDatabase(name)) {
+            return;
+        }
+        ensureSucceeded(runAsSa(entry.containerId(), currentSaPassword(entry), databaseVariables(name),
+                "IF DB_ID(N'$(FLOCI_DB_NAME)') IS NULL CREATE DATABASE [$(FLOCI_DB)]"),
+            "create database '" + name + "'", entry.administratorLoginPassword());
+        LOG.infof("SQL database created: server=%s database=%s", entry.serverName(), name);
+    }
+
+    /**
+     * Drops a database the ARM resource named, inside the running server. Open connections are rolled back first
+     * ({@code SINGLE_USER WITH ROLLBACK IMMEDIATE}), as Azure's delete does not wait for clients to disconnect.
+     *
+     * @throws SqlStartupException when SQL Server refuses the statement
+     */
+    public void dropDatabase(SqlState.SqlServerEntry entry, String name) {
+        if (isSystemDatabase(name)) {
+            return;
+        }
+        ensureSucceeded(runAsSa(entry.containerId(), currentSaPassword(entry), databaseVariables(name),
+                "IF DB_ID(N'$(FLOCI_DB_NAME)') IS NOT NULL BEGIN "
+                    + "ALTER DATABASE [$(FLOCI_DB)] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                    + "DROP DATABASE [$(FLOCI_DB)]; END"),
+            "drop database '" + name + "'", entry.administratorLoginPassword());
+        LOG.infof("SQL database dropped: server=%s database=%s", entry.serverName(), name);
+    }
+
+    /** The name twice: escaped for {@code [...]} and for {@code N'...'}, since one variable cannot serve both. */
+    private static Map<String, String> databaseVariables(String name) {
+        return Map.of("FLOCI_DB", bracketed(name), "FLOCI_DB_NAME", quoted(name));
+    }
+
+    private static boolean isSystemDatabase(String name) {
+        return SYSTEM_DATABASES.contains(name.toLowerCase());
+    }
+
     public void stopServer(SqlState.SqlServerEntry entry) {
         if (entry.containerId() == null) return;
         LOG.infof("Stopping SQL Server container: server=%s containerId=%s",
@@ -420,8 +469,10 @@ public class SqlServerManager {
         List<String> env = new ArrayList<>();
         env.add("SQLCMDPASSWORD=" + saPassword);
         variables.forEach((name, value) -> env.add(name + "=" + value));
+        // The query timeout ends a statement before execInContainer stops waiting for it: sqlcmd cancels it and
+        // SQL Server rolls it back, so a batch reported unfinished or failed never completes later.
         return containerManager.execInContainer(containerId, env,
-            SQLCMD, "-C", "-S", "localhost", "-U", SA_LOGIN, "-l", "5", "-b", "-Q", sql);
+            SQLCMD, "-C", "-S", "localhost", "-U", SA_LOGIN, "-l", "5", "-t", QUERY_TIMEOUT_SECONDS, "-b", "-Q", sql);
     }
 
     private static void ensureSucceeded(ContainerLifecycleManager.ExecResult result, String action,
