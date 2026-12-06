@@ -876,15 +876,21 @@ resource "azurerm_eventgrid_system_topic" "st" {
   }
 }
 
-# An event subscription on the system topic, delivering blob-created events to the Service Bus topic. floci-az
-# raises no events, so nothing is delivered; azurerm still writes it, reads it back (with getFullUrl, which answers
-# 400 for a destination other than a WebHook) and a plan after apply checks it.
+# An event subscription on the system topic, delivering blob-created events to the storage queue. floci-az raises
+# no events, so nothing is delivered; azurerm still writes it, reads it back (with getFullUrl, which answers 400 for
+# a destination other than a WebHook) and a plan after apply checks it. The destination is the storage queue rather
+# than the Service Bus topic because the Service Bus namespace is destroyed by an earlier test, which would take the
+# subscription with it.
 resource "azurerm_eventgrid_system_topic_event_subscription" "sts" {
-  name                          = "floci-test-systopic-sub"
-  system_topic                  = azurerm_eventgrid_system_topic.st.name
-  resource_group_name           = azurerm_resource_group.rg.name
-  service_bus_topic_endpoint_id = azurerm_servicebus_topic.sb.id
-  included_event_types          = ["Microsoft.Storage.BlobCreated"]
+  name                 = "floci-test-systopic-sub"
+  system_topic         = azurerm_eventgrid_system_topic.st.name
+  resource_group_name  = azurerm_resource_group.rg.name
+  included_event_types = ["Microsoft.Storage.BlobCreated"]
+
+  storage_queue_endpoint {
+    storage_account_id = azurerm_storage_account.sa.id
+    queue_name         = azurerm_storage_queue.sq.name
+  }
 
   subject_filter {
     subject_begins_with = "/blobServices/default/containers/uploads/"
