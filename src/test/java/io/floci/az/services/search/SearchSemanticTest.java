@@ -15,6 +15,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -124,6 +125,24 @@ class SearchSemanticTest {
         assertThat(unranked.documents().getFirst().reranker(), nullValue());
         assertThat(unranked.documents().getFirst().captions(), nullValue());
         assertThat(unranked.answers(), hasSize(0));
+    }
+
+    @Test
+    void anAnswerMayComeFromPastTheCaptionAndHiddenFieldsAreNeverShown() {
+        Map<String, Object> definition = Map.of("name", "s",
+                "fields", List.of(Map.of("name", "about", "type", "Edm.String"),
+                        Map.of("name", "secret", "type", "Edm.String", "retrievable", false)),
+                "semantic", Map.of("configurations", List.of(Map.of("name", "main", "prioritizedFields", Map.of(
+                        "prioritizedContentFields", List.of(Map.of("fieldName", "about"),
+                                Map.of("fieldName", "secret")))))));
+        Request read = SearchSemantic.read(Map.of("search", "where is the quiet harbour", "answers", "extractive",
+                "captions", "extractive"), definition, true);
+        assertThat(read.fields().content(), contains("about"));
+        String filler = "Nothing to see in this sentence at all. ".repeat(10);
+        Result result = SearchSemantic.rerank(read, List.of("a"), List.of(1.0), Map.of("a", Map.of(
+                "about", filler + "The quiet harbour is to the north.", "secret", "The quiet harbour code is 1234.")));
+        assertThat(result.answers().getFirst().get("text"), equalTo("The quiet harbour is to the north."));
+        assertThat(String.valueOf(result.documents().getFirst().captions()), not(containsString("1234")));
     }
 
     @Test

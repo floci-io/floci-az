@@ -565,6 +565,12 @@ public class SearchDocuments {
      */
     private static void checkVectors(int i, Map<String, Object> document, List<Map<String, Object>> fields) {
         for (Map<String, Object> field : fields) {
+            // A vector under a complex field is checked too, as the Solr schema indexes it there.
+            if ("Edm.ComplexType".equals(field.get("type")) && document.get((String) field.get("name"))
+                    instanceof Map<?, ?> nested && field.get("fields") instanceof List<?> subFields) {
+                checkVectors(i, cast(nested), subFields.stream().map(SearchDocuments::cast).toList());
+                continue;
+            }
             if (!(field.get("dimensions") instanceof Number dimensions)
                     || !(document.get((String) field.get("name")) instanceof List<?> vector)) {
                 continue;

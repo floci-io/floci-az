@@ -448,6 +448,14 @@ public interface EmulatorConfig {
         /** How long a call to an embedding endpoint or an image URL may take. */
         @WithDefault("30")
         int timeoutSeconds();
+
+        /**
+         * {@code false}: an {@code imageUrl} query, and each redirect it follows, may lead only to public addresses,
+         * as Azure, fetching from the internet, reaches no private network. {@code true} lets it reach loopback and
+         * private addresses too, for images served on the developer's machine or network.
+         */
+        @WithDefault("false")
+        boolean allowPrivateImageUrls();
     }
 
     /**

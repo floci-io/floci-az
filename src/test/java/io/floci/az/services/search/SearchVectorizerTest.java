@@ -41,8 +41,8 @@ class SearchVectorizerTest {
     private static final VectorField FIELD = new VectorField("v", "_vec_v", 4, "Edm.Single", "cosine", "p", true,
             false);
 
-    private final SearchVectorizer vectorizer = new SearchVectorizer(
-            Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS));
+    private final EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+    private final SearchVectorizer vectorizer = new SearchVectorizer(config);
     private final List<String> received = new ArrayList<>();
     private HttpServer server;
     private String base;
@@ -76,7 +76,14 @@ class SearchVectorizerTest {
         server.createContext("/infinite", exchange -> answer(exchange, 200,
                 "{\"values\": [{\"recordId\": \"0\", \"data\": {\"vector\": [1e999, 0, 0, 0]}}]}"));
         server.createContext("/image.png", exchange -> answer(exchange, 200, "not really a png"));
+        server.createContext("/moved", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/image.png");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
         server.start();
+        // The endpoint is on loopback, which image URLs reach only when allowed.
+        Mockito.when(config.services().search().vectorizer().allowPrivateImageUrls()).thenReturn(true);
         base = "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
@@ -139,6 +146,7 @@ class SearchVectorizerTest {
         Map<String, Object> vision = definition(mocked("aiServicesVision"));
         List<Number> image = vectorizer.embed(vision, wide, new Input("imageBinary", "bm90IHJlYWxseSBhIHBuZw=="));
         assertThat(vectorizer.embed(vision, wide, new Input("imageUrl", base + "/image.png")), equalTo(image));
+        assertThat(vectorizer.embed(vision, wide, new Input("imageUrl", base + "/moved")), equalTo(image));
         assertThat(image, not(equalTo(apple)));
     }
 
@@ -174,6 +182,9 @@ class SearchVectorizerTest {
     void whatAnIndexOrEndpointGetsWrongIsABadGatewayNotACrash() {
         Map<String, Object> badHeader = Map.of("name", "z", "kind", "customWebApi", "customWebApiParameters",
                 Map.of("uri", base + "/embed", "httpHeaders", Map.of("Host", "elsewhere")));
+        Refused hidden = assertThrows(Refused.class, () -> vectorizer.embed(definition(
+                customWebApi("http:no-host?code=hunter2")), FIELD, new Input("text", "hello")));
+        assertThat(String.valueOf(hidden.response().getEntity()), not(containsString("hunter2")));
         for (Map<String, Object> broken : List.of(badHeader, customWebApi("http:no-host"),
                 customWebApi(base + "/infinite"),
                 Map.<String, Object>of("name", "z", "kind", "openAICompatible", "openAICompatibleParameters",
@@ -197,6 +208,22 @@ class SearchVectorizerTest {
         assertThat(SearchVectorizer.duration("PT-5S"), equalTo(Duration.ofSeconds(1)));
         assertThat(SearchVectorizer.duration("PT10H"), equalTo(SearchVectorizer.MAX_TIMEOUT));
         assertThat(SearchVectorizer.duration("soon"), equalTo(Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void anImageUrlReachesOnlyPublicAddressesUnlessPrivateOnesAreAllowed() throws Exception {
+        Mockito.when(config.services().search().vectorizer().allowPrivateImageUrls()).thenReturn(false);
+        Refused local = assertThrows(Refused.class, () -> vectorizer.embed(definition(mocked("aiServicesVision")),
+                FIELD, new Input("imageUrl", base + "/image.png")));
+        assertThat(local.response().getStatus(), equalTo(400));
+        assertThat(String.valueOf(local.response().getEntity()), containsString("allow-private-image-urls"));
+        for (String address : List.of("127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+                "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1")) {
+            assertThat(address, SearchVectorizer.publicAddress(InetAddress.getByName(address)), equalTo(false));
+        }
+        for (String address : List.of("8.8.8.8", "100.128.0.1", "2606:4700::1111")) {
+            assertThat(address, SearchVectorizer.publicAddress(InetAddress.getByName(address)), equalTo(true));
+        }
     }
 
     @Test

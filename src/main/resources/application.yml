@@ -384,6 +384,7 @@ floci-az:
         # proxy-api-key:                         # sent as Authorization: Bearer
         # proxy-model:                           # default: the vectorizer's modelName or deploymentId
         timeout-seconds: 30   # for an embedding call or an image URL
+        allow-private-image-urls: false   # true: imageUrl queries may fetch from loopback and private addresses
     iothub:
       enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
       mqtt:

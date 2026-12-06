@@ -13,7 +13,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -68,6 +70,8 @@ public class SearchVectorizer {
     static final int MAX_IMAGE_BYTES = 16 * 1024 * 1024;
     /** The largest answer an embedding endpoint may give: far more than a 4096-dimension vector needs. */
     static final int MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+    /** The most redirects an image URL is followed through. */
+    private static final int MAX_REDIRECTS = 5;
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     /** The longest timeout a vectorizer may set: Learn's limit for a custom Web API call, 230 seconds. */
     static final Duration MAX_TIMEOUT = Duration.ofSeconds(230);
@@ -85,6 +89,11 @@ public class SearchVectorizer {
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+    /** For image URLs: redirects are followed by {@link #imageBytes}, which checks where each one leads. */
+    private final HttpClient images = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
     @Inject
@@ -205,24 +214,32 @@ public class SearchVectorizer {
         } catch (IllegalArgumentException e) {
             throw SearchVectors.invalid("The 'url' of a vector query is not a valid URL: '" + input.value() + "'.");
         }
-        if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())
-                || uri.getHost() == null) {
-            throw SearchVectors.invalid("The 'url' of a vector query must be an http or https URL: '"
-                    + input.value() + "'.");
-        }
-        HttpRequest request;
+        long deadline = System.nanoTime() + timeout().toNanos();
         try {
-            request = HttpRequest.newBuilder(uri).timeout(timeout()).GET().build();
-        } catch (IllegalArgumentException e) {
-            throw SearchVectors.invalid("The 'url' of a vector query is not a valid URL: '" + input.value() + "'.");
-        }
-        try {
-            Fetched fetched = fetch(request, MAX_IMAGE_BYTES, timeout());
-            if (fetched.status() / 100 != 2) {
-                throw SearchVectors.invalid("Could not download the image at '" + input.value()
-                        + "': it answered status code '" + fetched.status() + "'.");
+            // Redirects are followed here, not by the client, so each address they lead to is checked too.
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                HttpRequest request = imageRequest(uri, input.value());
+                Duration left = Duration.ofNanos(deadline - System.nanoTime());
+                if (left.isNegative() || left.isZero()) {
+                    throw new TimeoutException();
+                }
+                Fetched fetched = fetch(images, request, MAX_IMAGE_BYTES, left);
+                if (fetched.status() / 100 == 3 && fetched.location() != null) {
+                    try {
+                        uri = uri.resolve(fetched.location());
+                    } catch (IllegalArgumentException e) {
+                        break;
+                    }
+                    continue;
+                }
+                if (fetched.status() / 100 != 2) {
+                    throw SearchVectors.invalid("Could not download the image at '" + input.value()
+                            + "': it answered status code '" + fetched.status() + "'.");
+                }
+                return fetched.body();
             }
-            return fetched.body();
+            throw SearchVectors.invalid("Could not download the image at '" + input.value() + "': it redirected"
+                    + " more than " + MAX_REDIRECTS + " times, or to no valid URL.");
         } catch (IOException e) {
             throw SearchVectors.invalid("Could not download the image at '" + input.value() + "': it could not be"
                     + " reached, was cut off, or is larger than " + MAX_IMAGE_BYTES + " bytes.");
@@ -235,8 +252,57 @@ public class SearchVectorizer {
         }
     }
 
-    /** A response's status, and its body when the status is a success. */
-    private record Fetched(int status, byte[] body) {
+    /**
+     * A request for an image at {@code uri}, checked first: an http or https URL whose host, unless
+     * {@code allow-private-image-urls} is set, resolves to public addresses only, as Azure, which fetches from the
+     * internet, can reach no private network.
+     */
+    private HttpRequest imageRequest(URI uri, String sent) {
+        if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())
+                || uri.getHost() == null) {
+            throw SearchVectors.invalid("The 'url' of a vector query must be an http or https URL: '" + sent + "'.");
+        }
+        if (!config.services().search().vectorizer().allowPrivateImageUrls()) {
+            InetAddress[] addresses;
+            try {
+                addresses = InetAddress.getAllByName(uri.getHost());
+            } catch (UnknownHostException e) {
+                throw SearchVectors.invalid("Could not download the image at '" + sent + "': its host '"
+                        + uri.getHost() + "' is not known.");
+            }
+            for (InetAddress address : addresses) {
+                if (!publicAddress(address)) {
+                    throw SearchVectors.invalid("Could not download the image at '" + sent + "': '" + uri.getHost()
+                            + "' is a loopback, private or link-local address, which Azure cannot reach. Set"
+                            + " floci-az.services.search.vectorizer.allow-private-image-urls to fetch from it.");
+                }
+            }
+        }
+        try {
+            return HttpRequest.newBuilder(uri).timeout(timeout()).GET().build();
+        } catch (IllegalArgumentException e) {
+            throw SearchVectors.invalid("The 'url' of a vector query is not a valid URL: '" + sent + "'.");
+        }
+    }
+
+    /**
+     * Whether an address is on the public internet: not loopback, unspecified, link-local (cloud metadata),
+     * site-local, unique-local (fc00::/7), shared (100.64.0.0/10) or multicast.
+     */
+    static boolean publicAddress(InetAddress address) {
+        if (address.isLoopbackAddress() || address.isAnyLocalAddress() || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress() || address.isMulticastAddress()) {
+            return false;
+        }
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc) {
+            return false;
+        }
+        return bytes.length != 4 || (bytes[0] & 0xff) != 100 || (bytes[1] & 0xc0) != 64;
+    }
+
+    /** A response's status, its body when the status is a success, and where a redirect points. */
+    private record Fetched(int status, byte[] body, String location) {
     }
 
     /**
@@ -246,15 +312,16 @@ public class SearchVectorizer {
      * @throws IOException      the request failed, or the body was cut off or larger than {@code limit}
      * @throws TimeoutException the answer did not arrive in full within {@code deadline}
      */
-    private Fetched fetch(HttpRequest request, int limit, Duration deadline)
+    private Fetched fetch(HttpClient client, HttpRequest request, int limit, Duration deadline)
             throws IOException, TimeoutException, InterruptedException {
         HttpResponse.BodyHandler<byte[]> handler = info -> info.statusCode() / 100 != 2
                 ? HttpResponse.BodySubscribers.replacing(new byte[0])
                 : HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), limit).apply(info);
-        CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(request, handler);
+        CompletableFuture<HttpResponse<byte[]>> future = client.sendAsync(request, handler);
         try {
             HttpResponse<byte[]> response = future.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
-            return new Fetched(response.statusCode(), response.body());
+            return new Fetched(response.statusCode(), response.body(),
+                    response.headers().firstValue("Location").orElse(null));
         } catch (ExecutionException e) {
             throw e.getCause() instanceof IOException failed ? failed : new IOException(e.getCause());
         } catch (TimeoutException | InterruptedException e) {
@@ -394,13 +461,13 @@ public class SearchVectorizer {
         try {
             URI target = URI.create(uri);
             if (target.getHost() == null) {
-                throw unreachable("its URI '" + uri + "' is not valid");
+                throw unreachable("its URI '" + SearchVectorizerSecrets.redactedUri(uri) + "' is not valid");
             }
             request = HttpRequest.newBuilder(target).timeout(timeout)
                     .header("Content-Type", "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)));
         } catch (IllegalArgumentException | JacksonException e) {
-            throw unreachable("its URI '" + uri + "' is not valid");
+            throw unreachable("its URI '" + SearchVectorizerSecrets.redactedUri(uri) + "' is not valid");
         }
         try {
             headers.forEach(request::header);
@@ -408,7 +475,7 @@ public class SearchVectorizer {
             throw unreachable("its headers cannot be sent (" + e.getMessage() + ")");
         }
         try {
-            Fetched fetched = fetch(request.build(), MAX_ANSWER_BYTES, timeout);
+            Fetched fetched = fetch(http, request.build(), MAX_ANSWER_BYTES, timeout);
             if (fetched.status() / 100 != 2) {
                 throw new Refused(SearchErrors.error(502, SearchErrors.NO_CODE, "Could not complete vectorization"
                         + " action. The vectorization endpoint returned status code '" + fetched.status()
@@ -416,7 +483,9 @@ public class SearchVectorizer {
             }
             return MAPPER.readTree(fetched.body());
         } catch (IOException | JacksonException e) {
-            LOG.debugv("Search: vectorization endpoint {0} failed: {1}", uri, e.getMessage());
+            // The URI's sensitive query values are left out, as an index read leaves them out.
+            LOG.debugv("Search: vectorization endpoint {0} failed: {1}", SearchVectorizerSecrets.redactedUri(uri),
+                    e.getMessage());
             throw unreachable("it could not be reached, did not answer JSON, or answered more than "
                     + MAX_ANSWER_BYTES + " bytes");
         } catch (TimeoutException e) {
