@@ -55,6 +55,7 @@ NAMESPACES = [
     "Microsoft.DBforPostgreSQL",
     "Microsoft.Devices",
     "Microsoft.EventGrid",
+    "Microsoft.EventHub",
     "Microsoft.Insights",
     "Microsoft.KeyVault",
     "Microsoft.ManagedIdentity",
