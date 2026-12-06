@@ -255,7 +255,9 @@ A request that fails is answered `403 AuthenticationFailed`, with the request id
 message, and (Blob and Queue) an `AuthenticationErrorDetail` that names the string the emulator signed.
 The account is the one the URL addresses: a header that names another account fails. For path-style
 URLs the account name appears twice in the canonicalized resource (`/devstoreaccount1/devstoreaccount1/...`),
-as for the Azure storage emulators. Queue and Table service SAS are not verified.
+as for the Azure storage emulators. Queue and Table service SAS are verified only with
+`parity-overrides.strict-storage-access` (Access checks in [Queue](queue.md#access-checks) and
+[Table](table.md#access-checks)).
 
 ## Access checks
 
@@ -289,8 +291,9 @@ Put Block From URL) is read with the destination request's Shared Key or Bearer 
 account, or anonymously when the source container's public access level allows it; else the copy gets
 `403 CannotVerifyCopySource`.
 
-The 403 codes follow Azurite. Shared Key date checks and Queue and Table refusals stay with
-`strict-storage-keys` ([Account keys](#account-keys)).
+The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-keys`
+([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch
+([Queue](queue.md#access-checks), [Table](table.md#access-checks)).
 
 ## Intentional deviations
 

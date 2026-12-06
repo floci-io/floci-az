@@ -151,10 +151,11 @@ floci-az:
     #                               # or a data sink another setting of the resource uses for the same category
     #                               # is refused as Azure refuses it
     # strict-storage-access: true   # FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS; default on from strict.
-    #                               # Blob refuses anonymous requests the container's public access level does
-    #                               # not allow (403 AuthorizationFailure), unsigned Shared Key and account SAS,
-    #                               # a SAS whose signature does not match on any operation, and a Bearer token
-    #                               # the emulator's Entra did not issue for storage
+    #                               # Blob, Queue and Table refuse anonymous requests (Blob serves those its
+    #                               # container's public access level allows) with 403 AuthorizationFailure,
+    #                               # unsigned Shared Key and account SAS, a service SAS whose signature does
+    #                               # not match or that does not grant the operation, and a Bearer token the
+    #                               # emulator's Entra did not issue for storage
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound

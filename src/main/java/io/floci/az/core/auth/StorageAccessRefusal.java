@@ -15,7 +15,10 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
 
     private static final String AUTHENTICATION_FAILED = "AuthenticationFailed";
 
-    /** No credential authorizes the request (anonymous, or a service SAS where none is accepted). */
+    /**
+     * No credential authorizes the request: an anonymous Blob or Table request, or a service SAS where none is
+     * accepted. Queue answers an anonymous request {@code AuthenticationFailed}, as Azurite does.
+     */
     public static StorageAccessRefusal authorizationFailure() {
         return new StorageAccessRefusal(Response.Status.FORBIDDEN.getStatusCode(), "AuthorizationFailure",
                 "This request is not authorized to perform this operation.", Optional.empty());
