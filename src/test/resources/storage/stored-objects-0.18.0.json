@@ -1,0 +1,35 @@
+{
+  "acct/container/text.txt" : {
+    "key" : "acct/container/text.txt",
+    "data" : "aGVsbG8sIGZsb2NpCg==",
+    "metadata" : { },
+    "lastModified" : "2026-01-02T03:04:05Z",
+    "etag" : "etag-text"
+  },
+  "acct/container/empty" : {
+    "key" : "acct/container/empty",
+    "data" : "",
+    "metadata" : {
+      "k" : ""
+    },
+    "lastModified" : "1970-01-01T00:00:00Z",
+    "etag" : null
+  },
+  "acct/container/binary.bin" : {
+    "key" : "acct/container/binary.bin",
+    "data" : "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
+    "metadata" : {
+      "Content-Type" : "application/octet-stream",
+      "x-ms-meta-owner" : "ünïcødé ✓"
+    },
+    "lastModified" : "2026-11-30T12:34:56.123456789Z",
+    "etag" : "\"0x8DD1A2B3C4D5E6F\""
+  },
+  "acct/container/nulls" : {
+    "key" : "acct/container/nulls",
+    "data" : null,
+    "metadata" : null,
+    "lastModified" : null,
+    "etag" : null
+  }
+}
