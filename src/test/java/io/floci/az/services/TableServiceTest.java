@@ -171,6 +171,19 @@ public class TableServiceTest {
     }
 
     @Test
+    void aBadEntityOnAMissingTableIsStillTableNotFound() {
+        insertEntity("NeverCreated", "{\"PartitionKey\":\"p\"}")
+            .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+        insertEntity("NeverCreated", "not json")
+            .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+        given()
+            .contentType("application/json")
+            .body("not json")
+            .when().put("/{account}/NeverCreated(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+    }
+
+    @Test
     void entityOperationsOnMissingTableReturnTableNotFound() {
         insertEntity("NeverCreated", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
             .then()

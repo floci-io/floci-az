@@ -106,6 +106,18 @@ class QueueStrictAuthTest {
     }
 
     @Test
+    void accessIsCheckedBeforeTheQueueIsLookedUp() {
+        given().get("/" + ENDPOINT + "/ghost-q/messages").then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("queue-a", "rp")).get("/" + ENDPOINT + "/ghost-q/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("ghost-q", "a")).get("/" + ENDPOINT + "/ghost-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        signed("GET", "/ghost-q/messages", Map.of(), null, DEV_KEY).get("/" + ENDPOINT + "/ghost-q/messages")
+                .then().statusCode(404).body(containsString("QueueNotFound"));
+    }
+
+    @Test
     void aServiceSasForOneQueueDoesNotOpenAnother() {
         createQueue("queue-a");
         createQueue("queue-b");

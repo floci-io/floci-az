@@ -155,6 +155,65 @@ class TableStrictAuthTest {
     }
 
     @Test
+    void accessIsCheckedBeforeTheTableIsLookedUp() {
+        Map<String, String> ranged = serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b"));
+
+        given().queryParams(ranged).get(BASE + "/ghost(PartitionKey='z',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(ranged).contentType(JSON).body("{\"PartitionKey\":\"z\",\"RowKey\":\"1\"}")
+                .post(BASE + "/ghost").then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(ranged).contentType(JSON).header("If-Match", "*")
+                .body("{\"PartitionKey\":\"z\",\"RowKey\":\"1\"}")
+                .put(BASE + "/ghost(PartitionKey='a',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(serviceSas("tablea", "r", Map.of())).get(BASE + "/ghost")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(serviceSas("ghost", "r", Map.of()))
+                .delete(BASE + "/ghost(PartitionKey='a',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        Map<String, String> tampered = new HashMap<>(serviceSas("ghost", "r", Map.of()));
+        tampered.put("sp", "raud");
+        given().queryParams(tampered).get(BASE + "/ghost").then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        given().get(BASE + "/ghost").then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().delete(BASE + "/Tables('ghost')").then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+        given().get(BASE + "/ghost?comp=acl").then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void aGrantedRequestOnAMissingTableIsNotFound() {
+        given().queryParams(serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b")))
+                .get(BASE + "/ghost(PartitionKey='a',RowKey='1')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b")))
+                .contentType(JSON).body("{\"PartitionKey\":\"a\",\"RowKey\":\"1\"}")
+                .post(BASE + "/ghost").then().statusCode(404).body(containsString("TableNotFound"));
+        signed("GET", "ghost", null, null, DEV_KEY).get(BASE + "/ghost")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        signed("DELETE", "Tables%28%27ghost%27%29", null, null, DEV_KEY).delete(BASE + "/Tables('ghost')")
+                .then().statusCode(404).body(containsString("ResourceNotFound"));
+    }
+
+    @Test
+    void aBatchChecksEveryOperationBeforeRunningAny() {
+        Map<String, String> sas = serviceSas("ghost", "a", Map.of());
+        String batch = "--batch_g\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_g\r\n\r\n"
+                + "--changeset_g\r\n" + operation("POST", "ghost", "{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}")
+                + "--changeset_g\r\n" + operation("DELETE", "ghost(PartitionKey='p',RowKey='seed')", "")
+                + "--changeset_g--\r\n--batch_g--\r\n";
+
+        given().queryParams(sas).contentType("multipart/mixed; boundary=batch_g")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch")
+                .then().statusCode(202)
+                .body(containsString("403 Forbidden"))
+                .body(containsString("1:This request is not authorized"))
+                .body(containsString("AuthorizationPermissionMismatch"))
+                .body(not(containsString("TableNotFound")));
+    }
+
+    @Test
     void aBatchNeedsEveryOperationsPermission() {
         createTable("batched");
         insert("batched", "p", "seed");

@@ -230,20 +230,61 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     ? queryEntities(request, tableName)
                     : getEntity(request, tableName, pkRkPart);
         }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return mutate(() -> {
+                if (!tableExists(request.accountName(), tableName)) {
+                    return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+                }
+                return deleteEntity(request, tableName, pkRkPart);
+            });
+        }
+        byte[] body = readBody(request);
+        // Azure checks the SAS key range before it looks for the table; the path keys were checked by the gate.
+        Optional<StorageAccessRefusal> outsideRange = bodyKeyRangeRefusal(request, body);
+        if (outsideRange.isPresent()) {
+            return outsideRange.get().toOData();
+        }
         return mutate(() -> {
             if (!tableExists(request.accountName(), tableName)) {
                 return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
-            if ("POST".equalsIgnoreCase(method)) {
-                return pkRkPart.isEmpty()
-                        ? insertEntity(request, tableName)
-                        : updateEntity(request, tableName, pkRkPart, method);
+            if ("POST".equalsIgnoreCase(method) && pkRkPart.isEmpty()) {
+                return insertEntity(request, tableName, body);
             }
-            if ("DELETE".equalsIgnoreCase(method)) {
-                return deleteEntity(request, tableName, pkRkPart);
-            }
-            return updateEntity(request, tableName, pkRkPart, method);
+            return updateEntity(request, tableName, pkRkPart, method, body);
         });
+    }
+
+    private static byte[] readBody(AzureRequest request) {
+        if (request.bodyStream() == null) {
+            return new byte[0];
+        }
+        try {
+            return request.bodyStream().readAllBytes();
+        } catch (IOException e) {
+            LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
+            return new byte[0];
+        }
+    }
+
+    /**
+     * The key range refusal for the partition and row keys an entity body names. A body that is not JSON or lacks
+     * either key is left for the operation to answer, after the table lookup, as before.
+     */
+    private Optional<StorageAccessRefusal> bodyKeyRangeRefusal(AzureRequest request, byte[] body) {
+        Map<?, ?> entity;
+        try {
+            entity = objectMapper.readValue(body, Map.class);
+        } catch (JacksonException e) {
+            return Optional.empty();
+        }
+        if (entity == null) {
+            return Optional.empty();
+        }
+        if (!(entity.get("PartitionKey") instanceof String pk) || !(entity.get("RowKey") instanceof String rk)) {
+            return Optional.empty();
+        }
+        return accessGate.keyRangeRefusal(request, pk, rk);
     }
 
     /**
@@ -483,19 +524,15 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     // Entity CRUD
     // -------------------------------------------------------------------------
 
-    private Response insertEntity(AzureRequest request, String tableName) {
+    private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
         try {
-            Map<String, Object> entity = new LinkedHashMap<>(objectMapper.readValue(request.bodyStream(), Map.class));
+            Map<String, Object> entity = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
             String pk = (String) entity.get("PartitionKey");
             String rk = (String) entity.get("RowKey");
             if (pk == null || rk == null) {
                 return new AzureErrorResponse("PropertiesNeedValue",
                         "PartitionKey and RowKey are required.")
                         .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
-            }
-            Optional<StorageAccessRefusal> outsideRange = accessGate.keyRangeRefusal(request, pk, rk);
-            if (outsideRange.isPresent()) {
-                return outsideRange.get().toOData();
             }
             String key = TableEntityKeys.entityKey(pk, rk);
             String storeKey = objKey(request.accountName(), tableName, key);
@@ -712,9 +749,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * Feature 4: updateEntity with ETag checking.
      * PUT = full replace; MERGE/PATCH = partial merge.
      */
-    private Response updateEntity(AzureRequest request, String tableName, String pkRkPart, String method) {
+    private Response updateEntity(AzureRequest request, String tableName, String pkRkPart, String method,
+                                  byte[] body) {
         try {
-            Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(request.bodyStream(), Map.class));
+            Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
             String pk = (String) incoming.get("PartitionKey");
             String rk = (String) incoming.get("RowKey");
             if (pk == null || rk == null) {
@@ -727,10 +765,6 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("PropertiesNeedValue",
                         "PartitionKey and RowKey are required.")
                         .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
-            }
-            Optional<StorageAccessRefusal> outsideRange = accessGate.keyRangeRefusal(request, pk, rk);
-            if (outsideRange.isPresent()) {
-                return outsideRange.get().toOData();
             }
             String key = TableEntityKeys.entityKey(pk, rk);
             String storeKey = objKey(request.accountName(), tableName, key);
@@ -987,15 +1021,21 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 int failedIdx = -1;
                 Response failedResponse = null;
 
+                // Azure authorizes every operation before it runs any, so a refusal wins over a missing table.
                 for (int i = 0; i < ops.size(); i++) {
                     BatchOp op = ops.get(i);
                     Optional<StorageAccessRefusal> refusedOp = accessGate.batchOperationRefusal(request,
                             op.tableName(), op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch(),
                             table -> tableAcl(op.accountName(), table));
-                    Response opResponse = refusedOp.isPresent()
-                            ? refusedOp.get().toOData()
-                            : executeBatchOp(op.accountName(), op.tableName(),
-                                    op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch());
+                    if (refusedOp.isPresent()) {
+                        return buildErrorBatchResponse(i, refusedOp.get().toOData());
+                    }
+                }
+
+                for (int i = 0; i < ops.size(); i++) {
+                    BatchOp op = ops.get(i);
+                    Response opResponse = executeBatchOp(op.accountName(), op.tableName(),
+                            op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch());
                     results.add(opResponse);
                     if (opResponse.getStatus() >= 400) {
                         failed = true;
