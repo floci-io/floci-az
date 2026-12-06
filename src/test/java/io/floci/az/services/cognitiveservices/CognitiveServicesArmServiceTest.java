@@ -341,4 +341,24 @@ class CognitiveServicesArmServiceTest {
         given().get(account("rg", "aoai") + API).then().statusCode(200)
             .body("identity.principalId", equalTo(principal));
     }
+
+    /** Broken JSON is refused before anything is written, so the account and deployment keep their settings. */
+    @Test
+    void brokenJsonIsRefusedAndNothingIsReset() {
+        put(account("rg", "aoai"), AZURERM_OPENAI_BODY).then().statusCode(201);
+        put(account("rg", "aoai") + "/deployments/chat", DEPLOYMENT_BODY).then().statusCode(201);
+
+        put(account("rg", "aoai"), "{\"properties\":").then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestContent"));
+        given().contentType("application/json").body("{\"tags\":").when().patch(account("rg", "aoai") + API)
+            .then().statusCode(400);
+        put(account("rg", "aoai") + "/deployments/chat", "{\"sku\":").then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestContent"));
+
+        given().get(account("rg", "aoai") + API).then().statusCode(200)
+            .body("properties.customSubDomainName", equalTo("aoai-demo"))
+            .body("tags.env", equalTo("test"));
+        given().get(account("rg", "aoai") + "/deployments/chat" + API).then().statusCode(200)
+            .body("properties.model.name", equalTo("gpt-35-turbo"));
+    }
 }

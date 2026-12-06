@@ -207,7 +207,21 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
         }
     }
 
+    /**
+     * Every write parses its body strictly: a body that is not a JSON object answers ARM's
+     * {@code 400 InvalidRequestContent} before anything is stored, rather than reading as empty and resetting the
+     * resource's settings.
+     */
     private Response dispatch(AzureRequest req, String path, String method, String sub) {
+        try {
+            return route(req, path, method, sub);
+        } catch (ArmJson.InvalidBodyException e) {
+            return ArmErrors.error(400, "InvalidRequestContent",
+                "The request content was invalid and could not be deserialized.");
+        }
+    }
+
+    private Response route(AzureRequest req, String path, String method, String sub) {
         // A deleted account's path names its resource group after the provider, so it is a subscription path.
         Matcher deleted = DELETED_ACCOUNT_PATH.matcher(path);
         if (deleted.matches()) {
@@ -304,7 +318,7 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
      * resource group, with what the request sets over it; without a deleted account it is an ordinary create.
      */
     private Response createOrUpdateAccount(AzureRequest req, ArmResourceId id) {
-        Map<String, Object> request = ArmJson.parseBodyLenient(req);
+        Map<String, Object> request = ArmJson.parseBodyStrict(req);
         Optional<Response> malformed = malformedIdentity(request);
         if (malformed.isPresent()) {
             return malformed.get();
@@ -389,7 +403,7 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
      * taken from the body.
      */
     private Response updateAccount(AzureRequest req, ArmResourceId id) {
-        Map<String, Object> body = ArmJson.parseBodyLenient(req);
+        Map<String, Object> body = ArmJson.parseBodyStrict(req);
         Optional<Response> malformed = malformedIdentity(body);
         if (malformed.isPresent()) {
             return malformed.get();
@@ -490,7 +504,7 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
 
     /** {@code Accounts_RegenerateKey}: {@code keyName} {@code Key1} or {@code Key2}; answers both keys. */
     private Response regenerateKey(AzureRequest req, ArmResourceId id) {
-        String keyName = ArmJson.string(ArmJson.parseBodyLenient(req), "keyName", "");
+        String keyName = ArmJson.string(ArmJson.parseBodyStrict(req), "keyName", "");
         String field = switch (keyName.toLowerCase(Locale.ROOT)) {
             case "key1" -> "key1";
             case "key2" -> "key2";
@@ -537,7 +551,7 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
         if (accounts.get(accountId).isEmpty()) {
             return parentNotFound(id, accountId);
         }
-        Map<String, Object> body = ArmJson.parseBodyLenient(req);
+        Map<String, Object> body = ArmJson.parseBodyStrict(req);
         ArmResourceStore.Written<Map<String, Object>> written = deployments.createOrUpdate(id,
             existing -> deploymentDocument(body, existing, id));
         LOG.infov("ARM: {0} deployment {1} on cognitive services account {2}",

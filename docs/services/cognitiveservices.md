@@ -140,6 +140,7 @@ The shapes follow the 2026-03-01 resource-manager spec azurerm 4.x pins and the 
   unless sent), `currentCapacity` equal to `sku.capacity`, and `provisioningState: Succeeded`; `raiPolicyName`
   only when sent. A deployment on an account that does not exist answers `404 ParentResourceNotFound`
 - The generic resource listings show accounts, not their deployments, as Azure lists child resources
+- A write whose body is not valid JSON answers `400 InvalidRequestContent` and changes nothing
 
 ### Soft delete
 
