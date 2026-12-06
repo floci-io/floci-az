@@ -559,17 +559,24 @@ public class SearchDocuments {
         return key;
     }
 
-    /** Refuses a vector of action {@code i} whose length is not its field's {@code dimensions}. */
+    /**
+     * Refuses a vector of action {@code i} whose length is not what its field's {@code dimensions} call for: one
+     * element per dimension, or one byte per eight when the bits are packed ({@code vectorEncoding: packedBit}).
+     */
     private static void checkVectors(int i, Map<String, Object> document, List<Map<String, Object>> fields) {
         for (Map<String, Object> field : fields) {
             if (!(field.get("dimensions") instanceof Number dimensions)
-                    || !(document.get((String) field.get("name")) instanceof List<?> vector)
-                    || vector.size() == dimensions.intValue()) {
+                    || !(document.get((String) field.get("name")) instanceof List<?> vector)) {
+                continue;
+            }
+            int length = "packedBit".equals(field.get("vectorEncoding")) ? dimensions.intValue() / Byte.SIZE
+                    : dimensions.intValue();
+            if (vector.size() == length) {
                 continue;
             }
             throw new Refused(actionError(i, SearchErrors.OPERATION_NOT_ALLOWED, "IndexDocumentsFieldError",
                     "There's a mismatch in vector dimensions. The vector field '" + field.get("name")
-                            + "', with dimension of '" + dimensions + "', expects a length of '" + dimensions
+                            + "', with dimension of '" + dimensions + "', expects a length of '" + length
                             + "'. However, the provided vector has a length of '" + vector.size() + "'."
                             + VECTOR_ADVICE));
         }
@@ -677,6 +684,9 @@ public class SearchDocuments {
             }
             case "Edm.Double", "Edm.Single", "Edm.Half" -> {
                 Optional<Double> number = finiteDouble(value);
+                if (number.isPresent() && Math.abs(number.get()) > SearchVectors.largest(type)) {
+                    throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+                }
                 if (number.isPresent()) {
                     yield number.get();
                 }

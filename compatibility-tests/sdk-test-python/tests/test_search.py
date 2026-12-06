@@ -1,4 +1,5 @@
-"""Azure AI Search compatibility test: index management, documents, queries, suggestions, synonyms and analysis.
+"""Azure AI Search compatibility test: index management, documents, queries, vector and semantic queries,
+suggestions, synonyms and analysis.
 
 Creates a search service through the ARM management plane, reads its admin key, manages
 indexes on the service's data plane with ``SearchIndexClient``, and searches them with
@@ -16,9 +17,12 @@ from azure.core.exceptions import (
     ResourceNotFoundError,
 )
 from azure.search.documents import SearchIndexingBufferedSender
+from azure.search.documents.models import VectorizableTextQuery, VectorizedQuery
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
     AnalyzeTextOptions,
+    AzureOpenAIVectorizer,
+    AzureOpenAIVectorizerParameters,
     ComplexField,
     CorsOptions,
     HnswAlgorithmConfiguration,
@@ -28,6 +32,10 @@ from azure.search.documents.indexes.models import (
     SearchFieldDataType,
     SearchIndex,
     SearchSuggester,
+    SemanticConfiguration,
+    SemanticField,
+    SemanticPrioritizedFields,
+    SemanticSearch,
     SimpleField,
     SynonymMap,
     TextWeights,
@@ -278,16 +286,51 @@ def query_client(index_client):
         SimpleField(name="opened", type=SearchFieldDataType.DATE_TIME_OFFSET, filterable=True, sortable=True,
                     facetable=True),
         SimpleField(name="location", type=SearchFieldDataType.GEOGRAPHY_POINT, filterable=True, sortable=True),
+        SearchableField(name="description", type=SearchFieldDataType.STRING),
+        SearchField(
+            name="textVector",
+            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),
+            searchable=True,
+            vector_search_dimensions=8,
+            vector_search_profile_name="vectorized",
+        ),
     ]
+    index.vector_search.profiles.append(
+        VectorSearchProfile(name="vectorized", algorithm_configuration_name="hnsw", vectorizer_name="openai"))
+    index.vector_search.vectorizers = [
+        AzureOpenAIVectorizer(
+            vectorizer_name="openai",
+            parameters=AzureOpenAIVectorizerParameters(
+                resource_url="https://example.openai.azure.com",
+                deployment_name="embed",
+                model_name="text-embedding-3-small",
+            ),
+        )
+    ]
+    index.semantic_search = SemanticSearch(configurations=[
+        SemanticConfiguration(
+            name="sem",
+            prioritized_fields=SemanticPrioritizedFields(
+                title_field=SemanticField(field_name="hotelName"),
+                content_fields=[SemanticField(field_name="description")],
+            ),
+        )
+    ])
     index_client.create_index(index)
     client = index_client.get_search_client("hotels-query")
     client.upload_documents([
         {"hotelId": "1", "hotelName": "Fancy seaside hotel", "rating": 4.5, "tags": ["pool", "wifi"],
          "address": {"street": "Harbour road", "city": "Helsinki"}, "opened": "2020-05-01T00:00:00Z",
-         "location": {"type": "Point", "coordinates": [24.94, 60.17]}},
-        {"hotelId": "2", "hotelName": "Plain hotel", "rating": 2.0, "tags": ["wifi"], "opened": "2021-06-01T00:00:00Z"},
+         "location": {"type": "Point", "coordinates": [24.94, 60.17]},
+         "description": "A quiet hotel by the harbour. Every room looks over the sea.",
+         "embedding": [1, 0, 0, 0], "textVector": [1, 0, 0, 0, 0, 0, 0, 0]},
+        {"hotelId": "2", "hotelName": "Plain hotel", "rating": 2.0, "tags": ["wifi"], "opened": "2021-06-01T00:00:00Z",
+         "description": "Cheap beds in the city centre.", "embedding": [0.6, 0.8, 0, 0],
+         "textVector": [0, 1, 0, 0, 0, 0, 0, 0]},
         {"hotelId": "3", "hotelName": "Fancy resort", "rating": 5.0, "tags": ["spa"], "opened": "2022-07-01T00:00:00Z",
-         "location": {"type": "Point", "coordinates": [2.35, 48.85]}},
+         "location": {"type": "Point", "coordinates": [2.35, 48.85]},
+         "description": "A resort on the hill, far from the harbour.", "embedding": [0, 1, 0, 0],
+         "textVector": [0, 0, 1, 0, 0, 0, 0, 0]},
     ] + [{"hotelId": f"p{i}", "hotelName": "Paged inn"} for i in range(60)])
     return client
 
@@ -326,6 +369,30 @@ def test_search_filters_sorts_and_facets(query_client):
     facets = faceted.get_facets()
     assert [(b.get("from"), b.get("to"), b["count"]) for b in facets["rating"]] == [(None, 3, 1), (3, None, 2)]
     assert [b["count"] for b in facets["opened"]] == [1, 1, 1]
+
+
+def test_vector_and_semantic_queries(query_client):
+    # A cosine match scores 1 / (2 - cosine), as Azure's recordings show.
+    nearest = list(query_client.search(
+        None, vector_queries=[VectorizedQuery(vector=[1, 0, 0, 0], k_nearest_neighbors=2, fields="embedding")],
+        select=["hotelId"]))
+    assert [hit["hotelId"] for hit in nearest] == ["1", "2"]
+    assert nearest[0]["@search.score"] == pytest.approx(1.0)
+    assert nearest[1]["@search.score"] == pytest.approx(1 / 1.4)
+    # Text is vectorized by the field's vectorizer (the emulator's mock).
+    text_query = [VectorizableTextQuery(text="sea view", k_nearest_neighbors=3, fields="textVector")]
+    assert len(list(query_client.search(None, vector_queries=text_query))) == 3
+
+    semantic = query_client.search(
+        "Is there a quiet hotel by the harbour?", query_type="semantic", semantic_configuration_name="sem",
+        query_answer="extractive", query_caption="extractive", select=["hotelId"])
+    hits = list(semantic)
+    assert hits[0]["hotelId"] == "1"
+    assert 0 < hits[0]["@search.reranker_score"] <= 4
+    assert hits[0]["@search.captions"][0].text.startswith("A quiet hotel by the harbour.")
+    answers = semantic.get_answers()
+    assert [answer.key for answer in answers] == ["1"]
+    assert answers[0].text == "A quiet hotel by the harbour."
 
 
 def test_suggest_and_autocomplete_use_the_suggester(query_client):
