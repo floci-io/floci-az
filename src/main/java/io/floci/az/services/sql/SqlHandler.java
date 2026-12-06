@@ -616,6 +616,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
 
     private Response deleteDatabase(String serverName, String dbName) {
         if ("master".equalsIgnoreCase(dbName)) return badRequest("Cannot drop the master database");
+        if (!state.serverExists(serverName)) return notFound("Server '" + serverName + "' not found");
         synchronized (provisioningService.serverLock(serverName)) {
             Optional<SqlState.SqlServerEntry> serverOpt = state.getServer(serverName);
             if (serverOpt.isEmpty()) return notFound("Server '" + serverName + "' not found");

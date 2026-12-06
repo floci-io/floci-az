@@ -31,6 +31,7 @@ public class SqlProvisioningService {
     private static final int WORKER_COUNT = 2;
     private static final int QUEUE_CAPACITY = 64;
     private static final int MAX_TERMINAL_OPERATIONS = 256;
+    private static final int LOCK_STRIPES = 64;
 
     private final SqlState state;
     private final SqlServerManager serverManager;
@@ -40,7 +41,12 @@ public class SqlProvisioningService {
     /** Terminal operation ids, oldest first; guarded by itself. */
     private final Deque<String> terminalOrder = new ArrayDeque<>();
     private final Map<String, Future<?>> futures = new ConcurrentHashMap<>();
-    private final Map<String, Object> serverLocks = new ConcurrentHashMap<>();
+    /**
+     * Striped by server name: a fixed set, so names seen once (deleted servers, requests for missing ones) cost
+     * nothing, and no lock is ever removed while a request waits on it. Two servers sharing a stripe only wait for
+     * each other's database writes.
+     */
+    private final Object[] serverLocks = newLocks(LOCK_STRIPES);
 
     @Inject
     public SqlProvisioningService(SqlState state, SqlServerManager serverManager) {
@@ -116,7 +122,15 @@ public class SqlProvisioningService {
      * last pass over the stored databases and the server turning Ready.
      */
     public Object serverLock(String serverName) {
-        return serverLocks.computeIfAbsent(key(serverName), k -> new Object());
+        return serverLocks[Math.floorMod(key(serverName).hashCode(), serverLocks.length)];
+    }
+
+    private static Object[] newLocks(int count) {
+        Object[] locks = new Object[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
     }
 
     private void provision(String operationId, SqlState.SqlServerEntry desired) {
