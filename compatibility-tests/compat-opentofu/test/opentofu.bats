@@ -710,11 +710,12 @@ setup() {
     assert_output --partial "No changes"
 }
 
-@test "OpenTofu: event subscription on the system topic stored with its Service Bus topic destination" {
+@test "OpenTofu: event subscription on the system topic stored with its storage queue destination" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic/eventSubscriptions/floci-test-systopic-sub?api-version=2025-02-15"
     assert_success
     assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
-    assert_equal "$(echo "$output" | jq -r '.properties.destination.endpointType')" "ServiceBusTopic"
+    assert_equal "$(echo "$output" | jq -r '.properties.destination.endpointType')" "StorageQueue"
+    assert_equal "$(echo "$output" | jq -r '.properties.destination.properties.queueName')" "floci-test-queue"
     assert_equal "$(echo "$output" | jq -r '.properties.filter.includedEventTypes[0]')" "Microsoft.Storage.BlobCreated"
 }
 
