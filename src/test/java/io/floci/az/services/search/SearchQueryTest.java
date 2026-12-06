@@ -68,15 +68,48 @@ class SearchQueryTest {
 
     @Test
     void whatIsNotServedYetIsRefused() {
-        for (String body : new String[] {"{\"queryType\": \"semantic\"}",
-                "{\"vectorQueries\": [{\"kind\": \"vector\"}]}", "{\"answers\": \"extractive\"}",
-                "{\"filter\": \"geo.intersects(spot, geography'POLYGON((1 1, 2 1, 2 2, 1 1))')\"}"}) {
-            search(body).then().statusCode(400).body("error.code", equalTo("FeatureNotSupportedInService"));
-        }
+        search("{\"filter\": \"geo.intersects(spot, geography'POLYGON((1 1, 2 1, 2 2, 1 1))')\"}").then()
+            .statusCode(400).body("error.code", equalTo("FeatureNotSupportedInService"));
     }
 
     @Test
-    void searchFieldsNameSearchableFieldsAndHighlightRetrievableOnesToo() {
+    void aSemanticRequestIsCheckedBeforeItRuns() {
+        // An index with no semantic configuration has none to rank with.
+        search("{\"search\": \"x\", \"queryType\": \"semantic\"}").then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", containsString("Parameter name: semanticConfiguration"));
+        given().contentType("application/json").body(HOTELS.replace("\"scoringProfiles\"",
+                "\"semantic\": {\"configurations\": [{\"name\": \"sem\", \"prioritizedFields\":"
+                        + " {\"titleField\": {\"fieldName\": \"title\"}}}]}, \"scoringProfiles\""))
+            .when().put(BASE + "/indexes('hotels')" + API).then().statusCode(200);
+        // Recorded (.NET SemanticMaxWaitOutOfRangeThrows).
+        search("{\"search\": \"x\", \"queryType\": \"semantic\", \"semanticMaxWaitInMilliseconds\": 700}").then()
+            .statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", equalTo("The 'semanticMaxWaitInMilliseconds' parameter needs to be larger than 750."
+                    + "\r\nParameter name: semanticMaxWaitInMilliseconds"))
+            .body("error.details[0].code", equalTo("ParameterValueOutOfRange"));
+        // The one configuration serves when none is named; then the engine is needed.
+        search("{\"search\": \"x\", \"queryType\": \"semantic\"}").then().statusCode(503);
+    }
+
+    @Test
+    void aServiceWithSemanticSearchDisabledRefusesSemanticQueriesAsRecorded() {
+        String arm = "/subscriptions/5ea4c400-0000-4000-8000-000000000004/resourceGroups/rg/providers"
+                + "/Microsoft.Search/searchServices/" + SERVICE + "?api-version=2025-05-01";
+        given().contentType("application/json").body("{\"location\": \"westus\", \"sku\": {\"name\": \"basic\"},"
+                + " \"properties\": {\"semanticSearch\": \"disabled\"}}").when().put(arm).then().statusCode(201);
+        // Recorded (Java VectorSearchTests.semanticHybridSearch).
+        search("{\"search\": \"x\", \"queryType\": \"semantic\"}").then().statusCode(400)
+            .body("error.code", equalTo("FeatureNotSupportedInService"))
+            .body("error.message", equalTo("Semantic search is not enabled for this service.\r\nParameter name:"
+                    + " queryType"))
+            .body("error.details[0].code", equalTo("SemanticQueriesNotAvailable"));
+        search("{\"search\": \"x\"}").then().statusCode(503);
+    }
+
+    @Test
+    void searchFieldsAndHighlightNameSearchableFields() {
         search("{\"search\": \"x\", \"searchFields\": \"nope\"}").then().statusCode(400)
             .body("error.message", containsString("Could not find a property named 'nope'"));
         search("{\"search\": \"x\", \"searchFields\": \"code\"}").then().statusCode(400)
@@ -84,8 +117,8 @@ class SearchQueryTest {
         search("{\"search\": \"x\", \"searchFields\": \"rating\"}").then().statusCode(400);
         search("{\"search\": \"x\", \"highlight\": \"code\"}").then().statusCode(400)
             .body("error.message", containsString("Parameter name: highlight"));
-        search("{\"search\": \"x\", \"highlight\": \"secret\"}").then().statusCode(400)
-            .body("error.message", containsString("'secret' is not a retrievable field"));
+        // Learn asks a highlight field to be searchable only: a non-retrievable one is taken (here, the engine is down).
+        search("{\"search\": \"x\", \"highlight\": \"secret\"}").then().statusCode(503);
         // Learn, "Hit highlighting": a dash and a number set the field's limit.
         search("{\"search\": \"x\", \"highlight\": \"title-3\"}").then().statusCode(503);
         search("{\"search\": \"x\", \"highlight\": \"title-x\"}").then().statusCode(400)

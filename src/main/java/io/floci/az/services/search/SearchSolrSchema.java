@@ -53,11 +53,17 @@ import java.util.zip.ZipOutputStream;
  * ({@code _ac2_}). The n-gram field reads the text with the field's own analyzer, the autocomplete fields with the
  * standard tokenizer and lower-casing alone, so they complete whole words as written, stopwords included. None of
  * them applies synonyms.
+ *
+ * <p>Each vector field outside a complex collection is a Solr dense vector field, {@code _vec_} and its Solr name,
+ * with its dimensions and the similarity of its profile's {@code hnsw} algorithm, as Solr's HNSW graph.
+ * {@code Edm.SByte} elements are byte vectors; the other types are floats. Solr holds no field of an
+ * {@code exhaustiveKnn} algorithm (its flat format answers no k-nearest-neighbour query) and no {@code hamming}
+ * field of packed bits (Lucene has no such similarity): their queries compare the stored vectors exactly.
  */
 final class SearchSolrSchema {
 
     /** Raised when this mapping changes, so collections built by an older one are rebuilt. */
-    static final int MAPPING_VERSION = 4;
+    static final int MAPPING_VERSION = 5;
     /** The Solr field that holds the document key. */
     static final String KEY = "_key_";
     /** How deep a Solr document sits: 0 for an Azure document, 1 for an element of its complex collections. */
@@ -79,6 +85,8 @@ final class SearchSolrSchema {
     static final String TERMS_PREFIX = "_ac_";
     /** The prefix of a suggester source field's two-term field, which the other autocomplete modes facet. */
     static final String SHINGLES_PREFIX = "_ac2_";
+    /** The prefix of a vector field, which no Azure field name can take. */
+    static final String VECTOR_PREFIX = "_vec_";
     /** The longest start of a term a suggestion matches; a longer query term matches only the whole term. */
     static final int MAX_GRAM = 25;
     private static final String TERMS_TYPE = "ac_terms";
@@ -90,6 +98,11 @@ final class SearchSolrSchema {
     private static final String STRING = "Edm.String";
     private static final String COMPLEX = "Edm.ComplexType";
     private static final String COMPLEX_COLLECTION = "Collection(Edm.ComplexType)";
+    /** The similarity metric of a vector profile's algorithm when it names none. */
+    static final String COSINE = "cosine";
+    static final String EUCLIDEAN = "euclidean";
+    static final String DOT_PRODUCT = "dotProduct";
+    static final String HAMMING = "hamming";
     private static final String LUCENE = "org.apache.lucene.analysis.";
     private static final String STANDARD_CLASS = LUCENE + "standard.StandardAnalyzer";
     private static final String CLASSIC_SIMILARITY = "#Microsoft.Azure.Search.ClassicSimilarity";
@@ -197,8 +210,36 @@ final class SearchSolrSchema {
     record Suggester(String name, List<TextField> fields) {
     }
 
-    /** How an index is laid out in Solr: its text fields, value fields and complex collections. */
-    record Layout(List<TextField> textFields, List<ValueField> valueFields, List<Scope> scopes) {
+    /**
+     * A vector field.
+     *
+     * @param path       the field's path in Azure's words, {@code descriptionVector}
+     * @param solrName   the Solr dense vector field, {@code _vec_descriptionVector}
+     * @param dimensions how many elements a vector has; for packed bits, how many bits
+     * @param element    the EDM type of an element, {@code Edm.Single}
+     * @param metric     the similarity metric of its profile's algorithm
+     * @param profile    the name of its vector search profile
+     * @param indexed    whether Solr holds it: an {@code hnsw} field that is not {@code hamming}; the others are
+     *                   compared exactly from the stored vectors
+     * @param rescored   whether its profile compresses it and rescores with the original vectors, which
+     *                   {@code oversampling} needs
+     */
+    record VectorField(String path, String solrName, int dimensions, String element, String metric,
+                       String profile, boolean indexed, boolean rescored) {
+
+        /** Whether its elements are bytes, as Solr's byte vectors hold them. */
+        boolean bytes() {
+            return "Edm.SByte".equals(element);
+        }
+    }
+
+    /** How an index is laid out in Solr: its text, value and vector fields and complex collections. */
+    record Layout(List<TextField> textFields, List<ValueField> valueFields, List<Scope> scopes,
+                  List<VectorField> vectorFields) {
+
+        Optional<VectorField> vectorField(String path) {
+            return vectorFields.stream().filter(field -> field.path().equals(path)).findFirst();
+        }
 
         Optional<ValueField> valueField(String path) {
             return valueFields.stream().filter(field -> field.path().equals(path)).findFirst();
@@ -251,7 +292,69 @@ final class SearchSolrSchema {
         List<ValueField> values = new ArrayList<>();
         List<Scope> scopes = new ArrayList<>();
         collectValues(fields(definition), "", "", 0, definition, values, scopes);
-        return new Layout(textFields(definition), List.copyOf(values), List.copyOf(scopes));
+        List<VectorField> vectors = new ArrayList<>();
+        collectVectors(fields(definition), "", definition, vectors);
+        return new Layout(textFields(definition), List.copyOf(values), List.copyOf(scopes), List.copyOf(vectors));
+    }
+
+    /** The vector fields of {@code fields} and of their complex sub-fields, those under a complex collection aside. */
+    private static void collectVectors(List<Map<String, Object>> fields, String prefix, Map<String, Object> definition,
+                                       List<VectorField> vectors) {
+        for (Map<String, Object> field : fields) {
+            String type = String.valueOf(field.get("type"));
+            String path = prefix + field.get("name");
+            if (COMPLEX.equals(type)) {
+                collectVectors(fields(field), path + "/", definition, vectors);
+                continue;
+            }
+            if (!type.startsWith("Collection(") || !(field.get("dimensions") instanceof Number dimensions)
+                    || !(field.get("vectorSearchProfile") instanceof String profile)) {
+                continue;
+            }
+            String element = type.substring("Collection(".length(), type.length() - 1);
+            Map<String, Object> algorithm = vectorAlgorithm(definition, profile);
+            Object parameters = algorithm.get("hnswParameters") instanceof Map<?, ?> hnsw ? hnsw
+                    : algorithm.get("exhaustiveKnnParameters");
+            String metric = parameters instanceof Map<?, ?> map && map.get("metric") instanceof String named
+                    ? named : COSINE;
+            vectors.add(new VectorField(path, VECTOR_PREFIX + solrName(path), dimensions.intValue(), element, metric,
+                    profile, "hnsw".equals(algorithm.get("kind")) && !HAMMING.equals(metric),
+                    rescored(definition, profile)));
+        }
+    }
+
+    /** The algorithm a vector profile names, or an empty map when the definition has neither. */
+    static Map<String, Object> vectorAlgorithm(Map<String, Object> definition, String profile) {
+        Map<String, Object> found = vectorSection(definition, "profiles", profile);
+        return found.get("algorithm") instanceof String name ? vectorSection(definition, "algorithms", name) : Map.of();
+    }
+
+    /**
+     * Whether a profile names a compression that rescores with the original vectors: {@code enableRescoring}, or
+     * the older {@code rerankWithOriginalVectors}, both on unless turned off.
+     */
+    private static boolean rescored(Map<String, Object> definition, String profile) {
+        if (!(vectorSection(definition, "profiles", profile).get("compression") instanceof String name)) {
+            return false;
+        }
+        Map<String, Object> compression = vectorSection(definition, "compressions", name);
+        if (compression.isEmpty() || Boolean.FALSE.equals(compression.get("rerankWithOriginalVectors"))) {
+            return false;
+        }
+        return !(compression.get("rescoringOptions") instanceof Map<?, ?> options)
+                || !Boolean.FALSE.equals(options.get("enableRescoring"));
+    }
+
+    /** The entry named {@code name} of a list in the {@code vectorSearch} section, or an empty map. */
+    static Map<String, Object> vectorSection(Map<String, Object> definition, String list, String name) {
+        if (definition.get("vectorSearch") instanceof Map<?, ?> section && section.get(list) instanceof List<?> items) {
+            for (Object item : items) {
+                if (item instanceof Map<?, ?> map && name.equals(map.get("name"))) {
+                    return cast(map);
+                }
+            }
+        }
+        return Map.of();
     }
 
     private static void collectValues(List<Map<String, Object>> fields, String prefix, String scope, int depth,
@@ -432,6 +535,19 @@ final class SearchSolrSchema {
             solrField.put("multiValued", field.multiValued());
             solrFields.add(solrField);
         }
+        for (VectorField field : layout.vectorFields()) {
+            if (!field.indexed()) {
+                continue;
+            }
+            String typeName = vectorTypeName(field);
+            types.computeIfAbsent(typeName, name -> vectorType(name, field));
+            Map<String, Object> solrField = new LinkedHashMap<>();
+            solrField.put("name", field.solrName());
+            solrField.put("type", typeName);
+            solrField.put("indexed", true);
+            solrField.put("stored", false);
+            solrFields.add(solrField);
+        }
         List<Map<String, Object>> copies = new ArrayList<>();
         List<TextField> sources = new ArrayList<>();
         for (Suggester suggester : suggesters(definition)) {
@@ -501,6 +617,34 @@ final class SearchSolrSchema {
             type.put("queryAnalyzer", query);
         }
         return type;
+    }
+
+    /** The type of a vector field, shared by the vector fields with the same dimensions, elements and similarity. */
+    private static String vectorTypeName(VectorField field) {
+        return "vec_" + (field.bytes() ? "b" : "f") + field.dimensions() + "_" + lucene(field.metric());
+    }
+
+    private static Map<String, Object> vectorType(String name, VectorField field) {
+        Map<String, Object> type = new LinkedHashMap<>();
+        type.put("name", name);
+        type.put("class", "solr.DenseVectorField");
+        type.put("vectorDimension", field.dimensions());
+        type.put("similarityFunction", lucene(field.metric()));
+        type.put("vectorEncoding", field.bytes() ? "BYTE" : "FLOAT32");
+        type.put("knnAlgorithm", "hnsw");
+        return type;
+    }
+
+    /**
+     * Lucene's similarity of an Azure metric. A dot product of vectors that are not of unit length is Lucene's
+     * maximum inner product, which scores any length.
+     */
+    static String lucene(String metric) {
+        return switch (metric) {
+            case EUCLIDEAN -> "euclidean";
+            case DOT_PRODUCT -> "maximum_inner_product";
+            default -> "cosine";
+        };
     }
 
     /** The type of a source field's n-gram field, shared by the source fields with the same analyzers. */
@@ -660,9 +804,40 @@ final class SearchSolrSchema {
         for (ValueField field : layout.valueFields()) {
             putValues(document, field, stored, field.path(), field.multiValued());
         }
+        for (VectorField field : layout.vectorFields()) {
+            vector(stored, field).filter(vector -> field.indexed()).ifPresent(vector ->
+                    document.put(field.solrName(), vector));
+        }
         // A document key never starts with '_', and its length makes the rest unambiguous.
         addChildren(document, layout, "", "_" + key.length() + ":" + key, stored);
         return document;
+    }
+
+    /**
+     * The vector a stored document holds in a vector field: its numbers, as many as the field's dimensions when Solr
+     * holds the field. A cosine field leaves out a vector of zeros, which has no direction to compare.
+     */
+    static Optional<List<Number>> vector(Map<String, Object> stored, VectorField field) {
+        Object value = stored;
+        for (String segment : field.path().split("/")) {
+            value = value instanceof Map<?, ?> map ? map.get(segment) : null;
+        }
+        if (!(value instanceof List<?> list) || list.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Number> numbers = new ArrayList<>();
+        boolean zero = true;
+        for (Object item : list) {
+            if (!(item instanceof Number number)) {
+                return Optional.empty();
+            }
+            numbers.add(number);
+            zero &= number.doubleValue() == 0;
+        }
+        if (field.indexed() && numbers.size() != field.dimensions() || zero && COSINE.equals(field.metric())) {
+            return Optional.empty();
+        }
+        return Optional.of(numbers);
     }
 
     /**

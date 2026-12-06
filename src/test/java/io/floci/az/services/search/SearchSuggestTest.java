@@ -1,15 +1,20 @@
 package io.floci.az.services.search;
 
+import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.TextField;
+import io.floci.az.services.search.SearchSuggest.Common;
 import io.floci.az.services.search.SearchSuggest.Completion;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 
 /** How suggest and autocomplete requests become Solr queries: plain functions, no Solr needed. */
 @DisplayName("Azure AI Search: suggest and autocomplete requests")
@@ -89,5 +94,20 @@ class SearchSuggestTest {
         // A pattern character in the term is the character itself.
         assertThat(Pattern.compile(SearchSuggest.termPattern("a.", false)).matcher("ab").matches(), equalTo(true));
         assertThat(Pattern.compile(SearchSuggest.termPattern("a.", false)).matcher("xyz").matches(), equalTo(false));
+    }
+
+    @Test
+    void theHighlighterMarksWithTheRequestsTagsOrItsOwnWhenTheRequestSetsNone() {
+        Common tagged = new Common("sea", List.of(NAME), List.of(), new Params(), 5, List.of("<b>", "</b>"), false);
+        assertThat(tag(tagged, "hl.tag.pre"), equalTo("<b>"));
+        assertThat(tag(tagged, "hl.tag.post"), equalTo("</b>"));
+        Common plain = new Common("sea", List.of(NAME), List.of(), new Params(), 5, List.of(), false);
+        assertThat(tag(plain, "hl.tag.pre"), not(equalTo("<b>")));
+        assertThat(tag(plain, "hl.tag.pre").isEmpty(), equalTo(false));
+    }
+
+    private static String tag(Common common, String name) {
+        return SearchSuggest.suggestParams(common, List.of("sea"), Optional.empty()).stream()
+                .filter(param -> param.getKey().equals(name)).map(Map.Entry::getValue).findFirst().orElseThrow();
     }
 }

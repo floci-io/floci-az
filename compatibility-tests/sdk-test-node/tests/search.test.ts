@@ -178,6 +178,8 @@ interface Hotel {
   embedding?: number[];
   opened?: string | Date | null;
   location?: { type: string; coordinates: number[] } | null;
+  description?: string;
+  textVector?: number[];
 }
 
 test("documents are uploaded, read back, selected and counted", async () => {
@@ -233,17 +235,39 @@ describe("queries", () => {
     index.fields.push(
       { name: "opened", type: "Edm.DateTimeOffset", filterable: true, sortable: true, facetable: true },
       { name: "location", type: "Edm.GeographyPoint", filterable: true, sortable: true },
+      { name: "description", type: "Edm.String", searchable: true },
+      { name: "textVector", type: "Collection(Edm.Single)", searchable: true, vectorSearchDimensions: 8,
+        vectorSearchProfileName: "vectorized" },
     );
+    index.vectorSearch = {
+      profiles: [
+        { name: "vector-profile", algorithmConfigurationName: "hnsw" },
+        { name: "vectorized", algorithmConfigurationName: "hnsw", vectorizerName: "openai" },
+      ],
+      algorithms: [{ name: "hnsw", kind: "hnsw" }],
+      vectorizers: [{ vectorizerName: "openai", kind: "azureOpenAI", parameters: {
+        resourceUrl: "https://example.openai.azure.com", deploymentId: "embed", modelName: "text-embedding-3-small" } }],
+    };
+    index.semanticSearch = {
+      configurations: [{ name: "sem", prioritizedFields: {
+        titleField: { name: "hotelName" }, contentFields: [{ name: "description" }] } }],
+    };
     await client.createIndex(index);
     const docs = client.getSearchClient<Hotel>("hotels-query");
     const paged: Hotel[] = Array.from({ length: 60 }, (_, i) => ({ hotelId: `p${i}`, hotelName: "Paged inn" }));
     await docs.uploadDocuments([
       { hotelId: "1", hotelName: "Fancy seaside hotel", rating: 4.5, tags: ["pool", "wifi"],
         address: { street: "Harbour road", city: "Helsinki" }, opened: "2020-05-01T00:00:00Z",
-        location: { type: "Point", coordinates: [24.94, 60.17] } },
-      { hotelId: "2", hotelName: "Plain hotel", rating: 2.0, tags: ["wifi"], opened: "2021-06-01T00:00:00Z" },
+        location: { type: "Point", coordinates: [24.94, 60.17] },
+        description: "A quiet hotel by the harbour. Every room looks over the sea.", embedding: [1, 0, 0, 0],
+        textVector: [1, 0, 0, 0, 0, 0, 0, 0] },
+      { hotelId: "2", hotelName: "Plain hotel", rating: 2.0, tags: ["wifi"], opened: "2021-06-01T00:00:00Z",
+        description: "Cheap beds in the city centre.", embedding: [0.6, 0.8, 0, 0],
+        textVector: [0, 1, 0, 0, 0, 0, 0, 0] },
       { hotelId: "3", hotelName: "Fancy resort", rating: 5.0, tags: ["spa"], opened: "2022-07-01T00:00:00Z",
-        location: { type: "Point", coordinates: [2.35, 48.85] } },
+        location: { type: "Point", coordinates: [2.35, 48.85] },
+        description: "A resort on the hill, far from the harbour.", embedding: [0, 1, 0, 0],
+        textVector: [0, 0, 1, 0, 0, 0, 0, 0] },
       ...paged,
     ]);
     // The first query waits for the Solr sidecar, which a cold Docker may still be pulling.
@@ -308,6 +332,37 @@ describe("queries", () => {
     expect(completed.results.map((r) => [r.text, r.queryPlusText])).toEqual([["fancy", "fancy"]]);
     const pairs = await docs.autocomplete("fancy", "sg", { autocompleteMode: "twoTerms" });
     expect(pairs.results.map((r) => r.text)).toEqual(["fancy resort", "fancy seaside"]);
+  });
+
+  test("vector and semantic queries rank as Azure's do", async () => {
+    const docs = client.getSearchClient<Hotel>("hotels-query");
+    // A cosine match scores 1 / (2 - cosine), as Azure's recordings show.
+    const nearest: Array<{ id: string; score: number }> = [];
+    const vector = await docs.search(undefined, { select: ["hotelId"], vectorSearchOptions: { queries: [
+      { kind: "vector", vector: [1, 0, 0, 0], kNearestNeighborsCount: 2, fields: ["embedding"] }] } });
+    for await (const result of vector.results) nearest.push({ id: result.document.hotelId, score: result.score });
+    expect(nearest.map((hit) => hit.id)).toEqual(["1", "2"]);
+    expect(nearest[0].score).toBeCloseTo(1.0, 6);
+    expect(nearest[1].score).toBeCloseTo(1 / 1.4, 6);
+    // Text is vectorized by the field's vectorizer (the emulator's mock).
+    expect(await ids((await docs.search(undefined, { vectorSearchOptions: { queries: [
+      { kind: "text", text: "sea view", kNearestNeighborsCount: 3, fields: ["textVector"] }] } })).results))
+      .toHaveLength(3);
+
+    const semantic = await docs.search("Is there a quiet hotel by the harbour?", {
+      queryType: "semantic",
+      select: ["hotelId"],
+      semanticSearchOptions: { configurationName: "sem", answers: { answerType: "extractive" },
+        captions: { captionType: "extractive" } },
+    });
+    const ranked = [];
+    for await (const result of semantic.results) ranked.push(result);
+    expect(ranked[0].document.hotelId).toBe("1");
+    expect(ranked[0].rerankerScore).toBeGreaterThan(0);
+    expect(ranked[0].rerankerScore).toBeLessThanOrEqual(4);
+    expect(ranked[0].captions?.[0].text?.startsWith("A quiet hotel by the harbour.")).toBe(true);
+    expect(semantic.answers?.map((answer) => [answer.key, answer.text]))
+      .toEqual([["1", "A quiet hotel by the harbour."]]);
   });
 });
 
