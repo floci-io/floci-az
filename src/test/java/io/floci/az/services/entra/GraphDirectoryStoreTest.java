@@ -2,7 +2,7 @@ package io.floci.az.services.entra;
 
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -72,7 +72,7 @@ class GraphDirectoryStoreTest {
         assertEquals(EntraStore.DEV_SP_OBJECT_ID,
             reader.servicePrincipalByAppId(tenant(), EntraStore.DEV_CLIENT_ID).orElseThrow().id());
 
-        for (StoredObject stored : storageFactory.create("entra").scan(key -> true)) {
+        for (StoredObject stored : storageFactory.<StoredObject>create("entra").scan(key -> true)) {
             assertFalse(new String(stored.data(), StandardCharsets.UTF_8).contains(EntraStore.DEV_CLIENT_SECRET),
                 "no entry may hold the plaintext dev secret: " + stored.key());
         }

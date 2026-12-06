@@ -3,8 +3,9 @@ package io.floci.az.services.search;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -252,7 +253,7 @@ public class SearchDocuments {
                 }
             }
             if (!puts.isEmpty() || !deletes.isEmpty()) {
-                storage.applyBatch(puts, deletes);
+                storage.apply(StorageBatch.of(puts, deletes));
             }
             changes.documentsChanged(SearchChanges.indexId(cloud, service, index), staged.keySet());
             LOG.debugv("Search: indexed {0} action(s) in index {1} of service {2}", actions.size(), index, service);

@@ -6,9 +6,9 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.cloud.CloudDefaults;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +46,7 @@ class VmPollingUrlsTest {
         when(config.effectiveBaseUrl()).thenReturn(CONFIGURED);
         when(config.services().vm().mocked()).thenReturn(true);
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create("vm")).thenReturn(new InMemoryStorage<String, StoredObject>());
+        when(factory.<StoredObject>create("vm")).thenReturn(new InMemoryStorage<String, StoredObject>());
         handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly());
     }
 

@@ -2,9 +2,11 @@ package io.floci.az.core.directory;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.az.core.storage.EmulatorStorageSettings;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +26,9 @@ import static org.mockito.Mockito.when;
 
 @DisplayName("ResourceGroups: groups written through to the directory store survive a restart")
 class ResourceGroupsPersistenceTest {
+
+    /** The factory that holds the data directory now. */
+    private StorageFactory running;
 
     private static final String SUB = "7a1d0000-0000-4000-8000-00000000c0a7";
 
@@ -136,10 +141,24 @@ class ResourceGroupsPersistenceTest {
 
     /** A factory whose {@code directory} store is persistent under the temp dir, as {@code storage.services.directory.mode} sets it. */
     private StorageFactory persistentFactory() {
+        // The data directory is locked by one factory at a time: the previous one stops first, as a restarted
+        // emulator's previous process has.
+        if (running != null) {
+            running.shutdownAll();
+        }
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("memory");
         when(config.storage().services().directory().mode()).thenReturn(Optional.of("persistent"));
-        return new StorageFactory(config);
+        running = new StorageFactory(new EmulatorStorageSettings(config));
+        return running;
+    }
+
+    @AfterEach
+    void stopFactory() {
+        if (running != null) {
+            running.shutdownAll();
+            running = null;
+        }
     }
 }

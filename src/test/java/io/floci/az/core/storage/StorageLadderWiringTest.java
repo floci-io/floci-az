@@ -2,6 +2,9 @@ package io.floci.az.core.storage;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.DisplayName;

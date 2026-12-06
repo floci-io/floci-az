@@ -1,10 +1,12 @@
 package io.floci.az.services.cosmos;
 
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.HybridStorage;
-import io.floci.az.core.storage.PersistentStorage;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.WalStorage;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -66,7 +68,7 @@ class CosmosChangeFeedPersistenceTest {
     @Test
     void walStorageKeepsPositions() {
         WalStorage<String, StoredObject> before = new WalStorage<>(tempDir.resolve("w.json"), tempDir.resolve("w.wal"),
-            TYPE, 60_000);
+            TYPE, 60_000, WalDialect.AZURE_BINARY);
         before.load();
         try {
             write(before);
@@ -74,7 +76,7 @@ class CosmosChangeFeedPersistenceTest {
             before.shutdown();
         }
         WalStorage<String, StoredObject> after = new WalStorage<>(tempDir.resolve("w.json"), tempDir.resolve("w.wal"),
-            TYPE, 60_000);
+            TYPE, 60_000, WalDialect.AZURE_BINARY);
         try {
             after.load();
             assertPositions(after);
@@ -122,7 +124,7 @@ class CosmosChangeFeedPersistenceTest {
             Map.of(CosmosChangeFeed.META_LSN, "7", CosmosChangeFeed.META_OPERATION, CosmosChangeFeed.OPERATION_REPLACE),
             Instant.now(), "etag-1"));
         puts.put(LSN, new StoredObject(LSN, "7".getBytes(StandardCharsets.UTF_8), Map.of(), Instant.now(), "7"));
-        storage.applyBatch(puts, Set.of());
+        storage.apply(StorageBatch.of(puts, Set.of()));
     }
 
     private static void assertPositions(StorageBackend<String, StoredObject> storage) {

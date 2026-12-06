@@ -9,7 +9,7 @@ import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.DirectoryOrigin;
 import io.floci.az.core.directory.DirectorySeed;
 import io.floci.az.core.directory.SubscriptionState;
-import io.floci.az.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

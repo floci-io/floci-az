@@ -2,12 +2,12 @@ package io.floci.az.services.servicebus;
 
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.servicebus.ServiceBusModels.QueueEntity;
 import io.floci.az.services.servicebus.ServiceBusModels.RuleEntity;
 import io.floci.az.services.servicebus.ServiceBusModels.SubscriptionEntity;
 import io.floci.az.services.servicebus.ServiceBusModels.TopicEntity;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;

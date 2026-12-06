@@ -4,9 +4,9 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -40,7 +40,7 @@ class AciReadinessPollerTest {
     @BeforeEach
     void setUp() throws Exception {
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create("aci")).thenReturn(backend);
+        when(factory.<StoredObject>create("aci")).thenReturn(backend);
         handler = new AciHandler(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containers, factory, CloudDefaults.catalogOnly());
         write(group("Creating", "old-container"));
     }

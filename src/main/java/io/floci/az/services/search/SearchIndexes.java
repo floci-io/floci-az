@@ -4,8 +4,9 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -301,7 +302,7 @@ public class SearchIndexes {
                     .collect(Collectors.toCollection(HashSet::new));
             doomed.add(key(service, name));
             // The index and its documents go in one step, so a new index of the same name starts empty.
-            storage.applyBatch(Map.of(), doomed);
+            storage.apply(StorageBatch.of(Map.of(), doomed));
             changes.indexesDropped(List.of(SearchChanges.indexId(service.cloud(), service.name(), name)));
         }
         LOG.infov("Search: deleted index {0} of service {1}", name, service.name());
@@ -399,7 +400,7 @@ public class SearchIndexes {
                             || key.startsWith(aliasPrefix))
                     .collect(Collectors.toSet());
             if (!doomed.isEmpty()) {
-                storage.applyBatch(Map.of(), doomed);
+                storage.apply(StorageBatch.of(Map.of(), doomed));
             }
             changes.indexesDropped(doomed.stream().filter(key -> key.startsWith(KEY_PREFIX))
                     .map(key -> key.substring(KEY_PREFIX.length())).toList());

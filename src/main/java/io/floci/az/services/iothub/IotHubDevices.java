@@ -2,10 +2,11 @@ package io.floci.az.services.iothub;
 
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.mqtt.IotHubMqttSessions;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -115,7 +116,7 @@ public class IotHubDevices {
                 throw new IllegalStateException("A device identity could not be written as JSON", e);
             }
         }
-        storage.applyBatch(puts, Set.of());
+        storage.apply(StorageBatch.of(puts, Set.of()));
         for (Device device : updated) {
             sessions.deviceChanged(registry.hub(), registry.incarnation(), device.deviceId(), Optional.of(device));
         }
@@ -187,7 +188,7 @@ public class IotHubDevices {
                     .filter(key -> key.startsWith(prefix))
                     .collect(Collectors.toSet());
             if (!doomed.isEmpty()) {
-                storage.applyBatch(Map.of(), doomed);
+                storage.apply(StorageBatch.of(Map.of(), doomed));
             }
         }
     }
