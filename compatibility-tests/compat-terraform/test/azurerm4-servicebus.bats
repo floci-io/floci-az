@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# Service Bus under azurerm 4.x (Microsoft.ServiceBus 2024-01-01): apply, then a plan with no changes.
+# Service Bus under azurerm 4.x (Microsoft.ServiceBus 2024-01-01), and the other resources of ../azurerm4/main.tf:
+# apply, then a plan with no changes.
 
 setup_file() {
     load 'test_helper/common-setup'
@@ -68,4 +69,45 @@ setup() {
     assert_success
     assert_equal "$(echo "$output" | jq -r '.sku.name')" "EP1"
     assert_equal "$(echo "$output" | jq -r '.properties.maximumElasticWorkerCount')" "3"
+}
+
+@test "azurerm 4.x: the Azure OpenAI account answers its subdomain endpoint" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/floci-test-aoai4-rg/providers/Microsoft.CognitiveServices/accounts/floci-test-aoai4?api-version=2026-03-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.kind')" "OpenAI"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.endpoint')" "https://floci-test-aoai4.openai.azure.com/"
+
+    run terraform -chdir="$TF_DIR/azurerm4" output -raw aoai4_endpoint
+    assert_success
+    assert_output "https://floci-test-aoai4.openai.azure.com/"
+}
+
+@test "azurerm 4.x: the Azure OpenAI primary key is the one the account lists" {
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/subscriptions/${SUB_ID}/resourceGroups/floci-test-aoai4-rg/providers/Microsoft.CognitiveServices/accounts/floci-test-aoai4/listKeys?api-version=2026-03-01"
+    assert_success
+    listed="$(echo "$output" | jq -r '.key1')"
+    run terraform -chdir="$TF_DIR/azurerm4" output -raw aoai4_primary_access_key
+    assert_success
+    assert_equal "$output" "$listed"
+}
+
+@test "azurerm 4.x: the model deployment keeps its model and capacity" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/floci-test-aoai4-rg/providers/Microsoft.CognitiveServices/accounts/floci-test-aoai4/deployments/chat?api-version=2026-03-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.model.name')" "gpt-4o-mini"
+    assert_equal "$(echo "$output" | jq -r '.sku.capacity')" "1"
+    assert_equal "$(echo "$output" | jq -r '.properties.currentCapacity')" "1"
+}
+
+@test "azurerm 4.x: destroying the Azure OpenAI account purges it" {
+    cd "$TF_DIR/azurerm4"
+    run terraform destroy -auto-approve -input=false -no-color \
+        -target=azurerm_cognitive_deployment.aoai4 -target=azurerm_cognitive_account.aoai4
+    assert_success
+    assert_output --partial "azurerm_cognitive_account.aoai4: Destruction complete"
+
+    run arm_get "subscriptions/${SUB_ID}/providers/Microsoft.CognitiveServices/locations/eastus/resourceGroups/floci-test-aoai4-rg/deletedAccounts/floci-test-aoai4?api-version=2026-03-01"
+    assert_failure
 }

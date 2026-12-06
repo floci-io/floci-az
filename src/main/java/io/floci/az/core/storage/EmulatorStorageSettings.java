@@ -91,6 +91,7 @@ public final class EmulatorStorageSettings implements StorageSettings {
             case "email" -> Optional.of(services.email());
             case "search" -> Optional.of(services.search());
             case "iothub" -> Optional.of(services.iothub());
+            case "cognitiveservices" -> Optional.of(services.cognitiveServices());
             case "containerapps" -> Optional.of(services.containerApps());
             case "directory" -> Optional.of(services.directory());
             default -> Optional.empty();

@@ -232,6 +232,9 @@ public class BannerLogger {
                             + "  (broker per hub)  storage:" + getStorageMode("iothub"))
                     : serviceStatus("iothub", true, getStorageMode("iothub")));
         }
+        if (config.services().cognitiveServices().enabled()) {
+            sb.append(serviceStatus("cognitive", true, getStorageMode("cognitiveservices")));
+        }
         LOGGER.info(sb.toString());
         LOGGER.info(webConsoleLine(config));
         LOGGER.info(tlsLine(config));
@@ -338,6 +341,8 @@ public class BannerLogger {
             case "email"     -> config.storage().services().email().mode().orElse(config.storage().mode());
             case "search"    -> config.storage().services().search().mode().orElse(config.storage().mode());
             case "iothub"    -> config.storage().services().iothub().mode().orElse(config.storage().mode());
+            case "cognitiveservices" -> config.storage().services().cognitiveServices().mode()
+                    .orElse(config.storage().mode());
             case "directory" -> config.storage().services().directory().mode().orElse(config.storage().mode());
             default          -> config.storage().mode();
         };

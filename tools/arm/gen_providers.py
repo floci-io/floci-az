@@ -45,6 +45,7 @@ NAMESPACES = [
     "Microsoft.App",
     "Microsoft.Authorization",
     "Microsoft.Cache",
+    "Microsoft.CognitiveServices",
     "Microsoft.Communication",
     "Microsoft.Compute",
     "Microsoft.ContainerInstance",

@@ -137,3 +137,46 @@ resource "azurerm_mysql_flexible_server" "mysql4" {
     start_minute = 30
   }
 }
+
+# Azure OpenAI (Microsoft.CognitiveServices 2026-03-01 under azurerm 4.x): an account with a custom subdomain, whose
+# endpoint and key an application reads, and a model deployment on it. azurerm purges the soft-deleted account on
+# destroy (purge_soft_delete_on_destroy defaults to true), so the destroy goes through DeletedAccounts_Purge.
+resource "azurerm_resource_group" "aoai4" {
+  name     = "floci-test-aoai4-rg"
+  location = "eastus"
+}
+
+resource "azurerm_cognitive_account" "aoai4" {
+  name                  = "floci-test-aoai4"
+  resource_group_name   = azurerm_resource_group.aoai4.name
+  location              = azurerm_resource_group.aoai4.location
+  kind                  = "OpenAI"
+  sku_name              = "S0"
+  custom_subdomain_name = "floci-test-aoai4"
+  tags                  = { env = "floci-test" }
+}
+
+resource "azurerm_cognitive_deployment" "aoai4" {
+  name                 = "chat"
+  cognitive_account_id = azurerm_cognitive_account.aoai4.id
+
+  model {
+    format  = "OpenAI"
+    name    = "gpt-4o-mini"
+    version = "2024-07-18"
+  }
+
+  sku {
+    name     = "Standard"
+    capacity = 1
+  }
+}
+
+output "aoai4_endpoint" {
+  value = azurerm_cognitive_account.aoai4.endpoint
+}
+
+output "aoai4_primary_access_key" {
+  value     = azurerm_cognitive_account.aoai4.primary_access_key
+  sensitive = true
+}
