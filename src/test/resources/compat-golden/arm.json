@@ -1553,6 +1553,37 @@
           "resourceType" : "IotHubs/eventHubEndpoints/ConsumerGroups"
         } ]
       }, {
+        "id" : "/subscriptions/c0a7c0a7-0000-4000-8000-000000000001/providers/Microsoft.DocumentDB",
+        "namespace" : "Microsoft.DocumentDB",
+        "registrationPolicy" : "RegistrationRequired",
+        "registrationState" : "Registered",
+        "resourceTypes" : [ {
+          "apiVersions" : [ "2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01", "2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01" ],
+          "capabilities" : "SupportsTags, SupportsLocation",
+          "locations" : [ "East US", "East US 2", "South Central US", "West US 2", "Central US", "North Central US", "West US", "West Central US", "West US 3", "Canada Central", "Canada East", "Brazil South", "Brazil Southeast", "Mexico Central", "North Europe", "UK South", "West Europe", "France Central", "Germany West Central", "Norway East", "Switzerland North", "Sweden Central", "France South", "Germany North", "Norway West", "Switzerland West", "UK West", "Italy North", "Spain Central", "Poland Central", "Australia East", "Southeast Asia", "Central India", "East Asia", "Japan East", "Korea Central", "Australia Central", "Australia Central 2", "Australia Southeast", "Japan West", "Korea South", "South India", "West India", "Indonesia Central", "New Zealand North", "UAE North", "UAE Central", "Israel Central", "Qatar Central", "South Africa North", "South Africa West" ],
+          "resourceType" : "databaseAccounts"
+        }, {
+          "apiVersions" : [ "2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "databaseAccounts/sqlDatabases"
+        }, {
+          "apiVersions" : [ "2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "databaseAccounts/sqlDatabases/containers"
+        }, {
+          "apiVersions" : [ "2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "databaseAccounts/sqlDatabases/throughputSettings"
+        }, {
+          "apiVersions" : [ "2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "databaseAccounts/sqlDatabases/containers/throughputSettings"
+        } ]
+      }, {
         "id" : "/subscriptions/c0a7c0a7-0000-4000-8000-000000000001/providers/Microsoft.EventGrid",
         "namespace" : "Microsoft.EventGrid",
         "registrationPolicy" : "RegistrationRequired",
