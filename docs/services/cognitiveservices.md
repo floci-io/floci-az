@@ -28,7 +28,8 @@ destroy the model resources, and hand their endpoint and key to whatever depends
   with `properties.restore: true` and purged, as azurerm does on destroy
 - **Managed identity**: `SystemAssigned`, `UserAssigned` and `SystemAssigned, UserAssigned`. A system-assigned
   identity gets a principal, kept across writes, and the subscription's tenant; each user-assigned identity answers
-  the principal and client ids of the [Managed Identity](managed-identity.md) it names
+  the principal and client ids of the [Managed Identity](managed-identity.md) it names. An `identity` that is not an object or names
+  no known type is refused with `400 InvalidRequestContent`, and the account keeps the identity it had
 
 ---
 

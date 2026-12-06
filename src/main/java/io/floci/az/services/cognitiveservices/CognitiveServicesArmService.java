@@ -305,6 +305,10 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
      */
     private Response createOrUpdateAccount(AzureRequest req, ArmResourceId id) {
         Map<String, Object> request = ArmJson.parseBodyLenient(req);
+        Optional<Response> malformed = malformedIdentity(request);
+        if (malformed.isPresent()) {
+            return malformed.get();
+        }
         Optional<Stored<Map<String, Object>>> deleted = deletedAccountNamed(id);
         Map<String, Object> body = isRestore(request) && deleted.isPresent()
             ? restoring(deleted.get().value(), request)
@@ -386,6 +390,10 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
      */
     private Response updateAccount(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyLenient(req);
+        Optional<Response> malformed = malformedIdentity(body);
+        if (malformed.isPresent()) {
+            return malformed.get();
+        }
         Map<String, Object> patch = body.get("properties") instanceof Map<?, ?> map ? ArmJson.cast(map) : Map.of();
         CloudProfile cloud = cloud(req);
         Optional<Stored<Map<String, Object>>> updated = accounts.update(id, account -> {
@@ -458,6 +466,17 @@ public class CognitiveServicesArmService implements ArmProviderService, StoreInd
             return Optional.ofNullable(previous);
         }
         return Optional.ofNullable(identities.resolve(body.get("identity"), previous, scope));
+    }
+
+    /**
+     * A {@code 400} for an {@code identity} that is not an object or names no {@code ManagedServiceIdentityType}, which
+     * {@link ArmIdentities#resolve} would otherwise read as {@code None} and so drop the account's identity and its
+     * principal. No source gives Azure's code for this account type; ARM's generic {@code InvalidRequestContent}
+     * stands in.
+     */
+    private static Optional<Response> malformedIdentity(Map<String, Object> body) {
+        return ArmIdentities.malformed(body.get("identity"), "a Cognitive Services account")
+            .map(message -> ArmErrors.error(400, "InvalidRequestContent", message));
     }
 
     // ── Keys ────────────────────────────────────────────────────────────────

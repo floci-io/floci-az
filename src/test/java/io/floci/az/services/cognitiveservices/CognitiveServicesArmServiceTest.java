@@ -325,4 +325,20 @@ class CognitiveServicesArmServiceTest {
             pool.shutdownNow();
         }
     }
+
+    /** A malformed identity is refused, never read as {@code None}: the account keeps its identity and principal. */
+    @Test
+    void aMalformedIdentityIsRefusedAndTheStoredOneKept() {
+        String body = AZURERM_OPENAI_BODY.replace("\"tags\":", "\"identity\": {\"type\": \"SystemAssigned\"}, \"tags\":");
+        String principal = put(account("rg", "aoai"), body).then().statusCode(201)
+            .extract().path("identity.principalId");
+        given().contentType("application/json").body("{\"identity\": \"SystemAssigned\"}")
+            .when().patch(account("rg", "aoai") + API).then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestContent"));
+        put(account("rg", "aoai"), AZURERM_OPENAI_BODY.replace("\"tags\":",
+                "\"identity\": {\"type\": \"SystemAssignd\"}, \"tags\":"))
+            .then().statusCode(400);
+        given().get(account("rg", "aoai") + API).then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+    }
 }
