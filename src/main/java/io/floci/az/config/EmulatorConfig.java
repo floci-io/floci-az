@@ -339,6 +339,7 @@ public interface EmulatorConfig {
         ServiceStorageConfig email();
         ServiceStorageConfig search();
         ServiceStorageConfig iothub();
+        ServiceStorageConfig cognitiveServices();
         ServiceStorageConfig directory();
     }
 
@@ -361,6 +362,12 @@ public interface EmulatorConfig {
     }
 
     interface EmailServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    /** Azure AI services and Azure OpenAI: Microsoft.CognitiveServices accounts and deployments on ARM. */
+    interface CognitiveServicesServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -478,6 +485,8 @@ public interface EmulatorConfig {
         SearchServiceConfig search();
 
         IotHubServiceConfig iothub();
+
+        CognitiveServicesServiceConfig cognitiveServices();
     }
 
     /**

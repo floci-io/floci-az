@@ -104,6 +104,7 @@ nav:
     - Communication Services Email: services/email.md
     - Azure AI Search: services/search.md
     - Azure IoT Hub: services/iothub.md
+    - Azure AI services / Azure OpenAI: services/cognitiveservices.md
     - Managed Identity: services/managed-identity.md
     - Azure Policy: services/policy.md
     - Azure RBAC: services/authorization.md
