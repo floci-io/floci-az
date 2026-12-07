@@ -288,7 +288,8 @@ public class SearchQueries {
 
         Hits hits;
         if (matched.get("vectorQueries") instanceof List<?> vectorQueries && !vectorQueries.isEmpty()) {
-            hits = vectorHits(matched, vectorQueries, matching, definition, cloud, service, index, embedded);
+            hits = vectorHits(matched, vectorQueries, matching, definition, cloud, service, index, embedded,
+                    apiVersion(req));
         } else if (matching.fields().isEmpty() && !matchesAll(matched)) {
             // Nothing to match text in, but a search still needs the engine, as every other one does.
             available();
@@ -515,10 +516,12 @@ public class SearchQueries {
      * it is set, and paged. Facets count the fused documents, and highlights mark the text query's terms in the page.
      */
     private Hits vectorHits(Map<String, Object> request, List<?> sent, Plan plan, Map<String, Object> definition,
-                            String cloud, String service, String index, Map<String, List<Number>> embedded) {
+                            String cloud, String service, String index, Map<String, List<Number>> embedded,
+                            String apiVersion) {
         Layout layout = SearchSolrSchema.layout(definition);
         List<VectorQuery> queries = SearchVectors.read(sent, layout);
-        boolean post = SearchVectors.POST_FILTER.equals(SearchVectors.filterMode(request.get("vectorFilterMode")));
+        boolean post = SearchVectors.POST_FILTER.equals(SearchVectors.filterMode(request.get("vectorFilterMode"),
+                apiVersion));
         String filter = request.get("filter") instanceof String text && !text.isBlank() ? text : null;
 
         List<Ranked> lists = new ArrayList<>();

@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
 
@@ -267,6 +268,16 @@ final class SearchVectors {
         }
     }
 
+    /** Whether an api-version serves {@code strictPostFilter}: a preview from {@code 2025-08-01-preview}. */
+    static boolean servesStrictPostFilter(String apiVersion) {
+        if (apiVersion == null) {
+            return false;
+        }
+        String version = apiVersion.toLowerCase(Locale.ROOT);
+        return version.endsWith("-preview") && version.length() >= 10
+                && version.substring(0, 10).compareTo("2025-08-01") >= 0;
+    }
+
     private static Threshold threshold(Object sent) {
         if (sent == null) {
             return null;
@@ -281,14 +292,21 @@ final class SearchVectors {
     }
 
     /**
-     * Refuses a {@code vectorFilterMode} this api-version does not serve: {@code strictPostFilter}, which the stable
-     * spec lists but Azure refuses, as recorded (Java {@code vectorSearchWithStrictPostFilterMode}).
+     * The {@code vectorFilterMode} of a request, {@code preFilter} by default. {@code strictPostFilter} is a preview
+     * mode: the preview specs list it from {@code 2025-08-01-preview}, and Learn ("Filters in vector queries") says to
+     * use it "with the latest preview version". A stable api-version refuses it: {@code 2026-04-01}, whose spec lists
+     * it, as recorded (Java {@code vectorSearchWithStrictPostFilterMode}), and {@code 2026-10-01}, whose spec does
+     * not. It filters the global top {@code k}; an index here is one Solr collection, a single shard, so that is what
+     * {@code postFilter} does too, and the two are served alike.
      */
-    static String filterMode(Object sent) {
+    static String filterMode(Object sent, String apiVersion) {
         if (sent == null) {
             return PRE_FILTER;
         }
         String mode = (String) sent;
+        if (STRICT_POST_FILTER.equalsIgnoreCase(mode) && servesStrictPostFilter(apiVersion)) {
+            return POST_FILTER;
+        }
         if (STRICT_POST_FILTER.equalsIgnoreCase(mode)) {
             String message = "The selected filter mode 'StrictPostFilter' is not supported in this API version.";
             throw new Refused(SearchErrors.error(400, "InvalidRequestParameter", message

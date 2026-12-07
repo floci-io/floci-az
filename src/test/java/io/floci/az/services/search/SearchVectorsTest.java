@@ -97,10 +97,18 @@ class SearchVectorsTest {
         assertThat(refusal(() -> SearchVectors.read(List.of(query("kind", "vector", "fields", "cos",
                 "vector", List.of(1, 0, 0), "threshold", Map.of("kind", "nearest"))), layout())),
                 containsString("'threshold'"));
-        assertThat(refusal(() -> SearchVectors.filterMode("strictPostFilter")),
-                containsString("The selected filter mode 'StrictPostFilter' is not supported in this API version."));
-        assertThat(SearchVectors.filterMode(null), equalTo(SearchVectors.PRE_FILTER));
-        assertThat(SearchVectors.filterMode("postFilter"), equalTo(SearchVectors.POST_FILTER));
+        // strictPostFilter is a preview mode: refused by the stable versions, served from 2025-08-01-preview.
+        for (String stable : List.of("2026-04-01", "2026-10-01", "2025-05-01-preview")) {
+            assertThat(stable, refusal(() -> SearchVectors.filterMode("strictPostFilter", stable)),
+                    containsString("The selected filter mode 'StrictPostFilter' is not supported in this API"
+                            + " version."));
+        }
+        for (String preview : List.of("2025-08-01-preview", "2026-11-01-Preview")) {
+            assertThat(preview, SearchVectors.filterMode("strictPostFilter", preview),
+                    equalTo(SearchVectors.POST_FILTER));
+        }
+        assertThat(SearchVectors.filterMode(null, "2026-04-01"), equalTo(SearchVectors.PRE_FILTER));
+        assertThat(SearchVectors.filterMode("postFilter", "2026-04-01"), equalTo(SearchVectors.POST_FILTER));
     }
 
     @Test
