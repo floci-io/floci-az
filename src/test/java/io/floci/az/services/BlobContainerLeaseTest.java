@@ -14,6 +14,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * Lease Container ({@code PUT ?restype=container&comp=lease}) and how a container lease guards Delete Container and
@@ -190,6 +191,39 @@ class BlobContainerLeaseTest {
     }
 
     @Test
+    void aDataLakeFilesystemDeleteIsRefusedWhileTheContainerIsLeased() {
+        acquire(CONTAINER, "-1");
+
+        deleteFilesystem().then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMissing")
+                .body("error.code", equalTo("LeaseIdMissing"))
+                .body("error.message", startsWith(
+                        "There is currently a lease on the container and no lease ID was specified in the request."));
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void aDataLakeFilesystemDeleteIsRefusedWhileTheLeaseIsBreaking() {
+        acquire(CONTAINER, "60");
+        lease(CONTAINER, "break").then().statusCode(202);
+
+        deleteFilesystem().then().statusCode(412).header("x-ms-error-code", "LeaseIdMissing");
+        given().get(PROPS).then().statusCode(200);
+    }
+
+    @Test
+    void aDataLakeFilesystemDeleteGoesAheadOnceTheLeaseIsBrokenAndDropsIt() {
+        acquire(CONTAINER, "-1");
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "0").then().statusCode(202);
+
+        deleteFilesystem().then().statusCode(202);
+
+        given().get(PROPS).then().statusCode(404);
+        given().put(PROPS).then().statusCode(201);
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "available");
+    }
+
+    @Test
     void deletingAnUnleasedContainerWithALeaseIdIsRefused() {
         given().header("x-ms-lease-id", otherId()).delete(PROPS).then().statusCode(412)
                 .header("x-ms-error-code", "LeaseNotPresentWithContainerOperation");
@@ -301,6 +335,11 @@ class BlobContainerLeaseTest {
             spec = spec.header(headers[i], headers[i + 1]);
         }
         return spec.put(ACCOUNT + container + "?restype=container&comp=lease");
+    }
+
+    private static Response deleteFilesystem() {
+        return given().header("Host", "devstoreaccount1.dfs.core.windows.net")
+                .delete("/" + CONTAINER + "?resource=filesystem");
     }
 
     private static String acquire(String container, String duration) {

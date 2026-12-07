@@ -90,6 +90,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             .ofPattern("EEE MMM ppd HH:mm:ss yyyy", Locale.US)
             .withZone(ZoneId.of("GMT"));
 
+    /** The message Azure gives when a container with an active lease is deleted without its lease ID. */
+    public static final String CONTAINER_LEASE_ID_MISSING =
+            "There is currently a lease on the container and no lease ID was specified in the request.";
+
     private static final String NS_PREFIX  = "__ns__:";
     private static final String BLK_PREFIX = "__blk__:";
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
@@ -833,22 +837,29 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return store.get(nsKey(accountName, containerName)).isPresent();
     }
 
+    /** The outcome of a container delete through ARM. */
+    public enum ContainerDeletion { DELETED, NOT_FOUND, LEASED }
+
     /**
-     * Deletes a container and everything in it, as Delete Container does, for the ARM container resource.
-     *
-     * @return {@code false} when there was no such container
+     * Deletes a container and everything in it, as Delete Container does, for the ARM container resource. ARM sends
+     * no lease ID, so a container with an active lease (leased or breaking) is kept.
      */
-    public boolean deleteContainer(String accountName, String containerName) {
-        // The check and the delete are one step under the lease monitor (re-entrant), so of two overlapping
-        // deletes only one finds the container and answers that it removed it.
-        AtomicBoolean removed = new AtomicBoolean();
+    public ContainerDeletion deleteContainer(String accountName, String containerName) {
+        // The checks and the delete are one step under the lease monitor (re-entrant), so of two overlapping
+        // deletes only one finds the container and answers that it removed it, and no acquire lands in between.
+        AtomicReference<ContainerDeletion> outcome = new AtomicReference<>(ContainerDeletion.NOT_FOUND);
         leaseService.exclusively(() -> {
-            if (containerExists(accountName, containerName)) {
-                removeContainer(accountName, containerName);
-                removed.set(true);
+            if (!containerExists(accountName, containerName)) {
+                return;
             }
+            if (leaseService.hasActiveContainerLease(BlobLeaseService.containerKey(accountName, containerName))) {
+                outcome.set(ContainerDeletion.LEASED);
+                return;
+            }
+            removeContainer(accountName, containerName);
+            outcome.set(ContainerDeletion.DELETED);
         });
-        return removed.get();
+        return outcome.get();
     }
 
     private void removeContainer(String accountName, String containerName) {
@@ -1522,6 +1533,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (store.get(nsKey).isEmpty()) {
                 return new AzureErrorResponse("FilesystemNotFound", "The specified filesystem does not exist.")
                         .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
+            }
+            // Filesystem Delete has no lease header, so an active container lease always refuses it.
+            if (leaseService.hasActiveContainerLease(BlobLeaseService.containerKey(request.accountName(), filesystem))) {
+                return new AzureErrorResponse("LeaseIdMissing", CONTAINER_LEASE_ID_MISSING)
+                        .toDataLakeJsonResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
             }
             store.delete(nsKey);
             String objectPrefix = request.accountName() + "/" + filesystem + "/";

@@ -729,8 +729,7 @@ public class StorageAccountArmService
             case "GET" -> blobHandler.containerVersion(account, container)
                     .map(version -> Response.ok(blobContainer(path, container, version)).build())
                     .orElseGet(StorageAccountArmService::containerNotFound);
-            // BlobContainers_Delete: 200 when it deleted the container, 204 when there was none.
-            case "DELETE" -> Response.status(blobHandler.deleteContainer(account, container) ? 200 : 204).build();
+            case "DELETE" -> deleteBlobContainer(account, container);
             default -> Response.status(405).build();
         };
     }
@@ -772,6 +771,19 @@ public class StorageAccountArmService
                         .map(version -> blobContainer(path + "/" + name, name, version)).stream())
                 .toList();
         return Response.ok(Map.of("value", items)).build();
+    }
+
+    /**
+     * BlobContainers_Delete: 200 when it deleted the container, 204 when there was none. ARM sends no lease ID, so a
+     * container with an active lease is kept. The 409 is inferred: Microsoft documents the message for this case but
+     * not the status.
+     */
+    private Response deleteBlobContainer(String account, String container) {
+        return switch (blobHandler.deleteContainer(account, container)) {
+            case DELETED -> Response.status(200).build();
+            case NOT_FOUND -> Response.status(204).build();
+            case LEASED -> ArmErrors.error(409, "LeaseIdMissing", BlobServiceHandler.CONTAINER_LEASE_ID_MISSING);
+        };
     }
 
     private static Response containerNotFound() {

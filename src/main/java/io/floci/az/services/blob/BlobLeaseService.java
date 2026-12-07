@@ -359,6 +359,16 @@ public class BlobLeaseService {
     }
 
     /**
+     * Whether the container lease under {@code containerKey} is active (leased or breaking). The Data Lake
+     * filesystem delete and the ARM container delete carry no lease ID, so an active lease refuses them. Call only
+     * inside {@link #exclusively}.
+     */
+    boolean hasActiveContainerLease(String containerKey) {
+        BlobLease lease = leases.get(containerKey);
+        return lease != null && lease.activeAt(Instant.now());
+    }
+
+    /**
      * The optional {@code x-ms-lease-id} condition of the other container operations (Get Container Properties, Get
      * and Set Container ACL): without the header the operation goes ahead whatever the lease; with it, the ID must
      * name the container's active lease. Returns null when the operation may proceed.

@@ -29,7 +29,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `412 LeaseIdMismatchWithContainerOperation`. Get Container Properties and Get/Set Container ACL go
   ahead without a lease ID; when one is sent it must match the active lease
   (`412 LeaseIdMismatchWithContainerOperation`, or `412 LeaseNotPresentWithContainerOperation` when
-  there is none). A container lease and the leases of its blobs are independent
+  there is none). A container lease and the leases of its blobs are independent. A Data Lake
+  filesystem delete (`DELETE ?resource=filesystem`) sends no lease ID, so it gets `412 LeaseIdMissing`
+  while the container's lease is active.
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
 - **Block blobs**: staged block upload (`?comp=block`) followed by commit (`?comp=blocklist`) for
   large payloads, in addition to single-request `Put Blob`

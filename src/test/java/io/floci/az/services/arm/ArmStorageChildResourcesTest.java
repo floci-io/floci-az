@@ -62,6 +62,43 @@ class ArmStorageChildResourcesTest {
     }
 
     @Test
+    void anArmDeleteOfALeasedContainerIsRefusedAndKeepsIt() {
+        String container = ACCOUNT + "/blobServices/default/containers/leased" + API;
+        given().when().put("/childacct/leased?restype=container").then().statusCode(201);
+        acquireContainerLease("leased", "-1");
+
+        given().when().delete(container).then().statusCode(409)
+            .body("error.code", equalTo("LeaseIdMissing"))
+            .body("error.message", equalTo(
+                "There is currently a lease on the container and no lease ID was specified in the request."));
+
+        given().when().get(container).then().statusCode(200);
+        given().when().get("/childacct/leased?restype=container").then().statusCode(200)
+            .header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void anArmDeleteGoesAheadOnceTheContainerLeaseIsBrokenAndDropsIt() {
+        String container = ACCOUNT + "/blobServices/default/containers/broken" + API;
+        given().when().put("/childacct/broken?restype=container").then().statusCode(201);
+        acquireContainerLease("broken", "60");
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "0")
+            .when().put("/childacct/broken?restype=container&comp=lease").then().statusCode(202);
+
+        given().when().delete(container).then().statusCode(200);
+
+        given().when().get(container).then().statusCode(404);
+        given().when().put("/childacct/broken?restype=container").then().statusCode(201);
+        given().when().get("/childacct/broken?restype=container").then().statusCode(200)
+            .header("x-ms-lease-state", "available");
+    }
+
+    private static void acquireContainerLease(String container, String duration) {
+        given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", duration)
+            .when().put("/childacct/" + container + "?restype=container&comp=lease").then().statusCode(201);
+    }
+
+    @Test
     void aContainerMadeOnTheDataPlaneIsReadThroughArm() {
         given().when().put("/childacct/dataplane?restype=container").then().statusCode(201);
 

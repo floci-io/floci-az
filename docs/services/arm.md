@@ -111,7 +111,9 @@ A blob container under the account (`.../storageAccounts/{name}/blobServices/def
 `PUT`, `PATCH`, `GET`, `DELETE`, and `GET` of the collection to list them) is the data-plane container itself. Its
 `properties.publicAccess` (`None`, `Blob`, `Container`) is the container's public access level, so a level set
 here shows in the Blob data plane and the other way round. An account with `allowBlobPublicAccess: false` refuses
-`Blob` and `Container` with `409 PublicAccessNotPermitted` (see [Blob access checks](blob.md#access-checks)).
+`Blob` and `Container` with `409 PublicAccessNotPermitted` (see [Blob access checks](blob.md#access-checks)). A
+`DELETE` of a container whose lease is active (leased or breaking) is refused with `409 LeaseIdMissing` and
+keeps the container; Microsoft documents the message for this case but not the status, so the 409 is a guess.
 
 ## Quickstart
 
