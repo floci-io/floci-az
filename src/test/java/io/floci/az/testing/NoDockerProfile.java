@@ -6,8 +6,8 @@ import java.util.Map;
 
 /**
  * Runs every service whose default starts a container mocked, so a test that only needs ARM state
- * or the management plane starts no Docker container: ACR, AKS, Functions, MariaDB, MySQL,
- * PostgreSQL and Redis are pure state, and SQL serves no data plane. ACI, Container Apps and VMs
+ * or the management plane starts no Docker container: ACR, AKS, Event Hubs, Functions, MariaDB,
+ * MySQL, PostgreSQL and Redis are pure state, and SQL serves no data plane. ACI, Container Apps and VMs
  * are mocked by default already.
  *
  * <p>One profile instead of one per service: each distinct profile costs a Quarkus app build and
@@ -22,6 +22,7 @@ public class NoDockerProfile implements QuarkusTestProfile {
         return Map.of(
             "floci-az.services.acr.mocked", "true",
             "floci-az.services.aks.mocked", "true",
+            "floci-az.services.event-hub.mocked", "true",
             "floci-az.services.functions.mocked", "true",
             "floci-az.services.maria-db.mocked", "true",
             "floci-az.services.mysql.mocked", "true",

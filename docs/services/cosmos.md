@@ -383,6 +383,20 @@ immediately (and no longer block re-creating the same id). Physical deletion is 
 expired document is purged when a read next encounters it: mirroring Azure's contract that
 expired items leave query results at once while background deletion timing is unspecified.
 
+## Change feed
+
+The NoSQL API serves the change feed in latest-version mode. The Java SDK's `queryChangeFeed` (pull model) and
+its change feed processor work, with `handleChanges` and with `handleLatestVersionChanges`; the other SDKs send
+the same requests for their pull model.
+
+- Each item appears once, at the position of its last write: an item updated twice shows up once, with its latest
+  content. Deletes are not shown, as in Azure's latest-version mode.
+- Every write to a container takes the next position in that container's log, persisted with the item, so a
+  continuation stays valid across a restart with persistent storage. Recreating a container starts its feed over.
+- Start from the beginning, from now, from a continuation, or from a point in time. A partition key limits the
+  feed to that logical partition. A container has one partition key range, so a feed range covers all of it.
+- The lease container a processor uses is an ordinary container (partitioned by `/id`, as the SDKs expect).
+
 ## Storage Mode
 
 ```yaml
@@ -522,7 +536,7 @@ Azure Storage connection string format.
 
 - **Stored procedures, triggers, and UDFs** are stored but not executed (see [Server-side scripts](#server-side-scripts)).
 - **JOIN** with nested arrays is not supported.
-- **Change feed** is not emulated.
+- **Change feed** serves latest-version mode only: the all-versions-and-deletes (full fidelity) mode is not emulated.
 - **Full-text search, vector search, and geospatial queries** are not supported.
 - **RU/s throughput governance and multi-region replication** are out of scope.
 - Partition key paths must be a single top-level field (e.g. `/category`), not nested paths.

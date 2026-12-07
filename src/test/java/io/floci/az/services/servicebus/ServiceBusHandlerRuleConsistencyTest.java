@@ -3,8 +3,8 @@ package io.floci.az.services.servicebus;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -46,7 +45,7 @@ class ServiceBusHandlerRuleConsistencyTest {
         StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
         StorageFactory storageFactory = mock(StorageFactory.class);
         ServiceBusNamespaceManager namespaceManager = mock(ServiceBusNamespaceManager.class);
-        when(storageFactory.create("servicebus")).thenReturn(store);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
         when(store.get(key)).thenReturn(Optional.of(stored));
         when(store.scan(any())).thenReturn(List.of(stored));
         doThrow(new IllegalStateException("Jolokia unavailable"))
@@ -62,7 +61,7 @@ class ServiceBusHandlerRuleConsistencyTest {
         assertEquals(500, response.getStatus());
         verify(store, never()).delete(key);
         verify(store, never()).put(anyString(), any());
-        verify(store, never()).applyBatch(any(), any());
+        verify(store, never()).apply(any());
         verify(namespaceManager).jolokiaUpdateSubscriptionFilter(
                 "namespace", "topic", "subscription", ServiceBusRuleSelector.MATCH_NONE);
     }
@@ -81,7 +80,7 @@ class ServiceBusHandlerRuleConsistencyTest {
         StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
         StorageFactory storageFactory = mock(StorageFactory.class);
         ServiceBusNamespaceManager namespaceManager = mock(ServiceBusNamespaceManager.class);
-        when(storageFactory.create("servicebus")).thenReturn(store);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
         when(store.scan(any())).thenReturn(List.of(stored));
         ServiceBusHandler handler = new ServiceBusHandler(
                 mock(EmulatorConfig.class), namespaceManager, storageFactory);
@@ -93,8 +92,8 @@ class ServiceBusHandlerRuleConsistencyTest {
         InOrder mutation = inOrder(namespaceManager, store);
         mutation.verify(namespaceManager).jolokiaUpdateSubscriptionFilter(
                 "namespace", "topic", "subscription", ServiceBusRuleSelector.MATCH_ALL);
-        mutation.verify(store).applyBatch(
-                argThat(puts -> puts.keySet().equals(Set.of(newKey))), eq(Set.of(oldKey)));
+        mutation.verify(store).apply(
+                argThat(batch -> batch.puts().keySet().equals(Set.of(newKey)) && batch.deletes().equals(Set.of(oldKey))));
     }
 
     @Test
@@ -112,10 +111,10 @@ class ServiceBusHandlerRuleConsistencyTest {
         StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
         StorageFactory storageFactory = mock(StorageFactory.class);
         ServiceBusNamespaceManager namespaceManager = mock(ServiceBusNamespaceManager.class);
-        when(storageFactory.create("servicebus")).thenReturn(store);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
         when(store.scan(any())).thenReturn(List.of(stored));
         doThrow(new IllegalStateException("storage unavailable"))
-                .when(store).applyBatch(any(), any());
+                .when(store).apply(any());
         doNothing()
                 .doThrow(new IllegalStateException("first rollback failed"))
                 .doNothing()
@@ -131,7 +130,7 @@ class ServiceBusHandlerRuleConsistencyTest {
         InOrder mutation = inOrder(namespaceManager, store);
         mutation.verify(namespaceManager).jolokiaUpdateSubscriptionFilter(
                 "namespace", "topic", "subscription", ServiceBusRuleSelector.MATCH_ALL);
-        mutation.verify(store).applyBatch(any(), any());
+        mutation.verify(store).apply(any());
         mutation.verify(namespaceManager, times(2)).jolokiaUpdateSubscriptionFilter(
                 "namespace", "topic", "subscription", ServiceBusRuleSelector.MATCH_NONE);
     }
@@ -151,10 +150,10 @@ class ServiceBusHandlerRuleConsistencyTest {
         StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
         StorageFactory storageFactory = mock(StorageFactory.class);
         ServiceBusNamespaceManager namespaceManager = mock(ServiceBusNamespaceManager.class);
-        when(storageFactory.create("servicebus")).thenReturn(store);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
         when(store.scan(any())).thenReturn(List.of(stored));
         doThrow(new IllegalStateException("storage unavailable"))
-                .when(store).applyBatch(any(), any());
+                .when(store).apply(any());
         doNothing()
                 .doThrow(new IllegalStateException("rollback failed"))
                 .doThrow(new IllegalStateException("rollback failed"))
@@ -171,7 +170,7 @@ class ServiceBusHandlerRuleConsistencyTest {
         InOrder mutation = inOrder(namespaceManager, store);
         mutation.verify(namespaceManager).jolokiaUpdateSubscriptionFilter(
                 "namespace", "topic", "subscription", ServiceBusRuleSelector.MATCH_ALL);
-        mutation.verify(store).applyBatch(any(), any());
+        mutation.verify(store).apply(any());
         mutation.verify(namespaceManager, times(3)).jolokiaUpdateSubscriptionFilter(
                 "namespace", "topic", "subscription", ServiceBusRuleSelector.MATCH_NONE);
         verifyNoMoreInteractions(namespaceManager);

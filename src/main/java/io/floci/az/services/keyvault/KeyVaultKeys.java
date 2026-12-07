@@ -4,7 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;

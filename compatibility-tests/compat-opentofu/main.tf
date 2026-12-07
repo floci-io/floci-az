@@ -875,3 +875,24 @@ resource "azurerm_eventgrid_system_topic" "st" {
     type = "SystemAssigned"
   }
 }
+
+# An Event Hubs namespace with its network rule set: azurerm writes the rule set after the namespace, reads both
+# back with the root rule's keys, and a plan after apply checks that all three read back what was sent.
+resource "azurerm_eventhub_namespace" "eh" {
+  name                = "floci-test-ehns"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  sku                 = "Standard"
+  capacity            = 1
+
+  network_rulesets {
+    default_action                 = "Allow"
+    public_network_access_enabled  = true
+    trusted_service_access_enabled = false
+  }
+}
+
+output "eventhub_namespace_connection_string" {
+  value     = azurerm_eventhub_namespace.eh.default_primary_connection_string
+  sensitive = true
+}

@@ -71,8 +71,9 @@ issues every later server certificate from it: when the certificate nears expiry
 hostname change (`FLOCI_AZ_HOSTNAME`, `FLOCI_AZ_BASE_URL`) to a name the CA covers, the CA you
 trusted stays valid. The CA
 carries name constraints, so it can only vouch for the names floci-az serves (`localhost`,
-`*.vault.azure.net`, `*.azurecr.io`, each cloud's Redis suffix such as `*.redis.cache.windows.net`,
-private and loopback addresses,
+`*.vault.azure.net`, `*.azurecr.io`, `*.blob.core.windows.net`, `*.dfs.core.windows.net`,
+`*.queue.core.windows.net`, `*.table.core.windows.net`, each cloud's Redis suffix such as
+`*.redis.cache.windows.net`, private and loopback addresses,
 and your configured hostnames), not for any other site, even if its key leaks.
 
 floci-az generates a new CA, and logs a `WARN` saying so, in three cases: the data directory is not
@@ -121,7 +122,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = ">= 3.0"   # works with the 3.x and 4.x provider lines
+      version = ">= 3.0"   # works with the 3.x, 4.x and 5.x provider lines
     }
   }
 }
@@ -163,8 +164,9 @@ service's data plane at its real Azure hostname, on the standard port:
 | Resource | Calls | Port |
 |---|---|---|
 | `azurerm_key_vault` and its secrets, keys and certificates | `https://<vault>.vault.azure.net/` | 443 (HTTPS) |
-| `azurerm_storage_account` (azurerm 3.x, every read: queue and static website properties) | `http://<account>.queue.core.windows.net/`, `http://<account>.blob.core.windows.net/` | 80 (HTTP) |
-| `azurerm_storage_blob`, and `azurerm_storage_container` / `azurerm_storage_queue` when given `storage_account_name` | `http://<account>.blob.core.windows.net/`, `http://<account>.queue.core.windows.net/` | 80 (HTTP) |
+| `azurerm_storage_account` (azurerm 3.x, every read: queue and static website properties) | `https://<account>.queue.core.windows.net/`, `https://<account>.blob.core.windows.net/` | 443 (HTTPS) |
+| `azurerm_storage_blob`, and `azurerm_storage_container` / `azurerm_storage_queue` when given `storage_account_name` | `https://<account>.blob.core.windows.net/`, `https://<account>.queue.core.windows.net/` | 443 (HTTPS) |
+| `backend "azurerm"` (remote state with `access_key`) | `https://<account>.blob.core.windows.net/` | 443 (HTTPS) |
 
 floci-az answers those hostnames on its own port, so two things make them work:
 
@@ -175,18 +177,40 @@ floci-az answers those hostnames on its own port, so two things make them work:
     127.0.0.1  myvault.vault.azure.net  myaccount.blob.core.windows.net  myaccount.queue.core.windows.net
     ```
 
-2. **Publish ports 80 and 443 to floci-az.** Both can go to the main port, which tells HTTP and
-   HTTPS apart:
+2. **Publish port 443 to floci-az.** The main port accepts both HTTP and HTTPS:
 
     ```yaml
         ports:
           - "4577:4577"
-          - "80:4577"
           - "443:4577"
     ```
 
-The self-signed certificate already covers `*.vault.azure.net`. The CI suites do the same with
+The generated server certificate covers `*.vault.azure.net`, `*.blob.core.windows.net`,
+`*.dfs.core.windows.net`, `*.queue.core.windows.net`, and `*.table.core.windows.net`, and when TLS
+is enabled ARM `primaryEndpoints` advertises `https://` URLs. The CI suites do the same with
 `/etc/hosts` entries and `socat` (`compatibility-tests/compat-terraform/run-bats-in-container.sh`).
+
+### State backend (`azurerm`)
+
+With `<account>.blob.core.windows.net` resolved to floci-az and port 443 published, you can store
+Terraform or OpenTofu state in floci-az Blob Storage using `backend "azurerm"` and `access_key`
+(read from ARM `listKeys` or the default development key):
+
+```hcl
+terraform {
+  backend "azurerm" {
+    storage_account_name = "myaccount"
+    container_name       = "tfstate"
+    key                  = "terraform.tfstate"
+    access_key           = "<storage-account-key>"
+  }
+}
+```
+
+Passing `access_key` (or `-backend-config="access_key=..."` / `ARM_ACCESS_KEY`) signs blob requests
+directly with Shared Key over HTTPS (`https://myaccount.blob.core.windows.net/`), including blob
+listing, state locking via blob leases and metadata, and state writes, without contacting
+`login.microsoftonline.com`.
 
 ## Running Terraform in Docker
 
@@ -262,9 +286,9 @@ does not enforce it, so the vault stays reachable.
 
 → After creating the account, and on every refresh, azurerm 3.x reads the account's queue properties and static
 website settings from its data plane, at the `primaryEndpoints` the account reports
-(`http://{account}.queue.core.windows.net/` and `http://{account}.blob.core.windows.net/`), on port 80. Those names
-do not reach floci-az by default.
-**Fix:** resolve both names to floci-az and publish port 80, as in [Data-plane hostnames](#data-plane-hostnames).
+(`https://{account}.queue.core.windows.net/` and `https://{account}.blob.core.windows.net/` when TLS is enabled),
+on port 443. Those names do not reach floci-az by default.
+**Fix:** resolve both names to floci-az and publish port 443, as in [Data-plane hostnames](#data-plane-hostnames).
 If the configuration sets no `queue_properties` or `static_website`, the provider can skip those reads instead:
 
 ```hcl

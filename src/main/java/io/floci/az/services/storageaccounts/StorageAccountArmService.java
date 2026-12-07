@@ -14,13 +14,14 @@ import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.core.arm.GlobalNameSource;
 import io.floci.az.core.arm.StoreIndexSource;
+import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.queue.QueueServiceHandler;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -39,7 +40,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import static io.floci.az.core.auth.StorageSasAuthorization.DEFAULT_STORAGE_ACCOUNT_KEY;
 
 /**
  * Microsoft.Storage's management plane: storage accounts, ARM shells over the Blob, Queue and Table data planes, which
@@ -68,6 +68,7 @@ public class StorageAccountArmService
     private static final String NAMESPACE = "Microsoft.Storage";
     private static final String ACCOUNT_TYPE = NAMESPACE + "/storageAccounts";
     private static final String MANAGEMENT_POLICY_TYPE = ACCOUNT_TYPE + "/managementPolicies";
+    private static final String ACCOUNT_MIGRATION_TYPE = ACCOUNT_TYPE + "/accountMigrations";
     private static final String BLOB_SERVICE_TYPE = ACCOUNT_TYPE + "/blobServices";
     /** What {@code StorageAccountProperties} marks readOnly and the create parameters do not accept. */
     private static final Set<String> READ_ONLY_PROPERTIES = Set.of(
@@ -102,12 +103,14 @@ public class StorageAccountArmService
     /** The account sub-paths this service serves; every other one is a 404. */
     private enum Child {
         LIST_KEYS("listKeys"),
+        REGENERATE_KEY("regenerateKey"),
         MANAGEMENT_POLICY("managementPolicies/default"),
         BLOB_SERVICE("blobServices/default"),
         BLOB_CONTAINER("blobServices/default/containers/[^/]+"),
         QUEUE_SERVICE("queueServices/default"),
         QUEUE("queueServices/default/queues/[^/]+"),
-        FILE_SERVICE("fileServices/default");
+        FILE_SERVICE("fileServices/default"),
+        ACCOUNT_MIGRATION("accountMigrations/default");
 
         private final Pattern pattern;
 
@@ -127,12 +130,14 @@ public class StorageAccountArmService
     private final QueueServiceHandler queueHandler;
 
     private final CloudDefaults defaults;
+    private final StorageAccountKeys keys;
 
     @Inject
     public StorageAccountArmService(StorageFactory storageFactory, GlobalNameRegistry names, EmulatorConfig config,
                                     BlobServiceHandler blobHandler, QueueServiceHandler queueHandler,
-                                    CloudDefaults defaults) {
+                                    CloudDefaults defaults, StorageAccountKeys keys) {
         this.defaults = defaults;
+        this.keys = keys;
         // Typed, so the account's child documents can share the backend: accounts were only ever written under
         // canonical account ids, which the typed store still owns.
         this.accounts = ArmResourceStore.create(storageFactory, STORE, ACCOUNT_TYPE, documentType(),
@@ -246,13 +251,15 @@ public class StorageAccountArmService
             return armNotFound("storageAccounts/" + account);
         }
         return switch (child) {
-            case LIST_KEYS -> listKeys(account);
+            case LIST_KEYS -> listKeys(accountId(sub, rg, account), account);
+            case REGENERATE_KEY -> regenerateKey(req, accountId(sub, rg, account), account);
             case MANAGEMENT_POLICY -> handleManagementPolicy(req, path, method, accountId(sub, rg, account));
             case BLOB_CONTAINER -> handleBlobContainer(req, path, method);
             case QUEUE -> handleQueueResource(path, method);
             case BLOB_SERVICE -> handleBlobService(req, path, method, accountId(sub, rg, account));
             case QUEUE_SERVICE -> serviceProperties(path, "queueServices");
             case FILE_SERVICE -> serviceProperties(path, "fileServices");
+            case ACCOUNT_MIGRATION -> accountMigration(path, method, accountId(sub, rg, account));
         };
     }
 
@@ -261,7 +268,7 @@ public class StorageAccountArmService
             case "PUT"    -> createOrUpdate(req, id);
             case "PATCH"  -> update(req, id);
             case "GET"    -> accounts.get(id)
-                    .map(stored -> Response.ok(stored.value()).build())
+                    .map(stored -> Response.ok(served(stored.value())).build())
                     .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
             case "DELETE" -> delete(id);
             default       -> Response.status(405).build();
@@ -347,6 +354,27 @@ public class StorageAccountArmService
     }
 
     /** A body that parsed but has the wrong shape: refused before either store changes. */
+    /**
+     * {@code StorageAccounts_GetCustomerInitiatedMigration} (2025-08-01): GET only, 200 the one declared status.
+     * azurerm 5.4 and later read it on every create, update and refresh of a storage account and fail on anything
+     * else, so an account that never migrated answers 200 too: its current SKU as {@code targetSkuName} and no
+     * {@code migrationStatus}, which azurerm reads as no migration in progress. Customer-initiated migrations are not
+     * emulated, so there is nothing to store.
+     */
+    private Response accountMigration(String path, String method, ArmResourceId accountId) {
+        if (!"GET".equals(method)) {
+            return Response.status(405).build();
+        }
+        return accounts.get(accountId)
+                .map(stored -> {
+                    Map<String, Object> sku = ArmJson.cast(stored.value().get("sku"));
+                    Map<String, Object> properties = new LinkedHashMap<>();
+                    properties.put("targetSkuName", ArmJson.string(sku, "name", "Standard_LRS"));
+                    return Response.ok(childDocument(childId(path).id(), ACCOUNT_MIGRATION_TYPE, properties)).build();
+                })
+                .orElseGet(() -> armNotFound("storageAccounts/" + accountId.name()));
+    }
+
     private static Response invalidContent(String detail) {
         return ArmErrors.error(400, "InvalidRequestContent",
                 "The request content was invalid and could not be deserialized: " + detail);
@@ -407,7 +435,7 @@ public class StorageAccountArmService
     private List<Map<String, Object>> documents(ArmScope scope) {
         return accounts.list(scope).stream()
                 .sorted(Comparator.comparing(stored -> stored.id().canonicalKey()))
-                .map(Stored::value)
+                .map(stored -> served(stored.value()))
                 .toList();
     }
 
@@ -440,19 +468,19 @@ public class StorageAccountArmService
         String accountId = existing.map(StorageAccountArmService::idOf).orElse(id.id());
         Map<String, Object> written = accounts.createOrUpdate(id,
                 ignored -> document(accountId, account, body, existingProperties, hnsEnabled,
-                        defaults.defaultLocation(req.scope()))).stored().value();
+                        defaults.defaultLocation(req.scope()), config.tls().enabled())).stored().value();
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
         syncAccessTier(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
-        return Response.ok(written).build();
+        return Response.ok(served(written)).build();
     }
 
-    private static Map<String, Object> document(String id, String account, Map<String, Object> body,
-                                                Map<String, Object> existingProperties,
-                                                boolean hnsEnabled, String defaultLocation) {
+    static Map<String, Object> document(String id, String account, Map<String, Object> body,
+                                        Map<String, Object> existingProperties,
+                                        boolean hnsEnabled, String defaultLocation, boolean tlsEnabled) {
         String location = ArmJson.string(body, "location", defaultLocation);
-        // Return domain-based storage endpoints so the azurerm provider can parse the account name. No port, so
-        // storage URLs use the standard HTTP port 80: test containers forward port 80 to the emulator via socat.
+        // Return domain-based storage endpoints so the azurerm provider and SDKs can parse the account name.
+        // Advertise HTTPS when TLS is enabled (standard port 443) and HTTP otherwise.
         Map<String, Object> resource = new LinkedHashMap<>();
         resource.put("id", id);
         resource.put("name", account);
@@ -477,15 +505,41 @@ public class StorageAccountArmService
         properties.put("encryption", encryption(ArmJson.cast(requested.get("encryption"))));
         properties.put("provisioningState", "Succeeded");
         properties.put("isHnsEnabled", hnsEnabled);
-        properties.put("primaryEndpoints", Map.of(
-                "blob",  "http://" + account + ".blob.core.windows.net/",
-                "dfs",   "http://" + account + ".dfs.core.windows.net/",
-                "queue", "http://" + account + ".queue.core.windows.net/",
-                "table", "http://" + account + ".table.core.windows.net/"));
+        properties.put("primaryEndpoints", primaryEndpoints(account, tlsEnabled));
         properties.put("primaryLocation", location);
         properties.put("statusOfPrimary", "available");
         resource.put("properties", properties);
         return resource;
+    }
+
+    private static Map<String, Object> primaryEndpoints(String account, boolean tlsEnabled) {
+        String scheme = tlsEnabled ? "https://" : "http://";
+        return Map.of(
+                "blob",  scheme + account + ".blob.core.windows.net/",
+                "dfs",   scheme + account + ".dfs.core.windows.net/",
+                "queue", scheme + account + ".queue.core.windows.net/",
+                "table", scheme + account + ".table.core.windows.net/");
+    }
+
+    /** {@code resource} as served now: its {@code primaryEndpoints} follow the current TLS setting. */
+    private Map<String, Object> served(Map<String, Object> resource) {
+        return withPrimaryEndpoints(resource, config.tls().enabled());
+    }
+
+    /**
+     * A copy of a stored account whose {@code primaryEndpoints} use the scheme {@code tlsEnabled} selects, so an
+     * account persisted before TLS was turned on or off advertises the scheme the emulator serves now.
+     */
+    static Map<String, Object> withPrimaryEndpoints(Map<String, Object> resource, boolean tlsEnabled) {
+        Map<String, Object> properties = ArmJson.cast(resource.get("properties"));
+        if (!properties.containsKey("primaryEndpoints")) {
+            return resource;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(resource);
+        Map<String, Object> servedProperties = new LinkedHashMap<>(properties);
+        servedProperties.put("primaryEndpoints", primaryEndpoints(String.valueOf(resource.get("name")), tlsEnabled));
+        copy.put("properties", servedProperties);
+        return copy;
     }
 
     /** Lays {@code requested} over {@code target}, leaving out explicit nulls and the {@code readOnly} names. */
@@ -528,7 +582,7 @@ public class StorageAccountArmService
         Optional<Stored<Map<String, Object>>> updated = accounts.update(id, resource -> patched(resource, body));
         updated.ifPresent(stored -> syncAccessTier(stored.id().name(), ArmJson.cast(stored.value().get("properties"))));
         return updated
-                .map(stored -> Response.ok(stored.value()).build())
+                .map(stored -> Response.ok(served(stored.value())).build())
                 .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
     }
 
@@ -596,24 +650,55 @@ public class StorageAccountArmService
 
     /** {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it. */
     private synchronized Response delete(ArmResourceId id) {
+        // Keys are held by account name, so only a delete that found the account in this scope drops them.
         accounts.delete(id).ifPresent(stored -> {
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
+            keys.forget(id.name());
         });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();
     }
 
-    private Response listKeys(String account) {
-        // The key the Storage data plane verifies this account's Shared Key SAS with, so a SAS
-        // built from either listed key is accepted.
-        String key = config.auth().storageAccountKeys().getOrDefault(account, DEFAULT_STORAGE_ACCOUNT_KEY);
-        return Response.ok(Map.of("keys", List.of(
-                Map.of("keyName", "key1", "value", key, "permissions", "Full"),
-                Map.of("keyName", "key2", "value", key, "permissions", "Full")
-        ))).build();
+    /**
+     * StorageAccounts_ListKeys: the two keys the data plane verifies this account's requests with. An account that
+     * does not exist has no keys. Synchronized with {@link #delete}, so a delete cannot land between the account check
+     * and the keys' creation, which would leave keys for a deleted account.
+     */
+    private synchronized Response listKeys(ArmResourceId accountId, String account) {
+        if (accounts.get(accountId).isEmpty()) {
+            return armNotFound("storageAccounts/" + account);
+        }
+        return keysResult(keys.keys(account));
+    }
+
+    /**
+     * StorageAccounts_RegenerateKey: a new value for the {@code keyName} the body names, the other key untouched,
+     * answered with both keys as {@code listKeys} answers them. Synchronized with {@link #delete}, so a delete
+     * cannot land between the account check and the new key, which would leave keys for a deleted account.
+     */
+    private synchronized Response regenerateKey(AzureRequest req, ArmResourceId accountId, String account) {
+        if (!"POST".equals(req.method())) {
+            return Response.status(405).build();
+        }
+        if (accounts.get(accountId).isEmpty()) {
+            return armNotFound("storageAccounts/" + account);
+        }
+        // A malformed body throws, which ArmHandler answers as 400 InvalidRequestContent.
+        Object keyName = ArmJson.parseBodyStrict(req).get("keyName");
+        return keys.regenerate(account, keyName instanceof String name ? name : "")
+                .map(StorageAccountArmService::keysResult)
+                .orElseGet(() -> invalidContent("keyName must be key1 or key2."));
+    }
+
+    /** A StorageAccountListKeysResult: each key with its value, its permissions and when it was created. */
+    private static Response keysResult(List<StorageAccountKeys.AccountKey> accountKeys) {
+        return Response.ok(Map.of("keys", accountKeys.stream()
+                .map(key -> Map.of("creationTime", key.creationTime().toString(), "keyName", key.keyName(),
+                        "value", key.value(), "permissions", "Full"))
+                .toList())).build();
     }
 
     // ── Blob Container (via ARM) ──────────────────────────────────────────────

@@ -53,6 +53,37 @@ class StorageAccountChildPropertiesTest {
     }
 
     @Test
+    void anAccountMigrationReadAnswersNoMigrationWithTheAccountsCurrentSku() {
+        // azurerm 5.4+ reads this after every create and refresh, and fails on anything but 200.
+        createAccount("migratesa");
+        String migration = account("migratesa") + "/accountMigrations/default" + API;
+
+        given().when().get(migration)
+            .then().statusCode(200)
+            .body("id", equalTo(account("migratesa") + "/accountMigrations/default"))
+            .body("name", equalTo("default"))
+            .body("type", equalTo("Microsoft.Storage/storageAccounts/accountMigrations"))
+            .body("properties.targetSkuName", equalTo("Standard_LRS"))
+            .body("properties", not(hasKey("migrationStatus")));
+
+        given().contentType("application/json").body("{\"sku\":{\"name\":\"Standard_GRS\"}}")
+            .when().patch(account("migratesa") + API).then().statusCode(200);
+        given().when().get(migration)
+            .then().statusCode(200)
+            .body("properties.targetSkuName", equalTo("Standard_GRS"));
+
+        given().contentType("application/json").body("{\"properties\":{\"targetSkuName\":\"Standard_ZRS\"}}")
+            .when().put(migration).then().statusCode(405);
+    }
+
+    @Test
+    void anAccountMigrationReadForAMissingAccountIsNotFound() {
+        given().when().get(account("nosuchsa") + "/accountMigrations/default" + API)
+            .then().statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    @Test
     void aManagementPolicyIsKeptAsSentUntilItIsDeleted() {
         createAccount("policysa");
         String policy = account("policysa") + "/managementPolicies/default" + API;

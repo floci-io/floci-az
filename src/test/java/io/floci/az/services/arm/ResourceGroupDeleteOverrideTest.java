@@ -68,6 +68,24 @@ class ResourceGroupDeleteOverrideTest {
             .body("properties.vaultId", equalTo(group("rg-kv") + "/providers/Microsoft.KeyVault/vaults/kv-cascade"));
     }
 
+    /** The cascade goes through each account's own delete, so an Azure OpenAI account is soft-deleted, not lost. */
+    @Test
+    void theCascadeSoftDeletesACognitiveServicesAccount() {
+        String cognitiveApi = "?api-version=2026-03-01";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-aoai") + API).then().statusCode(201);
+        json("{\"location\":\"eastus\",\"kind\":\"OpenAI\",\"sku\":{\"name\":\"S0\"},"
+                + "\"properties\":{\"customSubDomainName\":\"aoai-cascade\"}}")
+            .when().put(group("rg-aoai") + "/providers/Microsoft.CognitiveServices/accounts/aoai-cascade" + cognitiveApi)
+            .then().statusCode(201);
+
+        given().when().delete(group("rg-aoai") + API).then().statusCode(202);
+
+        given().when().get("/subscriptions/" + SUB + "/providers/Microsoft.CognitiveServices/locations/eastus"
+                + "/resourceGroups/rg-aoai/deletedAccounts/aoai-cascade" + cognitiveApi)
+            .then().statusCode(200)
+            .body("properties.customSubDomainName", equalTo("aoai-cascade"));
+    }
+
     /** Azure soft-deletes the workspaces and API Management services of a deleted group, so azd purges them after. */
     @Test
     void theCascadeSoftDeletesAWorkspaceAndAnApiManagementService() {

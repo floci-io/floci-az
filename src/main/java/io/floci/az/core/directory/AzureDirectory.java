@@ -6,8 +6,9 @@ import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -253,7 +254,7 @@ public class AzureDirectory implements Resettable {
         if (!stale.isEmpty()) {
             LOG.infov("Directory: dropping {0} entries no longer seeded or configured: {1}", stale.size(), stale);
         }
-        store.applyBatch(puts, Set.copyOf(stale));
+        store.apply(StorageBatch.of(puts, Set.copyOf(stale)));
     }
 
     /**

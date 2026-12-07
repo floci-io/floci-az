@@ -4,9 +4,10 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -259,7 +260,7 @@ public class SearchSynonymMaps {
             Set<String> doomed = storage.keys().stream().filter(key -> key.startsWith(prefix))
                     .collect(Collectors.toSet());
             if (!doomed.isEmpty()) {
-                storage.applyBatch(Map.of(), doomed);
+                storage.apply(StorageBatch.of(Map.of(), doomed));
             }
         }
     }

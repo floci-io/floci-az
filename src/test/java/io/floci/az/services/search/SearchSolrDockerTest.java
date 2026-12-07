@@ -5,12 +5,14 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
@@ -33,7 +36,10 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -904,6 +910,185 @@ class SearchSolrDockerTest {
                 contains("O", "On", "n", "ne", "e", "e "));
     }
 
+    // ── Suggest and autocomplete ─────────────────────────────────────────────
+
+    private static final String STAYS = """
+            {"name": "stays", "fields": [
+              {"name": "id", "type": "Edm.String", "key": true},
+              {"name": "name", "type": "Edm.String"},
+              {"name": "description", "type": "Edm.String", "analyzer": "en.lucene"},
+              {"name": "category", "type": "Edm.String", "filterable": true},
+              {"name": "rating", "type": "Edm.Int32", "sortable": true}],
+             "suggesters": [{"name": "sg", "searchMode": "analyzingInfixMatching",
+              "sourceFields": ["description", "name"]}]}""";
+
+    private boolean staysLoaded;
+
+    /** Loads the suggester's index once, its texts after the SDK recordings' hotels. */
+    private void stays() {
+        if (staysLoaded) {
+            return;
+        }
+        staysLoaded = true;
+        createIndex(STAYS);
+        upload("stays", """
+                {"id": "1", "name": "Fancy Stay", "category": "Luxury", "rating": 5,
+                 "description": "Best hotel in town if you like luxury hotels. They have an amazing infinity pool,\
+                 a spa, and a really helpful concierge."},
+                {"id": "2", "name": "Secret Point Motel", "category": "Budget", "rating": 3,
+                 "description": "The hotel is next to the very police station and has polite staff."},
+                {"id": "3", "name": "Modern Stay", "category": "Luxury", "rating": 4,
+                 "description": "Very popular hotel in town with modern architecture."},
+                {"id": "4", "name": "Countryside Hotel", "category": "Budget", "rating": 2,
+                 "description": "Quiet place with a pool and spa."}""");
+    }
+
+    private Response suggest(String body) {
+        stays();
+        return given().contentType("application/json").body(body)
+            .when().post(BASE + "/indexes('stays')/docs/search.post.suggest" + API);
+    }
+
+    private Response autocomplete(String body) {
+        stays();
+        return given().contentType("application/json").body(body)
+            .when().post(BASE + "/indexes('stays')/docs/search.post.autocomplete" + API);
+    }
+
+    private List<String> completions(String body) {
+        return autocomplete(body).then().statusCode(200).extract().jsonPath().getList("value.text", String.class);
+    }
+
+    @Test
+    void aSuggestionCarriesTheWholeMatchingTextAndTheKeyFilteredAndOrdered() {
+        suggest("{\"search\": \"hotel\", \"suggesterName\": \"sg\", \"filter\": \"category eq 'Luxury'\","
+                + " \"orderby\": \"rating desc\"}").then().statusCode(200)
+            .body("value.id", contains("1", "3"))
+            .body("value[0].keySet()", contains("@search.text", "id"))
+            .body("value[0].'@search.text'", startsWith("Best hotel in town if you like luxury hotels."))
+            .body("value[1].'@search.text'", equalTo("Very popular hotel in town with modern architecture."))
+            .body("$", not(hasKey("@search.coverage")));
+    }
+
+    @Test
+    void aSuggestionMarksWholeTermsWithTheHighlightTags() {
+        suggest("{\"search\": \"hotel\", \"suggesterName\": \"sg\", \"filter\": \"category eq 'Luxury'\","
+                + " \"highlightPreTag\": \"<b>\", \"highlightPostTag\": \"</b>\", \"top\": 1,"
+                + " \"orderby\": \"rating desc\", \"minimumCoverage\": 50}").then().statusCode(200)
+            .body("'@search.coverage'", equalTo(100.0f))
+            .body("value", hasSize(1))
+            .body("value[0].'@search.text'", startsWith("Best <b>hotel</b> in town if you like luxury <b>hotels</b>."));
+    }
+
+    @Test
+    void aSuggestionMatchesConsecutiveTermsEachByItsStart() {
+        assertThat(suggested("{\"search\": \"infinity po\", \"suggesterName\": \"sg\"}"), contains("1"));
+        // English stems amazing to amaz: the start of the word is found all the same.
+        assertThat(suggested("{\"search\": \"amazi\", \"suggesterName\": \"sg\"}"), contains("1"));
+        suggest("{\"search\": \"secret po\", \"suggesterName\": \"sg\", \"highlightPreTag\": \"<b>\","
+                + " \"highlightPostTag\": \"</b>\"}").then().statusCode(200)
+            .body("value.'@search.text'", contains("<b>Secret</b> <b>Point</b> Motel"));
+        assertThat(suggested("{\"search\": \"amazing pool\", \"suggesterName\": \"sg\"}"), hasSize(0));
+        assertThat(suggested("{\"search\": \"secr poi\", \"suggesterName\": \"sg\"}"), contains("2"));
+        suggest("{\"search\": \"secret\", \"suggesterName\": \"sg\", \"select\": \"name,rating\"}")
+            .then().statusCode(200)
+            .body("value[0].keySet()", contains("@search.text", "name", "rating"))
+            .body("value[0].'@search.text'", equalTo("Secret Point Motel"));
+        assertThat(suggested("{\"search\": \"luxury\", \"suggesterName\": \"sg\", \"searchFields\": \"name\"}"),
+                hasSize(0));
+    }
+
+    @Test
+    void aFuzzySuggestionAllowsOneEditInTheLastTerm() {
+        assertThat(suggested("{\"search\": \"hitel\", \"suggesterName\": \"sg\"}"), hasSize(0));
+        assertThat(suggested("{\"search\": \"hitel\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                containsInAnyOrder("1", "2", "3", "4"));
+        suggest("{\"search\": \"secret piont\", \"suggesterName\": \"sg\", \"fuzzy\": true}")
+            .then().statusCode(200).body("value.id", contains("2"))
+            .body("value[0].'@search.text'", equalTo("Secret Point Motel"));
+        // The words stay consecutive: police follows very in 2, not hotel; punctuation is no edit.
+        assertThat(suggested("{\"search\": \"very polise,\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                contains("2"));
+        assertThat(suggested("{\"search\": \"hotel polise\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                hasSize(0));
+    }
+
+    private List<String> suggested(String body) {
+        return suggest(body).then().statusCode(200).extract().jsonPath().getList("value.id", String.class);
+    }
+
+    @Test
+    void autocompleteCompletesTheLastTermInAlphabeticalOrder() {
+        assertThat(completions("{\"search\": \"po\", \"suggesterName\": \"sg\"}"),
+                contains("point", "police", "polite", "pool", "popular"));
+        autocomplete("{\"search\": \"very po\", \"suggesterName\": \"sg\", \"autocompleteMode\": \"oneTerm\","
+                + " \"top\": 2}").then().statusCode(200)
+            .body("value.text", contains("point", "police"))
+            .body("value.queryPlusText", contains("very point", "very police"));
+        assertThat(completions("{\"search\": \"luxu\", \"suggesterName\": \"sg\", \"searchFields\": \"name\"}"),
+                hasSize(0));
+        assertThat(completions("{\"search\": \"po\", \"suggesterName\": \"sg\", \"filter\": \"id eq '2'\"}"),
+                contains("point", "police", "polite"));
+    }
+
+    @Test
+    void autocompleteCompletesPairsOfTermsAndTheLastTermInContext() {
+        assertThat(completions("{\"search\": \"po\", \"suggesterName\": \"sg\", \"autocompleteMode\": \"twoTerms\"}"),
+                contains("point motel", "police station", "polite staff", "pool a", "pool and"));
+        autocomplete("{\"search\": \"looking for very po\", \"suggesterName\": \"sg\","
+                + " \"autocompleteMode\": \"oneTermWithContext\"}").then().statusCode(200)
+            .body("value.text", contains("very police", "very popular"))
+            .body("value.queryPlusText", contains("looking for very police", "looking for very popular"));
+    }
+
+    @Test
+    void fuzzyAutocompleteAddsWholeTermsOneEditAway() {
+        assertThat(completions("{\"search\": \"mod\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                contains("modern"));
+        assertThat(completions("{\"search\": \"hotal\", \"suggesterName\": \"sg\"}"), hasSize(0));
+        assertThat(completions("{\"search\": \"hotal\", \"suggesterName\": \"sg\", \"fuzzy\": true}"),
+                contains("hotel"));
+        assertThat(completions("{\"search\": \"very polit\", \"suggesterName\": \"sg\","
+                + " \"autocompleteMode\": \"oneTermWithContext\", \"fuzzy\": true}"), hasSize(0));
+    }
+
+    @Test
+    void autocompleteMarksTheCompletionWithTheHighlightTags() {
+        autocomplete("{\"search\": \"po\", \"suggesterName\": \"sg\", \"filter\": \"id eq '4'\","
+                + " \"highlightPreTag\": \"<b>\", \"highlightPostTag\": \"</b>\"}").then().statusCode(200)
+            .body("value.text", contains("pool"))
+            .body("value.queryPlusText", contains("<b>pool</b>"));
+    }
+
+    @Test
+    void anUnknownOrMissingSuggesterIsRefusedAsRecorded() {
+        suggest("{\"search\": \"hotel\", \"suggesterName\": \"nosuch\"}").then().statusCode(400)
+            .body("error.code", equalTo("MissingRequiredParameter"))
+            .body("error.message", equalTo("The specified suggester name 'nosuch' does not exist in this index"
+                    + " definition.\r\nParameter name: name"))
+            .body("error.details[0].code", equalTo("MissingSuggesterName"));
+        autocomplete("{\"search\": \"very po\", \"suggesterName\": \"\"}").then().statusCode(400)
+            .body("error.message", equalTo("Cannot find fields enabled for suggestions. Please provide a value for"
+                    + " 'suggesterName' in the query.\r\nParameter name: suggestions"));
+        given().when().get(BASE + "/indexes('stays')/docs/search.suggest" + API + "&search=secret&suggesterName=sg"
+                + "&$select=name").then().statusCode(200).body("value[0].name", equalTo("Secret Point Motel"));
+    }
+
+    @Test
+    void anAliasIsSearchedSuggestedAndAutocompletedAsItsIndex() {
+        stays();
+        given().contentType("application/json").body("{\"name\": \"lodging\", \"indexes\": [\"stays\"]}")
+            .when().post(BASE + "/aliases" + API).then().statusCode(201);
+        assertThat(found("lodging", "{\"search\": \"secret\", \"select\": \"id\"}"), contains("2"));
+        given().contentType("application/json").body("{\"search\": \"secret\", \"suggesterName\": \"sg\"}")
+            .when().post(BASE + "/indexes('lodging')/docs/search.post.suggest" + API).then().statusCode(200)
+            .body("value.id", contains("2"));
+        given().contentType("application/json").body("{\"search\": \"secr\", \"suggesterName\": \"sg\"}")
+            .when().post(BASE + "/indexes('lodging')/docs/search.post.autocomplete" + API).then().statusCode(200)
+            .body("value.text", contains("secret"));
+        given().when().delete(BASE + "/aliases('lodging')" + API).then().statusCode(204);
+    }
+
     @Test
     void anAnalysisNamingSomethingTheIndexDoesNotHaveIsRefused() {
         analysisIndex();
@@ -912,5 +1097,310 @@ class SearchSolrDockerTest {
         analyze("analysis", "{\"text\": \"x\", \"tokenizer\": \"whitespace\", \"tokenFilters\": [\"nosuch\"]}")
             .then().statusCode(400);
         analyze("nosuchindex", "{\"text\": \"x\", \"analyzer\": \"keyword\"}").then().statusCode(404);
+    }
+
+    // ── Vector and hybrid queries ────────────────────────────────────────────
+
+    private boolean vectorsLoaded;
+
+    /**
+     * Four documents with 2-dimension vectors under each metric, packed bits compared by hamming, and two 8-dimension
+     * fields whose profiles have vectorizers (azureOpenAI, text only; aiServicesVision, images too); and, for the
+     * semantic ranker, the five hotels of the .NET semantic recordings (SemanticSearchTest), which have no vectors.
+     */
+    private void vectors() {
+        if (vectorsLoaded) {
+            return;
+        }
+        vectorsLoaded = true;
+        createIndex("""
+                {"name": "vectors", "fields": [
+                  {"name": "id", "type": "Edm.String", "key": true},
+                  {"name": "name", "type": "Edm.String"},
+                  {"name": "description", "type": "Edm.String"},
+                  {"name": "category", "type": "Edm.String", "searchable": false, "filterable": true,
+                   "facetable": true},
+                  {"name": "rating", "type": "Edm.Double", "sortable": true},
+                  {"name": "cos", "type": "Collection(Edm.Single)", "dimensions": 2, "vectorSearchProfile": "pc"},
+                  {"name": "euc", "type": "Collection(Edm.Single)", "dimensions": 2, "vectorSearchProfile": "pe"},
+                  {"name": "dot", "type": "Collection(Edm.Single)", "dimensions": 2, "vectorSearchProfile": "pd"},
+                  {"name": "bits", "type": "Collection(Edm.Byte)", "dimensions": 8, "vectorEncoding": "packedBit",
+                   "vectorSearchProfile": "ph"},
+                  {"name": "text", "type": "Collection(Edm.Single)", "dimensions": 8, "vectorSearchProfile": "pt"},
+                  {"name": "image", "type": "Collection(Edm.Single)", "dimensions": 8, "vectorSearchProfile": "pi"}],
+                 "semantic": {"configurations": [{"name": "my-semantic-config", "prioritizedFields": {
+                   "titleField": {"fieldName": "name"},
+                   "prioritizedContentFields": [{"fieldName": "description"}],
+                   "prioritizedKeywordsFields": [{"fieldName": "category"}]}}]},
+                 "vectorSearch": {
+                  "algorithms": [
+                    {"name": "cosine", "kind": "hnsw"},
+                    {"name": "euclid", "kind": "hnsw", "hnswParameters": {"metric": "euclidean"}},
+                    {"name": "inner", "kind": "hnsw", "hnswParameters": {"metric": "dotProduct"}},
+                    {"name": "bits", "kind": "exhaustiveKnn", "exhaustiveKnnParameters": {"metric": "hamming"}}],
+                  "profiles": [
+                    {"name": "pc", "algorithm": "cosine"}, {"name": "pe", "algorithm": "euclid"},
+                    {"name": "pd", "algorithm": "inner"}, {"name": "ph", "algorithm": "bits"},
+                    {"name": "pt", "algorithm": "cosine", "vectorizer": "openai"},
+                    {"name": "pi", "algorithm": "cosine", "vectorizer": "vision"}],
+                  "vectorizers": [
+                    {"name": "openai", "kind": "azureOpenAI", "azureOpenAIParameters": {
+                      "resourceUri": "https://example.openai.azure.com", "deploymentId": "embed",
+                      "modelName": "text-embedding-3-small"}},
+                    {"name": "vision", "kind": "aiServicesVision", "aiServicesVisionParameters": {
+                      "resourceUri": "https://example.cognitiveservices.azure.com", "modelVersion": "2023-04-15"}}]}}
+                """);
+        upload("vectors", """
+                {"id": "a", "name": "red apple", "category": "fruit", "rating": 4, "cos": [1, 0], "euc": [0, 0],
+                 "dot": [1, 0], "bits": [0], "text": [1, 0, 0, 0, 0, 0, 0, 0], "image": [0, 1, 0, 0, 0, 0, 0, 0]},
+                {"id": "b", "name": "green apple", "category": "fruit", "rating": 5, "cos": [0.8, 0.6],
+                 "euc": [3, 4], "dot": [2, 0], "bits": [1], "text": [0, 1, 0, 0, 0, 0, 0, 0],
+                 "image": [1, 0, 0, 0, 0, 0, 0, 0]},
+                {"id": "c", "name": "red pepper", "category": "veg", "rating": 3, "cos": [0, 1], "euc": [1, 0],
+                 "dot": [0, 1], "bits": [3], "text": [0, 0, 1, 0, 0, 0, 0, 0], "image": [0, 0, 1, 0, 0, 0, 0, 0]},
+                {"id": "d", "name": "green bean", "category": "veg", "rating": 1, "cos": [0.6, 0.8], "euc": [0, 2],
+                 "dot": [-1, 0], "bits": [255], "text": [0, 0, 0, 1, 0, 0, 0, 0], "image": [0, 0, 0, 1, 0, 0, 0, 0]}""");
+        upload("vectors", """
+                {"id": "h1", "name": "Fancy Stay", "category": "Luxury", "description":
+                 "Best hotel in town if you like luxury hotels. They have an amazing infinity pool, a spa, and a really helpful concierge. The location is perfect -- right downtown, close to all the tourist attractions. We highly recommend this hotel."},
+                {"id": "h2", "name": "Roach Motel", "category": "Budget",
+                 "description": "Cheapest hotel in town. Infact, a motel."},
+                {"id": "h3", "name": "EconoStay", "category": "Budget",
+                 "description": "Very popular hotel in town."},
+                {"id": "h4", "name": "Modern Stay", "category": "Luxury",
+                 "description": "Modern architecture, very polite staff and very clean. Also very affordable."},
+                {"id": "h5", "name": "Secret Point", "category": "Boutique", "description":
+                 "The hotel is ideally located on the main commercial artery of the city in the heart of New York. A few minutes away is Time's Square and the historic centre of the city, as well as other places of interest that make New York one of America's most attractive and cosmopolitan cities."}""");
+    }
+
+    private Response vectorSearch(String body) {
+        vectors();
+        return search("vectors", body);
+    }
+
+    /** The scores of a search's hits, which RestAssured would read as floats. */
+    private static List<Double> scores(ValidatableResponse checked) {
+        return checked.extract().jsonPath().getList("value.'@search.score'", Double.class);
+    }
+
+    private static String vector(String field, String values, int k) {
+        return "{\"kind\": \"vector\", \"fields\": \"" + field + "\", \"vector\": " + values + ", \"k\": " + k + "}";
+    }
+
+    @Test
+    void theRecordedVectorQueriesAnswerTheRecordedScores() throws Exception {
+        JsonPath fixture;
+        try (InputStream in = getClass().getResourceAsStream("/search/recorded-vector-hotels.json")) {
+            fixture = JsonPath.from(in);
+        }
+        Map<String, Object> index = fixture.getMap("index");
+        given().contentType("application/json").body(index).when().post(BASE + "/indexes" + API)
+            .then().statusCode(201);
+        given().contentType("application/json").body(Map.of("value", fixture.getList("documents")))
+            .when().post(BASE + "/indexes('recorded')/docs/search.index" + API).then().statusCode(200);
+        for (Map<String, Object> recorded : fixture.<Map<String, Object>>getList("cases")) {
+            if (((Map<?, ?>) recorded.get("request")).containsKey("search")) {
+                // The text query's own ranking differs (how Azure adds up the fields' BM25 scores is not documented),
+                // so a hybrid recording fuses other ranks; aHybridQueryFuses... checks the fusion itself.
+                continue;
+            }
+            List<Map<String, Object>> hits = given().contentType("application/json").body(recorded.get("request"))
+                .when().post(BASE + "/indexes('recorded')/docs/search.post.search" + API).then().statusCode(200)
+                .extract().jsonPath().getList("value");
+            @SuppressWarnings("unchecked")
+            List<List<Object>> expected = (List<List<Object>>) recorded.get("expected");
+            String which = String.valueOf(recorded.get("recording"));
+            assertThat(which, hits, hasSize(expected.size()));
+            Map<String, Double> scores = hits.stream().collect(Collectors.toMap(hit -> (String) hit.get("HotelId"),
+                    hit -> ((Number) hit.get("@search.score")).doubleValue()));
+            for (int i = 0; i < expected.size(); i++) {
+                String id = (String) expected.get(i).get(0);
+                double score = ((Number) expected.get(i).get(1)).doubleValue();
+                assertThat(which + " " + id, scores.get(id), closeTo(score, 1e-5));
+                // Documents that tie may come in either order; the others come in the recorded one.
+                double shown = ((Number) hits.get(i).get("@search.score")).doubleValue();
+                assertThat(which + " rank " + i, shown, closeTo(score, 1e-5));
+            }
+        }
+    }
+
+    @Test
+    void eachMetricScoresAsAzureDoesAndTheNearestComeFirst() {
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [" + vector("cos", "[1, 0]", 4) + "], \"select\": \"id\"}")
+            .then().statusCode(200).body("value.id", contains("a", "b", "d", "c"))),
+                contains(closeTo(1.0, 1e-5), closeTo(1 / 1.2, 1e-5), closeTo(1 / 1.4, 1e-5), closeTo(0.5, 1e-5)));
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [" + vector("euc", "[0, 0]", 4) + "], \"select\": \"id\"}")
+            .then().statusCode(200).body("value.id", contains("a", "c", "d", "b"))),
+                contains(closeTo(1.0, 1e-5), closeTo(0.5, 1e-5), closeTo(1 / 3.0, 1e-5), closeTo(1 / 6.0, 1e-5)));
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [" + vector("dot", "[1, 0]", 4) + "], \"select\": \"id\"}")
+            .then().statusCode(200).body("value.id", contains("b", "a", "c", "d"))),
+                contains(closeTo(2.0, 1e-6), closeTo(1.0, 1e-6), closeTo(0.5, 1e-6), closeTo(1 / 3.0, 1e-6)));
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [" + vector("bits", "[0]", 4) + "], \"select\": \"id\"}")
+            .then().statusCode(200).body("value.id", contains("a", "b", "c", "d"))),
+                contains(closeTo(1.0, 1e-6), closeTo(0.5, 1e-6), closeTo(1 / 3.0, 1e-6), closeTo(1 / 9.0, 1e-6)));
+        // An exhaustive query compares every vector exactly, with the same scores.
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\":"
+                + " [1, 0], \"k\": 2, \"exhaustive\": true}], \"select\": \"id\", \"count\": true}").then().statusCode(200)
+            .body("'@odata.count'", equalTo(2)).body("value.id", contains("a", "b"))),
+                contains(closeTo(1.0, 1e-6), closeTo(1 / 1.2, 1e-6)));
+    }
+
+    @Test
+    void aFilterAppliesBeforeTheNearestNeighboursUnlessThePostFilterModeAsksForAfter() {
+        String query = vector("cos", "[1, 0]", 2);
+        vectorSearch("{\"vectorQueries\": [" + query + "], \"filter\": \"category eq 'veg'\", \"select\": \"id\"}")
+            .then().statusCode(200).body("value.id", contains("d", "c"));
+        vectorSearch("{\"vectorQueries\": [" + query + "], \"filter\": \"category eq 'veg'\","
+                + " \"vectorFilterMode\": \"postFilter\", \"select\": \"id\"}")
+            .then().statusCode(200).body("value", empty());
+        vectorSearch("{\"vectorQueries\": [" + vector("bits", "[0]", 2) + "], \"filter\": \"category eq 'veg'\","
+                + " \"vectorFilterMode\": \"postFilter\", \"select\": \"id\"}")
+            .then().statusCode(200).body("value", empty());
+        // Recorded (Java vectorSearchWithStrictPostFilterMode): the stable enum lists it, this api-version refuses it.
+        vectorSearch("{\"vectorQueries\": [" + query + "], \"vectorFilterMode\": \"strictPostFilter\"}").then()
+            .statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", equalTo("The selected filter mode 'StrictPostFilter' is not supported in this API"
+                    + " version.\r\nParameter name: vectorFilterMode"))
+            .body("error.details[0].code", equalTo("InvalidVectorQuery"));
+        // A query's filterOverride stands in for the request's filter.
+        // Sorting and faceting take the fused documents as each query admitted them.
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\": [1, 0], \"k\": 1,"
+                + " \"filterOverride\": \"id eq 'c'\"}], \"filter\": \"category eq 'fruit'\", \"select\": \"id\","
+                + " \"orderby\": \"rating desc\", \"facets\": [\"category\"]}")
+            .then().statusCode(200).body("value.id", contains("c"))
+            .body("'@search.facets'.category.value", contains("veg"));
+        // An exhaustive query filters after its exact nearest neighbours too.
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\": [1, 0], \"k\": 3,"
+                + " \"exhaustive\": true}], \"filter\": \"category eq 'veg'\", \"vectorFilterMode\": \"postFilter\","
+                + " \"select\": \"id\"}").then().statusCode(200).body("value.id", contains("d"));
+    }
+
+    @Test
+    void severalListsFuseByReciprocalRankWithTheirWeightsAfterTheirThresholds() {
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\":"
+                + " [0, 1], \"k\": 1, \"weight\": 2}, " + vector("cos", "[1, 0]", 1) + "], \"select\": \"id\"}").then()
+            .statusCode(200).body("value.id", contains("c", "a"))),
+                contains(closeTo(2 / 60.0, 1e-6), closeTo(1 / 60.0, 1e-6)));
+        // Each field of one query is a list of its own.
+        assertThat(scores(vectorSearch("{\"vectorQueries\": [" + vector("cos,euc", "[1, 0]", 1) + "], \"select\":"
+                + " \"id\"}").then().statusCode(200).body("value.id", containsInAnyOrder("a", "c"))),
+                everyItem(closeTo(1 / 60.0, 1e-6)));
+        // A threshold drops a list's matches below it, on the metric's own value or on the score.
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\": [1, 0], \"k\": 4,"
+                + " \"threshold\": {\"kind\": \"vectorSimilarity\", \"value\": 0.7}}], \"select\": \"id\"}").then()
+            .statusCode(200).body("value.id", contains("a", "b"));
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"euc\", \"vector\": [0, 0], \"k\": 4,"
+                + " \"threshold\": {\"kind\": \"vectorSimilarity\", \"value\": 1.5}}], \"select\": \"id\"}").then()
+            .statusCode(200).body("value.id", contains("a", "c"));
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\": [1, 0], \"k\": 4,"
+                + " \"threshold\": {\"kind\": \"searchScore\", \"value\": 0.8}}], \"select\": \"id\"}").then()
+            .statusCode(200).body("value.id", contains("a", "b"));
+    }
+
+    @Test
+    void aHybridQueryFusesTheTextMatchesAndCountsFacetsOrdersAndHighlightsTheFusedDocuments() {
+        String hybrid = "{\"search\": \"red apple\", \"searchMode\": \"all\", \"vectorQueries\": ["
+                + vector("cos", "[1, 0]", 2) + "], \"select\": \"id\", \"count\": true";
+        assertThat(scores(vectorSearch(hybrid + "}").then().statusCode(200)),
+                contains(closeTo(2 / 60.0, 1e-6), closeTo(1 / 61.0, 1e-6)));
+        JsonPath debugged = vectorSearch(hybrid + ", \"highlight\": \"name\", \"facets\": [\"category\"],"
+                + " \"debug\": \"vector\"}").then().statusCode(200)
+            .body("'@odata.count'", equalTo(2))
+            .body("value.id", contains("a", "b"))
+            .body("value[0].'@search.highlights'.name", contains("<em>red</em> <em>apple</em>"))
+            .body("value[1]", not(hasKey("@search.highlights")))
+            .body("'@search.facets'.category.value", contains("fruit"))
+            .body("'@search.facets'.category.count", contains(2))
+            .body("value[0].'@search.documentDebugInfo'.vectors.subscores.text.searchScore", greaterThan(0f))
+            .body("value[1].'@search.documentDebugInfo'.vectors.subscores", not(hasKey("text")))
+            .extract().jsonPath();
+        assertThat(debugged.getDouble("value[0].'@search.documentDebugInfo'.vectors.subscores.vectors[0].cos"
+                + ".vectorSimilarity"), closeTo(1.0, 1e-5));
+        vectorSearch(hybrid + ", \"orderby\": \"rating desc\"}").then().statusCode(200)
+            .body("value.id", contains("b", "a"));
+        vectorSearch(hybrid + ", \"top\": 1, \"skip\": 1}").then().statusCode(200).body("value.id", contains("b"));
+    }
+
+    @Test
+    void textAndImageQueriesAreVectorizedByTheFieldsVectorizer() {
+        String text = "{\"vectorQueries\": [{\"kind\": \"text\", \"text\": \"a red apple\", \"fields\": \"text\","
+                + " \"k\": 2}], \"select\": \"id\"}";
+        List<String> first = vectorSearch(text).then().statusCode(200).extract().jsonPath().getList("value.id");
+        assertThat(first, hasSize(2));
+        assertThat(vectorSearch(text).then().extract().jsonPath().getList("value.id"), equalTo(first));
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"imageBinary\", \"base64Image\": \"iVBORw0KGgo=\","
+                + " \"fields\": \"image\", \"k\": 3}], \"select\": \"id\"}").then().statusCode(200)
+            .body("value", hasSize(3));
+        vectorSearch("{\"vectorQueries\": [{\"kind\": \"imageBinary\", \"base64Image\": \"iVBORw0KGgo=\","
+                + " \"fields\": \"text\"}]}").then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.details[0].code", equalTo("InvalidVectorQuery"))
+            .body("error.message", containsString("'azureOpenAI', which vectorizes text only"));
+    }
+
+    // ── The semantic ranker ──────────────────────────────────────────────────
+
+    private static final String QUESTION = "Is there any hotel located on the main commercial artery of the city in"
+            + " the heart of New York?";
+
+    @Test
+    void theSemanticRankerPutsTheAnsweringDocumentFirstWithCaptionsAndAnswersAsRecorded() {
+        JsonPath answer = vectorSearch("{\"queryType\": \"semantic\", \"search\": \"" + QUESTION + "\","
+                + " \"semanticConfiguration\": \"my-semantic-config\", \"answers\": \"extractive\","
+                + " \"captions\": \"extractive|highlight-True\", \"select\": \"id\", \"count\": true}").then()
+            .statusCode(200)
+            .body("'@odata.count'", equalTo(4))
+            .body("value.id", containsInAnyOrder("h1", "h2", "h3", "h5"))
+            .body("value[0].id", equalTo("h5"))
+            .body("value[0].'@search.captions'[0].text", startsWith("The hotel is ideally located on the main"
+                    + " commercial artery of the city in the heart of New York. A few minutes away"))
+            .body("value[0].'@search.captions'[0].highlights", startsWith("<em>The hotel is ideally located"))
+            .body("value[1].'@search.captions'[0].highlights", anyOf(equalTo(""), containsString("<em>")))
+            .body("'@search.answers'", hasSize(1))
+            .body("'@search.answers'[0].key", equalTo("h5"))
+            .body("'@search.answers'[0].text", equalTo("The hotel is ideally located on the main commercial artery"
+                    + " of the city in the heart of New York."))
+            .extract().jsonPath();
+        List<Double> reranker = answer.getList("value.'@search.rerankerScore'", Double.class);
+        assertThat(reranker, hasSize(answer.getList("value").size()));
+        assertThat(reranker, everyItem(anyOf(equalTo(0.0), greaterThan(0.0))));
+        assertThat(reranker.getFirst(), greaterThan(reranker.get(1)));
+        assertThat(reranker, everyItem(lessThanOrEqualTo(4.0)));
+        assertThat(answer.getList("value.'@search.score'", Double.class), everyItem(greaterThan(0.0)));
+
+        // Recorded (.NET SearchUsingSemanticQuery): a semanticQuery reranks what the search found, with no queryType.
+        vectorSearch("{\"search\": \"Luxury hotel\", \"semanticConfiguration\": \"my-semantic-config\","
+                + " \"semanticQuery\": \"" + QUESTION + "\", \"select\": \"id\"}").then().statusCode(200)
+            .body("value[0].id", equalTo("h5"))
+            .body("'@search.answers'", empty())
+            .body("value[0]", not(hasKey("@search.captions")));
+    }
+
+    @Test
+    void aSemanticPageIsTakenFromTheRerankedMatchesAndDebugShowsTheRankersInput() {
+        List<String> all = vectorSearch("{\"queryType\": \"semantic\", \"search\": \"hotel\","
+                + " \"select\": \"id\"}").then().statusCode(200).extract().jsonPath().getList("value.id");
+        assertThat(all, hasSize(4));
+        assertThat(vectorSearch("{\"queryType\": \"semantic\", \"search\": \"hotel\", \"select\": \"id\","
+                + " \"skip\": 1, \"top\": 2}").then().statusCode(200).extract().jsonPath().getList("value.id"),
+                equalTo(all.subList(1, 3)));
+        vectorSearch("{\"queryType\": \"semantic\", \"search\": \"luxury\", \"debug\": \"semantic\","
+                + " \"select\": \"id\"}").then().statusCode(200)
+            .body("value[0].id", equalTo("h1"))
+            .body("value[0].'@search.documentDebugInfo'.semantic.titleField.name", equalTo("name"))
+            .body("value[0].'@search.documentDebugInfo'.semantic.contentFields[0].state", equalTo("used"))
+            .body("value[0].'@search.documentDebugInfo'.semantic.rerankerInput.title", equalTo("Fancy Stay"))
+            .body("value[0].'@search.documentDebugInfo'.semantic.rerankerInput.keywords", equalTo("Luxury"))
+            .body("value[0].'@search.documentDebugInfo'", hasKey("vectors"));
+    }
+
+    @Test
+    void aHybridQueryIsRerankedByTheSemanticRanker() {
+        vectorSearch("{\"queryType\": \"semantic\", \"search\": \"" + QUESTION + "\", \"vectorQueries\": ["
+                + "{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\": [1, 0], \"k\": 3}], \"select\": \"id\"}")
+            .then().statusCode(200)
+            .body("value[0].id", equalTo("h5"))
+            .body("value.'@search.rerankerScore'", everyItem(not(nullValue())));
     }
 }

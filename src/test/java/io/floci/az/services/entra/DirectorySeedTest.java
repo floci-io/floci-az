@@ -1,7 +1,7 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

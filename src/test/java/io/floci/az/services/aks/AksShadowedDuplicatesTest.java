@@ -8,9 +8,9 @@ import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.PortAllocator;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -58,7 +58,7 @@ class AksShadowedDuplicatesTest {
         put(backend, "sub-dup/RG/cluster1", cache("RG", "older001"), Instant.now().minusSeconds(60));
         put(backend, "sub-dup/rg/cluster1", cache("rg", "newer001"), Instant.now());
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create("aks")).thenReturn(backend);
+        when(factory.<StoredObject>create("aks")).thenReturn(backend);
         AksClusterManager containers = mock(AksClusterManager.class);
         AksHandler handler = new AksHandler(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containers, factory, CloudDefaults.catalogOnly());
 
@@ -76,7 +76,7 @@ class AksShadowedDuplicatesTest {
         put(backend, "sub-dup/RG/cluster1", cache("RG", "older001"), Instant.now().minusSeconds(60));
         put(backend, "sub-dup/rg/cluster1", cache("rg", "newer001"), Instant.now());
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create("aks")).thenReturn(backend);
+        when(factory.<StoredObject>create("aks")).thenReturn(backend);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().aks().mocked()).thenReturn(false);
         when(config.services().aks().keepRunningOnShutdown()).thenReturn(true);

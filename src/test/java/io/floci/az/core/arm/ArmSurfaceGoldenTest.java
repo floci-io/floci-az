@@ -42,6 +42,8 @@ class ArmSurfaceGoldenTest {
         Microsoft.Authorization/roleAssignments                                        EXTENSION       NONE      FILTER
         Microsoft.Authorization/roleDefinitions                                        EXTENSION       NONE      FILTER
         Microsoft.Cache/redis                                                          RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.CognitiveServices/accounts                                           RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.CognitiveServices/accounts/deployments                               RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Communication/communicationServices                                  RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Communication/emailServices                                          RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Communication/emailServices/domains                                  RESOURCE_GROUP  OPTIONAL  FILTER
@@ -69,6 +71,9 @@ class ArmSurfaceGoldenTest {
         Microsoft.EventGrid/eventSubscriptions                                         EXTENSION       OPTIONAL  PROVIDER_SERVICE
         Microsoft.EventGrid/systemTopics                                               RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.EventGrid/topics                                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.EventHub/namespaces                                                  RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.EventHub/namespaces/authorizationRules                               RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.EventHub/namespaces/networkRuleSets                                  RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Insights/components                                                  RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/dataCollectionEndpoints                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/dataCollectionRules                                         RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
@@ -142,6 +147,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Sql/servers/restorableDroppedDatabases                               RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers/sqlVulnerabilityAssessments                              RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Storage/storageAccounts                                              RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.Storage/storageAccounts/accountMigrations                            RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/blobServices                                 RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/blobServices/containers                      RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/managementPolicies                           RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
@@ -163,6 +169,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Authorization/policySetDefinitions    1-64    null    0    null
         Microsoft.Authorization/roleAssignments    36-36    null    0    null
         Microsoft.Cache/redis    1-63    REDIS    409    NameNotAvailable
+        Microsoft.CognitiveServices/accounts    2-64    null    0    null
         Microsoft.Communication/communicationServices    1-63     COMMUNICATION    409    Conflict
         Microsoft.Communication/emailServices            1-63     null    0    null
         Microsoft.Communication/emailServices/domains    1-253    null    0    null
@@ -179,6 +186,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.EventGrid/eventSubscriptions    3-64    null    0    null
         Microsoft.EventGrid/systemTopics    3-128    null    0    null
         Microsoft.EventGrid/topics    3-50    null    0    null
+        Microsoft.EventHub/namespaces    6-50    SERVICEBUS    409    Conflict
         Microsoft.KeyVault/managedHSMs    3-24    MHSM    409    Conflict
         Microsoft.KeyVault/vaults    3-24    KEYVAULT    409    VaultAlreadyExists
         Microsoft.ManagedIdentity/userAssignedIdentities    3-128    null    0    null

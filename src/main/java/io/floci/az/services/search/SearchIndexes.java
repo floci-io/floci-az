@@ -4,8 +4,9 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -48,9 +49,9 @@ import java.util.stream.Collectors;
  * </pre>
  *
  * <p>A definition is stored as the JSON the service answers, not as a typed record: the sections floci-az does not
- * act on yet (scoring profiles, analyzers, suggesters, semantic and vector configuration) must come back as they
- * were sent, whatever the api-version added to them. The fields are the exception: they are validated, and their
- * attributes are filled with the defaults Azure answers.
+ * act on yet (semantic and vector configuration) must come back as they were sent, whatever the api-version added
+ * to them. The fields are the exception: they are validated, and their attributes are filled with the defaults Azure
+ * answers. Suggesters are checked against Microsoft Learn's rules and stored as sent.
  *
  * <p>The definitions share the {@code search} backend with the ARM resources and the documents. Their keys are
  * {@code idx}, the cloud, the service and the index, separated by null bytes; no ARM id starts that way. Deleting
@@ -124,6 +125,17 @@ public class SearchIndexes {
     private static final Map<String, Object> HNSW_DEFAULTS = orderedMap("metric", "cosine", "m", 4,
             "efConstruction", 400, "efSearch", 500);
     private static final Map<String, Object> EXHAUSTIVE_KNN_DEFAULTS = orderedMap("metric", "cosine");
+    private static final List<String> VECTOR_ALGORITHMS = List.of("hnsw", "exhaustiveKnn");
+    /**
+     * The vectorizer kinds of the spec, each with the property that holds its parameters, and the preview
+     * {@code openAICompatible} a newer SDK sends.
+     */
+    private static final Map<String, String> VECTORIZER_PARAMETERS = orderedStrings("azureOpenAI",
+            "azureOpenAIParameters", "customWebApi", "customWebApiParameters", "aiServicesVision",
+            "aiServicesVisionParameters", "aml", "amlParameters", "openAICompatible", "openAICompatibleParameters");
+
+    /** The one {@code searchMode} of a suggester. */
+    private static final String INFIX_MATCHING = "analyzingInfixMatching";
 
     private static final String ETAG = "@odata.etag";
     private static final AtomicLong ETAG_SEQUENCE = new AtomicLong();
@@ -204,6 +216,8 @@ public class SearchIndexes {
             return SearchErrors.notFound("This index operation is not served yet: " + String.join("/", rest));
         } catch (Refused refused) {
             return refused.response();
+        } catch (SearchDocuments.Refused refused) {
+            return refused.response();
         } catch (ArmJson.InvalidBodyException e) {
             return SearchErrors.invalid(nullLiteral(e)
                     ? "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A"
@@ -220,7 +234,9 @@ public class SearchIndexes {
 
     /** {@code Indexes_Create}: {@code 201}, or {@code 400} for a name that is taken (Azure does not answer 409). */
     private Response create(AzureRequest req, Service service, Links links) {
-        Map<String, Object> definition = normalise(ArmJson.parseBodyStrict(req));
+        // A new index has no stored secrets: a placeholder for one is refused.
+        Map<String, Object> definition = normalise(SearchVectorizerSecrets.resolved(ArmJson.parseBodyStrict(req),
+                null));
         String name = (String) definition.get("name");
         synchronized (writeLock) {
             if (read(service, name).isPresent()) {
@@ -246,12 +262,15 @@ public class SearchIndexes {
             throw new Refused(SearchErrors.error(400, "400", "The index name '" + sent
                     + "' in the request payload does not match the name '" + name + "' in the request URL."));
         }
-        Map<String, Object> definition = normalise(body);
+        normalise(body);
         synchronized (writeLock) {
             Optional<Entry> existing = read(service, name);
             if (conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
+            // The secrets an index read answered as placeholders are the ones stored, for the same vectorizer.
+            Map<String, Object> definition = normalise(SearchVectorizerSecrets.resolved(body,
+                    existing.map(Entry::definition).orElse(null)));
             if (existing.isPresent()) {
                 refuseIndexChanges(service, existing.get().definition(), body, definition, downtimeAllowed(req));
                 if (sameJson(existing.get().definition(), definition)) {
@@ -283,13 +302,22 @@ public class SearchIndexes {
             if (conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
+            List<String> aliases = SearchAliases.mappingTo(storage, service.cloud(), service.name(), name);
+            if (!aliases.isEmpty()) {
+                // Recorded (Java SearchAliasTests); several aliases are joined as floci-az's guess.
+                String message = "The index '" + name + "' in service '" + service.name() + "' cannot be deleted"
+                        + " because the following alias(es) map to it: '" + String.join("', '", aliases) + "'. Please"
+                        + " update the alias(es) to map to a different index or delete them before trying again.";
+                return SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message, "CannotDeleteIndex",
+                        message);
+            }
             String documents = SearchDocuments.indexPrefix(service.cloud(), service.name(), name);
             Set<String> doomed = storage.keys().stream()
                     .filter(key -> key.startsWith(documents))
                     .collect(Collectors.toCollection(HashSet::new));
             doomed.add(key(service, name));
             // The index and its documents go in one step, so a new index of the same name starts empty.
-            storage.applyBatch(Map.of(), doomed);
+            storage.apply(StorageBatch.of(Map.of(), doomed));
             changes.indexesDropped(List.of(SearchChanges.indexId(service.cloud(), service.name(), name)));
         }
         LOG.infov("Search: deleted index {0} of service {1}", name, service.name());
@@ -357,14 +385,18 @@ public class SearchIndexes {
         return storage.keys().stream().anyMatch(key -> key.startsWith(KEY_PREFIX));
     }
 
-    /** Forgets the indexes and documents of {@code service} in {@code cloud}: its ARM resource was deleted. */
+    /**
+     * Forgets the indexes, documents and aliases ({@link SearchAliases}) of {@code service} in {@code cloud}: its ARM
+     * resource was deleted.
+     */
     public void deleteAll(String cloud, String service) {
-        deleteKeysStartingWith(prefix(new Service(cloud, service)), SearchDocuments.servicePrefix(cloud, service));
+        deleteKeysStartingWith(prefix(new Service(cloud, service)), SearchDocuments.servicePrefix(cloud, service),
+                SearchAliases.prefix(cloud, service));
     }
 
-    /** Forgets every index and document: {@code POST /_floci/state/reset}. */
+    /** Forgets every index, document and alias: {@code POST /_floci/state/reset}. */
     public void clear() {
-        deleteKeysStartingWith(KEY_PREFIX, SearchDocuments.KEY_PREFIX);
+        deleteKeysStartingWith(KEY_PREFIX, SearchDocuments.KEY_PREFIX, SearchAliases.KEY_PREFIX);
     }
 
     /**
@@ -376,13 +408,14 @@ public class SearchIndexes {
     }
 
     /** Deletes in one batch, so a persistent backend saves once rather than once per index. */
-    private void deleteKeysStartingWith(String indexPrefix, String documentPrefix) {
+    private void deleteKeysStartingWith(String indexPrefix, String documentPrefix, String aliasPrefix) {
         synchronized (writeLock) {
             Set<String> doomed = storage.keys().stream()
-                    .filter(key -> key.startsWith(indexPrefix) || key.startsWith(documentPrefix))
+                    .filter(key -> key.startsWith(indexPrefix) || key.startsWith(documentPrefix)
+                            || key.startsWith(aliasPrefix))
                     .collect(Collectors.toSet());
             if (!doomed.isEmpty()) {
-                storage.applyBatch(Map.of(), doomed);
+                storage.apply(StorageBatch.of(Map.of(), doomed));
             }
             changes.indexesDropped(doomed.stream().filter(key -> key.startsWith(KEY_PREFIX))
                     .map(key -> key.substring(KEY_PREFIX.length())).toList());
@@ -448,10 +481,12 @@ public class SearchIndexes {
         SearchAnalysis.invalidOption(definition).ifPresent(problem -> {
             throw refuseType(problem);
         });
+        refuseInvalidSuggesters(definition);
         definition.put("encryptionKey", body.get("encryptionKey"));
         definition.put("similarity", body.get("similarity") == null ? defaultSimilarity() : body.get("similarity"));
         definition.put("semantic", body.get("semantic"));
         definition.put("vectorSearch", vectorSearch(body.get("vectorSearch")));
+        refuseInvalidVectorSearch(definition);
         // What a newer api-version adds comes back as it was sent, so its SDK model still deserialises.
         for (Map.Entry<String, Object> sent : body.entrySet()) {
             if (!sent.getKey().startsWith("@odata.")) {
@@ -459,6 +494,115 @@ public class SearchIndexes {
             }
         }
         return definition;
+    }
+
+    /**
+     * Refuses suggesters that break Microsoft Learn's rules ("Add suggesters"): one per index, with a name, the
+     * {@code analyzingInfixMatching} mode and source fields, each a searchable {@code Edm.String} field, or sub-field,
+     * read with the standard analyzer or a language one. The rules are Learn's; the words are floci-az's, as no
+     * recording shows Azure's.
+     */
+    private static void refuseInvalidSuggesters(Map<String, Object> definition) {
+        List<?> suggesters = (List<?>) definition.get("suggesters");
+        if (suggesters.size() > 1) {
+            throw refuse("An index can have only one suggester.");
+        }
+        for (Object item : suggesters) {
+            if (!(item instanceof Map<?, ?>)) {
+                throw refuseType("Every entry of 'suggesters' must be a suggester definition.");
+            }
+            Map<String, Object> suggester = ArmJson.cast(item);
+            for (String property : List.of("name", "searchMode")) {
+                if (suggester.get(property) != null && !(suggester.get(property) instanceof String)) {
+                    throw new Refused(SearchErrors.cannotConvert(suggester.get(property), STRING));
+                }
+            }
+            if (suggester.get("sourceFields") != null && !(suggester.get("sourceFields") instanceof List<?>)) {
+                throw refuseType("'sourceFields' of a suggester must be a list of field names.");
+            }
+            if (!(suggester.get("name") instanceof String name) || name.isBlank()) {
+                throw refuse("A suggester needs a 'name'.");
+            }
+            if (!(suggester.get("searchMode") instanceof String mode)) {
+                throw refuse("The suggester '" + name + "' needs a 'searchMode'.");
+            }
+            if (!INFIX_MATCHING.equalsIgnoreCase(mode)) {
+                throw refuseType("Requested value '" + mode + "' was not found.");
+            }
+            if (!(suggester.get("sourceFields") instanceof List<?> sources) || sources.isEmpty()) {
+                throw refuse("The suggester '" + name + "' needs 'sourceFields', a list of field names.");
+            }
+            for (Object source : sources) {
+                if (!(source instanceof String path)) {
+                    throw new Refused(SearchErrors.cannotConvert(source, STRING));
+                }
+                refuseInvalidSourceField(definition, name, path);
+            }
+        }
+    }
+
+    private static void refuseInvalidSourceField(Map<String, Object> definition, String suggester, String path) {
+        Map<String, Object> field = SearchSolrSchema.definitionField(definition, path);
+        if (field == null) {
+            throw refuse("The suggester '" + suggester + "' names the field '" + path + "', which the index does not"
+                    + " have.");
+        }
+        if (!STRING.equals(field.get("type")) || !Boolean.TRUE.equals(field.get("searchable"))) {
+            throw refuse("The field '" + path + "' of suggester '" + suggester + "' must be a searchable field of type "
+                    + STRING + ".");
+        }
+        for (String attribute : List.of("analyzer", "indexAnalyzer", "searchAnalyzer")) {
+            if (field.get(attribute) instanceof String analyzer && !suggestableAnalyzer(analyzer, definition)) {
+                throw refuse("The field '" + path + "' of suggester '" + suggester + "' uses the analyzer '" + analyzer
+                        + "'. A suggester's fields must use the standard Lucene analyzer or a language analyzer.");
+            }
+        }
+    }
+
+    /**
+     * Whether a source field may use {@code analyzer}: the standard Lucene one or a language one, not one the index
+     * defines.
+     */
+    private static boolean suggestableAnalyzer(String analyzer, Map<String, Object> definition) {
+        if (SearchAnalysis.component(definition, "analyzers", analyzer).isPresent()) {
+            return false;
+        }
+        String lower = analyzer.toLowerCase(Locale.ROOT);
+        return "standard.lucene".equals(lower) || !"standardasciifolding.lucene".equals(lower)
+                && (lower.endsWith(".lucene") || lower.endsWith(".microsoft"));
+    }
+
+    /**
+     * Refuses an update whose new suggester, or a suggester given new source fields, names a field the index already
+     * had: its terms were indexed without the suggester's. Recorded (Java {@code IndexManagementTests}); a list of
+     * several fields is joined by floci-az.
+     */
+    private static void refuseSuggestersOnExistingFields(Map<String, Object> stored, Map<String, Object> definition) {
+        Map<Object, Set<Object>> before = new LinkedHashMap<>();
+        if (stored.get("suggesters") instanceof List<?> suggesters) {
+            for (Object suggester : suggesters) {
+                Map<String, Object> map = ArmJson.cast(suggester);
+                before.put(map.get("name"), new HashSet<>(map.get("sourceFields") instanceof List<?> sources
+                        ? sources : List.of()));
+            }
+        }
+        for (Object suggester : (List<?>) definition.get("suggesters")) {
+            Map<String, Object> map = ArmJson.cast(suggester);
+            Set<Object> had = before.getOrDefault(map.get("name"), Set.of());
+            List<String> existing = new ArrayList<>();
+            for (Object source : (List<?>) map.get("sourceFields")) {
+                if (!had.contains(source) && SearchSolrSchema.definitionField(stored, (String) source) != null) {
+                    existing.add((String) source);
+                }
+            }
+            if (!existing.isEmpty()) {
+                String message = "Fields that were already present in an index (" + String.join(", ", existing)
+                        + ") cannot be referenced by a new suggester. Only new fields added in the same index update"
+                        + " operation are allowed.";
+                throw new Refused(SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
+                        "InvalidSuggesterUpdate", message));
+            }
+        }
     }
 
     /** The analyzers with what Azure fills in: a custom analyzer's {@code tokenFilters} and {@code charFilters}. */
@@ -556,6 +700,77 @@ public class SearchIndexes {
                 throw refuseType("'" + section + "' must be a string.");
             }
         }
+    }
+
+    /**
+     * Refuses a {@code vectorSearch} section whose profiles name an algorithm, vectorizer or compression it does not
+     * declare, a vectorizer of a kind the spec does not list or without its parameters, and a vector field whose
+     * encoding does not fit its metric: Learn's rules for binary vectors are {@code Edm.Byte} elements packed as
+     * bits ({@code vectorEncoding: packedBit}), a whole number of bytes of them, compared by {@code hamming}, which
+     * nothing else uses. The words are floci-az's, as no recording shows Azure's.
+     */
+    private static void refuseInvalidVectorSearch(Map<String, Object> definition) {
+        Map<String, Object> section = definition.get("vectorSearch") instanceof Map<?, ?> map ? ArmJson.cast(map)
+                : Map.of();
+        Map<String, Map<String, Object>> algorithms = named(section.get("algorithms"), "algorithm");
+        Map<String, Map<String, Object>> vectorizers = named(section.get("vectorizers"), "vectorizer");
+        Map<String, Map<String, Object>> compressions = named(section.get("compressions"), "compression");
+        algorithms.forEach((name, algorithm) -> {
+            if (!(algorithm.get("kind") instanceof String kind) || !VECTOR_ALGORITHMS.contains(kind)) {
+                throw refuseType("The vector search algorithm '" + name + "' needs a 'kind' of "
+                        + String.join(", ", VECTOR_ALGORITHMS) + ".");
+            }
+        });
+        vectorizers.forEach((name, vectorizer) -> {
+            String parameters = VECTORIZER_PARAMETERS.get(String.valueOf(vectorizer.get("kind")));
+            if (parameters == null) {
+                throw refuseType("The vectorizer '" + name + "' needs a 'kind' of "
+                        + String.join(", ", VECTORIZER_PARAMETERS.keySet()) + ".");
+            }
+            if (!(vectorizer.get(parameters) instanceof Map<?, ?>)) {
+                throw refuse("The vectorizer '" + name + "' needs '" + parameters + "'.");
+            }
+        });
+        for (Map<String, Object> profile : named(section.get("profiles"), "profile").values()) {
+            String name = (String) profile.get("name");
+            if (!(profile.get("algorithm") instanceof String algorithm) || !algorithms.containsKey(algorithm)) {
+                throw refuse("The vector search profile '" + name + "' names the algorithm '"
+                        + profile.get("algorithm") + "', which 'vectorSearch.algorithms' does not define.");
+            }
+            for (Map.Entry<String, Map<String, Map<String, Object>>> list : Map.of("vectorizer", vectorizers,
+                    "compression", compressions).entrySet()) {
+                if (profile.get(list.getKey()) instanceof String named && !list.getValue().containsKey(named)) {
+                    throw refuse("The vector search profile '" + name + "' names the " + list.getKey() + " '" + named
+                            + "', which 'vectorSearch." + list.getKey() + "s' does not define.");
+                }
+            }
+        }
+        for (SearchSolrSchema.VectorField field : SearchSolrSchema.layout(definition).vectorFields()) {
+            Map<String, Object> sent = SearchSolrSchema.definitionField(definition, field.path());
+            boolean packed = "packedBit".equals(sent.get("vectorEncoding"));
+            boolean hamming = SearchSolrSchema.HAMMING.equals(field.metric());
+            if (packed != "Edm.Byte".equals(field.element()) || packed != hamming
+                    || packed && field.dimensions() % Byte.SIZE != 0) {
+                throw refuse("The vector field '" + field.path() + "' must pack its bits as Edm.Byte elements"
+                        + " (vectorEncoding 'packedBit'), a multiple of 8 dimensions, compared by the 'hamming' metric,"
+                        + " or else use none of these.");
+            }
+        }
+    }
+
+    /** The objects of a list in the {@code vectorSearch} section by name; one without a name is refused. */
+    private static Map<String, Map<String, Object>> named(Object list, String what) {
+        Map<String, Map<String, Object>> named = new LinkedHashMap<>();
+        if (!(list instanceof List<?> items)) {
+            return named;
+        }
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> map) || !(map.get("name") instanceof String name) || name.isBlank()) {
+                throw refuse("Every vector search " + what + " needs a 'name'.");
+            }
+            named.put(name, ArmJson.cast(map));
+        }
+        return named;
     }
 
     /** The names of the vector search profiles the definition declares. */
@@ -754,7 +969,9 @@ public class SearchIndexes {
                 throw refuse("The field '" + path + "' cannot have 'stored' set to false: only vector fields can.");
             }
             if (Boolean.TRUE.equals(sent.get("retrievable"))) {
-                throw refuse("The field '" + path + "' cannot be retrievable when 'stored' is false.");
+                throw refuseDefinition("The field '" + path + "' is marked as not stored but is marked as"
+                        + " retrievable. A retrievable field must be stored. Either set 'stored=false' and"
+                        + " 'retrievable=false' or 'stored=true'.", "InvalidField");
             }
         }
     }
@@ -769,8 +986,8 @@ public class SearchIndexes {
             throw refuse("The vector field '" + path + "' needs a 'vectorSearchProfile'.");
         }
         if (!profiles.contains(profile)) {
-            throw refuse("The vector search profile '" + profile + "' of field '" + path
-                    + "' is not defined in 'vectorSearch.profiles'.");
+            throw refuseDefinition("The field '" + path + "' uses a vector search algorithm configuration '" + profile
+                    + "' which is not defined.", "UnknownVectorAlgorithmConfiguration");
         }
     }
 
@@ -785,6 +1002,7 @@ public class SearchIndexes {
                                            Map<String, Object> definition, boolean downtimeAllowed) {
         refuseFieldChanges(fields(stored), fields(definition), "");
         refuseUnstoredNewFields(fields(stored), fields(definition), "");
+        refuseSuggestersOnExistingFields(stored, definition);
         if (sent.get("similarity") == null) {
             definition.put("similarity", stored.get("similarity"));
         } else {
@@ -1032,7 +1250,7 @@ public class SearchIndexes {
     private static Response unchanged(Entry entry, String serviceUrl) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put(CONTEXT, serviceUrl + "/$metadata#indexes/$entity");
-        body.putAll(entry.definition());
+        body.putAll(SearchVectorizerSecrets.redacted(entry.definition()));
         return SearchErrors.json(200, body).build();
     }
 
@@ -1040,13 +1258,19 @@ public class SearchIndexes {
     private static Map<String, Object> body(Entry entry) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put(ETAG, "\"" + entry.etag() + "\"");
-        body.putAll(entry.definition());
+        body.putAll(SearchVectorizerSecrets.redacted(entry.definition()));
         return body;
     }
 
     /** A definition the service refuses to carry out. */
     private static Refused refuse(String detail) {
         return new Refused(SearchErrors.notAllowed(detail));
+    }
+
+    /** A definition Azure refuses with a code of its own, as recorded: {@code InvalidRequestParameter}. */
+    private static Refused refuseDefinition(String message, String detailCode) {
+        return new Refused(SearchErrors.error(400, "InvalidRequestParameter", SearchErrors.INVALID_PREFIX
+                + "definition : " + message, detailCode, message + " Parameters: definition"));
     }
 
     /** A definition whose JSON does not fit the model, which Azure refuses while reading it. */
@@ -1109,6 +1333,14 @@ public class SearchIndexes {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i < keysAndValues.length; i += 2) {
             map.put((String) keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static Map<String, String> orderedStrings(String... keysAndValues) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            map.put(keysAndValues[i], keysAndValues[i + 1]);
         }
         return Collections.unmodifiableMap(map);
     }

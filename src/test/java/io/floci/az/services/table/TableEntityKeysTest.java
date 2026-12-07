@@ -2,11 +2,12 @@ package io.floci.az.services.table;
 
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.HybridStorage;
-import io.floci.az.core.storage.InMemoryStorage;
-import io.floci.az.core.storage.PersistentStorage;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.WalStorage;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -216,7 +217,7 @@ class TableEntityKeysTest {
             case "persistent" -> new PersistentStorage<>(dir.resolve("table.json"), TYPE_REF);
             case "hybrid" -> new HybridStorage<>(dir.resolve("table.json"), TYPE_REF, 60_000);
             case "wal" -> new WalStorage<>(dir.resolve("table-snapshot.json"), dir.resolve("table.wal"),
-                    TYPE_REF, 60_000);
+                    TYPE_REF, 60_000, WalDialect.AZURE_BINARY);
             default -> throw new IllegalArgumentException(mode);
         };
         backend.load();

@@ -11,10 +11,12 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
+import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -45,6 +47,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -159,10 +162,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
-            response = new AzureErrorResponse("AuthenticationFailed",
-                    "Server failed to authenticate the request. Make sure the value of Authorization header "
-                            + "is formed correctly including the signature.")
-                    .toXmlResponse(Response.Status.FORBIDDEN.getStatusCode());
+            response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listContainers(request);
@@ -390,8 +390,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             response = normalizeDataLakeErrorResponse(response);
         }
 
+        // An AuthenticationFailed carries the request id its message names.
+        String requestId = Objects.requireNonNullElseGet(
+                response.getHeaderString("x-ms-request-id"), () -> UUID.randomUUID().toString());
         return Response.fromResponse(response)
-                .header("x-ms-request-id", UUID.randomUUID().toString())
+                .header("x-ms-request-id", null)
+                .header("x-ms-request-id", requestId)
                 .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
                 .header("Date", RFC1123_DATE_TIME.format(Instant.now()))
                 .build();
@@ -1095,8 +1099,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * The access check Azurite makes on a copy source that carries a SAS: the source is read as an anonymous request
      * with the source URL's query, in the source's account, and a failed check is answered
-     * {@code CannotVerifyCopySource} with the status that read got. A source without a SAS needs no check, since
-     * floci-az enforces only SAS tokens and lets every other read through.
+     * {@code CannotVerifyCopySource} with the status that read got. That read never passes the SAS verifier, so a
+     * SAS outside its start and expiry times is refused here, as that verifier refuses it on a direct read. A source
+     * without a SAS needs no check, since floci-az enforces only SAS tokens and lets every other read through.
      */
     private Response authorizeCopySource(AzureRequest request, CopySource source) {
         Map<String, String> query = source.singleQuery();
@@ -1104,16 +1109,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (token.isEmpty()) {
             return null;
         }
+        if (!token.get().isValidAt(Instant.now())) {
+            return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+        }
         String path = source.container() + "/" + source.blob();
         AzureRequest sourceRead = new AzureRequest("GET", source.account(), request.serviceType(), path,
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), query, source.query(), null,
                 request.secure(), request.host(), request.remoteAddress(), path, null, request.authority());
         return sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get())
-                .map(denied -> new AzureErrorResponse("CannotVerifyCopySource",
-                        "Server failed to authenticate the request. Make sure the value of Authorization header is "
-                                + "formed correctly including the signature.")
-                        .toXmlResponse(denied.getStatus()))
+                .map(denied -> cannotVerifyCopySourceSas(denied.getStatus()))
                 .orElse(null);
+    }
+
+    private static Response cannotVerifyCopySourceSas(int status) {
+        return cannotVerifyCopySource(status, "Server failed to authenticate the request. Make sure the value of "
+                + "Authorization header is formed correctly including the signature.");
     }
 
     // ── ADLS Gen2 filesystem/path compatibility for Hadoop ABFS 3.3.4 ───────
@@ -2022,7 +2032,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             deletes.add(appendKey);
         }
 
-        store.applyBatch(puts, deletes);
+        store.apply(StorageBatch.of(puts, deletes));
 
         StoredObject destinationRoot = puts.get(plan.destinationKey());
         String etag = destinationRoot != null
@@ -4075,10 +4085,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 Set<String> stagedKeys = new HashSet<>(store.keys().stream()
                         .filter(k -> k.startsWith(stagePrefix))
                         .toList());
-                store.applyBatch(
+                store.apply(StorageBatch.of(
                         Map.of(objKey(request.accountName(), containerName, blobName),
                                 new StoredObject(blobName, assembled, metadata, Instant.now(), etag)),
-                        stagedKeys);
+                        stagedKeys));
 
                 return Response.status(Response.Status.CREATED)
                         .header("Last-Modified", RFC1123_DATE_TIME.format(Instant.now()))

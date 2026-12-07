@@ -62,7 +62,8 @@ floci-az follows a layered design:
   `-queue`, host suffixes such as `.blob.core.windows.net`, ARM providers such as `Microsoft.App`)
 - `AzureServiceRegistry`: handler discovery + `isEnabled()`, which delegates to `handler.enabled(serviceType)`
 - `BannerLogger`: startup banner listing all enabled services
-- `StorageBackend` + `StorageFactory`: pluggable storage
+- `StorageBackend` + `StorageFactory`: pluggable storage, from floci-core (`io.floci.core.storage`)
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `XmlBuilder`: fluent XML builder with attribute support (`startAttr`, `selfClose`)
 - `XmlParser`: StAX-based XML parser (no extra dependencies)
 - `XmlUtils`: Jackson-based XML serialisation for structured models
@@ -90,7 +91,7 @@ io.floci.az.config           : EmulatorConfig
 io.floci.az.core             : routing, registry, banner, XML utils, auth, DNS
 io.floci.az.core.auth        : auth pipeline, verifiers
 io.floci.az.core.docker      : container infrastructure
-io.floci.az.core.storage     : storage backends
+io.floci.az.core.storage     : floci-az's storage settings over floci-core's backends
 io.floci.az.core.ui          : web console sidecar (/_floci/ui), Console Contract v2 environment
 io.floci.az.services.<svc>   : per-service handlers
 ```

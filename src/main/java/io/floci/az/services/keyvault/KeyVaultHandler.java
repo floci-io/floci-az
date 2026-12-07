@@ -9,8 +9,8 @@ import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.core.storage.StorageBackend;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -235,6 +235,9 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
                     case "GET"    -> getSecret(account, name);
                     case "PUT"    -> setSecret(req, account, name);
                     case "DELETE" -> deleteSecret(account, name);
+                    // update_secret_properties / az keyvault secret set-attributes without a
+                    // version PATCH the latest version with an empty version segment.
+                    case "PATCH"  -> updateSecretPropertiesLatest(req, account, name);
                     default       -> methodNotAllowed();
                 };
             }
@@ -250,6 +253,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
             case "GET"    -> getSecret(account, rest);
             case "PUT"    -> setSecret(req, account, rest);
             case "DELETE" -> deleteSecret(account, rest);
+            case "PATCH"  -> updateSecretPropertiesLatest(req, account, rest);
             default       -> methodNotAllowed();
         };
     }
@@ -519,6 +523,13 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         String versionId = obj.metadata().getOrDefault("latestVersion", obj.metadata().get("version"));
         return Response.ok(toJson(deletedSecretBundle(account, name, versionId,
                 store.get(deletedKey).get(), now, purge)), "application/json").build();
+    }
+
+    private Response updateSecretPropertiesLatest(AzureRequest req, String account, String name) {
+        Optional<StoredObject> opt = store.get(secretLatestKey(account, name));
+        if (opt.isEmpty()) return secretNotFound(name);
+        String version = opt.get().metadata().getOrDefault("latestVersion", opt.get().metadata().get("version"));
+        return updateSecretProperties(req, account, name, version);
     }
 
     private Response updateSecretProperties(AzureRequest req, String account, String name, String version) {

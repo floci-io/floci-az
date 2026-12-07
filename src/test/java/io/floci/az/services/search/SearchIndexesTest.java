@@ -8,10 +8,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -87,6 +89,12 @@ class SearchIndexesTest {
         return "{\"name\": \"" + name + "\", \"fields\": [{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}, "
                 + fields + "], \"vectorSearch\": {\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\"}],"
                 + " \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}]}}";
+    }
+
+    /** An index with a key, the fields given, and the {@code vectorSearch} section's lists given. */
+    private static String withVectorSection(String name, String fields, String lists) {
+        return "{\"name\": \"" + name + "\", \"fields\": [{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}, "
+                + fields + "], \"vectorSearch\": {" + lists + "}}";
     }
 
     /** A vector field of 4 dimensions on profile {@code p}, with {@code attributes} added. */
@@ -403,8 +411,6 @@ class SearchIndexesTest {
                     + " \"vectorSearchProfile\": \"p\"}"),
             withFields("noprofile", key + ", {\"name\": \"v\", \"type\": \"Collection(Edm.Single)\","
                     + " \"dimensions\": 4}"),
-            withFields("unknownprofile", key + ", {\"name\": \"v\", \"type\": \"Collection(Edm.Single)\","
-                    + " \"dimensions\": 4, \"vectorSearchProfile\": \"undeclared\"}"),
             // complex fields
             withFields("emptycomplex", key + ", {\"name\": \"c\", \"type\": \"Edm.ComplexType\"}"),
             withFields("subkey", "{\"name\": \"c\", \"type\": \"Edm.ComplexType\", \"fields\": [" + key + "]}"),
@@ -433,12 +439,76 @@ class SearchIndexesTest {
             withFields("hiddenkey", "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true, \"retrievable\": false}"),
             withFields("unstoredkey", "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true, \"stored\": false}"),
             withFields("unstoredtext", key + ", {\"name\": \"t\", \"type\": \"Edm.String\", \"stored\": false}"),
-            withVectorProfile("unstoredretrievable", vector(", \"stored\": false, \"retrievable\": true")),
+            // the vectorSearch section
+            withVectorSection("noalgorithm", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"x\"}]"),
+            withVectorSection("novectorizer", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\","
+                    + " \"vectorizer\": \"x\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}]"),
+            withVectorSection("noparameters", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\","
+                    + " \"vectorizer\": \"z\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}],"
+                    + " \"vectorizers\": [{\"name\": \"z\", \"kind\": \"customWebApi\"}]"),
+            withVectorSection("hammingfloats", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\"}],"
+                    + " \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\", \"hnswParameters\": {\"metric\":"
+                    + " \"hamming\"}}]"),
+            withVectorProfile("unpackedbytes", "{\"name\": \"v\", \"type\": \"Collection(Edm.Byte)\", \"dimensions\": 16,"
+                    + " \"vectorSearchProfile\": \"p\"}"),
         };
         for (String body : refused) {
             post(body).then().statusCode(400).body("error.code", equalTo("OperationNotAllowed"));
         }
         given().when().get(BASE + "/indexes" + API).then().statusCode(200).body("value", empty());
+    }
+
+    @Test
+    void aCustomVectorizersSecretsAreReadAsRedactedAndAnUpdateCanSendThemBack() {
+        String index = withVectorSection("secret", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\":"
+                + " \"a\", \"vectorizer\": \"z\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"hnsw\"}],"
+                + " \"vectorizers\": [{\"name\": \"z\", \"kind\": \"customWebApi\", \"customWebApiParameters\":"
+                + " {\"uri\": \"https://fn.example/api/embed?code=secret\", \"httpHeaders\": {\"api-key\": \"k\"}}}]");
+        post(index).then().statusCode(201)
+            .body("vectorSearch.vectorizers[0].customWebApiParameters.uri",
+                    equalTo("https://fn.example/api/embed?code=<redacted>"))
+            .body("vectorSearch.vectorizers[0].customWebApiParameters.httpHeaders.'api-key'", equalTo("<redacted>"));
+        // What a read answered, sent back, changes nothing: Azure answers no ETag then.
+        String read = get("secret").then().statusCode(200).extract().asString();
+        put("secret", read).then().statusCode(200).header("ETag", nullValue());
+        put("secret", read.replace("https://fn.example", "https://other.example")).then().statusCode(400)
+            .body("error.message", containsString("Send the actual secret value"));
+        // A new index has no secret for a placeholder to keep, created by POST or by PUT.
+        post(index.replace("\"secret\", \"fields\"", "\"fresh\", \"fields\"").replace("code=secret",
+                "code=<redacted>")).then().statusCode(400)
+            .body("error.message", containsString("Send the actual secret value"));
+        // An algorithm with no kind is refused, not a crash.
+        post(withVectorSection("nokind", vector(""), "\"profiles\": [{\"name\": \"p\", \"algorithm\": \"a\"}],"
+                + " \"algorithms\": [{\"name\": \"a\"}]")).then().statusCode(400)
+            .body("error.message", containsString("needs a 'kind' of hnsw, exhaustiveKnn"));
+    }
+
+    @Test
+    void anUnknownProfileAndARetrievableUnstoredVectorAreRefusedAsRecorded() {
+        String unknown = "The field 'v' uses a vector search algorithm configuration 'undeclared' which is not defined.";
+        post(withFields("unknownprofile", "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true}, {\"name\":"
+                + " \"v\", \"type\": \"Collection(Edm.Single)\", \"dimensions\": 4, \"vectorSearchProfile\":"
+                + " \"undeclared\"}")).then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", equalTo("The request is invalid. Details: definition : " + unknown))
+            .body("error.details[0].code", equalTo("UnknownVectorAlgorithmConfiguration"))
+            .body("error.details[0].message", equalTo(unknown + " Parameters: definition"));
+        post(withVectorProfile("unstoredretrievable", vector(", \"stored\": false, \"retrievable\": true")))
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestParameter"))
+            .body("error.message", equalTo("The request is invalid. Details: definition : The field 'v' is marked as"
+                    + " not stored but is marked as retrievable. A retrievable field must be stored. Either set"
+                    + " 'stored=false' and 'retrievable=false' or 'stored=true'."))
+            .body("error.details[0].code", equalTo("InvalidField"));
+    }
+
+    @Test
+    void binaryVectorsArePackedBytesComparedByHamming() {
+        post(withVectorSection("binary", "{\"name\": \"v\", \"type\": \"Collection(Edm.Byte)\", \"dimensions\": 16,"
+                + " \"vectorEncoding\": \"packedBit\", \"vectorSearchProfile\": \"p\"}", "\"profiles\": [{\"name\":"
+                + " \"p\", \"algorithm\": \"a\"}], \"algorithms\": [{\"name\": \"a\", \"kind\": \"exhaustiveKnn\","
+                + " \"exhaustiveKnnParameters\": {\"metric\": \"hamming\"}}]")).then().statusCode(201)
+            .body("fields[1].vectorEncoding", equalTo("packedBit"));
     }
 
     @Test
@@ -812,9 +882,6 @@ class SearchIndexesTest {
 
         given().when().get(BASE + "/indexers" + API).then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
-        // Suggestions come in a later phase.
-        given().contentType("application/json").body("{}")
-            .when().post(BASE + "/indexes('later')/docs/search.post.suggest" + API).then().statusCode(404);
         given().when().patch(BASE + "/indexes('later')" + API).then().statusCode(405);
         given().when().get(BASE + "/servicestats/x" + API).then().statusCode(404);
         given().when().get(BASE + "/servicestats('x')" + API).then().statusCode(404);
@@ -881,6 +948,84 @@ class SearchIndexesTest {
         post(withComponent("tokenFilters", "{\"@odata.type\": \"#Microsoft.Azure.Search.PatternReplaceTokenFilter\","
                 + " \"name\": \"ok\", \"pattern\": \"(a)(?<rest>b)\", \"replacement\": \"$1${rest}\\\\$\"}"))
             .then().statusCode(201);
+    }
+
+    // ── Suggesters ───────────────────────────────────────────────────────────
+
+    /** An index with a key, searchable strings, and the suggesters given. */
+    private static String withSuggesters(String suggesters) {
+        return "{\"name\": \"sugg\", \"fields\": [{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true},"
+                + " {\"name\": \"name\", \"type\": \"Edm.String\"},"
+                + " {\"name\": \"french\", \"type\": \"Edm.String\", \"analyzer\": \"fr.microsoft\"},"
+                + " {\"name\": \"code\", \"type\": \"Edm.String\", \"searchable\": false},"
+                + " {\"name\": \"tags\", \"type\": \"Collection(Edm.String)\"},"
+                + " {\"name\": \"exact\", \"type\": \"Edm.String\", \"analyzer\": \"keyword\"},"
+                + " {\"name\": \"custom\", \"type\": \"Edm.String\", \"analyzer\": \"mine\"},"
+                + " {\"name\": \"address\", \"type\": \"Edm.ComplexType\", \"fields\": ["
+                + "{\"name\": \"city\", \"type\": \"Edm.String\"}]}],"
+                + " \"analyzers\": [{\"@odata.type\": \"#Microsoft.Azure.Search.CustomAnalyzer\", \"name\": \"mine\","
+                + " \"tokenizer\": \"whitespace\"}],"
+                + " \"suggesters\": [" + suggesters + "]}";
+    }
+
+    private static String suggester(String name, String sourceFields) {
+        return "{\"name\": \"" + name + "\", \"searchMode\": \"analyzingInfixMatching\", \"sourceFields\": ["
+                + sourceFields + "]}";
+    }
+
+    @Test
+    void aSuggesterMayNameSearchableStringsReadByTheStandardOrALanguageAnalyzer() {
+        post(withSuggesters(suggester("sg", "\"name\", \"french\", \"address/city\""))).then().statusCode(201)
+            .body("suggesters[0].name", equalTo("sg"))
+            .body("suggesters[0].searchMode", equalTo("analyzingInfixMatching"))
+            .body("suggesters[0].sourceFields", contains("name", "french", "address/city"));
+    }
+
+    @Test
+    void aSuggesterBreakingLearnsRulesIsRefused() {
+        Map<String, String> refused = new LinkedHashMap<>();
+        refused.put(suggester("a", "\"name\"") + ", " + suggester("b", "\"french\""), "only one suggester");
+        refused.put("{\"searchMode\": \"analyzingInfixMatching\", \"sourceFields\": [\"name\"]}", "needs a 'name'");
+        refused.put("{\"name\": \"sg\", \"sourceFields\": [\"name\"]}", "needs a 'searchMode'");
+        refused.put("{\"name\": \"sg\", \"searchMode\": \"prefix\", \"sourceFields\": [\"name\"]}",
+                "Requested value 'prefix' was not found.");
+        refused.put(suggester("sg", ""), "needs 'sourceFields'");
+        refused.put(suggester("sg", "\"nosuch\""), "which the index does not have");
+        refused.put(suggester("sg", "\"code\""), "must be a searchable field of type Edm.String");
+        refused.put(suggester("sg", "\"tags\""), "must be a searchable field of type Edm.String");
+        refused.put(suggester("sg", "\"exact\""), "uses the analyzer 'keyword'");
+        refused.put(suggester("sg", "\"custom\""), "uses the analyzer 'mine'");
+        refused.put(suggester("sg", "3"), "Cannot convert the literal '3'");
+        for (Map.Entry<String, String> entry : refused.entrySet()) {
+            String message = post(withSuggesters(entry.getKey())).then().statusCode(400)
+                .extract().jsonPath().getString("error.message");
+            assertThat(entry.getKey(), message, containsString(entry.getValue()));
+        }
+    }
+
+    @Test
+    void aNewSuggesterOnAFieldTheIndexAlreadyHadIsRefusedAsRecorded() {
+        String fields = "{\"name\": \"id\", \"type\": \"Edm.String\", \"key\": true},"
+                + " {\"name\": \"name\", \"type\": \"Edm.String\"}, {\"name\": \"category\", \"type\": \"Edm.String\"}";
+        post("{\"name\": \"grown\", \"fields\": [" + fields + "], \"suggesters\": ["
+                + suggester("fancy", "\"name\"") + "]}").then().statusCode(201);
+
+        String message = "Fields that were already present in an index (category) cannot be referenced by a new"
+                + " suggester. Only new fields added in the same index update operation are allowed.";
+        put("grown", "{\"name\": \"grown\", \"fields\": [" + fields + "], \"suggesters\": ["
+                + suggester("suggestion", "\"category\"") + "]}").then().statusCode(400)
+            .body("error.code", equalTo("OperationNotAllowed"))
+            .body("error.message", equalTo(message))
+            .body("error.details[0].code", equalTo("InvalidSuggesterUpdate"))
+            .body("error.details[0].message", equalTo(message));
+        // Nor can the suggester that exists take it on.
+        put("grown", "{\"name\": \"grown\", \"fields\": [" + fields + "], \"suggesters\": ["
+                + suggester("fancy", "\"name\", \"category\"") + "]}").then().statusCode(400)
+            .body("error.details[0].code", equalTo("InvalidSuggesterUpdate"));
+        // A field added in the same update can be named, and the suggester that exists kept.
+        put("grown", "{\"name\": \"grown\", \"fields\": [" + fields + ", {\"name\": \"notes\", \"type\":"
+                + " \"Edm.String\"}], \"suggesters\": [" + suggester("fancy", "\"name\", \"notes\"") + "]}")
+            .then().statusCode(200).body("suggesters[0].sourceFields", contains("name", "notes"));
     }
 }
 

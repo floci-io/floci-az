@@ -852,6 +852,143 @@
       ]
     },
     {
+      "namespace": "Microsoft.CognitiveServices",
+      "resourceTypes": [
+        {
+          "resourceType": "accounts",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01", "2022-10-01", "2022-03-01", "2021-10-01", "2021-04-30", "2017-04-18", "2016-02-01-preview"]
+        },
+        {
+          "resourceType": "accounts/capabilityHosts",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/commitmentPlans",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01", "2022-10-01", "2022-03-01", "2021-10-01"]
+        },
+        {
+          "resourceType": "accounts/computes",
+          "apiVersions": ["2026-05-15-preview", "2026-03-15-preview"]
+        },
+        {
+          "resourceType": "accounts/connections",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/defenderForAISettings",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/deployments",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01", "2022-10-01", "2022-03-01", "2021-10-01"]
+        },
+        {
+          "resourceType": "accounts/encryptionScopes",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/managedComputeDeployments",
+          "apiVersions": ["2026-05-15-preview", "2026-03-15-preview"]
+        },
+        {
+          "resourceType": "accounts/managedNetworks",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/managedNetworks/outboundRules",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/networkSecurityPerimeterConfigurations",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/privateEndpointConnections",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01", "2022-10-01", "2022-03-01", "2021-10-01", "2021-04-30", "2017-04-18"]
+        },
+        {
+          "resourceType": "accounts/projects",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/projects/applications",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/projects/applications/agentDeployments",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/projects/capabilityHosts",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/projects/connections",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview"]
+        },
+        {
+          "resourceType": "accounts/projects/workbenches",
+          "apiVersions": ["2026-05-15-preview", "2026-03-15-preview"]
+        },
+        {
+          "resourceType": "accounts/raiBlocklists",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/raiBlocklists/raiBlocklistItems",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/raiPolicies",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/raiToolLabels",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "accounts/raitopics",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview"]
+        },
+        {
+          "resourceType": "accounts/testRaiExternalSafetyProvider",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "commitmentPlans",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01"]
+        },
+        {
+          "resourceType": "commitmentPlans/accountAssociations",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01"]
+        },
+        {
+          "resourceType": "locations/computeOperations",
+          "apiVersions": ["2026-05-15-preview", "2026-03-15-preview", "2026-01-15-preview"]
+        },
+        {
+          "resourceType": "locations/raiContentFilters",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview"]
+        },
+        {
+          "resourceType": "locations/resourceGroups/deletedAccounts",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview", "2025-06-01", "2025-04-01-preview", "2024-10-01", "2024-06-01-preview", "2024-04-01-preview", "2023-10-01-preview", "2023-05-01", "2022-12-01", "2022-10-01", "2022-03-01", "2021-10-01", "2021-04-30"]
+        },
+        {
+          "resourceType": "quotaTiers",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview", "2025-09-01", "2025-07-01-preview"]
+        },
+        {
+          "resourceType": "raiExternalSafetyProviders",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        },
+        {
+          "resourceType": "raiPolicy",
+          "apiVersions": ["2026-05-15-preview", "2026-05-01", "2026-03-15-preview", "2026-03-01", "2026-01-15-preview", "2025-12-01", "2025-10-01-preview"]
+        }
+      ]
+    },
+    {
       "namespace": "Microsoft.Communication",
       "resourceTypes": [
         {
@@ -1902,6 +2039,79 @@
         {
           "resourceType": "verifiedPartners",
           "apiVersions": ["2025-07-15-preview", "2025-04-01-preview", "2025-02-15", "2024-12-15-preview", "2024-06-01-preview", "2023-12-15-preview", "2023-06-01-preview", "2022-06-15", "2021-10-15-preview"]
+        }
+      ]
+    },
+    {
+      "namespace": "Microsoft.EventHub",
+      "resourceTypes": [
+        {
+          "resourceType": "clusters",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2018-01-01-preview"]
+        },
+        {
+          "resourceType": "clusters/upgradePreferences",
+          "apiVersions": ["2026-07-01-preview"]
+        },
+        {
+          "resourceType": "namespaces",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01"]
+        },
+        {
+          "resourceType": "namespaces/applicationGroups",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview"]
+        },
+        {
+          "resourceType": "namespaces/authorizationRules",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01"]
+        },
+        {
+          "resourceType": "namespaces/disasterRecoveryConfigs",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01"]
+        },
+        {
+          "resourceType": "namespaces/disasterRecoveryConfigs/authorizationRules",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01"]
+        },
+        {
+          "resourceType": "namespaces/eventhubs",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01"]
+        },
+        {
+          "resourceType": "namespaces/eventhubs/authorizationRules",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01"]
+        },
+        {
+          "resourceType": "namespaces/eventhubs/consumergroups",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01"]
+        },
+        {
+          "resourceType": "namespaces/eventhubs/fabricShortcuts",
+          "apiVersions": ["2026-07-01-preview"]
+        },
+        {
+          "resourceType": "namespaces/ipfilterrules",
+          "apiVersions": ["2018-01-01-preview"]
+        },
+        {
+          "resourceType": "namespaces/networkRuleSets",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01"]
+        },
+        {
+          "resourceType": "namespaces/networkSecurityPerimeterConfigurations",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-01-01"]
+        },
+        {
+          "resourceType": "namespaces/privateEndpointConnections",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview"]
+        },
+        {
+          "resourceType": "namespaces/schemagroups",
+          "apiVersions": ["2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01"]
+        },
+        {
+          "resourceType": "namespaces/virtualnetworkrules",
+          "apiVersions": ["2018-01-01-preview"]
         }
       ]
     },

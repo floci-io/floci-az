@@ -24,10 +24,20 @@
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <!-- What checkstyle:check reads; tools/checkstyle/test-rules.sh points it at the rule fixtures. -->
         <checkstyle.sourceDirectory>${project.basedir}/src/main/java</checkstyle.sourceDirectory>
+        <floci-core.version>0.1.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <!-- floci-core and the versions every Floci emulator builds against (Jackson 3, docker-java,
+                 BouncyCastle). Imported before the Quarkus BOM, so its pins win over Quarkus's. -->
+            <dependency>
+                <groupId>io.floci</groupId>
+                <artifactId>floci-bom</artifactId>
+                <version>${floci-core.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>${quarkus.platform.group-id}</groupId>
                 <artifactId>${quarkus.platform.artifact-id}</artifactId>
@@ -39,6 +49,11 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- Shared Floci storage and Docker labels (a Quarkus extension) -->
+        <dependency>
+            <groupId>io.floci</groupId>
+            <artifactId>floci-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.msgpack</groupId>
             <artifactId>msgpack-core</artifactId>

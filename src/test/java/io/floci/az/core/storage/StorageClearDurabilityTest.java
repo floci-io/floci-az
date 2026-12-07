@@ -1,5 +1,7 @@
 package io.floci.az.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

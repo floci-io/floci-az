@@ -225,12 +225,17 @@ public class BannerLogger {
                     ? String.format("     %-10s [enabled ] startup:%-10s image:%s\n", "queries", "on-service",
                             searchEngine.image())
                     : String.format("     %-10s [disabled]\n", "queries"));
+            sb.append(String.format("     %-10s [enabled ] mode:%s\n", "vectorizer",
+                    config.services().search().vectorizer().mode()));
         }
         if (config.services().iothub().enabled()) {
             sb.append(config.services().iothub().mqtt().enabled()
                     ? serviceStatusDocker("iothub", true, "mqtt:" + config.services().iothub().mqtt().port()
                             + "  (broker per hub)  storage:" + getStorageMode("iothub"))
                     : serviceStatus("iothub", true, getStorageMode("iothub")));
+        }
+        if (config.services().cognitiveServices().enabled()) {
+            sb.append(serviceStatus("cognitive", true, getStorageMode("cognitiveservices")));
         }
         LOGGER.info(sb.toString());
         LOGGER.info(webConsoleLine(config));
@@ -281,6 +286,7 @@ public class BannerLogger {
         overrides.put("strict-tokens", config.strictTokens());
         overrides.put("tenant-scoping", config.tenantScoping());
         overrides.put("strict-search-keys", config.strictSearchKeys());
+        overrides.put("strict-storage-keys", config.strictStorageKeys());
         overrides.put("strict-diagnostic-settings", config.strictDiagnosticSettings());
         Map<String, Boolean> levelDefaults = Map.ofEntries(
                 Map.entry("subscription-listing", level.includes(ParityLevel.AZURE)),
@@ -295,6 +301,7 @@ public class BannerLogger {
                 Map.entry("strict-tokens", level.includes(ParityLevel.STRICT)),
                 Map.entry("tenant-scoping", level.includes(ParityLevel.AZURE)),
                 Map.entry("strict-search-keys", level.includes(ParityLevel.STRICT)),
+                Map.entry("strict-storage-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-diagnostic-settings", level.includes(ParityLevel.STRICT)));
         StringBuilder line = new StringBuilder("parity: ").append(level.name().toLowerCase(Locale.ROOT));
         overrides.forEach((name, value) -> {
@@ -338,6 +345,8 @@ public class BannerLogger {
             case "email"     -> config.storage().services().email().mode().orElse(config.storage().mode());
             case "search"    -> config.storage().services().search().mode().orElse(config.storage().mode());
             case "iothub"    -> config.storage().services().iothub().mode().orElse(config.storage().mode());
+            case "cognitiveservices" -> config.storage().services().cognitiveServices().mode()
+                    .orElse(config.storage().mode());
             case "directory" -> config.storage().services().directory().mode().orElse(config.storage().mode());
             default          -> config.storage().mode();
         };

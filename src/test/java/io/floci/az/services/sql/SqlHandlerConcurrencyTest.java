@@ -4,7 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.core.cloud.CloudDefaults;
-import io.floci.az.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;

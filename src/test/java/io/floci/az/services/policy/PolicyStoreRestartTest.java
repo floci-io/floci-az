@@ -1,9 +1,9 @@
 package io.floci.az.services.policy;
 
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.storage.PersistentStorage;
-import io.floci.az.core.storage.StorageFactory;
 import io.floci.az.services.policy.PolicyPath.Type;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,7 +37,7 @@ class PolicyStoreRestartTest {
         PersistentStorage<String, StoredObject> backend = new PersistentStorage<>(file, TYPE_REF);
         backend.load();
         StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create(PolicyStore.STORE)).thenReturn(backend);
+        when(factory.<StoredObject>create(PolicyStore.STORE)).thenReturn(backend);
         return new PolicyStore(factory);
     }
 

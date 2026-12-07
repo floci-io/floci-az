@@ -7,6 +7,7 @@
       "azure-docs/articles/azure-government/compare-azure-government-global-azure.md": "71cd94cdccddcbfcee5ea700485a8d194c2a1fc3",
       "azure-docs/articles/azure-government/documentation-government-welcome.md": "71cd94cdccddcbfcee5ea700485a8d194c2a1fc3",
       "azure-rest-api-specs/specification/app/resource-manager/Microsoft.App/ContainerApps/stable/2024-03-01/examples/Revisions_Get.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
+      "azure-rest-api-specs/specification/cognitiveservices/resource-manager/Microsoft.CognitiveServices/stable/2026-03-01/examples/GetAccount.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-rest-api-specs/specification/communication/data-plane/Messages/stable/2024-08-30/communicationservicesmessages.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-rest-api-specs/specification/containerservice/resource-manager/Microsoft.ContainerService/aks/stable/2026-02-01/examples/ManagedClustersCreate_Update.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-rest-api-specs/specification/eventgrid/data-plane/EventGrid/stable/2018-01-01/EventGrid.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
@@ -19,7 +20,7 @@
       "go-azure-sdk/sdk/environments/azure_gov.go": "680e7b535dc61f43185bdf1f7c66a65c4ef674e6",
       "go-azure-sdk/sdk/environments/azure_public.go": "680e7b535dc61f43185bdf1f7c66a65c4ef674e6",
       "go-azure-sdk/sdk/internal/metadata/client_test.go": "680e7b535dc61f43185bdf1f7c66a65c4ef674e6",
-      "reliability-docs/articles/reliability/regions-list.md": "sha256:499cdf823bfd06a8b1f01e5b271f3cd702efe0f12be3d0cd79628fa026c84457"
+      "reliability-docs/articles/reliability/regions-list.md": "sha256:8a8ffe5af31a6233a48b665665ae125cc2ef797e20723692b1b6735e4a9d52e3"
     },
     "generator": "tools/cloud/gen_clouds.py",
     "root": "local/azure"
@@ -801,6 +802,14 @@
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "blob.core.windows.net"
         },
+        "COGNITIVE": {
+          "source": "azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Computer Vision, Azure Public)",
+          "value": "cognitiveservices.azure.com"
+        },
+        "COGNITIVE_REGIONAL": {
+          "source": "azure-rest-api-specs/specification/cognitiveservices/resource-manager/Microsoft.CognitiveServices/stable/2026-03-01/examples/GetAccount.json (endpoint https://{location}.api.cognitive.microsoft.com/ without customSubDomainName)",
+          "value": "api.cognitive.microsoft.com"
+        },
         "COMMUNICATION": {
           "source": "azure-rest-api-specs/specification/communication/data-plane/Messages/stable/2024-08-30/communicationservicesmessages.json (endpoint https://{resource}.communication.azure.com)",
           "value": "communication.azure.com"
@@ -836,6 +845,10 @@
         "MYSQL": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py; go-azure-sdk/sdk/environments/azure_public.go",
           "value": "mysql.database.azure.com"
+        },
+        "OPENAI": {
+          "source": "azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Azure OpenAI Service, Azure Public)",
+          "value": "openai.azure.com"
         },
         "POSTGRES": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py; go-azure-sdk/sdk/environments/azure_public.go",
@@ -1173,6 +1186,14 @@
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "blob.core.usgovcloudapi.net"
         },
+        "COGNITIVE": {
+          "source": "azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Computer Vision, Azure Government)",
+          "value": "cognitiveservices.azure.us"
+        },
+        "COGNITIVE_REGIONAL": {
+          "source": "UNSETTLED: COGNITIVE_REGIONAL host suffix in AzureUSGovernment; no local source",
+          "value": null
+        },
         "COMMUNICATION": {
           "source": "UNSETTLED: COMMUNICATION host suffix in AzureUSGovernment; no local source",
           "value": null
@@ -1208,6 +1229,10 @@
         "MYSQL": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py; go-azure-sdk/sdk/environments/azure_gov.go",
           "value": "mysql.database.usgovcloudapi.net"
+        },
+        "OPENAI": {
+          "source": "azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Azure OpenAI Service, Azure Government)",
+          "value": "openai.azure.us"
         },
         "POSTGRES": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py; go-azure-sdk/sdk/environments/azure_gov.go",
@@ -1544,6 +1569,14 @@
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "blob.core.chinacloudapi.cn"
         },
+        "COGNITIVE": {
+          "source": "UNSETTLED: Computer Vision host suffix in AzureChinaCloud; no local source",
+          "value": null
+        },
+        "COGNITIVE_REGIONAL": {
+          "source": "UNSETTLED: COGNITIVE_REGIONAL host suffix in AzureChinaCloud; no local source",
+          "value": null
+        },
         "COMMUNICATION": {
           "source": "UNSETTLED: COMMUNICATION host suffix in AzureChinaCloud; no local source",
           "value": null
@@ -1579,6 +1612,10 @@
         "MYSQL": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py; go-azure-sdk/sdk/environments/azure_china.go",
           "value": "mysql.database.chinacloudapi.cn"
+        },
+        "OPENAI": {
+          "source": "UNSETTLED: Azure OpenAI Service host suffix in AzureChinaCloud; no local source",
+          "value": null
         },
         "POSTGRES": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py; go-azure-sdk/sdk/environments/azure_china.go",

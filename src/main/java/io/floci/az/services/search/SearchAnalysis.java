@@ -271,6 +271,14 @@ final class SearchAnalysis {
         };
     }
 
+    /**
+     * The chain of a suggester source field's analyzer: the standard one or a language one (a suggester allows no
+     * other), or the standard chain for a language with no written-out chain.
+     */
+    static Chain suggestChain(String name, Map<String, Object> definition, Files files) {
+        return chain(name, definition, files).or(() -> chain(STANDARD, definition, files)).orElseThrow();
+    }
+
     /** Whether {@code name} is an analyzer the index defines or a predefined one. */
     static boolean knowsAnalyzer(String name, Map<String, Object> definition) {
         return component(definition, "analyzers", name).isPresent() || SearchSolrSchema.predefinedAnalyzer(name);

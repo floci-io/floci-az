@@ -33,7 +33,10 @@ public enum CloudSuffix {
     APIM(false),
     WEB(false),
     SEARCH(true),
-    IOTHUB(true);
+    IOTHUB(true),
+    OPENAI(false),
+    COGNITIVE(false),
+    COGNITIVE_REGIONAL(false);
 
     private final boolean hostRouted;
 

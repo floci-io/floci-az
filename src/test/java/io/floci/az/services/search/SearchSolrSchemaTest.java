@@ -214,4 +214,133 @@ class SearchSolrSchemaTest {
     private static List<Map<String, Object>> list(Object value) {
         return (List<Map<String, Object>>) value;
     }
+
+    private static final Map<String, Object> SUGGESTED = json("""
+            {"name": "stays", "fields": [
+              {"name": "id", "type": "Edm.String", "key": true},
+              {"name": "name", "type": "Edm.String", "searchable": true, "synonymMaps": ["names"]},
+              {"name": "notes", "type": "Edm.String", "searchable": true, "analyzer": "et.lucene"},
+              {"name": "description", "type": "Edm.String", "searchable": true, "analyzer": "en.lucene"}],
+             "suggesters": [{"name": "sg", "searchMode": "analyzingInfixMatching",
+              "sourceFields": ["description", "name", "notes"]}]}""");
+
+    @Test
+    void eachSuggesterSourceFieldIsCopiedToAnNGramATermAndAPairField() {
+        SearchSolrSchema.Schema schema = SearchSolrSchema.schema(SUGGESTED, Map.of("names", "inn, hotel"));
+        List<Map<String, Object>> types = list(schema.commands().get("add-field-type"));
+        Map<String, Object> english = type(types, "sg_en_lucene__en_lucene_");
+        List<Map<String, Object>> indexFilters = list(map(english.get("indexAnalyzer")).get("filters"));
+        // The field's own chain, with the starts of each term cut before the stemmer, which stems them as the query.
+        assertThat(indexFilters.stream().map(filter -> filter.get("class")).toList(), contains(
+                "solr.EnglishPossessiveFilterFactory", "solr.LowerCaseFilterFactory", "solr.StopFilterFactory",
+                "solr.EdgeNGramFilterFactory", "solr.PorterStemFilterFactory"));
+        assertThat(indexFilters.get(3), equalTo(Map.of("class", "solr.EdgeNGramFilterFactory", "minGramSize", "1",
+                "maxGramSize", "25", "preserveOriginal", "true")));
+        assertThat(list(map(english.get("queryAnalyzer")).get("filters")).stream().map(filter -> filter.get("class"))
+                .toList(), not(contains("solr.EdgeNGramFilterFactory")));
+        // A language with no written-out chain reads as the standard analyzer; synonyms never apply.
+        assertThat(list(map(type(types, "sg_et_lucene__et_lucene_").get("indexAnalyzer")).get("filters")).stream()
+                .map(filter -> filter.get("class")).toList(),
+                contains("solr.LowerCaseFilterFactory", "solr.EdgeNGramFilterFactory"));
+        assertThat(String.valueOf(type(types, "sg_standard_lucene__standard_lucene_")),
+                not(containsString("Synonym")));
+
+        assertThat(type(types, "ac_terms").get("analyzer"), equalTo(Map.of("tokenizer",
+                Map.of("class", "solr.StandardTokenizerFactory"), "filters",
+                List.of(Map.of("class", "solr.LowerCaseFilterFactory")))));
+        assertThat(list(map(type(types, "ac_shingles").get("analyzer")).get("filters")).getLast(), equalTo(Map.of(
+                "class", "solr.ShingleFilterFactory", "minShingleSize", "2", "maxShingleSize", "2",
+                "outputUnigrams", "false")));
+
+        List<Map<String, Object>> fields = list(schema.commands().get("add-field"));
+        Map<String, Object> ngrams = field(fields, "_sg_description");
+        assertThat(ngrams.get("stored"), equalTo(true));
+        assertThat(ngrams, not(hasKey("uninvertible")));
+        // Faceted: without uninvertible, a schema 1.7 text field facets to nothing.
+        for (String name : List.of("_ac_description", "_ac2_description")) {
+            assertThat(field(fields, name).get("uninvertible"), equalTo(true));
+            assertThat(field(fields, name).get("stored"), equalTo(false));
+        }
+        assertThat(list(schema.commands().get("add-copy-field")).getFirst(), equalTo(Map.of("source", "description",
+                "dest", List.of("_sg_description", "_ac_description", "_ac2_description"))));
+        assertThat(list(schema.commands().get("add-copy-field")), hasSize(3));
+    }
+
+    @Test
+    void anIndexWithoutASuggesterHasNoSuggestFields() {
+        assertThat(SearchSolrSchema.schema(HOTELS), not(hasKey("add-copy-field")));
+        assertThat(SearchSolrSchema.suggesters(SUGGESTED).getFirst().fields().stream()
+                .map(SearchSolrSchema.TextField::path).toList(), contains("description", "name", "notes"));
+    }
+
+    private static Map<String, Object> type(List<Map<String, Object>> types, String prefix) {
+        return types.stream().filter(type -> String.valueOf(type.get("name")).startsWith(prefix)).findFirst()
+                .orElseThrow(() -> new AssertionError("No field type " + prefix + " in " + types));
+    }
+
+    private static Map<String, Object> field(List<Map<String, Object>> fields, String name) {
+        return fields.stream().filter(field -> name.equals(field.get("name"))).findFirst()
+                .orElseThrow(() -> new AssertionError("No field " + name));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object value) {
+        return (Map<String, Object>) value;
+    }
+
+    private static final Map<String, Object> VECTORS = json("""
+            {"name": "vectors", "fields": [
+              {"name": "id", "type": "Edm.String", "key": true},
+              {"name": "small", "type": "Collection(Edm.Single)", "dimensions": 3, "vectorSearchProfile": "cos"},
+              {"name": "other", "type": "Collection(Edm.Half)", "dimensions": 3, "vectorSearchProfile": "cos"},
+              {"name": "wide", "type": "Collection(Edm.SByte)", "dimensions": 3072, "vectorSearchProfile": "dot"},
+              {"name": "exact", "type": "Collection(Edm.Single)", "dimensions": 3, "vectorSearchProfile": "flat"},
+              {"name": "bits", "type": "Collection(Edm.Byte)", "dimensions": 16, "vectorEncoding": "packedBit",
+               "vectorSearchProfile": "ham"},
+              {"name": "rooms", "type": "Collection(Edm.ComplexType)", "fields": [
+                {"name": "v", "type": "Collection(Edm.Single)", "dimensions": 3, "vectorSearchProfile": "cos"}]}],
+             "vectorSearch": {
+              "algorithms": [
+                {"name": "h", "kind": "hnsw"},
+                {"name": "d", "kind": "hnsw", "hnswParameters": {"metric": "dotProduct"}},
+                {"name": "e", "kind": "exhaustiveKnn"},
+                {"name": "x", "kind": "exhaustiveKnn", "exhaustiveKnnParameters": {"metric": "hamming"}}],
+              "profiles": [{"name": "cos", "algorithm": "h"}, {"name": "dot", "algorithm": "d"},
+                {"name": "flat", "algorithm": "e"}, {"name": "ham", "algorithm": "x"}]}}""");
+
+    @Test
+    void eachHnswVectorFieldIsADenseVectorFieldAndTheExactOnesStayOutOfSolr() {
+        SearchSolrSchema.Layout layout = SearchSolrSchema.layout(VECTORS);
+        assertThat(layout.vectorFields().stream().map(SearchSolrSchema.VectorField::path).toList(),
+                contains("small", "other", "wide", "exact", "bits"));
+        assertThat(layout.vectorFields().stream().filter(SearchSolrSchema.VectorField::indexed)
+                .map(SearchSolrSchema.VectorField::path).toList(), contains("small", "other", "wide"));
+
+        Map<String, Object> schema = SearchSolrSchema.schema(VECTORS);
+        List<Map<String, Object>> types = list(schema.get("add-field-type")).stream()
+                .filter(type -> "solr.DenseVectorField".equals(type.get("class"))).toList();
+        assertThat(types, contains(
+                Map.of("name", "vec_f3_cosine", "class", "solr.DenseVectorField", "vectorDimension", 3,
+                        "similarityFunction", "cosine", "vectorEncoding", "FLOAT32", "knnAlgorithm", "hnsw"),
+                Map.of("name", "vec_b3072_maximum_inner_product", "class", "solr.DenseVectorField",
+                        "vectorDimension", 3072, "similarityFunction", "maximum_inner_product",
+                        "vectorEncoding", "BYTE", "knnAlgorithm", "hnsw")));
+        assertThat(list(schema.get("add-field")).stream()
+                .filter(field -> String.valueOf(field.get("name")).startsWith(SearchSolrSchema.VECTOR_PREFIX))
+                .map(field -> field.get("name") + ":" + field.get("type")).toList(),
+                contains("_vec_small:vec_f3_cosine", "_vec_other:vec_f3_cosine",
+                        "_vec_wide:vec_b3072_maximum_inner_product"));
+    }
+
+    @Test
+    void aDocumentCarriesItsIndexedVectorsButNotAZeroCosineVector() {
+        SearchSolrSchema.Layout layout = SearchSolrSchema.layout(VECTORS);
+        Map<String, Object> document = SearchSolrSchema.document(layout, "1", Map.of("id", "1",
+                "small", List.of(1, 0, 0), "other", List.of(0, 0, 0), "exact", List.of(1, 2, 3),
+                "bits", List.of(1, 2)));
+        assertThat(document.get("_vec_small"), equalTo(List.of(1, 0, 0)));
+        assertThat(document, not(hasKey("_vec_other")));
+        assertThat(document, not(hasKey("_vec_exact")));
+        assertThat(document, not(hasKey("_vec_bits")));
+    }
 }

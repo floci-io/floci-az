@@ -1,12 +1,15 @@
 package io.floci.az.core.docker;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.core.docker.FlociLabels;
+import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -35,12 +38,12 @@ public final class ContainerStorageHelper {
     static final String LEGACY_PREFIX = "floci-";
 
     /** Cloud discriminator shared by every Floci emulator; its value is {@code az} here. */
-    public static final String CLOUD_LABEL = "io.floci";
-    public static final String SERVICE_LABEL = "io.floci.service";
-    public static final String RESOURCE_ID_LABEL = "io.floci.resource-id";
-    public static final String SUBSCRIPTION_LABEL = "io.floci.subscription";
-    public static final String RESOURCE_GROUP_LABEL = "io.floci.resource-group";
-    public static final String LOCATION_LABEL = "io.floci.location";
+    public static final String CLOUD_LABEL = FlociLabels.CLOUD;
+    public static final String SERVICE_LABEL = FlociLabels.SERVICE;
+    public static final String RESOURCE_ID_LABEL = FlociLabels.RESOURCE_ID;
+    public static final String SUBSCRIPTION_LABEL = FlociLabels.key("subscription");
+    public static final String RESOURCE_GROUP_LABEL = FlociLabels.key("resource-group");
+    public static final String LOCATION_LABEL = FlociLabels.LOCATION;
 
     /**
      * New label key to the legacy key it replaces. Writers set only the new key; the container
@@ -49,6 +52,7 @@ public final class ContainerStorageHelper {
      */
     private static final Map<String, String> LEGACY_LABEL_ALIASES = Map.of(
             SERVICE_LABEL, "floci_service");
+    private static final LabelAliases LABEL_ALIASES = new LabelAliases(LEGACY_LABEL_ALIASES, List.of());
 
     private ContainerStorageHelper() {}
 
@@ -94,14 +98,7 @@ public final class ContainerStorageHelper {
      * {@code floci_namespace} when a resource namespace is configured.
      */
     public static Map<String, String> defaultLabels(EmulatorConfig config) {
-        Map<String, String> labels = new LinkedHashMap<>();
-        labels.put("floci", "true");
-        labels.put("floci_emulator", "floci-" + CLOUD);
-        String namespace = resourceNamespace(config);
-        if (!namespace.isBlank()) {
-            labels.put("floci_namespace", namespace);
-        }
-        return labels;
+        return FlociLabels.defaultLabels(CLOUD, resourceNamespace(config));
     }
 
     /**
@@ -113,14 +110,11 @@ public final class ContainerStorageHelper {
     public static Map<String, String> resourceIdentityLabels(String service, String resourceId,
                                                              String subscription, String resourceGroup,
                                                              String location) {
-        Map<String, String> labels = new LinkedHashMap<>();
-        labels.put(CLOUD_LABEL, CLOUD);
-        putIfNotBlank(labels, SERVICE_LABEL, service);
-        putIfNotBlank(labels, RESOURCE_ID_LABEL, resourceId);
-        putIfNotBlank(labels, SUBSCRIPTION_LABEL, subscription);
-        putIfNotBlank(labels, RESOURCE_GROUP_LABEL, resourceGroup);
-        putIfNotBlank(labels, LOCATION_LABEL, location);
-        return labels;
+        Map<String, String> scope = new LinkedHashMap<>();
+        scope.put(SUBSCRIPTION_LABEL, subscription);
+        scope.put(RESOURCE_GROUP_LABEL, resourceGroup);
+        scope.put(LOCATION_LABEL, location);
+        return FlociLabels.identityLabels(CLOUD, service, resourceId, scope);
     }
 
     /** The new-key to legacy-key alias table. */
@@ -133,14 +127,7 @@ public final class ContainerStorageHelper {
      * set to the new key's value, so the two can never drift at the source.
      */
     public static Map<String, String> withLegacyAliases(Map<String, String> labels) {
-        Map<String, String> result = new LinkedHashMap<>(labels);
-        LEGACY_LABEL_ALIASES.forEach((newKey, legacyKey) -> {
-            String value = labels.get(newKey);
-            if (value != null) {
-                result.put(legacyKey, value);
-            }
-        });
-        return result;
+        return LABEL_ALIASES.withLegacyAliases(labels);
     }
 
     /**
@@ -148,15 +135,7 @@ public final class ContainerStorageHelper {
      * so containers created before the new keys existed are still recognised.
      */
     public static String labelValue(Map<String, String> labels, String newKey) {
-        if (labels == null) {
-            return null;
-        }
-        String value = labels.get(newKey);
-        if (value != null) {
-            return value;
-        }
-        String legacyKey = LEGACY_LABEL_ALIASES.get(newKey);
-        return legacyKey == null ? null : labels.get(legacyKey);
+        return LABEL_ALIASES.labelValue(labels, newKey);
     }
 
     /**
@@ -165,19 +144,12 @@ public final class ContainerStorageHelper {
      * the container; callers that act on the label leave such a container alone.
      */
     public static boolean legacyAliasDisagrees(Map<String, String> labels, String newKey) {
-        String legacyKey = LEGACY_LABEL_ALIASES.get(newKey);
-        if (labels == null || legacyKey == null) {
+        if (labels == null) {
             return false;
         }
         String value = labels.get(newKey);
-        String legacyValue = labels.get(legacyKey);
+        String legacyValue = LABEL_ALIASES.legacyValue(labels, newKey);
         return value != null && legacyValue != null && !value.equals(legacyValue);
-    }
-
-    private static void putIfNotBlank(Map<String, String> labels, String key, String value) {
-        if (value != null && !value.isBlank()) {
-            labels.put(key, value);
-        }
     }
 
     private static String stripPrefix(String baseName) {

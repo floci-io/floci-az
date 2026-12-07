@@ -55,6 +55,19 @@ class ArmJsonTest {
     }
 
     @Test
+    void strictRefusesTrailingContentAndOversizedBodies() {
+        assertThrows(ArmJson.InvalidBodyException.class,
+                () -> ArmJson.parseBodyStrict(request("{\"a\": 1} {\"b\": 2}")));
+        assertThrows(ArmJson.InvalidBodyException.class, () -> ArmJson.parseBodyStrict(request("{\"a\": 1} x")));
+        assertEquals(Map.of("a", 1), ArmJson.parseBodyStrict(request("{\"a\": 1}  \n")));
+
+        String padded = "{\"a\": \"" + "x".repeat(ArmJson.MAX_STRICT_BODY_BYTES) + "\"}";
+        ArmJson.InvalidBodyException e = assertThrows(ArmJson.InvalidBodyException.class,
+                () -> ArmJson.parseBodyStrict(request(padded)));
+        assertEquals(ArmJson.TOO_LARGE, e.getCause().getMessage());
+    }
+
+    @Test
     void lenientRejectsTheJsonLiteralNull() {
         ArmJson.InvalidBodyException e = assertThrows(ArmJson.InvalidBodyException.class,
                 () -> ArmJson.parseBodyLenient(request("null")));

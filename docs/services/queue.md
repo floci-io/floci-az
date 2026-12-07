@@ -36,7 +36,9 @@ http://127.0.0.1:4577/{account}-queue/{queue}?comp=acl           # queue ACL
 ```
 
 The account also answers at the host-style address `{account}.queue.core.windows.net` when the
-`Host` header is set.
+`Host` header is set. When TLS is enabled (`floci-az.tls.enabled=true`), the generated server
+certificate covers `*.queue.core.windows.net`, and ARM `primaryEndpoints` advertises
+`https://{account}.queue.core.windows.net/`.
 
 ## Quickstart
 
@@ -87,6 +89,9 @@ floci-az:
 
 ## Intentional deviations
 
-- **Shared Key signatures are accepted but not cryptographically verified.**
-- **No SAS enforcement**: SAS query parameters are parsed but not validated.
+- **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
+  account SAS signatures; see [Account keys](blob.md#account-keys).
+- **No SAS permission enforcement**: a SAS's permissions are not checked, and a service SAS's
+  signature is not verified. Its start and expiry time are checked only with
+  `parity-overrides.strict-storage-keys`.
 - **Message dequeue count** is tracked but `maxDequeueCount` poison-message handling is not modeled.

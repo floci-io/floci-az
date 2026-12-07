@@ -10,7 +10,10 @@ served yet: see [Notes & limitations](#notes-limitations).
 
 > **Full-text search, filters, sorting and facets.** A search runs the simple or full Lucene syntax
 > with Azure's analyzers, an index's custom analyzers and synonym maps, BM25 scores, highlights,
-> scoring profiles and paging, and takes `$filter`, `$orderby` and facets. Suggestions, autocomplete, vector and semantic queries are not served yet.
+> scoring profiles and paging, and takes `$filter`, `$orderby` and facets. Vector and hybrid queries,
+> the semantic ranker, suggestions and autocomplete are served too. Text and images in vector queries
+> are vectorized by a deterministic mock, an OpenAI-compatible endpoint, or the index's own custom
+> Web API: see [Vector queries](#vector-queries) and [Semantic ranking](#semantic-ranking).
 
 > **Queries run in a Solr sidecar.** The first search service pulls and starts one shared
 > `solr:10.1.0-slim` container, `floci-az-search-default`, and deleting the last one removes it.
@@ -38,11 +41,22 @@ served yet: see [Notes & limitations](#notes-limitations).
 - **Indexes**: create (`POST` and `PUT`), update, get, list with `$select`, and delete, with
   `@odata.etag` and the `If-Match` / `If-None-Match` conditions. Field definitions are validated and
   answered with Azure's attribute defaults; custom analyzers, tokenizers, token filters, char filters
-  and normalizers apply (see [Analysis](#analysis)), and scoring profiles, suggesters, and the
-  semantic and vector configuration are stored and answered as they were sent
+  and normalizers apply (see [Analysis](#analysis)), suggesters are checked and serve suggestions
+  and autocomplete, the vector configuration is checked and serves vector queries, and scoring
+  profiles and the semantic configuration are stored and answered as they were sent
 - **Synonym maps**: create (`POST` and `PUT`), update, get, list with `$select`, and delete, with
   `@odata.etag` and the `If-Match` / `If-None-Match` conditions. Rules are checked as Solr's parser
   reads them, and searches of the fields that name a map expand it. See [Synonym maps](#synonym-maps)
+- **Aliases**: create (`POST` and `PUT`), update, get, list and delete. An alias stands for its
+  index on the document operations. See [Aliases](#aliases)
+- **Vector and hybrid queries**: `vectorQueries` of kind `vector`, `text`, `imageUrl` and
+  `imageBinary`, filters before or after the nearest neighbours, thresholds, and Reciprocal Rank
+  Fusion with the text query. See [Vector queries](#vector-queries)
+- **Semantic ranking**: `queryType: semantic` and `semanticQuery`, with `@search.rerankerScore`,
+  captions, answers and debug information. See [Semantic ranking](#semantic-ranking)
+- **Suggestions and autocomplete**: `search.suggest` and `search.autocomplete`, in their `GET` and
+  `POST` forms, with filters, ordering, highlights and fuzzy matching. See
+  [Suggestions and autocomplete](#suggestions-and-autocomplete)
 - **Analysis**: `search.analyze` with an analyzer, a tokenizer with token and char filters, or a
   normalizer. See [Analysis](#analysis)
 - **Documents**: a batch of `upload`, `merge`, `mergeOrUpload` and `delete` actions, a lookup by key
@@ -86,6 +100,12 @@ PUT    /{name}-search/synonymmaps('{map}')           # If-Match, If-None-Match
 GET    /{name}-search/synonymmaps('{map}')
 DELETE /{name}-search/synonymmaps('{map}')           # If-Match, If-None-Match
 
+POST   /{name}-search/aliases
+GET    /{name}-search/aliases
+PUT    /{name}-search/aliases('{alias}')             # If-Match, If-None-Match
+GET    /{name}-search/aliases('{alias}')
+DELETE /{name}-search/aliases('{alias}')             # If-Match, If-None-Match
+
 POST   /{name}-search/indexes('{index}')/search.analyze
 
 POST   /{name}-search/indexes('{index}')/docs/search.index   # allowUnsafeKeys
@@ -94,9 +114,15 @@ GET    /{name}-search/indexes('{index}')/docs/$count
 
 POST   /{name}-search/indexes('{index}')/docs/search.post.search
 GET    /{name}-search/indexes('{index}')/docs        # search, $top, $skip, ... as query parameters
+
+POST   /{name}-search/indexes('{index}')/docs/search.post.suggest
+GET    /{name}-search/indexes('{index}')/docs/search.suggest       # search, suggesterName, ...
+POST   /{name}-search/indexes('{index}')/docs/search.post.autocomplete
+GET    /{name}-search/indexes('{index}')/docs/search.autocomplete  # search, suggesterName, ...
 ```
 
-`indexes/{index}` is accepted for `indexes('{index}')`, `synonymmaps/{map}` for `synonymmaps('{map}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
+`indexes/{index}` is accepted for `indexes('{index}')`, `synonymmaps/{map}` for `synonymmaps('{map}')`,
+`aliases/{alias}` for `aliases('{alias}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
 api-version is served the same way.
 
 The shapes below follow `2025-09-01`, but the SDKs send newer versions by default: Python
@@ -362,6 +388,34 @@ reindexing. The rules run after the analyzer's lower-casing, so they match whate
 
 ---
 
+## Aliases
+
+An alias maps its name to one index (`indexes` holds exactly one name, as the spec allows) and can
+be used in place of the index name on the document operations: lookup, `$count`, `search.index`,
+search, suggest and autocomplete. Pointing the alias at another index with a `PUT` moves those
+operations at once. Aliases are stable from api-version `2026-04-01`; every api-version is served the
+same way. The answers, codes and messages are Azure's, from the SDK test recordings:
+
+- An alias is answered as `name` and `indexes` only: no `@odata.etag` and no `ETag` header, in the
+  body or on any operation. `If-Match` and `If-None-Match` are honoured, but as no tag is ever
+  answered, only `*` can match
+- A name must be lowercase letters, digits and dashes, not starting or ending with a dash, and at
+  most 128 characters: `400 InvalidName` with the detail `InvalidIndexAliasName`
+- An alias of a missing index, or of more than one, answers `400 InvalidRequestParameter`
+  (`Index alias was not valid for creation.`) with the detail `InvalidIndexAliasMapping`. A `POST` of
+  a name that is taken answers `400 ResourceNameAlreadyInUse` with the detail
+  `CannotCreateExistingIndexAlias`
+- A `GET` or `DELETE` of a missing alias answers `404 OperationNotAllowed` with the detail
+  `IndexAliasNotFoundInService`
+- An index that an alias maps to cannot be deleted: `400 OperationNotAllowed` with the detail
+  `CannotDeleteIndex`, naming the aliases. Move or delete them first
+- An alias is not an index: `GET /indexes('{alias}')` and the index's statistics and analysis answer
+  `404` for it. An index and an alias of the same name can both exist; the index is served first
+- `servicestats` counts the aliases in `aliasesCount` where the api-version has it (see
+  [Notes & limitations](#notes-limitations)), with no quota
+
+---
+
 ## Analysis
 
 An index's `analyzers`, `tokenizers`, `tokenFilters`, `charFilters` and `normalizers` apply as Azure
@@ -523,9 +577,12 @@ Lookups and `$count` do not need the engine.
 | `$orderby` | Up to 32 clauses of sortable fields, `search.score()` and `geo.distance(field, geography'POINT(lon lat)')`, each `asc` (the default) or `desc`. Ties are broken by score, highest first. A null sorts first ascending and last descending |
 | `facets` | See [Facets](#facets). `facets: []` asks for none |
 | `scoringProfile`, `scoringParameters` | Text `weights` boost the fields, and `freshness`, `magnitude`, `distance` and `tag` functions boost the score: see [Scoring functions](#scoring-functions). The index's `defaultScoringProfile` applies when none is named |
-| `highlight`, `highlightPreTag`, `highlightPostTag` | `@search.highlights` per field, `<em>` and `</em>` by default; custom tags are set together; a highlighted field must be searchable and retrievable. Up to five highlights per field, or as many as a suffix says: `description-10` |
+| `highlight`, `highlightPreTag`, `highlightPostTag` | `@search.highlights` per field, `<em>` and `</em>` by default; custom tags are set together; a highlighted field must be searchable. Up to five highlights per field, or as many as a suffix says: `description-10` |
 | `$top`, `$skip`, `$count`, `$select` | 50 results by default and 1000 at most, `$skip` up to 100000. Past 1000, or under a `$top` larger than a page, the response carries `@search.nextPageParameters` (POST) or `@odata.nextLink` (GET), which the SDKs follow, up to the `$skip` limit |
 | `minimumCoverage` | From 0 to 100; answered with `@search.coverage: 100` |
+| `vectorQueries`, `vectorFilterMode` | See [Vector queries](#vector-queries) |
+| `queryType: semantic`, `semanticConfiguration`, `semanticQuery`, `answers`, `captions`, `semanticMaxWaitInMilliseconds`, `semanticErrorHandling` | See [Semantic ranking](#semantic-ranking) |
+| `debug` | `vector`, `semantic` or `all`: `@search.documentDebugInfo` per hit, see below |
 | `sessionId`, `scoringStatistics` | Accepted |
 
 A hit carries `@search.score` and the document's retrievable fields, read from the emulator's own
@@ -538,8 +595,7 @@ Scores are Lucene's BM25 with the index's `k1` and `b`, or the classic similarit
 
 Refused with `400`:
 
-- `vectorQueries`, `queryType: semantic`, `semanticConfiguration`, `geo.intersects` in a filter, and
-  `answers`, `captions` or `debug` other than `none`: `FeatureNotSupportedInService`
+- `geo.intersects` in a filter: `FeatureNotSupportedInService`
 - a field in `searchFields` or `highlight` that does not exist or is not searchable, a `$select`
   field that is not retrievable, an unknown scoring profile, a missing scoring parameter, a value of
   the wrong type or out of range, and a query the full syntax cannot parse
@@ -605,6 +661,170 @@ contributes `boost - 1` times that. `functionAggregation` combines the contribut
 result. A document without a value keeps its score. `scoringParameters` are `name-value`, a point
 `here--122.1,47.6` as longitude and latitude.
 
+### Vector queries
+
+A vector field (`Collection(Edm.Single)`, `Edm.Half`, `Edm.Int16`, `Edm.SByte`, or `Edm.Byte` with
+`vectorEncoding: packedBit`) is searched with `vectorQueries`:
+
+| Kind | Searches with |
+|---|---|
+| `vector` | `vector`, as many numbers as the field's `dimensions` (a packed-bit field takes one byte per eight) |
+| `text` | `text`, vectorized by the field profile's vectorizer |
+| `imageUrl`, `imageBinary` | `url` or `base64Image`, vectorized by the field profile's vectorizer. floci-az downloads an `imageUrl` itself, up to 16 MB, from public addresses only unless `allow-private-image-urls` is set |
+
+Each query names its `fields`, comma-separated, and `k` nearest neighbours (50 by default). `weight`,
+`exhaustive`, `oversampling`, `filterOverride` and `threshold` (`vectorSimilarity` or `searchScore`)
+are taken. `oversampling` is refused, in floci-az's words, on a field whose profile has no compression
+that rescores with the original vectors, as the REST reference permits it only there; where it is
+taken it changes nothing, as compression is not applied. Vector values must be finite and fit the
+field's element type (`Edm.Single` a float's range, `Edm.Half` up to 65504, whole numbers in range for
+the integer types), in queries, in uploaded documents and in a vectorizer's answer.
+
+- **Scores.** A single ranked list answers Azure's scores, as the SDK recordings show them for cosine:
+  `1 / (2 - cosine)`. `euclidean` and `hamming` score `1 / (1 + distance)`, and `dotProduct`
+  `1 / (2 - product)` up to 1 and the product itself above it (no recording uses these three, and Learn
+  gives no formula). The recorded single-vector, filtered, multi-vector and multi-field queries of the
+  .NET SDK answer Azure's scores to five decimals
+- **Fusion.** Two or more lists (each field of each vector query, and the text query when the request
+  has `search` text) are fused by Reciprocal Rank Fusion: a document scores `weight / (60 + rank)` in
+  each list it is in, rank counted from 0, summed. The text query takes part with its best 1000 matches.
+  `$orderby` reorders the fused documents, facets count them, and highlights mark the text query's terms.
+  The sort and the facets take the fused documents as each query admitted them, by the request's
+  `filter` or its own `filterOverride`
+- **Filters.** `vectorFilterMode: preFilter` (the default) filters before the nearest neighbours are
+  found, `postFilter` after, so it may answer fewer than `k`. `strictPostFilter` is refused as Azure
+  refuses it in this api-version, with its recorded message. Azure's `postFilter` filters each shard's
+  nearest neighbours before merging them; floci-az holds an index in one Solr collection, so it filters
+  as a single-shard service does, and a selective filter with a small `k` can answer fewer documents
+  than a multi-shard Azure service would
+- **Exact comparison.** `hnsw` fields are searched in Solr's HNSW graph. An `exhaustiveKnn` field, a
+  `hamming` field and an `exhaustive: true` query compare every stored vector exactly: the documents the
+  filter keeps are read from Solr a page at a time and only the best `k` are kept, so a large index
+  makes such a query slow, not wrong
+- **HNSW parameters are stored, not applied.** `m`, `efConstruction` and `efSearch` are filled in and
+  answered as Azure does, and Solr builds and searches every HNSW field with its own defaults. At the
+  sizes an emulator holds, the graph finds the exact nearest neighbours either way
+- **Debug.** `debug: vector` (or `all`) adds `@search.documentDebugInfo.vectors.subscores` to each
+  hit: the text query's `searchScore`, and each vector field's `searchScore` and `vectorSimilarity`
+
+The index checks what the queries use: every profile's algorithm, vectorizer and compression must
+exist, an algorithm's `kind` is `hnsw` or `exhaustiveKnn`, a vectorizer's `kind` is `azureOpenAI`,
+`customWebApi`, `aiServicesVision`, `aml` or the preview `openAICompatible` with its parameters, and
+`hamming` goes with `Edm.Byte`, `packedBit` and dimensions that are a multiple of 8.
+
+**Vectorizers.** What turns a `text` or image query into a vector depends on the vectorizer's kind:
+
+| Kind | Vectorized by |
+|---|---|
+| `customWebApi` | Its own `uri`, called with the custom Web API payload Learn documents (`{"values": [{"recordId": "0", "data": {"text": ...}}]}`, or `imageUrl`, or `imageBinary.data`), its `httpMethod`, `httpHeaders` and `timeout`; the answer's `data.vector` is used. Its secrets are answered as Learn describes (below) |
+| `openAICompatible` | Its own `uri`, as an OpenAI embeddings endpoint (text only) |
+| `azureOpenAI` | Text only. The mock, or with `vectorizer.mode: proxy` the configured OpenAI-compatible endpoint (Ollama, LM Studio, OpenAI) |
+| `aiServicesVision`, `aml` | The mock, for text and images |
+
+The mock is deterministic: each word of the text, or the bytes of an image, gives a pseudo-random
+direction, summed and scaled to unit length, so the same text always finds the same documents and texts
+that share words lie close. It knows nothing of meaning. An endpoint that answers an error is Azure's
+recorded `502`: `Could not complete vectorization action. The vectorization endpoint returned status code
+'401' (Unauthorized).` So is an endpoint that cannot be reached, answers more than 16 MB, or answers
+something that is not a vector of finite numbers. A vectorizer's `timeout` is kept between 1 and 230
+seconds and covers the whole answer, headers and body, as does the configured timeout for an
+`imageUrl` download. A vectorizer is called before the index is locked, and the rest of the request is
+checked first, so a request refused for another reason calls no endpoint. A vector of the wrong length,
+and an image query through `azureOpenAI`, are refused, and so is an `imageBinary` over 16 MB once
+decoded.
+
+**Custom vectorizer secrets.** As Learn's custom Web API vectorizer page describes, an index read
+answers the `sig` and `code` query values of a `customWebApi` vectorizer's `uri`, and every
+`httpHeaders` value, as `<redacted>`. An update may send `<redacted>` or `<unchanged>` in their place
+(or `<unchanged>` for the whole `uri`) to keep what is stored, for the same vectorizer name, kind and
+endpoint; for a new vectorizer or another endpoint a placeholder is refused with a `400` asking for the
+actual value, in floci-az's words. The stored values are the ones called.
+
+### Semantic ranking
+
+`queryType: semantic`, or a `semanticQuery` with any query type, reranks the query's best 50 matches
+with the index's `semantic` configuration: the one `semanticConfiguration` names, else the
+`defaultConfiguration`, else the only one. Results past 50 are not answered; `$skip` and `$top` page
+through the reranked 50, and `@odata.count` counts what the query matched.
+
+- Each hit carries `@search.rerankerScore`, from 0 to 4, and keeps its `@search.score`. A query of
+  `*` or no text is not reranked, as Learn says: its hits keep their order and carry no
+  `@search.rerankerScore`, and it answers no answers
+- `captions: extractive` (with `|highlight-false` to leave out the marks) adds `@search.captions`:
+  the start of the content fields, cut at a sentence end near 300 characters, with the sentence
+  holding most of the query marked by `<em>` and `</em>`, or `""` when none does, as Azure answers
+- `answers: extractive` (with `|count-N` up to 10 and `threshold-X`, 1 and 0.7 by default) adds
+  `@search.answers`: the sentences that hold most of the query, from anywhere in the content fields
+  (not only the caption's passage), each with its `key`, `text`,
+  `highlights` and a `score` from 0 to 1. A semantic response always has `@search.answers`, `[]` when
+  none was asked for or none passed, as the recordings show
+- `debug: semantic` (or `all`) adds `@search.documentDebugInfo.semantic`: the title, content and
+  keyword fields, each `used`, and the `rerankerInput` (keywords joined by `\r\n`), as recorded
+- A vector or hybrid query is reranked the same way, after fusion
+- A prioritized field that is `retrievable: false` is left out of the ranking, captions, answers and
+  debug information, so no search shows its text
+
+floci-az's ranker is a stand-in for Azure's language model: it measures how much of the query (less
+its most common words) the title, content and keyword fields hold, weighted 1, 2 and 1. A document that
+holds the words of the question ranks first; one that answers it in other words does not.
+
+Refused as recorded: a service whose `semanticSearch` is `disabled` (`400 FeatureNotSupportedInService`,
+`Semantic search is not enabled for this service.`), and a `semanticMaxWaitInMilliseconds` under 750
+(`400 InvalidRequestParameter`). An `$orderby`, which Learn says Azure answers with a 400 under
+semantic ranking, a missing or unknown configuration and an `answers` or `captions`
+value outside the syntax are refused in floci-az's words. `semanticErrorHandling` is taken; the ranker
+never fails, so it changes nothing.
+
+### Suggestions and autocomplete
+
+Both need a suggester on the index. An index has at most one, as Microsoft Learn says, and its
+definition is checked:
+
+- `name`, `searchMode` and `sourceFields` are required, and `searchMode` is `analyzingInfixMatching`,
+  the only mode
+- each source field is a searchable `Edm.String` field, or a sub-field such as `address/city`, whose
+  analyzer is the standard Lucene one (`null`) or a language analyzer (`en.lucene`,
+  `fr.microsoft`, ...). Learn disallows the other analyzers and the index's custom ones
+- an update cannot add a suggester, or a source field of one, that names a field the index already
+  had: Azure's `400 OperationNotAllowed` with the detail `InvalidSuggesterUpdate`. A field added in
+  the same update can be named
+
+The refusals of the first two rules carry floci-az's words, as no recording shows Azure's. A request
+naming no suggester, or one the index does not have, answers Azure's `400 MissingRequiredParameter`
+with the detail `MissingSuggesterName`.
+
+**`search.suggest`** answers up to `top` documents (5 by default, 1 to 100) whose source fields
+match the search text, 1 to 100 characters. As Learn describes `analyzingInfixMatching`, the terms
+of the text match consecutive terms of a field, each the start of one: `quick br` matches
+`quick brown` and `quick bread`, and `amazing pool` does not match `amazing infinity pool`.
+`@search.text` is the whole value of the first source field, in the suggester's order, that matched.
+With `highlightPreTag` and `highlightPostTag` the matching words are marked in it, whole words, as
+recorded (`<b>hotel</b>` and `<b>hotels</b>` for `hotel`). The document carries its key, or the fields
+`$select` names. `$filter`, `$orderby`, `searchFields` (source fields of the suggester only) and
+`minimumCoverage` apply as on a search. Without `$orderby` the best match comes first.
+
+**`search.autocomplete`** completes the last term of the search text from the terms of the source
+fields, as written and lower-cased, stopwords included, in alphabetical order, as recorded:
+
+| `autocompleteMode` | `po` | `looking for very po` |
+|---|---|---|
+| `oneTerm` (the default) | `point`, `police`, `pool`, ... | `point`, `police`, ...; `queryPlusText` is `looking for very point`, ... |
+| `twoTerms` | `point motel`, `police station`, `pool a`, `pool and`, ... | the last term and the one after it |
+| `oneTermWithContext` | as `oneTerm` | the last two terms as a pair of the text: `very police`, `very popular` |
+
+`queryPlusText` is the search text with the completion in place of what it completes; with the
+highlight tags, the completion is marked in it (`<b>pool</b>`). `$filter`, `searchFields`, `top`
+and `minimumCoverage` apply as on suggest. A last term longer than 255 characters, longer than any
+term of the index, completes to nothing.
+
+**`fuzzy: true`** also matches a last term one edit (a substitution, insertion, deletion or swap)
+away from the text's, as a whole term: `hitel` suggests the documents with `hotel`, and `hotal`
+completes to `hotel`. The edit distance of 1 is Learn's; how Azure applies it to the start of a
+term is not documented, and the recordings show that it does not complete `mod` with `motel`, so
+floci-az applies it to whole terms only.
+
+Synonym maps do not apply to suggestions or autocomplete (Learn is silent; floci-az's choice).
+
 ### The Solr sidecar
 
 Searches run in [Apache Solr](https://solr.apache.org/), Lucene's search server. floci-az keeps the
@@ -663,6 +883,12 @@ floci-az:
         image: solr:10.1.0-slim
         heap: 256m
         start-timeout-seconds: 120
+      vectorizer:
+        mode: mock                   # proxy: text of azureOpenAI vectorizers to proxy-url
+        # proxy-url: http://localhost:11434/v1
+        # proxy-api-key: ...
+        # proxy-model: nomic-embed-text
+        timeout-seconds: 30
 ```
 
 | Env var | Default | Description |
@@ -672,6 +898,11 @@ floci-az:
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_IMAGE` | `solr:10.1.0-slim` | Solr image of the sidecar |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_HEAP` | `256m` | Solr's JVM heap (`SOLR_HEAP`) |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_START_TIMEOUT_SECONDS` | `120` | How long a search waits for the sidecar to start, the image pull included |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_MODE` | `mock` | `mock`: deterministic vectors from the text or the image's bytes. `proxy`: the text of an `azureOpenAI` vectorizer goes to `proxy-url`; images stay on the mock |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_URL` | unset | Base URL of an OpenAI-compatible API; floci-az posts to `{proxy-url}/embeddings` |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_API_KEY` | unset | Sent as `Authorization: Bearer` |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_MODEL` | the vectorizer's `modelName` or `deploymentId` | The model to ask the proxy for |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_TIMEOUT_SECONDS` | `30` | How long an embedding call or an image download may take |
 | `FLOCI_AZ_STORAGE_SERVICES_SEARCH_MODE` | global `FLOCI_AZ_STORAGE_MODE` (`memory`) | Storage mode of the Search store |
 
 ### Persistence
@@ -688,9 +919,37 @@ its data, but its resource group answers `404`.
 
 ## Notes & limitations
 
-- **Not served yet:** suggestions, autocomplete, indexers, data sources, skillsets, vector and
-  semantic queries. Index aliases, a stable operation from api-version `2026-04-01`, are not served
-  either.
+- **Not served yet:** indexers, data sources and skillsets.
+- **The semantic ranker and the vectorizer mock are stand-ins.** Reranker scores, captions and answers
+  come from how much of the query a document holds, not from a language model, and the mock's vectors
+  carry no meaning (see [Semantic ranking](#semantic-ranking) and [Vector queries](#vector-queries)).
+  Use `vectorizer.mode: proxy` or a `customWebApi` vectorizer for real embeddings.
+- **A hybrid query fuses floci-az's own text ranking.** Fusion is Azure's, but the text list it fuses is
+  ranked by Solr's BM25, which ranks some documents in another order than Azure (how Azure adds up the
+  BM25 scores of several fields is not documented), so a hybrid score can differ from Azure's.
+- **Vectorizers and image URLs are called from floci-az.** An `imageUrl` query's `url`, and each
+  redirect it follows, must resolve to public addresses: loopback, private, link-local (cloud metadata),
+  shared and unique-local addresses are refused, as Azure, which fetches from the internet, cannot reach
+  them. Set `vectorizer.allow-private-image-urls: true` to fetch images served on your machine or network.
+  The check is made when the host is looked up, so a name that resolves differently by the time of the
+  request is not caught. A `customWebApi` or `openAICompatible` vectorizer's `uri` is called wherever it
+  points, `localhost` included, as a local model is what it is for: anyone who can create an index can
+  make floci-az send requests there, so do not expose the emulator to people you would not let reach that
+  network. Its `code` and `sig` values are left out of error messages and logs.
+- **Compression is stored, not applied.** `scalarQuantization` and `binaryQuantization` compressions
+  and their `rescoringOptions` are stored and answered, and queries search the full-precision vectors.
+- **Suggestions and autocomplete are close to Azure's, not equal.** `twoTerms` answers every pair
+  that starts with the term, in alphabetical order; the recordings show Azure answering one pair per
+  completed term, by a rule it does not document. Fuzzy matching is approximate (see
+  [Suggestions and autocomplete](#suggestions-and-autocomplete)). A source field whose language has
+  no written-out chain here (Estonian, and the languages Lucene has no analyzer for) suggests with
+  the standard analyzer.
+- **The Python SDK sends some suggestion options as lists.** `azure-search-documents` 12.1.0 sends
+  `select`, `searchFields` and `orderBy` of `suggest`, and `searchFields` of `autocomplete`, as JSON
+  arrays, where the spec has comma-separated strings in every api-version (its `search` joins them,
+  as the spec says). floci-az follows the spec and answers `400`, as for any value of the wrong type.
+  No recording shows what Azure answers. To use these options from Python, leave them out of the call
+  or send the request body yourself with the strings joined by commas.
 - **Searches need Docker.** They run in the Solr sidecar and answer `503` without it. The `503` and its
   message are floci-az's: Azure has no equivalent.
 - **Scores are close to Azure's, not equal.** Both are Lucene BM25, but how Azure combines the
@@ -726,19 +985,17 @@ its data, but its resource group answers `404`.
   leading underscore is not documented; floci-az keeps that rule.
 - **A key holding `/` or `?` cannot be looked up.** With `allowUnsafeKeys` a key may hold either, but
   a lookup reads the path after decoding it, so such a key is not found.
-- **Index sections are stored, not checked.** Scoring profiles, analyzers, tokenizers, suggesters, CORS
-  options, and the semantic and vector configuration come back as they were sent. Only their JSON type
-  is checked: a suggester that names a field the index does not have is accepted, where Azure refuses
-  it, and so are an analyzer name that is not defined and a vector profile whose algorithm is not.
-  The one reference checked is a vector field's profile. A property a newer api-version adds is kept
+- **Index sections are stored, not checked.** Scoring profiles, CORS options and the semantic
+  configuration come back as they were sent; suggesters and the vector configuration are checked (see
+  [Suggestions and autocomplete](#suggestions-and-autocomplete) and [Vector queries](#vector-queries)).
+  Only their JSON type is checked: an analyzer name that is not defined is accepted, and so is a
+  semantic configuration that names a field the index does not have. A property a newer api-version adds is kept
   and answered too. These rules of the spec are not enforced either, and wait for the phases that use
   the sections:
   - `analyzer` only on a searchable field, never together with `searchAnalyzer` or `indexAnalyzer`
   - `searchAnalyzer` and `indexAnalyzer` set together, and neither naming a language analyzer
   - `synonymMaps` only on a searchable field, with at most one map
-  - a suggester's required `searchMode` and `sourceFields`, and its source fields being searchable
   - the required `allowedOrigins` of `corsOptions`
-  - the required `algorithm` of a vector profile
 - **`allowIndexDowntime` takes nothing offline.** With the parameter, a new analysis component is
   added at once, and requests to the index keep being served. Changing or removing an existing
   component is not refused.

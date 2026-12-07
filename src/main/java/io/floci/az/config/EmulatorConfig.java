@@ -197,6 +197,17 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether the Blob, Queue and Table data planes refuse a Shared Key, Shared Key Lite or account SAS request that
+     * none of the account's current keys signed, or a Shared Key request dated more than 15 minutes ago, and whether
+     * the Queue and Table data planes refuse a SAS outside its start and expiry time. On from
+     * {@code parity: strict}; {@code parity-overrides.strict-storage-keys} overrides it either way. The Blob service
+     * checks every SAS it serves either way.
+     */
+    default boolean strictStorageKeys() {
+        return parityOverrides().strictStorageKeys().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * Whether a diagnostic setting is refused as Azure refuses it: a category the scope does not offer, retention
      * asked for, or a data sink another setting of the resource already uses for the same category. On from
      * {@code parity: strict}; {@code parity-overrides.strict-diagnostic-settings} overrides it either way.
@@ -245,6 +256,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictSearchKeys()}. */
         Optional<Boolean> strictSearchKeys();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageKeys()}. */
+        Optional<Boolean> strictStorageKeys();
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictDiagnosticSettings()}. */
         Optional<Boolean> strictDiagnosticSettings();
@@ -337,6 +351,7 @@ public interface EmulatorConfig {
         ServiceStorageConfig email();
         ServiceStorageConfig search();
         ServiceStorageConfig iothub();
+        ServiceStorageConfig cognitiveServices();
         ServiceStorageConfig directory();
     }
 
@@ -359,6 +374,12 @@ public interface EmulatorConfig {
     }
 
     interface EmailServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    /** Azure AI services and Azure OpenAI: Microsoft.CognitiveServices accounts and deployments on ARM. */
+    interface CognitiveServicesServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -409,6 +430,44 @@ public interface EmulatorConfig {
 
         /** The Solr sidecar that runs the queries. */
         SearchEngineConfig engine();
+
+        /** What turns the text and images of vector queries into vectors. */
+        SearchVectorizerConfig vectorizer();
+    }
+
+    /**
+     * The embedding model behind a vector query of kind {@code text}, {@code imageUrl} or {@code imageBinary}, in
+     * place of the model the index's vectorizer names. A {@code customWebApi} vectorizer is always called at its own
+     * URI, as Azure calls it.
+     */
+    interface SearchVectorizerConfig {
+        /**
+         * {@code mock}: a deterministic vector computed from the text or the image's bytes, sized to the field.
+         * {@code proxy}: text goes to an OpenAI-compatible {@code /embeddings} endpoint; images stay on the mock.
+         */
+        @WithDefault("mock")
+        String mode();
+
+        /** The base URL of the OpenAI-compatible endpoint, {@code http://localhost:11434/v1} for Ollama. */
+        Optional<String> proxyUrl();
+
+        /** Sent as {@code Authorization: Bearer}, when set. */
+        Optional<String> proxyApiKey();
+
+        /** The model to ask for; when unset, the vectorizer's own {@code modelName} or deployment. */
+        Optional<String> proxyModel();
+
+        /** How long a call to an embedding endpoint or an image URL may take. */
+        @WithDefault("30")
+        int timeoutSeconds();
+
+        /**
+         * {@code false}: an {@code imageUrl} query, and each redirect it follows, may lead only to public addresses,
+         * as Azure, fetching from the internet, reaches no private network. {@code true} lets it reach loopback and
+         * private addresses too, for images served on the developer's machine or network.
+         */
+        @WithDefault("false")
+        boolean allowPrivateImageUrls();
     }
 
     /**
@@ -476,6 +535,8 @@ public interface EmulatorConfig {
         SearchServiceConfig search();
 
         IotHubServiceConfig iothub();
+
+        CognitiveServicesServiceConfig cognitiveServices();
     }
 
     /**
@@ -995,15 +1056,16 @@ public interface EmulatorConfig {
 
     interface AuthConfig {
         /**
-         * Reserved; nothing reads it today. Every value, {@code strict} included, behaves like
-         * {@code dev}: any credentials are accepted and SharedKey signatures are not validated.
-         * Blob service SAS signatures are checked against {@link #storageAccountKeys()}
-         * independently of this setting.
+         * Reserved; nothing reads it today. Every value, {@code strict} included, behaves like {@code dev}. Storage
+         * account key signatures are checked through {@code parity-overrides.strict-storage-keys}.
          */
         @WithDefault("dev")
         String mode();
 
-        /** Base64 account keys used to validate shared-key Blob service SAS signatures. */
+        /**
+         * Base64 {@code key1} of each named storage account; an account with none has the development key. Its
+         * {@code key2} is random, and {@code regenerateKey} replaces either one.
+         */
         Map<String, String> storageAccountKeys();
     }
 

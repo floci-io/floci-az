@@ -3,7 +3,7 @@ package io.floci.az.services;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlParser;
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
-import io.floci.az.core.storage.StorageFactory;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
@@ -951,7 +951,7 @@ public class BlobServiceTest {
             .body("EnumerationResults.Containers.Container.Properties.Etag", equalTo(etag))
             .body("EnumerationResults.Containers.Container.Properties.Last-Modified", equalTo(lastModified));
 
-        StoredObject stored = storageFactory.create("blob").get(key).orElseThrow();
+        StoredObject stored = storageFactory.<StoredObject>create("blob").get(key).orElseThrow();
         assertThat(stored.etag(), equalTo(etag));
         assertThat(stored.lastModified(), not(equalTo(Instant.EPOCH)));
         assertThat(stored.metadata(), hasEntry("DataLakeFilesystemProperties", "a2V5PXZhbHVl"));
@@ -968,7 +968,7 @@ public class BlobServiceTest {
             .extract().path("EnumerationResults.Containers.Container.Properties.Etag");
 
         assertThat(etag, matchesPattern("^\"0x[A-F0-9]{15,}\"$"));
-        assertThat(storageFactory.create("blob").get(key).orElseThrow().etag(), equalTo(etag));
+        assertThat(storageFactory.<StoredObject>create("blob").get(key).orElseThrow().etag(), equalTo(etag));
         given()
             .when().get("/{account}/{container}?restype=container", ACCOUNT, CONTAINER)
             .then()
