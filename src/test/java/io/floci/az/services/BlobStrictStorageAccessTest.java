@@ -30,6 +30,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
 
 /**
  * {@code parity-overrides.strict-storage-access} on its own: every Blob request needs a credential the account's keys
@@ -443,6 +444,30 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void aBlobScopedServiceSasCannotLeaseItsContainer() {
+        createContainer("svc-bclease", null);
+        putBlob("svc-bclease", "a.txt", "secret");
+        String lease = "/" + ACCOUNT + "/svc-bclease?restype=container&comp=lease";
+
+        given().queryParams(blobSas("svc-bclease", "a.txt", "rwd")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(blobScopedSasOverContainer("svc-bclease", "rwd")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+    }
+
+    @Test
+    void aContainerScopedServiceSasWithWriteLeasesItsContainer() {
+        createContainer("svc-cclease", null);
+        String lease = "/" + ACCOUNT + "/svc-cclease?restype=container&comp=lease";
+
+        given().queryParams(containerSas("svc-cclease", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(201).header("x-ms-lease-id", notNullValue());
+    }
+
+    @Test
     void aServiceSasRenameNeedsMove() {
         createContainer("svc-ren", null);
         putBlob("svc-ren", "old.txt", "moved");
@@ -675,6 +700,18 @@ class BlobStrictStorageAccessTest {
         String stringToSign = String.join("\n", permissions, "", expiry,
                 "/blob/" + ACCOUNT + "/" + container + "/" + blob, "", "", "", version, "b", "", "", "", "", "", "",
                 "");
+        return Map.of("sv", version, "sr", "b", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /**
+     * A service SAS that says {@code sr=b} but is signed over the container's name, so its signature holds for a
+     * container request and only the resource check can refuse it.
+     */
+    private static Map<String, String> blobScopedSasOverContainer(String container, String permissions) {
+        String version = "2020-12-06";
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry, "/blob/" + ACCOUNT + "/" + container, "",
+                "", "", version, "b", "", "", "", "", "", "", "");
         return Map.of("sv", version, "sr", "b", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
     }
 
