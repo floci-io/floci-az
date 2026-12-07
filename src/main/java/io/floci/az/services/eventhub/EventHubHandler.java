@@ -6,6 +6,7 @@ import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
+import io.floci.az.core.arm.ArmPaths;
 import io.floci.az.core.docker.HostLiterals;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -55,15 +56,26 @@ public class EventHubHandler implements AzureServiceHandler, Resettable {
     private final EventHubNamespaceManager namespaceManager;
     private final EventHubsKafkaManager kafkaManager;
     private final ObjectMapper objectMapper;
+    /** The {@code Microsoft.EventHub} management plane; null for a handler built without one, as in unit tests. */
+    private final EventHubArmService arm;
 
     @Inject
     public EventHubHandler(EmulatorConfig config,
                             EventHubNamespaceManager namespaceManager,
-                            EventHubsKafkaManager kafkaManager) {
+                            EventHubsKafkaManager kafkaManager,
+                            EventHubArmService arm) {
         this.config = config;
         this.namespaceManager = namespaceManager;
         this.kafkaManager = kafkaManager;
         this.objectMapper = JacksonConfig.jsonMapper();
+        this.arm = arm;
+    }
+
+    /** A handler without the management plane, for tests of the namespace management API. */
+    EventHubHandler(EmulatorConfig config,
+                    EventHubNamespaceManager namespaceManager,
+                    EventHubsKafkaManager kafkaManager) {
+        this(config, namespaceManager, kafkaManager, null);
     }
 
     @Override
@@ -82,6 +94,7 @@ public class EventHubHandler implements AzureServiceHandler, Resettable {
     public ServiceRoutes routes() {
         return ServiceRoutes.builder()
                 .account("-eventhub", "eventhub")
+                .provider(EventHubArmSurface.NAMESPACE)
                 .build();
 
     }
@@ -89,6 +102,10 @@ public class EventHubHandler implements AzureServiceHandler, Resettable {
     @Override
     public Response handle(AzureRequest req) {
         String path = req.resourcePath();
+
+        if (arm != null && ArmPaths.hasProvider(path, EventHubArmSurface.NAMESPACE)) {
+            return arm.handle(req);
+        }
 
         if ("health".equals(path) || path.startsWith("health/")) {
             return handleHealth();

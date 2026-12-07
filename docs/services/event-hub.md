@@ -143,6 +143,35 @@ floci-az:
       kafka-port: 9093
 ```
 
+## ARM management plane (Microsoft.EventHub)
+
+`azurerm_eventhub_namespace`, the az CLI and the management SDKs create namespaces through ARM. The shapes follow
+the 2024-01-01 resource-manager spec, which azurerm 4.x calls; azurerm 3.x calls 2022-01-01-preview for namespaces and
+2021-11-01 for network rule sets and authorization rules, which send and read the same fields.
+
+| Method | Path under `/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventHub/` | Operation |
+|---|---|---|
+| `PUT` / `GET` / `PATCH` / `DELETE` | `namespaces/{ns}` | Create (201) or replace (200), read, update, delete (200, or 204 when there is none) |
+| `GET` | `namespaces` (also `/subscriptions/{sub}/providers/Microsoft.EventHub/namespaces`) | List namespaces |
+| `PUT` / `GET` / `DELETE` | `namespaces/{ns}/authorizationRules/{rule}`, `GET` `namespaces/{ns}/authorizationRules` | Shared access authorization rules |
+| `POST` | `namespaces/{ns}/authorizationRules/{rule}/listKeys`, `.../regenerateKeys` | Keys and connection strings |
+| `PUT` / `GET` | `namespaces/{ns}/networkRuleSets/default`, `GET` `namespaces/{ns}/networkRuleSets` | Network rule set |
+| `POST` | `/subscriptions/{sub}/providers/Microsoft.EventHub/checkNameAvailability` | Check a namespace name |
+
+- An ARM namespace is the broker namespace of the same name: the `PUT` starts it as
+  `PUT /{account}-eventhub/namespaces/{ns}` does, with the event hubs and consumer groups `entities` and
+  `consumer-groups` configure, or registers a mocked one when `mocked` is `true`. The `DELETE` stops it.
+- The `PUT` and `DELETE` finish before answering, so the body already reads `provisioningState: Succeeded` and no
+  polling header is sent.
+- `RootManageSharedAccessKey` (Listen, Send, Manage) is created with the namespace. The connection strings name the
+  broker's AMQP endpoint and carry `UseDevelopmentEmulator=true`; keys are not checked.
+- `maximumThroughputUnits` is always answered (`0` until set), because azurerm reads it on every refresh. The network
+  rule set answers Azure's defaults (`Allow`, no rules, trusted services off) until a `PUT` stores one.
+- A namespace name is a DNS label under `servicebus.windows.net`, shared with Service Bus: a name either holds is
+  taken for both (`409 Conflict`).
+- Event hubs (`namespaces/{ns}/eventhubs`) and consumer groups are not served through ARM yet (`404`).
+- `properties.encryption` (customer-managed keys) is stored and answered as sent; no key is used.
+
 ## Multi-Namespace Support
 
 Each Event Hubs namespace gets its own isolated Artemis container with dynamically allocated ports. The default namespace is started automatically from config. Additional namespaces can be created at runtime via the management API.
