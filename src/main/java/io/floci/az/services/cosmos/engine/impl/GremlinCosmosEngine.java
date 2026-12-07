@@ -12,7 +12,7 @@ import java.util.List;
 @ApplicationScoped
 public class GremlinCosmosEngine implements CosmosEngineProvider {
 
-    private static final String DEFAULT_IMAGE = "tinkerpop/gremlin-server";
+    private static final String DEFAULT_IMAGE = "tinkerpop/gremlin-server:3.7.8";
     private static final int DEFAULT_PORT = 8182; // WebSocket port
 
     @Override

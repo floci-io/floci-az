@@ -413,9 +413,9 @@ Floci AZ uses real Docker containers when in-process emulation would reduce fide
 | Event Hubs AMQP | `apache/artemis` | Full AMQP 1.0 broker |
 | Event Hubs Kafka | `redpandadata/redpanda` | Kafka-compatible broker (opt-in) |
 | Cosmos DB MongoDB | `mongo:7` | MongoDB Community Server, full wire protocol |
-| Cosmos DB PostgreSQL | `citusdata/citus` | Citus: the exact engine Azure runs |
+| Cosmos DB PostgreSQL | `citusdata/citus:12` | Citus: the exact engine Azure runs |
 | Cosmos DB Cassandra | `scylladb/scylla:6.2` | CQL-compatible drop-in |
-| Cosmos DB Gremlin | `tinkerpop/gremlin-server` | Apache TinkerPop: standard Gremlin traversals |
+| Cosmos DB Gremlin | `tinkerpop/gremlin-server:3.7.8` | Apache TinkerPop: standard Gremlin traversals |
 | Azure SQL Database | `mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04` | Optional managed SQL Server engine (per server) |
 | Azure Database for PostgreSQL | `postgres:17-alpine` | PostgreSQL engine (per flexible server) |
 | Azure Database for MySQL | `mysql:8.0` | MySQL engine (per flexible server) |
@@ -817,7 +817,7 @@ identical to vanilla PostgreSQL.
 
 - **Client SDK**: standard PostgreSQL JDBC driver (`org.postgresql:postgresql`), the same
   driver you use in production, unchanged. [Official quickstart](https://learn.microsoft.com/en-us/azure/cosmos-db/postgresql/quickstart-app-stacks-java).
-- **Engine**: `citusdata/citus` Docker image (the exact same project).
+- **Engine**: `citusdata/citus:12` Docker image (the exact same project).
 - **Known gaps**: Azure-specific HA/scaling, multi-region replication, and Azure RBAC
   are infrastructure features with no local equivalent.
 - **Note**: Microsoft is retiring this API. The recommended migration path is Azure Database
@@ -866,7 +866,7 @@ ScyllaDB is a CQL-compatible drop-in replacement that shares the same driver eco
 
 - **Client SDK**: DataStax Java Driver (`com.datastax.oss:java-driver-core`), `cassandra-driver-core`,
   or any CQL v4 client. The contact point and port are all you need to change.
-- **Engine**: `scylladb/scylla` (default) or any Apache Cassandra image via the image override.
+- **Engine**: `scylladb/scylla:6.2` (default) or any Apache Cassandra image via the image override.
 - **Known gaps**: some Cosmos-specific TTL semantics, Cosmos RBAC, Cassandra LWT (lightweight
   transactions) edge cases, and `ALLOW FILTERING` query restrictions differ slightly.
 
@@ -880,7 +880,7 @@ bulk executor, certain graph-level operations) that TinkerPop Gremlin Server doe
 
 - **Client SDK**: `gremlin-driver` (`org.apache.tinkerpop:gremlin-driver`), connecting via
   WebSocket to port 8182, same as in production.
-- **Engine**: `tinkerpop/gremlin-server`.
+- **Engine**: `tinkerpop/gremlin-server:3.7.8`.
 - **Known gaps**: Cosmos DB `pk` partition key column requirement, `addE`/`addV` Cosmos
   extensions, bulk import API, and multi-region graph consistency guarantees.
 

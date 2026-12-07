@@ -16,8 +16,26 @@ MVN            = ./mvnw
 PYTHON        ?= python3
 PORT           = 4577
 PID_FILE       = emulator.pid
+# How long the quarkus:dev targets wait for /ready before giving up (the first start compiles).
+EMULATOR_WAIT_SECONDS ?= 300
+# Waits for the quarkus:dev emulator started in the background to answer /ready. Gives up, with the
+# tail of emulator.log, when the process exits first or EMULATOR_WAIT_SECONDS pass. /ready, unlike
+# /health, answers 200 only once every startup observer has returned and no service reports a problem.
+WAIT_FOR_DEV_EMULATOR = waited=0; \
+	until curl -sf http://localhost:$(PORT)/ready > /dev/null; do \
+		if ! kill -0 $$(cat $(PID_FILE)) 2>/dev/null; then \
+			echo "The emulator exited before it was ready. Last lines of emulator.log:" >&2; \
+			tail -n 40 emulator.log >&2; exit 1; \
+		fi; \
+		if [ $$waited -ge $(EMULATOR_WAIT_SECONDS) ]; then \
+			echo "The emulator was not ready after $(EMULATOR_WAIT_SECONDS)s. Last lines of emulator.log:" >&2; \
+			tail -n 40 emulator.log >&2; exit 1; \
+		fi; \
+		waited=$$((waited + 1)); sleep 1; \
+	done
 PYTHON_DIR     = compatibility-tests/sdk-test-python
 JAVA_DIR       = compatibility-tests/sdk-test-java
+JAVA_REPORTS   = $(CURDIR)/$(JAVA_DIR)/target/surefire-reports
 NODE_DIR       = compatibility-tests/sdk-test-node
 DOTNET_DIR     = compatibility-tests/sdk-test-dotnet
 CPP_DIR        = compatibility-tests/sdk-test-cpp
@@ -164,7 +182,7 @@ run:
 		"-Dfloci-az.tls.enabled=true" \
 		> emulator.log 2>&1 & echo $$! > $(PID_FILE)
 	@echo "Waiting for emulator to start on port $(PORT)..."
-	@until curl -s http://localhost:$(PORT)/health > /dev/null; do sleep 1; done
+	@$(WAIT_FOR_DEV_EMULATOR)
 	@echo "Emulator is up!"
 
 run-docker:
@@ -254,18 +272,24 @@ COSMOS_TESTHDR_gremlin = Gremlin engine test
 COSMOS_TESTHDR_table = Table engine test
 COSMOS_TESTHDR_nosql = NoSQL engine test (embedded)
 
-# run-cosmos-<engine> starts quarkus:dev with that engine enabled;
-# test-cosmos-<engine> runs its Java suite against it and always stops.
+# run-cosmos-<engine> starts quarkus:dev with that engine enabled and TLS on, as `run` does: the
+# NoSQL engine test builds the Java Cosmos client, which only speaks HTTPS, and the protocol-sniffing
+# proxy keeps plain HTTP working for the other engines.
+# test-cosmos-<engine> runs its Java suite against it, always stops (also when the start fails or
+# times out), and fails when the class ran no
+# test (an engine that never came up makes the class skip itself, which Maven reports as a pass).
 define COSMOS_RULES
 run-cosmos-$(1):
-	$$(MVN) quarkus:dev -Dno-color "-Dfloci-az.services.cosmos.engines.$$(or $$(COSMOS_PROP_$(1)),$(1)).enabled=true" > emulator.log 2>&1 & echo $$$$! > $$(PID_FILE)
-	@until curl -s http://localhost:$$(PORT)/health > /dev/null; do sleep 1; done
+	$$(MVN) quarkus:dev -Dno-color "-Dfloci-az.tls.enabled=true" "-Dfloci-az.services.cosmos.engines.$$(or $$(COSMOS_PROP_$(1)),$(1)).enabled=true" > emulator.log 2>&1 & echo $$$$! > $$(PID_FILE)
+	@$$(WAIT_FOR_DEV_EMULATOR)
 	@echo "Emulator is up! ($$(COSMOS_RUNLABEL_$(1)) engine enabled)"
 
 test-cosmos-$(1):
 	@echo "==> Cosmos $$(COSMOS_TESTHDR_$(1))"
-	$$(MAKE) run-cosmos-$(1)
-	cd $$(JAVA_DIR) && mvn test -Dtest=$$(COSMOS_TEST_$(1)); \
+	@mkdir -p $$(JAVA_REPORTS)
+	$$(MAKE) run-cosmos-$(1) && touch $$(JAVA_REPORTS)/.run-started && \
+	cd $$(JAVA_DIR) && mvn test -Dtest=$$(COSMOS_TEST_$(1)) && \
+	$$(COMPAT_TEST_COUNT_CHECK) --newer-than "$$(JAVA_REPORTS)/.run-started" "$$(JAVA_REPORTS)"; \
 	EXIT=$$$$?; $$(MAKE) -C $$(CURDIR) stop; exit $$$$EXIT
 endef
 $(foreach e,$(COSMOS_ENGINES),$(eval $(call COSMOS_RULES,$(e))))
@@ -274,7 +298,7 @@ run-sql:
 	$(MVN) quarkus:dev -Dno-color \
 		"-Dfloci-az.services.sql.data-plane.provider=managed" \
 		"-Dfloci-az.services.sql.accept-eula=Y" > emulator.log 2>&1 & echo $$! > $(PID_FILE)
-	@until curl -s http://localhost:$(PORT)/health > /dev/null; do sleep 1; done
+	@$(WAIT_FOR_DEV_EMULATOR)
 	@echo "Emulator is up! (SQL service — EULA accepted)"
 
 # ── SDK compatibility tests — Docker by default ───────────────────────────────
@@ -437,17 +461,19 @@ test-cosmos:
 
 test-cosmos-all:
 	@echo "==> All Cosmos engine tests (runs one by one, requires Docker)"
-	$(MAKE) test-cosmos-mongo
-	$(MAKE) test-cosmos-postgresql
-	$(MAKE) test-cosmos-cassandra
-	$(MAKE) test-cosmos-gremlin
-	$(MAKE) test-cosmos-table
-	$(MAKE) test-cosmos-nosql
+	@failed=""; \
+	for e in $(COSMOS_ENGINES); do \
+		$(MAKE) test-cosmos-$$e || failed="$$failed $$e"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "Cosmos engine suites failed:$$failed"; exit 1; fi; \
+	echo "All Cosmos engine suites passed."
 
 test-sql:
 	@echo "==> Azure SQL Database compatibility test (requires Docker)"
-	$(MAKE) run-sql
-	cd $(JAVA_DIR) && mvn test -Dtest=SqlCompatibilityTest; \
+	@mkdir -p $(JAVA_REPORTS)
+	$(MAKE) run-sql && touch $(JAVA_REPORTS)/.run-started && \
+	cd $(JAVA_DIR) && mvn test -Dtest=SqlCompatibilityTest && \
+	$(COMPAT_TEST_COUNT_CHECK) --newer-than "$(JAVA_REPORTS)/.run-started" "$(JAVA_REPORTS)"; \
 	EXIT=$$?; $(MAKE) -C $(CURDIR) stop; exit $$EXIT
 
 test-mysql:

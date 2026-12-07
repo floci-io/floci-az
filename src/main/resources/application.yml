@@ -250,7 +250,7 @@ floci-az:
           # image: scylladb/scylla:6.2
         gremlin:
           enabled: false
-          # image: tinkerpop/gremlin-server
+          # image: tinkerpop/gremlin-server:3.7.8
         table:
           enabled: false
           # Embedded
