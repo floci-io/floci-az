@@ -31,11 +31,12 @@ receives events and pushes them to subscriber **webhook** endpoints.
   events from the resources it emulates, so nothing is delivered through a system topic
 - **System topic event subscriptions**: `systemTopics/{name}/eventSubscriptions` CreateOrUpdate (201), Get, Delete,
   List and `getFullUrl`. The `properties` sent are stored and read back as they are, with `provisioningState` and
-  `topic` (the system topic's source). Unlike a custom topic's subscriptions, any destination type is accepted
+  `topic` (the system topic's own id). Unlike a custom topic's subscriptions, any destination type is accepted
   (Service Bus, Event Hubs, Storage Queue, Azure Function, WebHook, ...): no events reach a system topic, so nothing
-  is delivered and nothing can be dropped, and no WebHook validation handshake is made. `getFullUrl` answers a
-  WebHook's URL and `400` for any other destination, as Azure does. Deleting the system topic deletes its
-  subscriptions
+  is delivered and nothing can be dropped, and no WebHook validation handshake is made. As in Azure, a WebHook reads
+  back with `endpointUrl` null and `endpointBaseUrl` (the URL without its query), and `getFullUrl` answers the full
+  URL; it answers `400` for any other destination. Deleting the system topic deletes its subscriptions. An update
+  goes through PUT; PATCH is not served yet (`405`)
 - **Publish**: `POST /api/events` accepts a JSON array of events in the **Event Grid** or
   **CloudEvents 1.0** schema
 - **Delivery**: events are fanned out asynchronously to matching subscribers, retried per the

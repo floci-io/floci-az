@@ -320,7 +320,7 @@ public class EventGridService {
     /**
      * {@code systemTopics/{name}/eventSubscriptions[/{subscription}[/getFullUrl]]}
      * ({@code SystemTopicEventSubscriptions_*}). A subscription's {@code properties} are kept as sent and answered
-     * back, with {@code provisioningState} and {@code topic} (the system topic's source). Any destination type is
+     * back, with {@code provisioningState} and {@code topic} (the system topic's own id). Any destination type is
      * accepted, unlike a custom topic's subscriptions, which take only a WebHook: no events reach a system topic in
      * floci-az, so there is nothing a subscription could fail to deliver, and no WebHook validation handshake is
      * made. {@code getFullUrl} answers a WebHook destination's URL and 400 for any other, as Azure does.
@@ -371,8 +371,8 @@ public class EventGridService {
             }
             subscription = systemTopicSubscriptions.createOrUpdate(id, existing -> existing
                     .map(e -> e.withProperties(sent))
-                    .orElseGet(() -> new SystemTopicSubscription(topic.get().resourceId(), name,
-                            topic.get().source(), sent))).stored().value();
+                    .orElseGet(() -> new SystemTopicSubscription(topic.get().resourceId(), name, sent)))
+                    .stored().value();
         }
         LOG.infov("ARM: wrote Event Grid system topic event subscription {0}", subscription.resourceId());
         return Response.status(201).entity(systemTopicSubscriptionJson(subscription)).build();
@@ -401,12 +401,22 @@ public class EventGridService {
 
     /**
      * The ARM resource JSON of a system topic event subscription: its {@code properties} as sent, with
-     * {@code provisioningState} and {@code topic}.
+     * {@code provisioningState} and {@code topic} (the system topic's id), and a WebHook's URL answered as Azure
+     * reads it back.
      */
     private static Map<String, Object> systemTopicSubscriptionJson(SystemTopicSubscription s) {
         Map<String, Object> properties = new LinkedHashMap<>(s.properties());
         properties.put("provisioningState", "Succeeded");
-        properties.put("topic", s.topic());
+        properties.put("topic", s.systemTopicId());
+        if (properties.get("destination") instanceof Map<?, ?> destination) {
+            properties.put("destination", withWebHookBaseUrl(cast(destination)));
+        }
+        if (properties.get("deliveryWithResourceIdentity") instanceof Map<?, ?> delivery
+                && delivery.get("destination") instanceof Map<?, ?> destination) {
+            Map<String, Object> withIdentity = new LinkedHashMap<>(cast(delivery));
+            withIdentity.put("destination", withWebHookBaseUrl(cast(destination)));
+            properties.put("deliveryWithResourceIdentity", withIdentity);
+        }
 
         Map<String, Object> resource = new LinkedHashMap<>();
         resource.put("id", s.resourceId());
@@ -414,6 +424,27 @@ public class EventGridService {
         resource.put("type", SYSTEM_TOPIC_SUBSCRIPTION_TYPE);
         resource.put("properties", properties);
         return resource;
+    }
+
+    /**
+     * A WebHook destination as Azure reads it back: {@code endpointUrl} null and {@code endpointBaseUrl} the URL
+     * without its query, which may hold a key; the full URL is left to {@code getFullUrl}. Any other destination is
+     * answered as sent.
+     */
+    private static Map<String, Object> withWebHookBaseUrl(Map<String, Object> destination) {
+        if (!ENDPOINT_TYPE_WEBHOOK.equalsIgnoreCase(stringOr(destination.get("endpointType"), ""))) {
+            return destination;
+        }
+        Map<String, Object> properties = new LinkedHashMap<>(cast(destination.get("properties")));
+        String url = stringOr(properties.get("endpointUrl"), null);
+        properties.put("endpointUrl", null);
+        if (url != null) {
+            int query = url.indexOf('?');
+            properties.put("endpointBaseUrl", query < 0 ? url : url.substring(0, query));
+        }
+        Map<String, Object> answered = new LinkedHashMap<>(destination);
+        answered.put("properties", properties);
+        return answered;
     }
 
     /**

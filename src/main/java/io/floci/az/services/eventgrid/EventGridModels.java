@@ -111,14 +111,12 @@ public final class EventGridModels {
      * An event subscription on a system topic. Its {@code properties} are kept as the last PUT sent them, since
      * nothing is delivered through one: no events reach a system topic in floci-az.
      *
-     * @param systemTopicId the ARM id of the system topic it is on
-     * @param topic         the system topic's {@code source}, which Azure answers as the subscription's {@code topic}
+     * @param systemTopicId the ARM id of the system topic it is on, which Azure answers as its {@code topic}
      * @param properties    the {@code properties} of the last PUT, as sent
      */
     public record SystemTopicSubscription(
             String systemTopicId,
             String name,
-            String topic,
             Map<String, Object> properties) {
 
         public String resourceId() {
@@ -127,7 +125,7 @@ public final class EventGridModels {
 
         /** The same subscription with the properties a later PUT sent. */
         public SystemTopicSubscription withProperties(Map<String, Object> newProperties) {
-            return new SystemTopicSubscription(systemTopicId, name, topic, newProperties);
+            return new SystemTopicSubscription(systemTopicId, name, newProperties);
         }
     }
 

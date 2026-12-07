@@ -32,7 +32,7 @@ class EventGridSystemTopicSubscriptionsTest {
         + "\"eventDeliverySchema\":\"EventGridSchema\",\"labels\":[]}}";
 
     private static final String WEBHOOK_BODY = "{\"properties\":{\"destination\":{\"endpointType\":\"WebHook\","
-        + "\"properties\":{\"endpointUrl\":\"https://hooks.example.test/blob\"}}}}";
+        + "\"properties\":{\"endpointUrl\":\"https://hooks.example.test/blob?code=key\"}}}}";
 
     @BeforeEach
     void reset() {
@@ -61,7 +61,7 @@ class EventGridSystemTopicSubscriptionsTest {
             .body("name", equalTo("blobs"))
             .body("type", equalTo("Microsoft.EventGrid/systemTopics/eventSubscriptions"))
             .body("properties.provisioningState", equalTo("Succeeded"))
-            .body("properties.topic", equalTo(SOURCE))
+            .body("properties.topic", equalTo(TOPIC))
             .body("properties.destination.endpointType", equalTo("ServiceBusTopic"))
             .body("properties.destination.properties.resourceId", equalTo(SB_TOPIC))
             .body("properties.filter.includedEventTypes[0]", equalTo("Microsoft.Storage.BlobCreated"))
@@ -79,13 +79,29 @@ class EventGridSystemTopicSubscriptionsTest {
     }
 
     @Test
+    void aWebHookIsReadBackWithItsBaseUrlAndItsFullUrlOnlyFromGetFullUrl() {
+        given().contentType(ContentType.JSON).body(WEBHOOK_BODY)
+            .when().put(SUBS + "/hook" + API)
+            .then().statusCode(201)
+            .body("properties.destination.properties.endpointUrl", nullValue())
+            .body("properties.destination.properties.endpointBaseUrl", equalTo("https://hooks.example.test/blob"));
+        given().when().get(SUBS + "/hook" + API)
+            .then().statusCode(200)
+            .body("properties.destination.properties.endpointUrl", nullValue())
+            .body("properties.destination.properties.endpointBaseUrl", equalTo("https://hooks.example.test/blob"));
+        given().when().get(SUBS + API)
+            .then().statusCode(200)
+            .body("value[0].properties.destination.properties.endpointUrl", nullValue());
+    }
+
+    @Test
     void theFullUrlIsAnsweredForAWebHookOnlyAndIsA400Otherwise() {
         put("hook", WEBHOOK_BODY, 201);
         put("blobs", SERVICE_BUS_BODY, 201);
 
         given().when().post(SUBS + "/hook/getFullUrl" + API)
             .then().statusCode(200)
-            .body("endpointUrl", equalTo("https://hooks.example.test/blob"));
+            .body("endpointUrl", equalTo("https://hooks.example.test/blob?code=key"));
         given().when().post(SUBS + "/blobs/getFullUrl" + API)
             .then().statusCode(400);
         given().when().post(SUBS + "/missing/getFullUrl" + API)
