@@ -4,6 +4,7 @@
         test test-python-compat test-python-compat-local test-java-compat test-java-published-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
         test-blob test-blob-local test-blob-python test-blob-python-local test-blob-java test-blob-java-local test-blob-node test-blob-node-local \
         test-entra-node test-entra-node-local \
+        test-search-python test-search-java test-search-node test-search-dotnet \
         test-apim-java \
         test-cosmos test-cosmos-mongo test-cosmos-postgresql test-cosmos-cassandra test-cosmos-gremlin test-cosmos-table test-cosmos-nosql test-cosmos-all \
         test-sql test-mysql test-mariadb test-terraform-compat test-opentofu-compat test-azcli test-azd test-iac-compat compat-docker test-compat clean \
@@ -345,6 +346,25 @@ test-entra-node:
 test-apim-java:
 	@echo "==> API Management Java compatibility tests (Docker)"
 	$(call COMPAT_SESSION,java,apim-java,,--entrypoint bash,-c 'mvn test -Dtest=ApiManagementCompatibilityTest; status=$$?; cp target/surefire-reports/TEST-*.xml /results/ 2>/dev/null || true; exit $$status')
+
+# ── AI Search compatibility subset ────────────────────────────────────────────
+# Each suite starts the Solr sidecar through the emulator's Docker socket on its first query.
+
+test-search-python:
+	@echo "==> AI Search Python SDK compatibility tests (Docker)"
+	$(call COMPAT_SESSION,python,search-python,,--entrypoint pytest,tests/test_search.py -q --junit-xml=/results/junit.xml)
+
+test-search-java:
+	@echo "==> AI Search Java SDK compatibility tests (Docker)"
+	$(call COMPAT_SESSION,java,search-java,$(SUITE_ENV_JAVA),--entrypoint bash,-c 'mvn test -Dtest=SearchCompatibilityTest; status=$$?; cp target/surefire-reports/TEST-*.xml /results/ 2>/dev/null || true; exit $$status',$(JAVA_EMULATOR_ENV))
+
+test-search-node:
+	@echo "==> AI Search Node.js SDK compatibility tests (Docker)"
+	$(call COMPAT_SESSION,node,search-node,$(SUITE_ENV_NODE) -e JEST_JUNIT_OUTPUT_DIR=/results -e JEST_JUNIT_OUTPUT_NAME=junit.xml,--entrypoint npm,test -- --runTestsByPath tests/search.test.ts)
+
+test-search-dotnet:
+	@echo "==> AI Search .NET SDK compatibility tests (Docker)"
+	$(call COMPAT_SESSION,dotnet,search-dotnet,$(SUITE_ENV_DOTNET),,--treenode-filter '/*/*/SearchCompatibilityTests/*',$(SERVICEBUS_EMULATOR_ENV))
 
 test-blob:
 	@echo "==> Blob Storage SDK compatibility tests (Docker)"

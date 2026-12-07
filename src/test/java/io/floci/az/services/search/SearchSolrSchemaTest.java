@@ -287,4 +287,60 @@ class SearchSolrSchemaTest {
     private static Map<String, Object> map(Object value) {
         return (Map<String, Object>) value;
     }
+
+    private static final Map<String, Object> VECTORS = json("""
+            {"name": "vectors", "fields": [
+              {"name": "id", "type": "Edm.String", "key": true},
+              {"name": "small", "type": "Collection(Edm.Single)", "dimensions": 3, "vectorSearchProfile": "cos"},
+              {"name": "other", "type": "Collection(Edm.Half)", "dimensions": 3, "vectorSearchProfile": "cos"},
+              {"name": "wide", "type": "Collection(Edm.SByte)", "dimensions": 3072, "vectorSearchProfile": "dot"},
+              {"name": "exact", "type": "Collection(Edm.Single)", "dimensions": 3, "vectorSearchProfile": "flat"},
+              {"name": "bits", "type": "Collection(Edm.Byte)", "dimensions": 16, "vectorEncoding": "packedBit",
+               "vectorSearchProfile": "ham"},
+              {"name": "rooms", "type": "Collection(Edm.ComplexType)", "fields": [
+                {"name": "v", "type": "Collection(Edm.Single)", "dimensions": 3, "vectorSearchProfile": "cos"}]}],
+             "vectorSearch": {
+              "algorithms": [
+                {"name": "h", "kind": "hnsw"},
+                {"name": "d", "kind": "hnsw", "hnswParameters": {"metric": "dotProduct"}},
+                {"name": "e", "kind": "exhaustiveKnn"},
+                {"name": "x", "kind": "exhaustiveKnn", "exhaustiveKnnParameters": {"metric": "hamming"}}],
+              "profiles": [{"name": "cos", "algorithm": "h"}, {"name": "dot", "algorithm": "d"},
+                {"name": "flat", "algorithm": "e"}, {"name": "ham", "algorithm": "x"}]}}""");
+
+    @Test
+    void eachHnswVectorFieldIsADenseVectorFieldAndTheExactOnesStayOutOfSolr() {
+        SearchSolrSchema.Layout layout = SearchSolrSchema.layout(VECTORS);
+        assertThat(layout.vectorFields().stream().map(SearchSolrSchema.VectorField::path).toList(),
+                contains("small", "other", "wide", "exact", "bits"));
+        assertThat(layout.vectorFields().stream().filter(SearchSolrSchema.VectorField::indexed)
+                .map(SearchSolrSchema.VectorField::path).toList(), contains("small", "other", "wide"));
+
+        Map<String, Object> schema = SearchSolrSchema.schema(VECTORS);
+        List<Map<String, Object>> types = list(schema.get("add-field-type")).stream()
+                .filter(type -> "solr.DenseVectorField".equals(type.get("class"))).toList();
+        assertThat(types, contains(
+                Map.of("name", "vec_f3_cosine", "class", "solr.DenseVectorField", "vectorDimension", 3,
+                        "similarityFunction", "cosine", "vectorEncoding", "FLOAT32", "knnAlgorithm", "hnsw"),
+                Map.of("name", "vec_b3072_maximum_inner_product", "class", "solr.DenseVectorField",
+                        "vectorDimension", 3072, "similarityFunction", "maximum_inner_product",
+                        "vectorEncoding", "BYTE", "knnAlgorithm", "hnsw")));
+        assertThat(list(schema.get("add-field")).stream()
+                .filter(field -> String.valueOf(field.get("name")).startsWith(SearchSolrSchema.VECTOR_PREFIX))
+                .map(field -> field.get("name") + ":" + field.get("type")).toList(),
+                contains("_vec_small:vec_f3_cosine", "_vec_other:vec_f3_cosine",
+                        "_vec_wide:vec_b3072_maximum_inner_product"));
+    }
+
+    @Test
+    void aDocumentCarriesItsIndexedVectorsButNotAZeroCosineVector() {
+        SearchSolrSchema.Layout layout = SearchSolrSchema.layout(VECTORS);
+        Map<String, Object> document = SearchSolrSchema.document(layout, "1", Map.of("id", "1",
+                "small", List.of(1, 0, 0), "other", List.of(0, 0, 0), "exact", List.of(1, 2, 3),
+                "bits", List.of(1, 2)));
+        assertThat(document.get("_vec_small"), equalTo(List.of(1, 0, 0)));
+        assertThat(document, not(hasKey("_vec_other")));
+        assertThat(document, not(hasKey("_vec_exact")));
+        assertThat(document, not(hasKey("_vec_bits")));
+    }
 }

@@ -378,6 +378,13 @@ floci-az:
         image: "solr:10.1.0-slim"
         heap: "256m"      # SOLR_HEAP of the container
         start-timeout-seconds: 120   # how long a query waits for the pull and start before answering 503
+      vectorizer:         # turns the text and images of vector queries into vectors
+        mode: mock        # mock = deterministic vectors from the text or image bytes; proxy = text to proxy-url
+        # proxy-url: http://localhost:11434/v1   # an OpenAI-compatible base URL (POST {proxy-url}/embeddings)
+        # proxy-api-key:                         # sent as Authorization: Bearer
+        # proxy-model:                           # default: the vectorizer's modelName or deploymentId
+        timeout-seconds: 30   # for an embedding call or an image URL
+        allow-private-image-urls: false   # true: imageUrl queries may fetch from loopback and private addresses
     iothub:
       enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
       mqtt:

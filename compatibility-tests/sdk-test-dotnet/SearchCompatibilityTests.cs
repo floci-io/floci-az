@@ -227,6 +227,32 @@ public sealed class SearchCompatibilityTests
         {
             IsFilterable = true, IsSortable = true
         });
+        index.Fields.Add(new SearchableField("description"));
+        index.Fields.Add(new SearchField("textVector", SearchFieldDataType.Collection(SearchFieldDataType.Single))
+        {
+            IsSearchable = true, VectorSearchDimensions = 8, VectorSearchProfileName = "vectorized"
+        });
+        index.VectorSearch.Profiles.Add(new VectorSearchProfile("vectorized", "hnsw") { VectorizerName = "openai" });
+        index.VectorSearch.Vectorizers.Add(new AzureOpenAIVectorizer("openai")
+        {
+            Parameters = new AzureOpenAIVectorizerParameters
+            {
+                ResourceUri = new Uri("https://example.openai.azure.com"),
+                DeploymentName = "embed",
+                ModelName = AzureOpenAIModelName.TextEmbedding3Small
+            }
+        });
+        index.SemanticSearch = new SemanticSearch
+        {
+            Configurations =
+            {
+                new SemanticConfiguration("sem", new SemanticPrioritizedFields
+                {
+                    TitleField = new SemanticField("hotelName"),
+                    ContentFields = { new SemanticField("description") }
+                })
+            }
+        };
         await service.Client.CreateIndexAsync(index, cancellationToken);
         SearchClient docs = service.Client.GetSearchClient("hotels-query");
         var documents = new List<SearchDocument>
@@ -235,18 +261,24 @@ public sealed class SearchCompatibilityTests
             {
                 ["hotelId"] = "1", ["hotelName"] = "Fancy seaside hotel", ["rating"] = 4.5,
                 ["tags"] = new[] { "pool", "wifi" }, ["opened"] = DateTimeOffset.Parse("2020-05-01T00:00:00Z"),
-                ["location"] = new Dictionary<string, object> { ["type"] = "Point", ["coordinates"] = new[] { 24.94, 60.17 } }
+                ["location"] = new Dictionary<string, object> { ["type"] = "Point", ["coordinates"] = new[] { 24.94, 60.17 } },
+                ["description"] = "A quiet hotel by the harbour. Every room looks over the sea.",
+                ["embedding"] = new[] { 1f, 0f, 0f, 0f }, ["textVector"] = new[] { 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f }
             },
             new()
             {
                 ["hotelId"] = "2", ["hotelName"] = "Plain hotel", ["rating"] = 2.0, ["tags"] = new[] { "wifi" },
-                ["opened"] = DateTimeOffset.Parse("2021-06-01T00:00:00Z")
+                ["opened"] = DateTimeOffset.Parse("2021-06-01T00:00:00Z"),
+                ["description"] = "Cheap beds in the city centre.",
+                ["embedding"] = new[] { 0.6f, 0.8f, 0f, 0f }, ["textVector"] = new[] { 0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f }
             },
             new()
             {
                 ["hotelId"] = "3", ["hotelName"] = "Fancy resort", ["rating"] = 5.0, ["tags"] = new[] { "spa" },
                 ["opened"] = DateTimeOffset.Parse("2022-07-01T00:00:00Z"),
-                ["location"] = new Dictionary<string, object> { ["type"] = "Point", ["coordinates"] = new[] { 2.35, 48.85 } }
+                ["location"] = new Dictionary<string, object> { ["type"] = "Point", ["coordinates"] = new[] { 2.35, 48.85 } },
+                ["description"] = "A resort on the hill, far from the harbour.",
+                ["embedding"] = new[] { 0f, 1f, 0f, 0f }, ["textVector"] = new[] { 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f }
             }
         };
         documents.AddRange(Enumerable.Range(0, 60)
@@ -296,6 +328,67 @@ public sealed class SearchCompatibilityTests
             cancellationToken);
         await Assert.That(string.Join(",", faceted.Facets["rating"].Select(bucket => bucket.Count))).IsEqualTo("1,2");
         await Assert.That(faceted.Facets["opened"].Count).IsEqualTo(3);
+
+        // A cosine match scores 1 / (2 - cosine), as Azure's recordings show.
+        var vector = new SearchOptions
+        {
+            Select = { "hotelId" },
+            VectorSearch = new VectorSearchOptions
+            {
+                Queries =
+                {
+                    new VectorizedQuery(new[] { 1f, 0f, 0f, 0f }) { KNearestNeighborsCount = 2, Fields = { "embedding" } }
+                }
+            }
+        };
+        SearchResults<SearchDocument> nearest = await docs.SearchAsync<SearchDocument>(null, vector,
+            cancellationToken);
+        var close = new List<SearchResult<SearchDocument>>();
+        await foreach (var hit in nearest.GetResultsAsync())
+        {
+            close.Add(hit);
+        }
+        await Assert.That(string.Join(",", close.Select(hit => hit.Document.GetString("hotelId")))).IsEqualTo("1,2");
+        await Assert.That(close[0].Score!.Value).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(close[1].Score!.Value).IsEqualTo(1 / 1.4).Within(1e-6);
+        // Text is vectorized by the field's vectorizer (the emulator's mock).
+        var text = new SearchOptions
+        {
+            VectorSearch = new VectorSearchOptions
+            {
+                Queries =
+                {
+                    new VectorizableTextQuery("sea view") { KNearestNeighborsCount = 3, Fields = { "textVector" } }
+                }
+            }
+        };
+        await Assert.That((await Ids(docs, null!, text, cancellationToken)).Count).IsEqualTo(3);
+
+        var semanticOptions = new SearchOptions
+        {
+            QueryType = SearchQueryType.Semantic,
+            Select = { "hotelId" },
+            SemanticSearch = new SemanticSearchOptions
+            {
+                SemanticConfigurationName = "sem",
+                QueryAnswer = new QueryAnswer(QueryAnswerType.Extractive),
+                QueryCaption = new QueryCaption(QueryCaptionType.Extractive)
+            }
+        };
+        SearchResults<SearchDocument> semantic = await docs.SearchAsync<SearchDocument>(
+            "Is there a quiet hotel by the harbour?", semanticOptions, cancellationToken);
+        var ranked = new List<SearchResult<SearchDocument>>();
+        await foreach (var hit in semantic.GetResultsAsync())
+        {
+            ranked.Add(hit);
+        }
+        await Assert.That(ranked[0].Document.GetString("hotelId")).IsEqualTo("1");
+        double reranker = ranked[0].SemanticSearch.RerankerScore!.Value;
+        await Assert.That(reranker > 0 && reranker <= 4).IsTrue();
+        await Assert.That(ranked[0].SemanticSearch.Captions[0].Text).StartsWith("A quiet hotel by the harbour.");
+        var answers = semantic.SemanticSearch.Answers;
+        await Assert.That(answers.Select(answer => answer.Key).ToList()).IsEquivalentTo(["1"]);
+        await Assert.That(answers[0].Text).IsEqualTo("A quiet hotel by the harbour.");
     }
 
     [Test]

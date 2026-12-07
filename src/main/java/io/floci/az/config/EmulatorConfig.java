@@ -418,6 +418,44 @@ public interface EmulatorConfig {
 
         /** The Solr sidecar that runs the queries. */
         SearchEngineConfig engine();
+
+        /** What turns the text and images of vector queries into vectors. */
+        SearchVectorizerConfig vectorizer();
+    }
+
+    /**
+     * The embedding model behind a vector query of kind {@code text}, {@code imageUrl} or {@code imageBinary}, in
+     * place of the model the index's vectorizer names. A {@code customWebApi} vectorizer is always called at its own
+     * URI, as Azure calls it.
+     */
+    interface SearchVectorizerConfig {
+        /**
+         * {@code mock}: a deterministic vector computed from the text or the image's bytes, sized to the field.
+         * {@code proxy}: text goes to an OpenAI-compatible {@code /embeddings} endpoint; images stay on the mock.
+         */
+        @WithDefault("mock")
+        String mode();
+
+        /** The base URL of the OpenAI-compatible endpoint, {@code http://localhost:11434/v1} for Ollama. */
+        Optional<String> proxyUrl();
+
+        /** Sent as {@code Authorization: Bearer}, when set. */
+        Optional<String> proxyApiKey();
+
+        /** The model to ask for; when unset, the vectorizer's own {@code modelName} or deployment. */
+        Optional<String> proxyModel();
+
+        /** How long a call to an embedding endpoint or an image URL may take. */
+        @WithDefault("30")
+        int timeoutSeconds();
+
+        /**
+         * {@code false}: an {@code imageUrl} query, and each redirect it follows, may lead only to public addresses,
+         * as Azure, fetching from the internet, reaches no private network. {@code true} lets it reach loopback and
+         * private addresses too, for images served on the developer's machine or network.
+         */
+        @WithDefault("false")
+        boolean allowPrivateImageUrls();
     }
 
     /**

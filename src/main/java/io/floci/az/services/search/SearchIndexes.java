@@ -125,6 +125,14 @@ public class SearchIndexes {
     private static final Map<String, Object> HNSW_DEFAULTS = orderedMap("metric", "cosine", "m", 4,
             "efConstruction", 400, "efSearch", 500);
     private static final Map<String, Object> EXHAUSTIVE_KNN_DEFAULTS = orderedMap("metric", "cosine");
+    private static final List<String> VECTOR_ALGORITHMS = List.of("hnsw", "exhaustiveKnn");
+    /**
+     * The vectorizer kinds of the spec, each with the property that holds its parameters, and the preview
+     * {@code openAICompatible} a newer SDK sends.
+     */
+    private static final Map<String, String> VECTORIZER_PARAMETERS = orderedStrings("azureOpenAI",
+            "azureOpenAIParameters", "customWebApi", "customWebApiParameters", "aiServicesVision",
+            "aiServicesVisionParameters", "aml", "amlParameters", "openAICompatible", "openAICompatibleParameters");
 
     /** The one {@code searchMode} of a suggester. */
     private static final String INFIX_MATCHING = "analyzingInfixMatching";
@@ -208,6 +216,8 @@ public class SearchIndexes {
             return SearchErrors.notFound("This index operation is not served yet: " + String.join("/", rest));
         } catch (Refused refused) {
             return refused.response();
+        } catch (SearchDocuments.Refused refused) {
+            return refused.response();
         } catch (ArmJson.InvalidBodyException e) {
             return SearchErrors.invalid(nullLiteral(e)
                     ? "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A"
@@ -224,7 +234,9 @@ public class SearchIndexes {
 
     /** {@code Indexes_Create}: {@code 201}, or {@code 400} for a name that is taken (Azure does not answer 409). */
     private Response create(AzureRequest req, Service service, Links links) {
-        Map<String, Object> definition = normalise(ArmJson.parseBodyStrict(req));
+        // A new index has no stored secrets: a placeholder for one is refused.
+        Map<String, Object> definition = normalise(SearchVectorizerSecrets.resolved(ArmJson.parseBodyStrict(req),
+                null));
         String name = (String) definition.get("name");
         synchronized (writeLock) {
             if (read(service, name).isPresent()) {
@@ -250,12 +262,15 @@ public class SearchIndexes {
             throw new Refused(SearchErrors.error(400, "400", "The index name '" + sent
                     + "' in the request payload does not match the name '" + name + "' in the request URL."));
         }
-        Map<String, Object> definition = normalise(body);
+        normalise(body);
         synchronized (writeLock) {
             Optional<Entry> existing = read(service, name);
             if (conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
+            // The secrets an index read answered as placeholders are the ones stored, for the same vectorizer.
+            Map<String, Object> definition = normalise(SearchVectorizerSecrets.resolved(body,
+                    existing.map(Entry::definition).orElse(null)));
             if (existing.isPresent()) {
                 refuseIndexChanges(service, existing.get().definition(), body, definition, downtimeAllowed(req));
                 if (sameJson(existing.get().definition(), definition)) {
@@ -471,6 +486,7 @@ public class SearchIndexes {
         definition.put("similarity", body.get("similarity") == null ? defaultSimilarity() : body.get("similarity"));
         definition.put("semantic", body.get("semantic"));
         definition.put("vectorSearch", vectorSearch(body.get("vectorSearch")));
+        refuseInvalidVectorSearch(definition);
         // What a newer api-version adds comes back as it was sent, so its SDK model still deserialises.
         for (Map.Entry<String, Object> sent : body.entrySet()) {
             if (!sent.getKey().startsWith("@odata.")) {
@@ -686,6 +702,77 @@ public class SearchIndexes {
         }
     }
 
+    /**
+     * Refuses a {@code vectorSearch} section whose profiles name an algorithm, vectorizer or compression it does not
+     * declare, a vectorizer of a kind the spec does not list or without its parameters, and a vector field whose
+     * encoding does not fit its metric: Learn's rules for binary vectors are {@code Edm.Byte} elements packed as
+     * bits ({@code vectorEncoding: packedBit}), a whole number of bytes of them, compared by {@code hamming}, which
+     * nothing else uses. The words are floci-az's, as no recording shows Azure's.
+     */
+    private static void refuseInvalidVectorSearch(Map<String, Object> definition) {
+        Map<String, Object> section = definition.get("vectorSearch") instanceof Map<?, ?> map ? ArmJson.cast(map)
+                : Map.of();
+        Map<String, Map<String, Object>> algorithms = named(section.get("algorithms"), "algorithm");
+        Map<String, Map<String, Object>> vectorizers = named(section.get("vectorizers"), "vectorizer");
+        Map<String, Map<String, Object>> compressions = named(section.get("compressions"), "compression");
+        algorithms.forEach((name, algorithm) -> {
+            if (!(algorithm.get("kind") instanceof String kind) || !VECTOR_ALGORITHMS.contains(kind)) {
+                throw refuseType("The vector search algorithm '" + name + "' needs a 'kind' of "
+                        + String.join(", ", VECTOR_ALGORITHMS) + ".");
+            }
+        });
+        vectorizers.forEach((name, vectorizer) -> {
+            String parameters = VECTORIZER_PARAMETERS.get(String.valueOf(vectorizer.get("kind")));
+            if (parameters == null) {
+                throw refuseType("The vectorizer '" + name + "' needs a 'kind' of "
+                        + String.join(", ", VECTORIZER_PARAMETERS.keySet()) + ".");
+            }
+            if (!(vectorizer.get(parameters) instanceof Map<?, ?>)) {
+                throw refuse("The vectorizer '" + name + "' needs '" + parameters + "'.");
+            }
+        });
+        for (Map<String, Object> profile : named(section.get("profiles"), "profile").values()) {
+            String name = (String) profile.get("name");
+            if (!(profile.get("algorithm") instanceof String algorithm) || !algorithms.containsKey(algorithm)) {
+                throw refuse("The vector search profile '" + name + "' names the algorithm '"
+                        + profile.get("algorithm") + "', which 'vectorSearch.algorithms' does not define.");
+            }
+            for (Map.Entry<String, Map<String, Map<String, Object>>> list : Map.of("vectorizer", vectorizers,
+                    "compression", compressions).entrySet()) {
+                if (profile.get(list.getKey()) instanceof String named && !list.getValue().containsKey(named)) {
+                    throw refuse("The vector search profile '" + name + "' names the " + list.getKey() + " '" + named
+                            + "', which 'vectorSearch." + list.getKey() + "s' does not define.");
+                }
+            }
+        }
+        for (SearchSolrSchema.VectorField field : SearchSolrSchema.layout(definition).vectorFields()) {
+            Map<String, Object> sent = SearchSolrSchema.definitionField(definition, field.path());
+            boolean packed = "packedBit".equals(sent.get("vectorEncoding"));
+            boolean hamming = SearchSolrSchema.HAMMING.equals(field.metric());
+            if (packed != "Edm.Byte".equals(field.element()) || packed != hamming
+                    || packed && field.dimensions() % Byte.SIZE != 0) {
+                throw refuse("The vector field '" + field.path() + "' must pack its bits as Edm.Byte elements"
+                        + " (vectorEncoding 'packedBit'), a multiple of 8 dimensions, compared by the 'hamming' metric,"
+                        + " or else use none of these.");
+            }
+        }
+    }
+
+    /** The objects of a list in the {@code vectorSearch} section by name; one without a name is refused. */
+    private static Map<String, Map<String, Object>> named(Object list, String what) {
+        Map<String, Map<String, Object>> named = new LinkedHashMap<>();
+        if (!(list instanceof List<?> items)) {
+            return named;
+        }
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> map) || !(map.get("name") instanceof String name) || name.isBlank()) {
+                throw refuse("Every vector search " + what + " needs a 'name'.");
+            }
+            named.put(name, ArmJson.cast(map));
+        }
+        return named;
+    }
+
     /** The names of the vector search profiles the definition declares. */
     private static Set<String> vectorProfiles(Map<String, Object> body) {
         Set<String> names = new HashSet<>();
@@ -882,7 +969,9 @@ public class SearchIndexes {
                 throw refuse("The field '" + path + "' cannot have 'stored' set to false: only vector fields can.");
             }
             if (Boolean.TRUE.equals(sent.get("retrievable"))) {
-                throw refuse("The field '" + path + "' cannot be retrievable when 'stored' is false.");
+                throw refuseDefinition("The field '" + path + "' is marked as not stored but is marked as"
+                        + " retrievable. A retrievable field must be stored. Either set 'stored=false' and"
+                        + " 'retrievable=false' or 'stored=true'.", "InvalidField");
             }
         }
     }
@@ -897,8 +986,8 @@ public class SearchIndexes {
             throw refuse("The vector field '" + path + "' needs a 'vectorSearchProfile'.");
         }
         if (!profiles.contains(profile)) {
-            throw refuse("The vector search profile '" + profile + "' of field '" + path
-                    + "' is not defined in 'vectorSearch.profiles'.");
+            throw refuseDefinition("The field '" + path + "' uses a vector search algorithm configuration '" + profile
+                    + "' which is not defined.", "UnknownVectorAlgorithmConfiguration");
         }
     }
 
@@ -1161,7 +1250,7 @@ public class SearchIndexes {
     private static Response unchanged(Entry entry, String serviceUrl) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put(CONTEXT, serviceUrl + "/$metadata#indexes/$entity");
-        body.putAll(entry.definition());
+        body.putAll(SearchVectorizerSecrets.redacted(entry.definition()));
         return SearchErrors.json(200, body).build();
     }
 
@@ -1169,13 +1258,19 @@ public class SearchIndexes {
     private static Map<String, Object> body(Entry entry) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put(ETAG, "\"" + entry.etag() + "\"");
-        body.putAll(entry.definition());
+        body.putAll(SearchVectorizerSecrets.redacted(entry.definition()));
         return body;
     }
 
     /** A definition the service refuses to carry out. */
     private static Refused refuse(String detail) {
         return new Refused(SearchErrors.notAllowed(detail));
+    }
+
+    /** A definition Azure refuses with a code of its own, as recorded: {@code InvalidRequestParameter}. */
+    private static Refused refuseDefinition(String message, String detailCode) {
+        return new Refused(SearchErrors.error(400, "InvalidRequestParameter", SearchErrors.INVALID_PREFIX
+                + "definition : " + message, detailCode, message + " Parameters: definition"));
     }
 
     /** A definition whose JSON does not fit the model, which Azure refuses while reading it. */
@@ -1238,6 +1333,14 @@ public class SearchIndexes {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i < keysAndValues.length; i += 2) {
             map.put((String) keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static Map<String, String> orderedStrings(String... keysAndValues) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            map.put(keysAndValues[i], keysAndValues[i + 1]);
         }
         return Collections.unmodifiableMap(map);
     }

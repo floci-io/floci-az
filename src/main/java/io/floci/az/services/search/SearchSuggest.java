@@ -120,11 +120,11 @@ public class SearchSuggest {
      * @param filters the Solr filters: the documents themselves, and the request's filter
      * @param refs    the parameters the filters refer to
      * @param top     how many results
-     * @param tags    the highlight tags, or empty
+     * @param tags    the highlight tags, opening then closing, or empty when the request sets none
      * @param fuzzy   whether the last term may be one edit away
      */
     record Common(String search, List<TextField> fields, List<Object> filters, Params refs, int top,
-                  Optional<List<String>> tags, boolean fuzzy) {
+                  List<String> tags, boolean fuzzy) {
     }
 
     /**
@@ -245,8 +245,8 @@ public class SearchSuggest {
         params.add(SearchQueries.param("hl.fragsize", "0"));
         params.add(SearchQueries.param("hl.snippets", "1"));
         params.add(SearchQueries.param("hl.defaultSummary", "false"));
-        params.add(SearchQueries.param("hl.tag.pre", common.tags().map(List::getFirst).orElse(MARK_PRE)));
-        params.add(SearchQueries.param("hl.tag.post", common.tags().map(List::getLast).orElse(MARK_POST)));
+        params.add(SearchQueries.param("hl.tag.pre", common.tags().isEmpty() ? MARK_PRE : common.tags().getFirst()));
+        params.add(SearchQueries.param("hl.tag.post", common.tags().isEmpty() ? MARK_POST : common.tags().getLast()));
         params.addAll(common.refs().entries());
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("query", "{!lucene v=$azq}");
@@ -305,7 +305,7 @@ public class SearchSuggest {
             JsonNode snippets = highlights.path(SearchSolrSchema.SUGGEST_PREFIX + field.solrName());
             if (snippets.isArray() && !snippets.isEmpty()) {
                 String snippet = snippets.get(0).asString();
-                return common.tags().isPresent() ? snippet : snippet.replace(MARK_PRE, "").replace(MARK_POST, "");
+                return !common.tags().isEmpty() ? snippet : snippet.replace(MARK_PRE, "").replace(MARK_POST, "");
             }
         }
         for (TextField field : common.fields()) {
@@ -345,8 +345,8 @@ public class SearchSuggest {
             for (String text : completed.stream().limit(common.top()).toList()) {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("text", text);
-                item.put("queryPlusText", completion.get().before() + common.tags()
-                        .map(tags -> tags.getFirst() + text + tags.getLast()).orElse(text));
+                item.put("queryPlusText", completion.get().before() + (common.tags().isEmpty() ? text
+                        : common.tags().getFirst() + text + common.tags().getLast()));
                 value.add(item);
             }
         }
@@ -476,7 +476,7 @@ public class SearchSuggest {
                     (text, searchFields, queryType, searchMode, sink) -> SearchQueries.textQuery(text, searchFields,
                             queryType, searchMode, definition, searchable, sink), refs).query());
         }
-        Optional<List<String>> tags = pre == null ? Optional.empty() : Optional.of(List.of((String) pre, (String) post));
+        List<String> tags = pre == null ? List.of() : List.of((String) pre, (String) post);
         return new Common(search, fields, filters, refs, top, tags, Boolean.TRUE.equals(request.get("fuzzy")));
     }
 
