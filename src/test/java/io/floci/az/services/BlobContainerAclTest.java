@@ -77,7 +77,7 @@ class BlobContainerAclTest {
         given().get("/devstoreaccount1?comp=list").then().statusCode(200)
                 .body(matchesPattern(publicAccessOf(CONTAINER, "container")))
                 .body(matchesPattern(publicAccessOf("acl-blob", "blob")))
-                .body(not(matchesPattern(publicAccessOf("acl-private", "[a-z]*"))))
+                .body(not(matchesPattern("(?s).*<Name>acl-private</Name><Properties>(?:(?!</Properties>).)*<PublicAccess.*")))
                 .body(containsString("<Name>acl-private</Name>"));
     }
 
