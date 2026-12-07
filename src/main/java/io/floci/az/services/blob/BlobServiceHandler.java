@@ -309,9 +309,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     response = submitBatch(request, containerName);
                 } else if ("acl".equals(comp) && "container".equals(query.get("restype"))) {
                     response = containerAcl(request, containerName);
+                } else if ("PUT".equalsIgnoreCase(method) && "lease".equals(comp)
+                        && "container".equals(query.get("restype"))) {
+                    response = leaseContainer(request, containerName);
                 } else if (comp != null) {
-                    // Container ops are multiplexed onto the same URL by `comp` (metadata, acl,
-                    // lease, ...). None are implemented. This branch must stay ABOVE the
+                    // Container ops are multiplexed onto the same URL by `comp` (metadata, ...);
+                    // the ones not routed above are not implemented. This branch must stay ABOVE the
                     // restype=container ones: they ignore `comp`, so SetContainerMetadata would
                     // otherwise land in createContainer and answer 409.
                     response = notImplemented();
@@ -578,17 +581,38 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
-        return Response.ok()
+        String leaseKey = BlobLeaseService.containerKey(request.accountName(), containerName);
+        Response leaseFailure = leaseService.validateContainerLeaseId(request, leaseKey);
+        if (leaseFailure != null) {
+            return leaseFailure;
+        }
+        Response.ResponseBuilder builder = Response.ok()
                 .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
                 .header("ETag", effectiveEtag(container.get(), key))
                 .header("x-ms-blob-public-access", container.get().metadata().get(PUBLIC_ACCESS_KEY))
-                // Get Container Properties always reports the lease state, and strict SDK clients
-                // read it unconditionally. Leases are not modelled, so a container is always available.
-                .header("x-ms-lease-state", "available")
-                .header("x-ms-lease-status", "unlocked")
                 .header("x-ms-has-immutability-policy", "false")
-                .header("x-ms-has-legal-hold", "false")
-                .build();
+                .header("x-ms-has-legal-hold", "false");
+        // Get Container Properties always reports the lease state, and strict SDK clients read it unconditionally.
+        leaseService.addLeaseHeaders(builder, leaseKey);
+        return builder.build();
+    }
+
+    /**
+     * Lease Container ({@code PUT ?restype=container&comp=lease}): the same acquire, renew, change, release and break
+     * as Lease Blob, on the container's own lease. An active lease guards Delete Container; the other container
+     * operations only check a lease ID they are given. The ETag and Last-Modified of the container are echoed.
+     */
+    private Response leaseContainer(AzureRequest request, String containerName) {
+        String key = nsKey(request.accountName(), containerName);
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> container = readContainer(key);
+            if (container.isEmpty()) {
+                return containerNotFound();
+            }
+            return leaseService.handleLeaseOp(request, BlobLeaseService.containerKey(request.accountName(), containerName),
+                    effectiveEtag(container.get(), key),
+                    RFC1123_DATE_TIME.format(effectiveLastModified(container.get())));
+        });
     }
 
     private Response containerAcl(AzureRequest request, String containerName) {
@@ -612,6 +636,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Optional<StoredObject> container = readContainer(key);
         if (container.isEmpty()) {
             return containerNotFound();
+        }
+        Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                BlobLeaseService.containerKey(request.accountName(), containerName));
+        if (leaseFailure != null) {
+            return leaseFailure;
         }
         Map<String, String> metadata = container.get().metadata();
         String xml = metadata.getOrDefault(SIGNED_IDENTIFIERS_KEY, SignedIdentifiers.emptyXml());
@@ -653,6 +682,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             Optional<StoredObject> current = readContainer(key);
             if (current.isEmpty()) {
                 return containerNotFound();
+            }
+            Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                    BlobLeaseService.containerKey(request.accountName(), containerName));
+            if (leaseFailure != null) {
+                return leaseFailure;
             }
             Map<String, String> metadata = new HashMap<>(current.get().metadata());
             metadata.remove(PUBLIC_ACCESS_KEY);
@@ -733,8 +767,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        removeContainer(request.accountName(), containerName);
-        return Response.status(Response.Status.ACCEPTED).build();
+        // The lease check and the sweep are one step under the lease monitor (re-entrant), so no acquire lands
+        // between them.
+        return leaseService.exclusively(() -> {
+            if (!containerExists(request.accountName(), containerName)) {
+                return containerNotFound();
+            }
+            Response leaseFailure = leaseService.validateContainerDelete(request,
+                    BlobLeaseService.containerKey(request.accountName(), containerName));
+            if (leaseFailure != null) {
+                return leaseFailure;
+            }
+            removeContainer(request.accountName(), containerName);
+            return Response.status(Response.Status.ACCEPTED).build();
+        });
     }
 
     /**
@@ -833,12 +879,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         List<BlobModels.ContainerItem> containers = store.keys().stream()
                 .filter(k -> k.startsWith(nsFilter))
-                .flatMap(k -> readContainer(k).map(container -> new BlobModels.ContainerItem(
-                        k.substring(NS_PREFIX.length() + request.accountName().length() + 1),
-                        new BlobModels.ContainerProperties(
-                                RFC1123_DATE_TIME.format(effectiveLastModified(container)),
-                                effectiveEtag(container, k),
-                                container.metadata().get(PUBLIC_ACCESS_KEY)))).stream())
+                .flatMap(k -> readContainer(k).map(container -> listedContainer(request.accountName(), k, container))
+                        .stream())
                 .collect(Collectors.toList());
 
         BlobModels.ContainerListResponse response = new BlobModels.ContainerListResponse(
@@ -847,6 +889,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         );
 
         return Response.ok(XmlUtils.toXml(response)).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private BlobModels.ContainerItem listedContainer(String accountName, String key, StoredObject container) {
+        String name = key.substring(NS_PREFIX.length() + accountName.length() + 1);
+        BlobLeaseService.LeaseView lease = leaseService.leaseView(BlobLeaseService.containerKey(accountName, name));
+        return new BlobModels.ContainerItem(name, new BlobModels.ContainerProperties(
+                RFC1123_DATE_TIME.format(effectiveLastModified(container)),
+                effectiveEtag(container, key),
+                lease.status(), lease.state(), lease.duration(),
+                container.metadata().get(PUBLIC_ACCESS_KEY)));
     }
 
     private Response putBlob(AzureRequest request, String containerName, String blobName) {

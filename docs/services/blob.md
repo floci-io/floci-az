@@ -14,11 +14,22 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
   `409 ContainerAlreadyExists`. List Containers reports each container's public access level as
-  `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container
+  `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container, and each
+  container's `LeaseStatus`/`LeaseState` (plus `LeaseDuration` while leased); Get Container Properties
+  sends the same as `x-ms-lease-status`/`x-ms-lease-state`/`x-ms-lease-duration`. Delete Container
+  answers `404 ContainerNotFound` for a missing container
 - **Container ACL**: Get and Set Container ACL (`?restype=container&comp=acl`) keep the public access
   level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header
   makes the container private, and an empty body removes every policy. Only the account owner (Shared
   Key, Bearer, account SAS) may call them; a service SAS gets `403 AuthorizationFailure`
+- **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
+  acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite), renew, change, release and break, with the
+  same status codes and errors as Lease Blob. While the lease is active (leased or breaking), Delete
+  Container needs the lease ID: none gives `412 LeaseIdMissing`, another gives
+  `412 LeaseIdMismatchWithContainerOperation`. Get Container Properties and Get/Set Container ACL go
+  ahead without a lease ID; when one is sent it must match the active lease
+  (`412 LeaseIdMismatchWithContainerOperation`, or `412 LeaseNotPresentWithContainerOperation` when
+  there is none). A container lease and the leases of its blobs are independent
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
 - **Block blobs**: staged block upload (`?comp=block`) followed by commit (`?comp=blocklist`) for
   large payloads, in addition to single-request `Put Blob`
@@ -367,9 +378,10 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   base blob with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
   deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
   versioning is not modeled.
-- **Blob leases and ADLS Path leases** share the emulator's in-memory lease state and support
-  acquire/renew/change/release/break. Lease state is intentionally process-local and is lost when
-  the emulator restarts.
+- **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
+  and support acquire/renew/change/release/break. Deleting a container drops its own lease and its
+  blobs' leases, so a container created again under the same name starts unleased. Lease state is
+  intentionally process-local and is lost when the emulator restarts.
 - **`x-ms-server-encrypted: true` is reported although no encryption is performed**: blob data is
   stored as-is by the configured storage backend. The header mirrors the
   `x-ms-request-server-encrypted` already returned on upload and exists for SDK compatibility.

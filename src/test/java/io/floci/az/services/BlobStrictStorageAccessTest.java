@@ -400,6 +400,49 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void anAccountSasMustGrantWriteToLeaseAContainerAndWriteOrDeleteToBreak() {
+        createContainer("acct-clease", null);
+        String lease = "/" + ACCOUNT + "/acct-clease?restype=container&comp=lease";
+
+        given().queryParams(accountSas("c", "d")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("c", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
+        given().queryParams(accountSas("c", "rl")).header("x-ms-lease-action", "break").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("c", "d")).header("x-ms-lease-action", "break").put(lease)
+                .then().statusCode(202);
+    }
+
+    @Test
+    void aServiceSasMustGrantWriteToLeaseAContainerAndWriteOrDeleteToBreak() {
+        createContainer("svc-clease", null);
+        String lease = "/" + ACCOUNT + "/svc-clease?restype=container&comp=lease";
+
+        given().queryParams(containerSas("svc-clease", "d")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-clease", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
+        given().queryParams(containerSas("svc-clease", "d")).header("x-ms-lease-action", "break").put(lease)
+                .then().statusCode(202);
+    }
+
+    @Test
+    void aUserDelegationSasMustGrantWriteToLeaseAContainer() {
+        createContainer("ud-clease", null);
+        String lease = "/" + ACCOUNT + "/ud-clease?restype=container&comp=lease";
+        String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+
+        given().queryParams(userDelegationSas("ud-clease", null, "d", key)).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(userDelegationSas("ud-clease", null, "w", key)).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
+    }
+
+    @Test
     void aServiceSasRenameNeedsMove() {
         createContainer("svc-ren", null);
         putBlob("svc-ren", "old.txt", "moved");

@@ -231,7 +231,7 @@ public class BlobCompDispatchTest {
      * {@code containerClient.setMetadata()}.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"metadata", "lease"})
+    @ValueSource(strings = {"metadata"})
     void unimplementedContainerCompIsNotMistakenForCreateContainer(String comp) {
         given()
                 .when().put("/{account}/{container}?restype=container&comp={comp}",

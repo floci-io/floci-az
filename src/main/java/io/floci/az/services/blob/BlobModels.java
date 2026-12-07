@@ -30,11 +30,18 @@ public class BlobModels {
         @JacksonXmlProperty(localName = "Properties") ContainerProperties Properties
     ) {}
 
-    /** A listed container's properties; {@code PublicAccess} is left out when the container is private. */
+    /**
+     * A listed container's properties; {@code LeaseDuration} is left out unless the container is leased and
+     * {@code PublicAccess} when it is private.
+     */
     @RegisterForReflection
     public record ContainerProperties(
         @JacksonXmlProperty(localName = "Last-Modified") String LastModified,
         @JacksonXmlProperty(localName = "Etag") String Etag,
+        @JacksonXmlProperty(localName = "LeaseStatus") String LeaseStatus,
+        @JacksonXmlProperty(localName = "LeaseState") String LeaseState,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JacksonXmlProperty(localName = "LeaseDuration") String LeaseDuration,
         @JsonInclude(JsonInclude.Include.NON_NULL)
         @JacksonXmlProperty(localName = "PublicAccess") String PublicAccess
     ) {}

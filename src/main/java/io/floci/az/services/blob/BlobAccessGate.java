@@ -29,8 +29,9 @@ import java.util.function.Function;
  * any operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
  * anonymously when the container's public access level allows the read. Permission checks of a SAS stay with each
- * operation; this gate also checks the few operations that have none of their own: service properties, Lease Blob
- * and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a service or user delegation SAS.
+ * operation; this gate also checks the few operations that have none of their own: service properties, Lease
+ * Container, Lease Blob and Data Lake rename for an account SAS, Lease Container, Lease Blob and Data Lake rename for
+ * a service or user delegation SAS.
  * Without the switch every request passes, as before.
  */
 @ApplicationScoped
@@ -107,10 +108,10 @@ public class BlobAccessGate {
 
     /**
      * The account SAS permissions, any one of which will do, for the operations that have no permission check of
-     * their own: Get and Set Blob Service Properties ({@code r}, {@code w}), Lease Blob ({@code w}; a break also takes
-     * {@code d}, as Azurite's account SAS table has it) and
-     * a Data Lake rename, which writes the new path and removes the old one (create or write, and delete). Empty for
-     * every other operation, which checks its permission where it runs.
+     * their own: Get and Set Blob Service Properties ({@code r}, {@code w}), Lease Container and Lease Blob
+     * ({@code w}; a break also takes {@code d}, as Azurite's account SAS table has it) and a Data Lake rename, which
+     * writes the new path and removes the old one (create or write, and delete). Empty for every other operation,
+     * which checks its permission where it runs.
      */
     static String[] uncheckedOperationPermissions(AzureRequest request, String container, String blob) {
         String method = request.method();
@@ -120,8 +121,11 @@ public class BlobAccessGate {
         if (container.isEmpty() && serviceProperties) {
             return new String[] {read ? "r" : "w"};
         }
-        if (blob == null || !"PUT".equalsIgnoreCase(method)) {
+        if (container.isEmpty() || !"PUT".equalsIgnoreCase(method)) {
             return new String[0];
+        }
+        if (blob == null) {
+            return isContainerLease(request) ? leasePermissions(request) : new String[0];
         }
         boolean rename = request.headers().getHeaderString("x-ms-rename-source") != null;
         if (rename && BlobServiceHandler.isDataLakeRequest(request)) {
@@ -130,22 +134,44 @@ public class BlobAccessGate {
         if (!"lease".equals(query.get("comp"))) {
             return new String[0];
         }
-        if ("break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"))) {
+        return leasePermissions(request);
+    }
+
+    /** Lease Container or Lease Blob with an account SAS: Write ({@code w}), or for a break Write or Delete. */
+    private static String[] leasePermissions(AzureRequest request) {
+        if (isBreakLease(request)) {
             return new String[] {"w", "d"};
         }
         return new String[] {"w"};
     }
 
+    private static boolean isBreakLease(AzureRequest request) {
+        return "break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"));
+    }
+
+    /** Lease Container: {@code PUT /{container}?restype=container&comp=lease}. */
+    private static boolean isContainerLease(AzureRequest request) {
+        Map<String, String> query = request.queryParams();
+        return "container".equals(query.get("restype")) && "lease".equals(query.get("comp"));
+    }
+
     /**
-     * A service or user delegation SAS for the two operations with no permission check of their own. Lease Blob
-     * needs Write ({@code w}), or for a break Write or Delete ({@code d}). A Data Lake rename needs Move
-     * ({@code m}) on the destination and on the source; the source is checked with the SAS its
-     * {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's own SAS
-     * when it carries none. Every other operation checks its permission where it runs.
+     * A service or user delegation SAS for the operations with no permission check of their own. Lease Container
+     * and Lease Blob need Write ({@code w}), or for a break Write or Delete ({@code d}); a container lease takes a
+     * container SAS ({@code sr=c}), a blob SAS cannot reach it. A Data Lake rename needs Move ({@code m}) on the
+     * destination and on the source; the source is checked with the SAS its {@code x-ms-rename-source} value carries
+     * ({@code /{filesystem}/{path}?{sas}}), or with the request's own SAS when it carries none. Every other operation
+     * checks its permission where it runs.
      */
     private Optional<Response> serviceSasRefusal(AzureRequest request, String container, String blob,
                                                  StorageSasToken token) {
-        if (blob == null || !"PUT".equalsIgnoreCase(request.method())) {
+        if (!"PUT".equalsIgnoreCase(request.method())) {
+            return Optional.empty();
+        }
+        if (blob == null && isContainerLease(request)) {
+            return sasAuthorization.authorizeLease(request, container, null, token, isBreakLease(request));
+        }
+        if (blob == null) {
             return Optional.empty();
         }
         String renameSource = request.headers().getHeaderString("x-ms-rename-source");
@@ -155,8 +181,7 @@ public class BlobAccessGate {
         if (!"lease".equals(request.queryParams().get("comp"))) {
             return Optional.empty();
         }
-        boolean breakLease = "break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"));
-        return sasAuthorization.authorizeLease(request, container, blob, token, breakLease);
+        return sasAuthorization.authorizeLease(request, container, blob, token, isBreakLease(request));
     }
 
     private Optional<Response> renameRefusal(AzureRequest request, String container, String blob,

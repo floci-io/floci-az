@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * Shared Blob Storage and ADLS Gen2 Path lease state.
+ * Shared Blob Storage and ADLS Gen2 Path lease state, and the leases of containers (Lease Container), kept under
+ * {@link #containerKey} so they never collide with a blob's.
  *
  * <p>The Blob endpoint uses {@code PUT ?comp=lease}; the DFS endpoint used by
  * Hadoop ABFS uses {@code POST /filesystem/path} with {@code x-ms-lease-action}.
@@ -28,6 +29,8 @@ import java.util.function.Supplier;
  */
 @ApplicationScoped
 public class BlobLeaseService {
+
+    private static final String CONTAINER_LEASE_PREFIX = "container-lease:";
 
     private final Map<String, BlobLease> leases = new ConcurrentHashMap<>();
 
@@ -304,31 +307,89 @@ public class BlobLeaseService {
 
     /** Stamp x-ms-lease-status/-state (+ -duration when leased) with the blob's real lease state. */
     public void addLeaseHeaders(Response.ResponseBuilder rb, String blobKey) {
-        BlobLease lease = leases.get(blobKey);
-        BlobLease.State state = lease == null ? null : lease.stateAt(Instant.now());
-        if (state == null) {
-            rb.header("x-ms-lease-status", "unlocked").header("x-ms-lease-state", "available");
-            return;
+        LeaseView view = leaseView(blobKey);
+        rb.header("x-ms-lease-status", view.status()).header("x-ms-lease-state", view.state());
+        if (view.duration() != null) {
+            rb.header("x-ms-lease-duration", view.duration());
         }
-        switch (state) {
-            case LEASED -> rb.header("x-ms-lease-status", "locked")
-                    .header("x-ms-lease-state", "leased")
-                    .header("x-ms-lease-duration", lease.expiresAt() == null ? "infinite" : "fixed");
-            case BREAKING -> rb.header("x-ms-lease-status", "locked")
-                    .header("x-ms-lease-state", "breaking");
-            case EXPIRED -> rb.header("x-ms-lease-status", "unlocked")
-                    .header("x-ms-lease-state", "expired");
-            case BROKEN -> rb.header("x-ms-lease-status", "unlocked")
-                    .header("x-ms-lease-state", "broken");
+    }
+
+    /**
+     * The lease status, state and duration of {@code key} as Azure reports them, in headers and in listings.
+     *
+     * @param duration {@code infinite} or {@code fixed} while leased, otherwise null
+     */
+    public record LeaseView(String status, String state, String duration) {}
+
+    public LeaseView leaseView(String key) {
+        BlobLease lease = leases.get(key);
+        if (lease == null) {
+            return new LeaseView("unlocked", "available", null);
         }
+        return switch (lease.stateAt(Instant.now())) {
+            case LEASED -> new LeaseView("locked", "leased", lease.expiresAt() == null ? "infinite" : "fixed");
+            case BREAKING -> new LeaseView("locked", "breaking", null);
+            case EXPIRED -> new LeaseView("unlocked", "expired", null);
+            case BROKEN -> new LeaseView("unlocked", "broken", null);
+        };
+    }
+
+    /**
+     * The lease key of a container's own lease (Lease Container). Blob keys are {@code account/container/blob}, so
+     * this prefix keeps the two apart and a container sweep removes blob leases without guessing at this one.
+     */
+    static String containerKey(String accountName, String containerName) {
+        return CONTAINER_LEASE_PREFIX + accountName + "/" + containerName;
+    }
+
+    /**
+     * Lease guard for Delete Container: a container with an active lease is deleted only with its lease ID, and a
+     * lease ID names a lease the container must have. Returns null when the delete may proceed. Call only inside
+     * {@link #exclusively}.
+     */
+    Response validateContainerDelete(AzureRequest request, String containerKey) {
+        BlobLease lease = leases.get(containerKey);
+        boolean active = lease != null && lease.activeAt(Instant.now());
+        if (active && header(request, "x-ms-lease-id") == null) {
+            return new AzureErrorResponse("LeaseIdMissing",
+                    "There is currently a lease on the container and no lease ID was specified in the request.")
+                    .toXmlResponse(412);
+        }
+        return validateContainerLeaseId(request, containerKey);
+    }
+
+    /**
+     * The optional {@code x-ms-lease-id} condition of the other container operations (Get Container Properties, Get
+     * and Set Container ACL): without the header the operation goes ahead whatever the lease; with it, the ID must
+     * name the container's active lease. Returns null when the operation may proceed.
+     */
+    Response validateContainerLeaseId(AzureRequest request, String containerKey) {
+        String requestLeaseId = header(request, "x-ms-lease-id");
+        if (requestLeaseId == null) {
+            return null;
+        }
+        BlobLease lease = leases.get(containerKey);
+        if (lease == null || !lease.activeAt(Instant.now())) {
+            return new AzureErrorResponse("LeaseNotPresentWithContainerOperation",
+                    "There is currently no lease on the container.").toXmlResponse(412);
+        }
+        if (!lease.leaseId().equalsIgnoreCase(requestLeaseId)) {
+            return new AzureErrorResponse("LeaseIdMismatchWithContainerOperation",
+                    "The lease ID specified did not match the lease ID for the container.").toXmlResponse(412);
+        }
+        return null;
     }
 
     public synchronized void onBlobDeleted(String blobKey) {
         leases.remove(blobKey);
     }
 
+    /** Drops the leases of a deleted container: its blobs' ({@code account/container/...}) and its own. */
     public synchronized void onContainerDeleted(String blobKeyPrefix) {
         leases.keySet().removeIf(k -> k.startsWith(blobKeyPrefix));
+        String containerPath = blobKeyPrefix.endsWith("/")
+                ? blobKeyPrefix.substring(0, blobKeyPrefix.length() - 1) : blobKeyPrefix;
+        leases.remove(CONTAINER_LEASE_PREFIX + containerPath);
     }
 
     public synchronized void clear() {

@@ -1,0 +1,314 @@
+package io.floci.az.services;
+
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.UUID;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
+
+/**
+ * Lease Container ({@code PUT ?restype=container&comp=lease}) and how a container lease guards Delete Container and
+ * the optional {@code x-ms-lease-id} of the other container operations, per Microsoft Learn "Lease Container".
+ */
+@QuarkusTest
+class BlobContainerLeaseTest {
+
+    private static final String ACCOUNT = "/devstoreaccount1/";
+    private static final String CONTAINER = "lease-c";
+    private static final String BASE = ACCOUNT + CONTAINER;
+    private static final String PROPS = BASE + "?restype=container";
+    private static final String ACL = BASE + "?restype=container&comp=acl";
+
+    @BeforeEach
+    void setup() {
+        given().post("/_admin/reset").then().statusCode(204);
+        given().put(PROPS).then().statusCode(201);
+    }
+
+    @Test
+    void acquireInfiniteReturnsALeaseIdAndThePropertiesShowItLeased() {
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1").then().statusCode(201)
+                .header("x-ms-lease-id", not(emptyOrNullString()))
+                .header("ETag", not(emptyOrNullString()))
+                .header("Last-Modified", not(emptyOrNullString()));
+
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-status", "locked")
+                .header("x-ms-lease-state", "leased")
+                .header("x-ms-lease-duration", "infinite");
+    }
+
+    @Test
+    void acquireFixedAtBothEndsOfTheRangeIsAFixedLease() {
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "15").then().statusCode(201);
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-state", "leased")
+                .header("x-ms-lease-duration", "fixed");
+
+        given().put(ACCOUNT + "lease-60?restype=container").then().statusCode(201);
+        lease("lease-60", "acquire", "x-ms-lease-duration", "60").then().statusCode(201);
+        given().get(ACCOUNT + "lease-60?restype=container").then().statusCode(200)
+                .header("x-ms-lease-status", "locked")
+                .header("x-ms-lease-duration", "fixed");
+    }
+
+    @Test
+    void acquireWithAProposedIdUsesIt() {
+        String proposed = UUID.randomUUID().toString();
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(201).header("x-ms-lease-id", equalTo(proposed));
+    }
+
+    @Test
+    void acquireOnALeasedContainerIsAConflict() {
+        acquire(CONTAINER, "-1");
+
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1").then().statusCode(409)
+                .header("x-ms-error-code", "LeaseAlreadyPresent");
+    }
+
+    @Test
+    void aDurationOutsideFifteenToSixtyOrNotANumberIsRefused() {
+        for (String duration : new String[] {"5", "14", "61", "0", "abc"}) {
+            lease(CONTAINER, "acquire", "x-ms-lease-duration", duration).then().statusCode(400)
+                    .header("x-ms-error-code", "InvalidHeaderValue");
+        }
+        given().get(PROPS).then().header("x-ms-lease-state", "available");
+    }
+
+    @Test
+    void anUnknownLeaseActionIsRefused() {
+        lease(CONTAINER, "steal").then().statusCode(400);
+    }
+
+    @Test
+    void renewWithTheRightIdKeepsTheLeaseAndAWrongIdIsAConflict() {
+        String id = acquire(CONTAINER, "15");
+
+        lease(CONTAINER, "renew", "x-ms-lease-id", id).then().statusCode(200)
+                .header("x-ms-lease-id", equalTo(id));
+        lease(CONTAINER, "renew", "x-ms-lease-id", otherId()).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        given().get(PROPS).then().header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void changeMovesTheLeaseToTheProposedId() {
+        String id = acquire(CONTAINER, "-1");
+        String proposed = UUID.randomUUID().toString();
+
+        lease(CONTAINER, "change", "x-ms-lease-id", otherId(), "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(409).header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        lease(CONTAINER, "change", "x-ms-lease-id", id, "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(200).header("x-ms-lease-id", equalTo(proposed));
+
+        lease(CONTAINER, "renew", "x-ms-lease-id", id).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        given().header("x-ms-lease-id", id).delete(PROPS).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMismatchWithContainerOperation");
+        lease(CONTAINER, "renew", "x-ms-lease-id", proposed).then().statusCode(200);
+    }
+
+    @Test
+    void releaseWithAWrongIdIsAConflictAndWithTheRightIdFreesTheContainer() {
+        String id = acquire(CONTAINER, "-1");
+
+        lease(CONTAINER, "release", "x-ms-lease-id", otherId()).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(200);
+
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-status", "unlocked")
+                .header("x-ms-lease-state", "available")
+                .header("x-ms-lease-duration", nullValue());
+        acquire(CONTAINER, "-1");
+    }
+
+    @Test
+    void breakingAnInfiniteLeaseBreaksItAtOnce() {
+        acquire(CONTAINER, "-1");
+
+        lease(CONTAINER, "break").then().statusCode(202)
+                .header("x-ms-lease-time", "0");
+
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-status", "unlocked")
+                .header("x-ms-lease-state", "broken")
+                .header("x-ms-lease-duration", nullValue());
+        given().delete(PROPS).then().statusCode(202);
+    }
+
+    @Test
+    void breakingAFixedLeaseLeavesItBreakingUntilItsTermEnds() {
+        acquire(CONTAINER, "60");
+
+        lease(CONTAINER, "break").then().statusCode(202)
+                .header("x-ms-lease-time", matchesPattern("[1-9]|[1-5][0-9]|60"));
+
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-status", "locked")
+                .header("x-ms-lease-state", "breaking")
+                .header("x-ms-lease-duration", nullValue());
+        given().delete(PROPS).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMissing");
+    }
+
+    @Test
+    void breakWithAZeroPeriodBreaksAFixedLeaseNow() {
+        acquire(CONTAINER, "60");
+
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "0").then().statusCode(202)
+                .header("x-ms-lease-time", "0");
+
+        given().get(PROPS).then().header("x-ms-lease-state", "broken");
+        acquire(CONTAINER, "-1");
+    }
+
+    @Test
+    void deletingALeasedContainerNeedsItsLeaseId() {
+        String id = acquire(CONTAINER, "-1");
+
+        given().delete(PROPS).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMissing");
+        given().header("x-ms-lease-id", otherId()).delete(PROPS).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMismatchWithContainerOperation");
+        given().get(PROPS).then().statusCode(200);
+
+        given().header("x-ms-lease-id", id).delete(PROPS).then().statusCode(202);
+
+        given().get(PROPS).then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
+    }
+
+    @Test
+    void deletingAnUnleasedContainerWithALeaseIdIsRefused() {
+        given().header("x-ms-lease-id", otherId()).delete(PROPS).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseNotPresentWithContainerOperation");
+
+        given().get(PROPS).then().statusCode(200);
+    }
+
+    @Test
+    void deletingAMissingContainerIsNotFound() {
+        given().delete(ACCOUNT + "missing?restype=container").then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
+        given().header("x-ms-lease-id", otherId()).delete(ACCOUNT + "missing?restype=container")
+                .then().statusCode(404).header("x-ms-error-code", "ContainerNotFound");
+    }
+
+    @Test
+    void theAclAndPropertiesOfALeasedContainerCheckALeaseIdOnlyWhenOneIsGiven() {
+        String id = acquire(CONTAINER, "-1");
+
+        given().header("x-ms-lease-id", otherId()).put(ACL).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMismatchWithContainerOperation");
+        given().put(ACL).then().statusCode(200);
+        given().header("x-ms-lease-id", id).put(ACL).then().statusCode(200);
+
+        given().header("x-ms-lease-id", otherId()).get(ACL).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMismatchWithContainerOperation");
+        given().header("x-ms-lease-id", id).get(ACL).then().statusCode(200);
+
+        given().header("x-ms-lease-id", otherId()).get(PROPS).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseIdMismatchWithContainerOperation");
+        given().header("x-ms-lease-id", id).get(PROPS).then().statusCode(200);
+    }
+
+    @Test
+    void aLeaseIdOnTheAclOfAnUnleasedContainerIsRefused() {
+        given().header("x-ms-lease-id", otherId()).put(ACL).then().statusCode(412)
+                .header("x-ms-error-code", "LeaseNotPresentWithContainerOperation");
+        given().put(ACL).then().statusCode(200);
+    }
+
+    @Test
+    void listContainersReportsEachContainersLease() {
+        acquire(CONTAINER, "-1");
+        given().put(ACCOUNT + "lease-fixed?restype=container").then().statusCode(201);
+        acquire("lease-fixed", "30");
+        given().put(ACCOUNT + "lease-free?restype=container").then().statusCode(201);
+
+        given().get("/devstoreaccount1?comp=list").then().statusCode(200)
+                .body(matchesPattern(propertiesOf(CONTAINER, "<LeaseStatus>locked</LeaseStatus>"
+                        + "<LeaseState>leased</LeaseState><LeaseDuration>infinite</LeaseDuration>")))
+                .body(matchesPattern(propertiesOf("lease-fixed", "<LeaseDuration>fixed</LeaseDuration>")))
+                .body(matchesPattern(propertiesOf("lease-free",
+                        "<LeaseStatus>unlocked</LeaseStatus><LeaseState>available</LeaseState>")))
+                .body(not(matchesPattern(propertiesOf("lease-free", "<LeaseDuration"))));
+    }
+
+    @Test
+    void leasingAMissingContainerIsNotFound() {
+        lease("missing", "acquire", "x-ms-lease-duration", "-1").then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
+    }
+
+    @Test
+    void aRecreatedContainerHasNoLease() {
+        String id = acquire(CONTAINER, "-1");
+        given().header("x-ms-lease-id", id).delete(PROPS).then().statusCode(202);
+
+        given().put(PROPS).then().statusCode(201);
+
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-status", "unlocked")
+                .header("x-ms-lease-state", "available");
+        given().delete(PROPS).then().statusCode(202);
+    }
+
+    @Test
+    void aBlobLeaseDoesNotLeaseItsContainer() {
+        given().header("x-ms-blob-type", "BlockBlob").body("data").put(BASE + "/file").then().statusCode(201);
+        given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "-1")
+                .put(BASE + "/file?comp=lease").then().statusCode(201);
+
+        given().get(PROPS).then().statusCode(200)
+                .header("x-ms-lease-state", "available");
+        acquire(CONTAINER, "-1");
+        given().get(BASE + "/file").then().statusCode(200)
+                .header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void aContainerLeaseDoesNotLeaseItsBlobs() {
+        String id = acquire(CONTAINER, "-1");
+
+        given().header("x-ms-blob-type", "BlockBlob").body("data").put(BASE + "/file").then().statusCode(201);
+        given().head(BASE + "/file").then().statusCode(200)
+                .header("x-ms-lease-state", "available");
+        given().delete(BASE + "/file").then().statusCode(202);
+
+        lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(200);
+    }
+
+    /** A List Containers pattern in which {@code name}'s properties contain {@code fragment}. */
+    private static String propertiesOf(String name, String fragment) {
+        return "(?s).*<Name>" + name + "</Name><Properties>(?:(?!</Properties>).)*" + fragment + ".*";
+    }
+
+    private static Response lease(String container, String action, String... headers) {
+        RequestSpecification spec = given().header("x-ms-lease-action", action);
+        for (int i = 0; i < headers.length; i += 2) {
+            spec = spec.header(headers[i], headers[i + 1]);
+        }
+        return spec.put(ACCOUNT + container + "?restype=container&comp=lease");
+    }
+
+    private static String acquire(String container, String duration) {
+        return lease(container, "acquire", "x-ms-lease-duration", duration).then().statusCode(201)
+                .extract().header("x-ms-lease-id");
+    }
+
+    private static String otherId() {
+        return UUID.randomUUID().toString();
+    }
+}
