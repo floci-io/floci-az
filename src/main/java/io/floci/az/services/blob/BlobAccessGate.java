@@ -5,6 +5,7 @@ import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageSasAuthorization;
@@ -15,6 +16,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
+import java.io.InputStream;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -25,8 +29,9 @@ import java.util.function.Function;
  * any operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
  * anonymously when the container's public access level allows the read. Permission checks of a SAS stay with each
- * operation; for an account SAS this gate also checks the few operations that have none of their own (service
- * properties, Lease Blob, Data Lake rename). Without the switch every request passes, as before.
+ * operation; this gate also checks the few operations that have none of their own: service properties, Lease Blob
+ * and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a service or user delegation SAS.
+ * Without the switch every request passes, as before.
  */
 @ApplicationScoped
 public class BlobAccessGate {
@@ -87,8 +92,11 @@ public class BlobAccessGate {
         }
         String scope = container.isEmpty() ? null : container;
         Optional<Response> unauthenticated = sasAuthorization.authenticate(request, scope, blob, token.get());
-        if (unauthenticated.isPresent() || !token.get().isAccountSas()) {
+        if (unauthenticated.isPresent()) {
             return unauthenticated;
+        }
+        if (!token.get().isAccountSas()) {
+            return serviceSasRefusal(request, container, blob, token.get());
         }
         String[] permissions = uncheckedOperationPermissions(request, container, blob);
         if (permissions.length == 0) {
@@ -122,6 +130,63 @@ public class BlobAccessGate {
             return new String[] {"w", "d"};
         }
         return new String[0];
+    }
+
+    /**
+     * A service or user delegation SAS for the two operations with no permission check of their own. Lease Blob
+     * needs Write ({@code w}), or for a break Write or Delete ({@code d}). A Data Lake rename needs Move
+     * ({@code m}) on the destination and on the source; the source is checked with the SAS its
+     * {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's own SAS
+     * when it carries none. Every other operation checks its permission where it runs.
+     */
+    private Optional<Response> serviceSasRefusal(AzureRequest request, String container, String blob,
+                                                 StorageSasToken token) {
+        if (blob == null || !"PUT".equalsIgnoreCase(request.method())) {
+            return Optional.empty();
+        }
+        String renameSource = request.headers().getHeaderString("x-ms-rename-source");
+        if (renameSource != null && BlobServiceHandler.isDataLakeRequest(request)) {
+            return renameRefusal(request, container, blob, token, renameSource);
+        }
+        if (!"lease".equals(request.queryParams().get("comp"))) {
+            return Optional.empty();
+        }
+        boolean breakLease = "break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"));
+        return sasAuthorization.authorizeLease(request, container, blob, token, breakLease);
+    }
+
+    private Optional<Response> renameRefusal(AzureRequest request, String container, String blob,
+                                             StorageSasToken token, String renameSource) {
+        Optional<Response> destination = sasAuthorization.authorizeMove(request, container, blob, token);
+        if (destination.isPresent()) {
+            return destination;
+        }
+        BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
+        if (source == null) {
+            // A malformed source is the handler's 400 (InvalidSourceUri), not an authorization failure.
+            return Optional.empty();
+        }
+        int queryStart = renameSource.indexOf('?');
+        if (queryStart < 0) {
+            return sasAuthorization.authorizeMove(request, source.filesystem(), source.path(), token);
+        }
+        String rawQuery = renameSource.substring(queryStart + 1);
+        Map<String, List<String>> multi = CopySource.queryParameters(rawQuery);
+        Map<String, String> single = new LinkedHashMap<>();
+        multi.forEach((name, values) -> single.put(name, values.getFirst()));
+        Optional<StorageSasToken> sourceToken = StorageSasToken.from(single);
+        if (sourceToken.isEmpty()) {
+            return sasAuthorization.authorizeMove(request, source.filesystem(), source.path(), token);
+        }
+        String path = source.filesystem() + "/" + source.path();
+        AzureRequest sourceRequest = new AzureRequest("PUT", request.accountName(), request.serviceType(), path,
+                new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), single, multi, null,
+                request.secure(), request.host(), request.remoteAddress(), path, rawQuery, request.authority());
+        if (sourceToken.get().isAccountSas()) {
+            return sasAuthorization.authorizeAccountSas(sourceRequest, source.filesystem(), source.path(),
+                    sourceToken.get(), "cd", "wd");
+        }
+        return sasAuthorization.authorizeMove(sourceRequest, source.filesystem(), source.path(), sourceToken.get());
     }
 
     private Optional<Response> bearerRefusal(AzureRequest request) {

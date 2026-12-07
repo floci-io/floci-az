@@ -2322,7 +2322,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return null;
     }
 
-    private static RenameSource parseDataLakeRenameSource(String header) {
+    static RenameSource parseDataLakeRenameSource(String header) {
         if (header == null || header.isBlank()) {
             return null;
         }
@@ -2366,7 +2366,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return slash < 0 ? null : path.substring(0, slash);
     }
 
-    private record RenameSource(String filesystem, String path) {}
+    record RenameSource(String filesystem, String path) {}
 
     /**
      * ADLS Gen2 Get Path Properties / Get Status.

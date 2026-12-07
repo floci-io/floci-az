@@ -87,7 +87,7 @@ record CopySource(String account, String container, String blob, Map<String, Lis
         return labels.length >= 3 && BLOB_SERVICE_MARKER.equals(labels[1]) ? labels[0] : null;
     }
 
-    private static Map<String, List<String>> queryParameters(String rawQuery) {
+    static Map<String, List<String>> queryParameters(String rawQuery) {
         Map<String, List<String>> query = new LinkedHashMap<>();
         if (rawQuery == null || rawQuery.isEmpty()) {
             return query;

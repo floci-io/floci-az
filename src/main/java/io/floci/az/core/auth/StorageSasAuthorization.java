@@ -83,6 +83,26 @@ public class StorageSasAuthorization {
     }
 
     /**
+     * Lease Blob with a service or user delegation SAS: Write ({@code w}) leases a blob, and since version
+     * 2017-07-29 Delete ({@code d}) also breaks one (Create a service SAS, permissions for a blob).
+     */
+    public Optional<Response> authorizeLease(
+            AzureRequest request, String container, String path, StorageSasToken token, boolean breakLease) {
+        if (breakLease) {
+            return authorize(request, container, path, token, Operation.LEASE_BREAK);
+        }
+        return authorize(request, container, path, token, Operation.LEASE);
+    }
+
+    /**
+     * One side of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10 and
+     * later) on the path, checked for the destination and for the source alike.
+     */
+    public Optional<Response> authorizeMove(AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.MOVE);
+    }
+
+    /**
      * Whether the SAS is one the service would accept as a credential for this container and path: well formed and
      * signed by one of the account's keys (or, for a user delegation SAS, by a valid delegation key). Resource,
      * service and permission checks are left to the operation; {@code parity-overrides.strict-storage-access} runs
@@ -532,6 +552,24 @@ public class StorageSasAuthorization {
             @Override
             boolean allowedBy(StorageSasToken token) {
                 return token.hasPermission('f');
+            }
+        },
+        LEASE {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasPermission('w');
+            }
+        },
+        LEASE_BREAK {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasAnyPermission('w', 'd');
+            }
+        },
+        MOVE {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasPermission('m') && token.version().compareTo("2020-02-10") >= 0;
             }
         };
 

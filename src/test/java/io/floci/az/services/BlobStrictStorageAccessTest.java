@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -333,6 +334,88 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void aServiceSasMustGrantWriteToLeaseAndWriteOrDeleteToBreak() {
+        createContainer("svc-lease", null);
+        putBlob("svc-lease", "a.txt", "secret");
+        String lease = "/" + ACCOUNT + "/svc-lease/a.txt?comp=lease";
+
+        given().queryParams(containerSas("svc-lease", "rcl")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-lease", "d")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-lease", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
+        given().queryParams(containerSas("svc-lease", "rl")).header("x-ms-lease-action", "break").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-lease", "d")).header("x-ms-lease-action", "break").put(lease)
+                .then().statusCode(202);
+    }
+
+    @Test
+    void aUserDelegationSasMustGrantWriteToLeaseAndWriteOrDeleteToBreak() {
+        createContainer("ud-lease", null);
+        putBlob("ud-lease", "a.txt", "secret");
+        String lease = "/" + ACCOUNT + "/ud-lease/a.txt?comp=lease";
+        String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+
+        given().queryParams(userDelegationSas("ud-lease", "a.txt", "r", key)).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(userDelegationSas("ud-lease", "a.txt", "w", key)).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
+        given().queryParams(userDelegationSas("ud-lease", "a.txt", "r", key)).header("x-ms-lease-action", "break")
+                .put(lease).then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(userDelegationSas("ud-lease", "a.txt", "d", key)).header("x-ms-lease-action", "break")
+                .put(lease).then().statusCode(202);
+    }
+
+    @Test
+    void aServiceSasRenameNeedsMove() {
+        createContainer("svc-ren", null);
+        putBlob("svc-ren", "old.txt", "moved");
+
+        given().queryParams(containerSas("svc-ren", "rcwd")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-ren", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
+                .then().statusCode(201);
+    }
+
+    @Test
+    void aUserDelegationSasRenameNeedsMove() {
+        createContainer("ud-ren", null);
+        putBlob("ud-ren", "old.txt", "moved");
+        String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+
+        given().queryParams(userDelegationSas("ud-ren", null, "rcwd", key))
+                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/ud-ren/old.txt").put("/ud-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(userDelegationSas("ud-ren", null, "m", key))
+                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/ud-ren/old.txt").put("/ud-ren/new.txt")
+                .then().statusCode(201);
+    }
+
+    @Test
+    void aRenameSourceIsCheckedWithTheSasItCarries() {
+        createContainer("src-ren", null);
+        putBlob("src-ren", "old.txt", "moved");
+
+        given().queryParams(blobSas("src-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/src-ren/old.txt?" + queryString(blobSas("src-ren", "old.txt", "rw")))
+                .put("/src-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(blobSas("src-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/src-ren/old.txt?" + queryString(blobSas("src-ren", "old.txt", "m")))
+                .put("/src-ren/new.txt")
+                .then().statusCode(201);
+    }
+
+    @Test
     void anAccountSasOutsideItsTimeWindowIsRefused() {
         String soon = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
         String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
@@ -452,6 +535,28 @@ class BlobStrictStorageAccessTest {
     }
 
     /**
+     * A user delegation SAS (2020-12-06 layout) with {@code permissions}, for one blob or, when {@code blob} is null,
+     * the whole container, signed with {@code key}.
+     */
+    private static Map<String, String> userDelegationSas(String container, String blob, String permissions,
+                                                         String key) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
+        String st = now.minusMinutes(5).toString();
+        String se = now.plusHours(1).toString();
+        String version = "2020-12-06";
+        String resource = blob == null ? "c" : "b";
+        String canonical = "/blob/" + ACCOUNT + "/" + container + (blob == null ? "" : "/" + blob);
+        String stringToSign = String.join("\n", permissions, st, se, canonical,
+                UserDelegationKeyMaterial.SIGNED_OBJECT_ID, UserDelegationKeyMaterial.SIGNED_TENANT_ID, st, se, "b",
+                version, "", "", "", "", "", version, resource, "", "", "", "", "", "", "");
+        return Map.ofEntries(Map.entry("sv", version), Map.entry("st", st), Map.entry("se", se),
+                Map.entry("skoid", UserDelegationKeyMaterial.SIGNED_OBJECT_ID),
+                Map.entry("sktid", UserDelegationKeyMaterial.SIGNED_TENANT_ID), Map.entry("skt", st),
+                Map.entry("ske", se), Map.entry("sks", "b"), Map.entry("skv", version), Map.entry("sr", resource),
+                Map.entry("sp", permissions), Map.entry("sig", hmac(key, stringToSign)));
+    }
+
+    /**
      * A container service SAS (2020-12-06 layout) that takes its permissions and expiry from stored policy
      * {@code id}.
      */
@@ -490,6 +595,24 @@ class BlobStrictStorageAccessTest {
         String stringToSign = String.join("\n", permissions, "", expiry, "/blob/" + ACCOUNT + "/" + container, "",
                 "", "", version, "c", "", "", "", "", "", "", "");
         return Map.of("sv", version, "sr", "c", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** A blob service SAS (2020-12-06 layout) with {@code permissions}, valid for an hour. */
+    private static Map<String, String> blobSas(String container, String blob, String permissions) {
+        String version = "2020-12-06";
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry,
+                "/blob/" + ACCOUNT + "/" + container + "/" + blob, "", "", "", version, "b", "", "", "", "", "", "",
+                "");
+        return Map.of("sv", version, "sr", "b", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** {@code query} as a percent-encoded query string, the way a SAS rides on a URL. */
+    private static String queryString(Map<String, String> query) {
+        StringBuilder result = new StringBuilder();
+        query.forEach((name, value) -> result.append(result.isEmpty() ? "" : "&").append(name).append('=')
+                .append(URLEncoder.encode(value, StandardCharsets.UTF_8)));
+        return result.toString();
     }
 
     private static String now() {

@@ -293,8 +293,13 @@ account, or anonymously when the source container's public access level allows i
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
-Set Blob Service Properties `w`, Lease Blob `w` or `d`, and a Data Lake rename `c` or `w` together with `d`. A SAS
-that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
+Set Blob Service Properties `w`, Lease Blob `w` or `d`, and a Data Lake rename `c` or `w` together with `d`. A
+service or user delegation SAS is checked for the same two blob operations, following Azure's service SAS
+permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. A Data Lake rename needs Move
+(`m`, SAS version 2020-02-10 or later) on the destination and on the source. The source is checked with the SAS
+in its `x-ms-rename-source` value (`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, or
+with the request's own SAS when the source carries none. A SAS that is short of the permission gets
+`403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
 
 The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-keys`
