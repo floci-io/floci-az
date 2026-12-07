@@ -98,7 +98,8 @@ class SearchVectorsTest {
                 "vector", List.of(1, 0, 0), "threshold", Map.of("kind", "nearest"))), layout())),
                 containsString("'threshold'"));
         // strictPostFilter is a preview mode: refused by the stable versions, served from 2025-08-01-preview.
-        for (String stable : List.of("2026-04-01", "2026-10-01", "2025-05-01-preview")) {
+        for (String stable : List.of("2026-04-01", "2026-10-01", "2025-05-01-preview", "2025-08-01-preview-preview",
+                "2025-13-99-preview", "2026-02-30-preview", "x2026-11-01-preview")) {
             assertThat(stable, refusal(() -> SearchVectors.filterMode("strictPostFilter", stable)),
                     containsString("The selected filter mode 'StrictPostFilter' is not supported in this API"
                             + " version."));
