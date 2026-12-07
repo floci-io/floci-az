@@ -7,8 +7,10 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAccountKeys;
+import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -171,9 +173,7 @@ public class TableAccessGate {
     }
 
     private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
-        String account = request.accountName() == null ? "" : request.accountName().toLowerCase(Locale.ROOT);
-        Set<String> audiences = Set.of("https://storage.azure.com", "https://storage.azure.com/",
-                "https://" + account + ".table.core.windows.net", "https://" + account + ".table.core.windows.net/");
+        Set<String> audiences = StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.TABLE);
         return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
                 .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()));
     }

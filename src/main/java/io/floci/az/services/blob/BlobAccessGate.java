@@ -6,14 +6,15 @@ import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -124,10 +125,8 @@ public class BlobAccessGate {
     }
 
     private Optional<Response> bearerRefusal(AzureRequest request) {
-        String account = request.accountName() == null ? "" : request.accountName().toLowerCase(Locale.ROOT);
-        Set<String> audiences = Set.of("https://storage.azure.com", "https://storage.azure.com/",
-                "https://" + account + ".blob.core.windows.net", "https://" + account + ".blob.core.windows.net/",
-                "https://" + account + ".dfs.core.windows.net", "https://" + account + ".dfs.core.windows.net/");
+        Set<String> audiences =
+                StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.BLOB, CloudSuffix.DFS);
         return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
                 .map(rejection -> new AzureErrorResponse("InvalidAuthenticationInfo", rejection.message())
                         .toXmlResponse(Response.Status.UNAUTHORIZED.getStatusCode()));

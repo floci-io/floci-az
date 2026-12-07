@@ -7,15 +7,16 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAccountKeys;
+import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -133,9 +134,7 @@ public class QueueAccessGate {
     }
 
     private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
-        String account = request.accountName() == null ? "" : request.accountName().toLowerCase(Locale.ROOT);
-        Set<String> audiences = Set.of("https://storage.azure.com", "https://storage.azure.com/",
-                "https://" + account + ".queue.core.windows.net", "https://" + account + ".queue.core.windows.net/");
+        Set<String> audiences = StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.QUEUE);
         return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
                 .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()));
     }
