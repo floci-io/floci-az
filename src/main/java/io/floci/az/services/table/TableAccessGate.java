@@ -262,10 +262,14 @@ public class TableAccessGate {
         return path.substring(paren + 1, Math.max(paren + 1, path.lastIndexOf(')')));
     }
 
+    /**
+     * The {@code srt} level Azure's account SAS operation table gives each target. Query Tables is container level
+     * there (and in Azurite), although the {@code srt} description on the same page lists it as service level.
+     */
     private static char resourceType(Target target) {
         return switch (target) {
-            case SERVICE_PROPERTIES, TABLES_READ -> 's';
-            case TABLES_WRITE, ACL -> 'c';
+            case SERVICE_PROPERTIES -> 's';
+            case TABLES_READ, TABLES_WRITE, ACL -> 'c';
             case BATCH, ENTITY -> 'o';
         };
     }

@@ -91,7 +91,7 @@ from `parity: strict`) every request needs a credential the service accepts befo
 | Credential | With `parity-overrides.strict-storage-access` |
 |---|---|
 | Shared Key, Shared Key Lite | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
-| Account SAS | Signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties and Query Tables, `c` for Create Table, Delete Table and the table ACL, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`). Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
+| Account SAS | Signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties, `c` for Query Tables, Create Table, Delete Table and the table ACL, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`). Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
 | Table service SAS | Reaches only the entities of the table its `tn` names (any case), else `403 AuthorizationFailure`; the service, Query Tables, Create and Delete Table and the ACL are always `403 AuthorizationFailure`. Its signature, and its time window with any stored access policy applied, are checked, else `403 AuthenticationFailed`; a policy the table no longer holds revokes it. The operation needs its permission, else `403 AuthorizationPermissionMismatch` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.table.core.windows.net` (public cloud names only), else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | `403 AuthorizationFailure`: tables have no public access |
@@ -105,7 +105,9 @@ An account SAS needs the permission Azure's account SAS table gives each operati
 `r`, Set Table Service Properties `w`, Query Tables `l`, Create Table `c` or `w`, Delete Table `d`, and for
 entities the same letters as a table service SAS (query `r`, insert `a`, update and merge `u`, delete `d`, upserts
 `a` and `u`). Azure's table leaves out the table ACL; here Get Table ACL needs `r` and Set Table ACL `w`, as Blob's
-container ACL does. An account SAS that starts in the future or has expired is refused with
+container ACL does. Query Tables needs `srt=c` because that is the level Azure's operation table (and Azurite)
+gives it, even though the `srt` description on the same Microsoft Learn page lists table listing as a service-level
+API; an account SAS with only `srt=s` gets `403 AuthorizationResourceTypeMismatch`. An account SAS that starts in the future or has expired is refused with
 `403 AuthenticationFailed`.
 
 A `$batch` is checked once with its own credential. Under a SAS each operation in the change set also needs its

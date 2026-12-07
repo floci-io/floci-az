@@ -250,10 +250,15 @@ class TableStrictAuthTest {
         createTable("acct");
         String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
 
-        given().queryParams(accountSas("t", "s", expiry, DEV_KEY)).get(BASE + "/Tables").then().statusCode(200);
-        given().queryParams(accountSas("b", "s", expiry, DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", expiry, DEV_KEY)).get(BASE + "/Tables").then().statusCode(200);
+        // Azure's account SAS table puts Query Tables at the container level, not the service level.
+        given().queryParams(accountSas("t", "s", expiry, DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        given().queryParams(accountSas("t", "so", expiry, DEV_KEY)).get(BASE + "/Tables")
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        given().queryParams(accountSas("b", "c", expiry, DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
-        given().queryParams(accountSas("t", "s", expiry, DEV_KEY)).get(BASE + "/acct")
+        given().queryParams(accountSas("t", "sc", expiry, DEV_KEY)).get(BASE + "/acct")
                 .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
         given().queryParams(accountSas("t", "o", expiry, OTHER_KEY)).get(BASE + "/acct")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
@@ -262,9 +267,9 @@ class TableStrictAuthTest {
     @Test
     void anAccountSasWithoutPermissionsOrExpiryIsRefused() {
         String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
-        given().queryParams(accountSas("t", "s", "", expiry, DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "", expiry, DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
-        given().queryParams(accountSas("t", "s", "rl", "", DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "rl", "", DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
     }
 
@@ -277,9 +282,9 @@ class TableStrictAuthTest {
                 .body("{\"TableName\":\"created\"}").post(BASE + "/Tables").then().statusCode(201);
         given().queryParams(accountSas("t", "c", "w", hourFromNow(), DEV_KEY)).contentType(JSON)
                 .body("{\"TableName\":\"written\"}").post(BASE + "/Tables").then().statusCode(201);
-        given().queryParams(accountSas("t", "s", "r", hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "r", hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(accountSas("t", "s", "l", hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "l", hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(200).body(containsString("written"));
         given().queryParams(accountSas("t", "c", "rwc", hourFromNow(), DEV_KEY)).delete(BASE + "/Tables('created')")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
@@ -347,11 +352,11 @@ class TableStrictAuthTest {
         String soon = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
         String past = Instant.now().minusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
 
-        given().queryParams(accountSas("t", "s", "l", soon, hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "l", soon, hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
-        given().queryParams(accountSas("t", "s", "l", "", past, DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "l", "", past, DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
-        given().queryParams(accountSas("t", "s", "l", past, hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
+        given().queryParams(accountSas("t", "c", "l", past, hourFromNow(), DEV_KEY)).get(BASE + "/Tables")
                 .then().statusCode(200);
     }
 
