@@ -7,14 +7,24 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.TrustManagerFactory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -93,12 +103,83 @@ class TlsConfigSourceCertificateGenerationTest {
             "SANs should include '*.managedhsm.azure.net' for Managed-HSM-flavored vault URLs");
         assertTrue(sans.contains("*.azurecr.io"),
             "SANs should include '*.azurecr.io' so registry clients trust {name}.azurecr.io");
+        assertTrue(sans.contains("*.blob.core.windows.net"),
+            "SANs should include '*.blob.core.windows.net' so storage clients trust {account}.blob.core.windows.net");
+        assertTrue(sans.contains("*.dfs.core.windows.net"),
+            "SANs should include '*.dfs.core.windows.net' so ADLS clients trust {account}.dfs.core.windows.net");
+        assertTrue(sans.contains("*.queue.core.windows.net"),
+            "SANs should include '*.queue.core.windows.net' so queue clients trust {account}.queue.core.windows.net");
+        assertTrue(sans.contains("*.table.core.windows.net"),
+            "SANs should include '*.table.core.windows.net' so table clients trust {account}.table.core.windows.net");
         assertTrue(sans.contains("*.azure-devices.net"),
             "SANs should include '*.azure-devices.net' so service clients trust {hub}.azure-devices.net");
         assertTrue(sans.contains("*.azure-devices.us"),
             "SANs should include '*.azure-devices.us' for hubs in the US Government cloud");
-        assertEquals(14, sans.size(),
-            "Default cert should have exactly 14 SANs (localhost, 127.0.0.1, 0.0.0.0, *.localhost, localhost.floci.io, *.localhost.floci.io, localhost.floci-az.io, *.localhost.floci-az.io, *.vault.azure.net, *.managedhsm.azure.net, *.azurecr.io, *.azure-devices.net, *.azure-devices.us, host.docker.internal)");
+        assertEquals(18, sans.size(),
+            "Default cert should have exactly 18 SANs (localhost, 127.0.0.1, 0.0.0.0, *.localhost, localhost.floci.io, *.localhost.floci.io, localhost.floci-az.io, *.localhost.floci-az.io, *.vault.azure.net, *.managedhsm.azure.net, *.azurecr.io, *.blob.core.windows.net, *.dfs.core.windows.net, *.queue.core.windows.net, *.table.core.windows.net, *.azure-devices.net, *.azure-devices.us, host.docker.internal)");
+    }
+
+    @Test
+    void generatedCertificatePassesStrictHttpsHandshakeForStorageDataPlaneHosts() throws Exception {
+        new TlsConfigSource();
+
+        Path certFile = tempDir.resolve("tls/floci-az-selfsigned.crt");
+        Path keyFile = tempDir.resolve("tls/floci-az-selfsigned.key");
+        Path caFile = tempDir.resolve("tls/floci-az-selfsigned-ca.crt");
+
+        String chainPem = Files.readString(certFile);
+        String keyPem = Files.readString(keyFile);
+        String caPem = Files.readString(caFile);
+
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        X509Certificate ca = (X509Certificate) cf.generateCertificate(
+                new ByteArrayInputStream(caPem.getBytes(StandardCharsets.UTF_8)));
+
+        for (String suffix : List.of("blob.core.windows.net", "dfs.core.windows.net",
+                "queue.core.windows.net", "table.core.windows.net")) {
+            String host = "stsyncrettf10c56e." + suffix;
+            assertTrue(CertificateGenerator.permits(ca, host),
+                    "Generated CA should permit storage data-plane host " + host);
+        }
+
+        Collection<? extends Certificate> chain = cf.generateCertificates(
+                new ByteArrayInputStream(chainPem.getBytes(StandardCharsets.UTF_8)));
+        PrivateKey leafKey = CertificateGenerator.readAuthority(chainPem, keyPem).privateKey();
+
+        char[] password = "changeit".toCharArray();
+        KeyStore serverStore = KeyStore.getInstance(KeyStore.getDefaultType());
+        serverStore.load(null, password);
+        serverStore.setKeyEntry("server", leafKey, password, chain.toArray(new Certificate[0]));
+        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(serverStore, password);
+        SSLContext serverContext = SSLContext.getInstance("TLS");
+        serverContext.init(kmf.getKeyManagers(), null, null);
+
+        KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
+        trustStore.load(null, password);
+        trustStore.setCertificateEntry("floci-ca", ca);
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(trustStore);
+        SSLContext clientContext = SSLContext.getInstance("TLS");
+        clientContext.init(null, tmf.getTrustManagers(), null);
+
+        for (String hostname : List.of(
+                "stsyncrettf10c56e.blob.core.windows.net",
+                "stsyncrettf10c56e.queue.core.windows.net")) {
+            SSLEngine client = clientContext.createSSLEngine(hostname, 443);
+            client.setUseClientMode(true);
+            SSLParameters params = client.getSSLParameters();
+            params.setEndpointIdentificationAlgorithm("HTTPS");
+            client.setSSLParameters(params);
+
+            SSLEngine server = serverContext.createSSLEngine();
+            server.setUseClientMode(false);
+
+            runHandshake(client, server);
+
+            assertTrue(client.getSession().isValid(), "TLS session should be valid for " + hostname);
+            assertEquals(hostname, client.getSession().getPeerHost());
+        }
     }
 
     @Test
@@ -196,6 +277,59 @@ class TlsConfigSourceCertificateGenerationTest {
         assertTrue(json.contains("floci-az"), "Metadata should contain 'floci-az'");
         assertTrue(json.contains("myhost"), "Metadata should contain 'myhost'");
         assertTrue(json.contains("localhost"), "Metadata should contain default 'localhost'");
+    }
+
+    private static void runHandshake(SSLEngine client, SSLEngine server) throws Exception {
+        client.beginHandshake();
+        server.beginHandshake();
+
+        int packetSize = Math.max(client.getSession().getPacketBufferSize(), server.getSession().getPacketBufferSize());
+        int appSize = Math.max(client.getSession().getApplicationBufferSize(), server.getSession().getApplicationBufferSize());
+
+        ByteBuffer clientToServer = ByteBuffer.allocate(packetSize * 2);
+        ByteBuffer serverToClient = ByteBuffer.allocate(packetSize * 2);
+        ByteBuffer clientApp = ByteBuffer.allocate(appSize);
+        ByteBuffer serverApp = ByteBuffer.allocate(appSize);
+        ByteBuffer empty = ByteBuffer.allocate(0);
+
+        for (int step = 0; step < 100; step++) {
+            SSLEngineResult.HandshakeStatus clientStatus = client.getHandshakeStatus();
+            SSLEngineResult.HandshakeStatus serverStatus = server.getHandshakeStatus();
+            if (clientStatus == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING
+                    && serverStatus == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING) {
+                return;
+            }
+            if (clientStatus == SSLEngineResult.HandshakeStatus.NEED_TASK) {
+                runDelegatedTasks(client);
+            } else if (serverStatus == SSLEngineResult.HandshakeStatus.NEED_TASK) {
+                runDelegatedTasks(server);
+            } else if (clientStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
+                client.wrap(empty, clientToServer);
+            } else if (serverStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
+                server.wrap(empty, serverToClient);
+            } else if (clientStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP
+                    && serverToClient.position() > 0) {
+                serverToClient.flip();
+                client.unwrap(serverToClient, clientApp);
+                serverToClient.compact();
+            } else if (serverStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP
+                    && clientToServer.position() > 0) {
+                clientToServer.flip();
+                server.unwrap(clientToServer, serverApp);
+                clientToServer.compact();
+            } else {
+                fail("TLS handshake stalled: client=" + clientStatus + ", server=" + serverStatus);
+            }
+        }
+        fail("TLS handshake did not complete: client=" + client.getHandshakeStatus()
+                + ", server=" + server.getHandshakeStatus());
+    }
+
+    private static void runDelegatedTasks(SSLEngine engine) {
+        Runnable task;
+        while ((task = engine.getDelegatedTask()) != null) {
+            task.run();
+        }
     }
 
     private List<String> extractSans(Path certFile) throws Exception {

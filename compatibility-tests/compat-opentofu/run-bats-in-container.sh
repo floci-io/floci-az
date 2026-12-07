@@ -28,7 +28,7 @@ export TF_VAR_metadata_host="$FLOCI_AZ_HOST"
 FLOCI_AZ_HOST_ONLY="${FLOCI_AZ_HOST%%:*}"
 FLOCI_AZ_HOST_IP=$(getent hosts "$FLOCI_AZ_HOST_ONLY" 2>/dev/null | awk '{print $1}' | head -1 || echo "127.0.0.1")
 # Map all domain-based endpoints to loopback so socat can intercept and forward to floci-az.
-# Blob/queue use standard HTTP port 80; Key Vault uses standard HTTPS port 443.
+# Key Vault and storage data-plane endpoints (blob/queue) all use standard HTTPS port 443.
 # kv-default is the fixed account name used when the azurerm provider sends KV data-plane
 # requests to the ARM base URL (metadata/endpoints returns 404).
 echo "127.0.0.1 floci-test-kv.vault.azure.net" >> /etc/hosts
@@ -36,9 +36,8 @@ echo "127.0.0.1 kv-default.vault.azure.net" >> /etc/hosts
 echo "127.0.0.1 flocitestsa.blob.core.windows.net" >> /etc/hosts
 echo "127.0.0.1 flocitestsa.queue.core.windows.net" >> /etc/hosts
 
-# Forward port 80 (HTTP) for storage data-plane and port 443 (HTTPS) for Key Vault
-# data-plane to the emulator so azurerm provider can use standard domain-based endpoints.
-socat TCP-LISTEN:80,bind=127.0.0.1,fork,reuseaddr TCP:"${FLOCI_AZ_HOST}" &
+# Forward port 443 (HTTPS) for Key Vault and storage data-plane endpoints to the emulator
+# so azurerm provider and state backend can use standard domain-based HTTPS endpoints.
 socat TCP-LISTEN:443,bind=127.0.0.1,fork,reuseaddr TCP:"${FLOCI_AZ_HOST}" &
 sleep 1
 
