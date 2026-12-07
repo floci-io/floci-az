@@ -52,6 +52,31 @@ class KeyVaultSecretValueTest {
         assertEquals(Optional.empty(), keyVault.secretValue(vaultName, "token", version));
     }
 
+    @Test
+    void patchingWithoutAVersionUpdatesTheLatestVersion() {
+        String vaultName = "kv" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String vault = "/" + vaultName + "-keyvault/";
+        String first = putSecret(vault, "first");
+        putSecret(vault, "second");
+
+        for (String path : new String[] {"secrets/token/", "secrets/token"}) {
+            given().header("Authorization", "Bearer test-token")
+                    .contentType("application/json")
+                    .body(Map.of("attributes", Map.of("enabled", false)))
+                    .when().patch(vault + path + "?api-version=7.4")
+                    .then().statusCode(200);
+            assertEquals(Optional.empty(), keyVault.secretValue(vaultName, "token", null));
+            assertEquals(Optional.of("first"), keyVault.secretValue(vaultName, "token", first));
+
+            given().header("Authorization", "Bearer test-token")
+                    .contentType("application/json")
+                    .body(Map.of("attributes", Map.of("enabled", true)))
+                    .when().patch(vault + path + "?api-version=7.4")
+                    .then().statusCode(200);
+            assertEquals(Optional.of("second"), keyVault.secretValue(vaultName, "token", null));
+        }
+    }
+
     /** Writes a new version of {@code token} and returns its version id. */
     private static String putSecret(String vault, String value) {
         String id = given().header("Authorization", "Bearer test-token")
