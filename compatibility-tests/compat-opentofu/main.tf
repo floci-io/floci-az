@@ -837,6 +837,34 @@ resource "azurerm_application_insights" "appi" {
   daily_data_cap_in_gb = 5
 }
 
+resource "azurerm_monitor_metric_alert" "sa_transactions" {
+  name                = "floci-test-sa-transactions"
+  resource_group_name = azurerm_resource_group.rg.name
+  scopes              = [azurerm_storage_account.sa.id]
+  description         = "Storage account transactions above the threshold"
+  severity            = 2
+  frequency           = "PT5M"
+  window_size         = "PT15M"
+
+  criteria {
+    metric_namespace = "Microsoft.Storage/storageAccounts"
+    metric_name      = "Transactions"
+    aggregation      = "Total"
+    operator         = "GreaterThan"
+    threshold        = 50
+
+    dimension {
+      name     = "ApiName"
+      operator = "Include"
+      values   = ["*"]
+    }
+  }
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
 resource "azurerm_linux_function_app" "func" {
   name                       = "floci-test-func"
   resource_group_name        = azurerm_resource_group.rg.name

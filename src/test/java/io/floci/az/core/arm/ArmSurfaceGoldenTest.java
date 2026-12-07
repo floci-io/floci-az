@@ -78,6 +78,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Insights/dataCollectionEndpoints                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/dataCollectionRules                                         RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/diagnosticSettings                                          EXTENSION       OPTIONAL  PROVIDER_SERVICE
+        Microsoft.Insights/metricAlerts                                                RESOURCE_GROUP  GLOBAL    PROVIDER_SERVICE
         Microsoft.KeyVault/managedHSMs                                                 RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.KeyVault/vaults                                                      RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.ManagedIdentity/identities                                           EXTENSION       OPTIONAL  FILTER

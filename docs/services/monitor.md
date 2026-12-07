@@ -31,11 +31,19 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
   endpoint. `.../currentbillingfeatures` (2015-05-01) answers the Basic plan with a 100 GB daily cap until a PUT
   replaces its writable fields; `ResetTime` and `MaxHistoryCap` are read-only. Deleting a component deletes its
   billing features
+- **Metric alert rules**: `Microsoft.Insights/metricAlerts` (2018-03-01) CreateOrUpdate, Get, Update (PATCH), Delete,
+  and List in a resource group or across the subscription, which `azurerm_monitor_metric_alert` uses. A rule is an
+  ARM document: no metric is evaluated and no action fires. Its `location` is always `global`. A PUT keeps the
+  `tags` and properties it sends, `criteria` included as sent, defaults `autoMitigate` to true, and sets the
+  read-only `lastUpdatedTime` and `isMigrated: false`. A PATCH replaces the properties it sends, and the tags when it
+  sends them. A PUT or PATCH missing `severity`, `enabled`, `scopes`, `evaluationFrequency`, `windowSize` or
+  `criteria`, with a severity outside 0 to 4, no scope, or criteria without an `odata.type`, answers `400
+  BadRequest`. Action group ids are stored as sent; action groups themselves are not served
 - **Diagnostic settings**: `{resourceUri}/providers/Microsoft.Insights/diagnosticSettings/{name}` on any
   resource: CreateOrUpdate, Get, Delete, and List for the resource they extend
 - **Resource ids** compare case-insensitively, as in ARM: a PUT through another casing of the same id
   updates the one resource, and the id keeps the casing it was created with. Workspaces, data
-  collection endpoints and rules, components and diagnostic settings persist under the `monitor` storage mode
+  collection endpoints and rules, components, metric alert rules and diagnostic settings persist under the `monitor` storage mode
 - **Logs Ingestion API**: `POST /dataCollectionRules/{immutableId}/streams/{stream}` accepts a JSON
   array of log records (plain or `Content-Encoding: gzip`, which the ingestion SDKs always send), resolves the DCR's Log Analytics destination, and stores each record against
   the destination workspace (`TimeGenerated` is honoured or defaulted to now)
@@ -78,6 +86,13 @@ PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/com
 DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/components/{name}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/components/{name}/currentbillingfeatures
 PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/components/{name}/currentbillingfeatures
+
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts
+GET    /subscriptions/{sub}/providers/Microsoft.Insights/metricAlerts
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
 
 POST   /dataCollectionRules/{immutableId}/streams/{stream}   # data-plane ingestion
 POST   /v1/workspaces/{workspaceId}/query                    # data-plane query
@@ -252,7 +267,8 @@ restarts in `persistent`/`hybrid`/`wal` modes.
   categories, no tenant-level log (`/providers/Microsoft.Insights/eventtypes/management/values` without a
   subscription), and `authorization.role` is not reported.
 - **Metrics are out of scope.** Only the logs surface (ingestion + Log Analytics query) is emulated;
-  `Microsoft.Insights/metrics`, alerts, action groups, and autoscale are not.
+  `Microsoft.Insights/metrics`, action groups, and autoscale are not. Metric alert rules are stored but never
+  evaluated, so they never fire, and their `/status` children answer 404.
 - **Auth is permissive.** Bearer tokens are accepted but not validated (dev mode), matching the rest
   of the emulator.
 - **Transformations are ignored.** A DCR's `dataFlows`/`transformKql` are stored but not applied;

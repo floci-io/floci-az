@@ -671,6 +671,23 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: metric alert created global on the storage account with its static criterion" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Insights/metricAlerts/floci-test-sa-transactions?api-version=2018-03-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.location')" "global"
+    assert_equal "$(echo "$output" | jq -r '.properties.scopes[0] | ascii_downcase | endswith("/storageaccounts/flocitestsa")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.criteria."odata.type"')" "Microsoft.Azure.Monitor.MultipleResourceMultipleMetricCriteria"
+    assert_equal "$(echo "$output" | jq -r '.properties.criteria.allOf[0].metricName')" "Transactions"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+@test "OpenTofu: a plan after apply leaves the metric alert unchanged" {
+    cd "$$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_monitor_metric_alert.sa_transactions
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: event grid system topic created for the storage account with a system-assigned identity" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic?api-version=2025-02-15"
     assert_success
