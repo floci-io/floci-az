@@ -188,6 +188,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.EventGrid/systemTopics    3-128    null    0    null
         Microsoft.EventGrid/topics    3-50    null    0    null
         Microsoft.EventHub/namespaces    6-50    SERVICEBUS    409    Conflict
+        Microsoft.Insights/metricAlerts    1-260    null    0    null
         Microsoft.KeyVault/managedHSMs    3-24    MHSM    409    Conflict
         Microsoft.KeyVault/vaults    3-24    KEYVAULT    409    VaultAlreadyExists
         Microsoft.ManagedIdentity/userAssignedIdentities    3-128    null    0    null

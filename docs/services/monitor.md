@@ -35,10 +35,15 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
   and List in a resource group or across the subscription, which `azurerm_monitor_metric_alert` uses. A rule is an
   ARM document: no metric is evaluated and no action fires. Its `location` is always `global`. A PUT keeps the
   `tags` and properties it sends, `criteria` included as sent, defaults `autoMitigate` to true, and sets the
-  read-only `lastUpdatedTime` and `isMigrated: false`. A PATCH replaces the properties it sends, and the tags when it
-  sends them. A PUT or PATCH missing `severity`, `enabled`, `scopes`, `evaluationFrequency`, `windowSize` or
-  `criteria`, with a severity outside 0 to 4, no scope, or criteria without an `odata.type`, answers `400
-  BadRequest`. Action group ids are stored as sent; action groups themselves are not served
+  read-only `lastUpdatedTime` and `isMigrated: false`. A PATCH replaces the properties it sends, keeps the ones it
+  leaves out, and replaces the tags when it sends them (`{}` clears them). A PUT must send `severity`, `enabled`,
+  `scopes`, `evaluationFrequency`, `windowSize` and `criteria`; a PATCH is checked on the merged rule, so it can send a
+  single property. Either answers `400 BadRequest`, and changes nothing, when the rule would lack one of those, when
+  `severity` is not a whole number from 0 to 4, `enabled` is not a boolean, either interval is not an ISO 8601
+  duration, `scopes` holds no resource id or something other than one, `criteria` has no `odata.type`, or
+  `properties` or `tags` is not an object. With `parity-overrides.strict-names`, a name outside Azure's rule (1 to
+  260 characters without ``*#&+:<>?@%{}\/|`` or control characters, not ending with a space or a period) answers
+  `400 InvalidResourceName`. Action group ids are stored as sent; action groups themselves are not served
 - **Diagnostic settings**: `{resourceUri}/providers/Microsoft.Insights/diagnosticSettings/{name}` on any
   resource: CreateOrUpdate, Get, Delete, and List for the resource they extend
 - **Resource ids** compare case-insensitively, as in ARM: a PUT through another casing of the same id

@@ -682,7 +682,7 @@ setup() {
 }
 
 @test "OpenTofu: a plan after apply leaves the metric alert unchanged" {
-    cd "$$TOFU_DIR"
+    cd "$TOFU_DIR"
     run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_monitor_metric_alert.sa_transactions
     assert_success
     assert_output --partial "No changes"

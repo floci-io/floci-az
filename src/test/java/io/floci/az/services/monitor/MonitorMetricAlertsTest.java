@@ -6,6 +6,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -211,6 +213,78 @@ class MonitorMetricAlertsTest {
                 ""))
             .when().put(GROUP + "/rule" + API)
             .then().statusCode(400).body("error.code", equalTo("BadRequest"));
+    }
+
+    @Test
+    void aSeverityThatIsNotAWholeNumberFromZeroToFourIsRefused() {
+        for (String severity : List.of("2.5", "-1", "4294967298", "\"2\"")) {
+            given().contentType(ContentType.JSON).body(MINIMAL_BODY.replace("\"severity\":2", "\"severity\":" + severity))
+                .when().put(GROUP + "/rule" + API)
+                .then().statusCode(400).body("error.code", equalTo("BadRequest"));
+        }
+        given().when().get(GROUP + "/rule" + API).then().statusCode(404);
+    }
+
+    @Test
+    void anInvalidPatchLeavesTheRuleAsItWas() {
+        put("rule", AZURERM_BODY);
+
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"severity\":2.5,\"description\":\"changed\"}}")
+            .when().patch(GROUP + "/rule" + API)
+            .then().statusCode(400).body("error.code", equalTo("BadRequest"));
+        given().when().get(GROUP + "/rule" + API)
+            .then().statusCode(200)
+            .body("properties.severity", equalTo(3))
+            .body("properties.description", equalTo("Too many transactions"));
+    }
+
+    @Test
+    void requiredMembersOfTheWrongTypeAreRefused() {
+        List<String> invalid = List.of(
+            MINIMAL_BODY.replace("\"enabled\":true", "\"enabled\":\"yes\""),
+            MINIMAL_BODY.replace("\"evaluationFrequency\":\"PT5M\"", "\"evaluationFrequency\":5"),
+            MINIMAL_BODY.replace("\"windowSize\":\"PT15M\"", "\"windowSize\":\"15 minutes\""),
+            MINIMAL_BODY.replace("\"scopes\":[\"" + STORAGE_ID + "\"]", "\"scopes\":[{\"id\":\"x\"}]"),
+            MINIMAL_BODY.replace("\"scopes\":[\"" + STORAGE_ID + "\"]", "\"scopes\":[\" \"]"),
+            MINIMAL_BODY.replace("\"odata.type\":\"Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria\"",
+                "\"odata.type\":7"));
+        for (String body : invalid) {
+            given().contentType(ContentType.JSON).body(body)
+                .when().put(GROUP + "/rule" + API)
+                .then().statusCode(400).body("error.code", equalTo("BadRequest"));
+        }
+        given().when().get(GROUP + "/rule" + API).then().statusCode(404);
+    }
+
+    @Test
+    void propertiesOrTagsThatAreNotObjectsAreRefused() {
+        given().contentType(ContentType.JSON).body(MINIMAL_BODY.replace("{\"location\":\"global\",",
+                "{\"location\":\"global\",\"tags\":[\"env\"],"))
+            .when().put(GROUP + "/rule" + API)
+            .then().statusCode(400).body("error.message", equalTo("The property 'tags' must be an object."));
+
+        put("rule", AZURERM_BODY);
+        String updated = given().when().get(GROUP + "/rule" + API).then().statusCode(200)
+            .extract().path("properties.lastUpdatedTime");
+        given().contentType(ContentType.JSON).body("{\"properties\":[],\"tags\":[]}")
+            .when().patch(GROUP + "/rule" + API)
+            .then().statusCode(400).body("error.message", equalTo("The property 'properties' must be an object."));
+        given().contentType(ContentType.JSON).body("{\"tags\":\"none\"}")
+            .when().patch(GROUP + "/rule" + API)
+            .then().statusCode(400).body("error.message", equalTo("The property 'tags' must be an object."));
+        given().when().get(GROUP + "/rule" + API)
+            .then().statusCode(200)
+            .body("tags.env", equalTo("test"))
+            .body("properties.lastUpdatedTime", equalTo(updated));
+    }
+
+    @Test
+    void aPatchWithEmptyTagsClearsThem() {
+        put("rule", AZURERM_BODY);
+
+        given().contentType(ContentType.JSON).body("{\"tags\":{}}")
+            .when().patch(GROUP + "/rule" + API)
+            .then().statusCode(200).body("tags.size()", equalTo(0));
     }
 
     @Test

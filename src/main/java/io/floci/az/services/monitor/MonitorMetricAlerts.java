@@ -11,10 +11,13 @@ import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +37,8 @@ class MonitorMetricAlerts {
     /** The members {@code MetricAlertProperties} requires. */
     private static final List<String> REQUIRED = List.of("severity", "enabled", "scopes", "evaluationFrequency",
         "windowSize", "criteria");
+    /** The members of a request body that must be JSON objects when they are sent. */
+    private static final List<String> OBJECT_MEMBERS = List.of("properties", "tags");
     private static final String LOCATION = "global";
     private static final int MAX_SEVERITY = 4;
 
@@ -56,14 +61,21 @@ class MonitorMetricAlerts {
                 .map(rule -> ok(rule.value()))
                 .orElseGet(() -> notFound(id));
             case "PATCH" -> patch(req, id);
-            case "DELETE" -> rules.delete(id).isPresent() ? Response.ok().build() : Response.noContent().build();
+            case "DELETE" -> delete(id);
             default -> Response.status(405).build();
         };
     }
 
-    /** {@code MetricAlerts_CreateOrUpdate}: the rule as sent, with the read-only members Azure fills in. */
-    private Response put(AzureRequest req, ArmResourceId id) {
+    /**
+     * {@code MetricAlerts_CreateOrUpdate}: the rule as sent, with the read-only members Azure fills in. Every write
+     * holds this object's lock, so a PATCH's read, merge and write is one step against PUT and DELETE.
+     */
+    private synchronized Response put(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
+        Response malformed = malformed(body);
+        if (malformed != null) {
+            return malformed;
+        }
         Map<String, Object> properties = properties(body);
         Response invalid = validate(properties);
         if (invalid != null) {
@@ -82,23 +94,40 @@ class MonitorMetricAlerts {
      */
     private synchronized Response patch(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
-        Map<String, Object> sent = properties(body);
-        Map<String, Object> sentTags = tags(body);
-        if (rules.get(id).isEmpty()) {
+        Response malformed = malformed(body);
+        if (malformed != null) {
+            return malformed;
+        }
+        Optional<ArmResourceStore.Stored<Map<String, Object>>> current = rules.get(id);
+        if (current.isEmpty()) {
             return notFound(id);
         }
-        Map<String, Object> merged = new LinkedHashMap<>(ArmJson.cast(rules.get(id).orElseThrow().value()
-            .get("properties")));
-        merged.putAll(sent);
+        Map<String, Object> existing = current.get().value();
+        Map<String, Object> merged = new LinkedHashMap<>(ArmJson.cast(existing.get("properties")));
+        merged.putAll(properties(body));
         Response invalid = validate(merged);
         if (invalid != null) {
             return invalid;
         }
-        return rules.update(id, existing -> document(String.valueOf(existing.get("id")),
-                String.valueOf(existing.get("name")),
-                sentTags != null ? sentTags : existingTags(existing), merged))
-            .map(rule -> ok(rule.value()))
-            .orElseGet(() -> notFound(id));
+        Map<String, Object> sentTags = tags(body);
+        return ok(rules.put(document(String.valueOf(existing.get("id")), String.valueOf(existing.get("name")),
+            sentTags != null ? sentTags : existingTags(existing), merged)).value());
+    }
+
+    /** {@code MetricAlerts_Delete}: 200 when a rule was deleted, 204 when there was none. */
+    private synchronized Response delete(ArmResourceId id) {
+        return rules.delete(id).isPresent() ? Response.ok().build() : Response.noContent().build();
+    }
+
+    /** A {@code 400 BadRequest} when {@code properties} or {@code tags} is sent but is not an object, else null. */
+    private static Response malformed(Map<String, Object> body) {
+        for (String member : OBJECT_MEMBERS) {
+            Object value = body.get(member);
+            if (value != null && !(value instanceof Map<?, ?>)) {
+                return badRequest("The property '" + member + "' must be an object.");
+            }
+        }
+        return null;
     }
 
     /** A {@code 400 BadRequest} naming the first required member missing or invalid, or null when there is none. */
@@ -108,17 +137,51 @@ class MonitorMetricAlerts {
                 return badRequest("The property '" + member + "' is required.");
             }
         }
-        if (!(properties.get("severity") instanceof Number severity)
-            || severity.intValue() < 0 || severity.intValue() > MAX_SEVERITY) {
+        if (!isSeverity(properties.get("severity"))) {
             return badRequest("The property 'severity' must be an integer from 0 to " + MAX_SEVERITY + ".");
         }
-        if (!(properties.get("scopes") instanceof List<?> scopes) || scopes.isEmpty()) {
-            return badRequest("The property 'scopes' must name at least one resource.");
+        if (!(properties.get("enabled") instanceof Boolean)) {
+            return badRequest("The property 'enabled' must be true or false.");
         }
-        if (!(properties.get("criteria") instanceof Map<?, ?> criteria) || criteria.get("odata.type") == null) {
+        for (String member : List.of("evaluationFrequency", "windowSize")) {
+            if (!isDuration(properties.get(member))) {
+                return badRequest("The property '" + member + "' must be an ISO 8601 duration, such as PT5M.");
+            }
+        }
+        if (!(properties.get("scopes") instanceof List<?> scopes) || scopes.isEmpty()
+            || !scopes.stream().allMatch(MonitorMetricAlerts::isNonBlankString)) {
+            return badRequest("The property 'scopes' must name at least one resource id.");
+        }
+        if (!(properties.get("criteria") instanceof Map<?, ?> criteria) || !isNonBlankString(criteria.get("odata.type"))) {
             return badRequest("The property 'criteria' must carry an 'odata.type'.");
         }
         return null;
+    }
+
+    /** A whole number from 0 to 4. Compared without narrowing, so neither a fraction nor a wrapped value passes. */
+    private static boolean isSeverity(Object value) {
+        return switch (value) {
+            case Integer severity -> severity >= 0 && severity <= MAX_SEVERITY;
+            case Long severity -> severity >= 0 && severity <= MAX_SEVERITY;
+            case null, default -> false;
+        };
+    }
+
+    private static boolean isDuration(Object value) {
+        if (!(value instanceof String text)) {
+            return false;
+        }
+        try {
+            Duration.parse(text);
+            return true;
+        } catch (DateTimeParseException expected) {
+            // Not an ISO 8601 duration: the caller answers 400.
+            return false;
+        }
+    }
+
+    private static boolean isNonBlankString(Object value) {
+        return value instanceof String text && !text.isBlank();
     }
 
     /**
@@ -152,7 +215,7 @@ class MonitorMetricAlerts {
         return list(scope).stream().map(ArmResources::indexEntry).toList();
     }
 
-    void clear() {
+    synchronized void clear() {
         rules.clear();
     }
 
