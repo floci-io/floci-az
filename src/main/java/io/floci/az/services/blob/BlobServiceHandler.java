@@ -140,6 +140,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final EmulatorConfig config;
     private final Map<String, Boolean> hierarchicalNamespaceOverrides = new ConcurrentHashMap<>();
     private final Map<String, String> accountAccessTiers = new ConcurrentHashMap<>();
+    /** Accounts whose ARM {@code allowBlobPublicAccess} is {@code false}, lowercased: no container there is public. */
+    private final Set<String> publicAccessDisallowedAccounts = ConcurrentHashMap.newKeySet();
 
     private final UserDelegationKeyService userDelegationKeyService;
     private final StorageSasAuthorization sasAuthorization;
@@ -643,6 +645,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
         Optional<String> level = publicAccessLevelOf(request.headers().getHeaderString("x-ms-blob-public-access"));
+        if (level.isPresent() && !publicAccessAllowed(request.accountName())) {
+            return publicAccessNotPermitted();
+        }
         String key = nsKey(request.accountName(), containerName);
         return leaseService.exclusively(() -> {
             Optional<StoredObject> current = readContainer(key);
@@ -684,6 +689,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return authorizeRead(request, containerName, null);
     }
 
+    /** Setting a public access level on a container of an account whose {@code allowBlobPublicAccess} is false. */
+    private static Response publicAccessNotPermitted() {
+        return new AzureErrorResponse("PublicAccessNotPermitted", "Public access is not permitted on this storage account.")
+                .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
+    }
+
     private static Response containerNotFound() {
         return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                 .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -693,6 +704,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Response authFailure = authorizeCreate(request, containerName, null);
         if (authFailure != null) {
             return authFailure;
+        }
+        String publicAccess = request.headers().getHeaderString("x-ms-blob-public-access");
+        if (publicAccessLevelOf(publicAccess).isPresent() && !publicAccessAllowed(request.accountName())) {
+            return publicAccessNotPermitted();
         }
         String key = nsKey(request.accountName(), containerName);
         // Check-and-create must share the lease monitor, or a create that
@@ -704,8 +719,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("ContainerAlreadyExists", "The specified container already exists.")
                         .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
             }
-            StoredObject container = newContainerRecord(
-                    request.headers().getHeaderString("x-ms-blob-public-access"));
+            StoredObject container = newContainerRecord(publicAccess);
             store.put(key, container);
             return Response.status(Response.Status.CREATED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(container.lastModified()))
@@ -823,7 +837,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         k.substring(NS_PREFIX.length() + request.accountName().length() + 1),
                         new BlobModels.ContainerProperties(
                                 RFC1123_DATE_TIME.format(effectiveLastModified(container)),
-                                effectiveEtag(container, k)))).stream())
+                                effectiveEtag(container, k),
+                                container.metadata().get(PUBLIC_ACCESS_KEY)))).stream())
                 .collect(Collectors.toList());
 
         BlobModels.ContainerListResponse response = new BlobModels.ContainerListResponse(
@@ -4669,37 +4684,96 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             leaseService.clear();
             hierarchicalNamespaceOverrides.clear();
             accountAccessTiers.clear();
+            publicAccessDisallowedAccounts.clear();
         });
     }
 
     /**
      * Creates the container when it does not exist, for the ARM container resource. An existing container
-     * keeps its record, so its ETag, Last-Modified and Data Lake properties stay as they are.
+     * keeps its record, so its ETag, Last-Modified and Data Lake properties stay as they are, unless the call
+     * changes its public access level.
+     *
+     * @param publicAccess the level to store ({@code blob}, {@code container}, anything else private), or
+     *                     {@code null} to leave an existing container's level as it is
      */
-    public ContainerVersion ensureContainer(String accountName, String containerName) {
+    public ContainerVersion ensureContainer(String accountName, String containerName, String publicAccess) {
         String key = nsKey(accountName, containerName);
         AtomicReference<ContainerVersion> version = new AtomicReference<>();
         leaseService.exclusively(() -> {
             Optional<StoredObject> existing = readContainer(key);
-            StoredObject container = existing.orElseGet(this::newContainerRecord);
             if (existing.isEmpty()) {
-                store.put(key, container);
+                StoredObject created = newContainerRecord(publicAccess);
+                store.put(key, created);
+                version.set(containerVersion(key, created, true));
+                return;
             }
-            version.set(new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container),
-                    existing.isEmpty()));
+            StoredObject container = withPublicAccess(key, existing.get(), publicAccess);
+            version.set(containerVersion(key, container, false));
         });
         return version.get();
     }
 
-    /** The container's ETag and Last-Modified, for the ARM container resource; empty when it does not exist. */
-    public Optional<ContainerVersion> containerVersion(String accountName, String containerName) {
+    /**
+     * Sets an existing container's public access level, for an ARM container update; empty when there is no such
+     * container. A {@code null} level leaves it as it is.
+     */
+    public Optional<ContainerVersion> updateContainerPublicAccess(String accountName, String containerName,
+                                                                  String publicAccess) {
         String key = nsKey(accountName, containerName);
-        return readContainer(key).map(container ->
-                new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container), false));
+        AtomicReference<ContainerVersion> version = new AtomicReference<>();
+        leaseService.exclusively(() -> readContainer(key).ifPresent(existing ->
+                version.set(containerVersion(key, withPublicAccess(key, existing, publicAccess), false))));
+        return Optional.ofNullable(version.get());
     }
 
-    /** A container's ETag and Last-Modified, and whether the call that answered them created it. */
-    public record ContainerVersion(String etag, Instant lastModified, boolean created) {}
+    /**
+     * The container record with {@code publicAccess} as its level, stored with a new ETag and Last-Modified when
+     * that changes the level. Every other piece of the record, the stored access policies too, stays.
+     */
+    private StoredObject withPublicAccess(String key, StoredObject container, String publicAccess) {
+        if (publicAccess == null) {
+            return container;
+        }
+        Optional<String> level = publicAccessLevelOf(publicAccess);
+        String current = container.metadata().get(PUBLIC_ACCESS_KEY);
+        if (Objects.equals(current, level.orElse(null))) {
+            return container;
+        }
+        Map<String, String> metadata = new HashMap<>(container.metadata());
+        metadata.remove(PUBLIC_ACCESS_KEY);
+        level.ifPresent(value -> metadata.put(PUBLIC_ACCESS_KEY, value));
+        StoredObject updated = new StoredObject(container.key(), container.data(), metadata, Instant.now(),
+                etags.next());
+        store.put(key, updated);
+        return updated;
+    }
+
+    /** The container's ETag, Last-Modified and level, for the ARM container resource; empty when it does not exist. */
+    public Optional<ContainerVersion> containerVersion(String accountName, String containerName) {
+        String key = nsKey(accountName, containerName);
+        return readContainer(key).map(container -> containerVersion(key, container, false));
+    }
+
+    /** Every container of the account by name, in name order, for the ARM container list. */
+    public List<String> containerNames(String accountName) {
+        String prefix = NS_PREFIX + accountName + "/";
+        return store.keys().stream()
+                .filter(k -> k.startsWith(prefix))
+                .map(k -> k.substring(prefix.length()))
+                .sorted()
+                .toList();
+    }
+
+    private ContainerVersion containerVersion(String key, StoredObject container, boolean created) {
+        return new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container), created,
+                container.metadata().get(PUBLIC_ACCESS_KEY));
+    }
+
+    /**
+     * A container's ETag and Last-Modified, whether the call that answered them created it, and its stored public
+     * access level ({@code blob} or {@code container}, {@code null} when private).
+     */
+    public record ContainerVersion(String etag, Instant lastModified, boolean created, String publicAccess) {}
 
     /**
      * Reads a container's record. A record stored without an ETag or Last-Modified gets both once, here, so
@@ -4752,8 +4826,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return Optional.of(level);
     }
 
-    /** The public access level a container was created with; empty when it is private or does not exist. */
+    /**
+     * The public access level that lets an anonymous caller in: the container's stored level, or empty when it is
+     * private, does not exist, or its account's {@code allowBlobPublicAccess} is false. That setting overrides every
+     * container of the account but leaves their stored levels as they are.
+     */
     private Optional<String> publicAccessLevel(String accountName, String containerName) {
+        if (!publicAccessAllowed(accountName)) {
+            return Optional.empty();
+        }
         return readContainer(nsKey(accountName, containerName))
                 .map(container -> container.metadata().get(PUBLIC_ACCESS_KEY));
     }
@@ -4798,6 +4879,24 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     public void removeAccountAccessTier(String accountName) {
         accountAccessTiers.remove(accountName.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * The account's ARM {@code allowBlobPublicAccess}. Only {@code false} turns public access off; an account with no
+     * ARM resource, or one that leaves the property unset, keeps it on.
+     */
+    public void setAllowBlobPublicAccess(String accountName, boolean allowed) {
+        String account = accountName.toLowerCase(Locale.ROOT);
+        if (allowed) {
+            publicAccessDisallowedAccounts.remove(account);
+            return;
+        }
+        publicAccessDisallowedAccounts.add(account);
+    }
+
+    /** Whether a container of this account may have a public access level and serve anonymous reads with it. */
+    public boolean publicAccessAllowed(String accountName) {
+        return !publicAccessDisallowedAccounts.contains(accountName.toLowerCase(Locale.ROOT));
     }
 
     private String accountAccessTier(String accountName) {

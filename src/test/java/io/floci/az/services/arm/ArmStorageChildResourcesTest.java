@@ -17,9 +17,11 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -166,6 +168,76 @@ class ArmStorageChildResourcesTest {
             .when().head("/withprops?resource=filesystem").then().statusCode(200)
             .header("ETag", equalTo(etag))
             .header("x-ms-properties", equalTo("a2V5PXZhbHVl"));
+    }
+
+    @Test
+    void anArmLevelShowsOnTheDataPlane() {
+        String container = ACCOUNT + "/blobServices/default/containers/armlevel" + API;
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Container\"}}")
+            .when().put(container).then().statusCode(201)
+            .body("properties.publicAccess", equalTo("Container"));
+        given().when().get("/childacct/armlevel?restype=container&comp=acl").then().statusCode(200)
+            .header("x-ms-blob-public-access", "container");
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"None\"}}")
+            .when().put(container).then().statusCode(200)
+            .body("properties.publicAccess", equalTo("None"));
+        given().when().get("/childacct/armlevel?restype=container").then().statusCode(200)
+            .header("x-ms-blob-public-access", nullValue());
+    }
+
+    @Test
+    void theContainerListAnswersEveryContainerWithItsLevel() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/listacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().when().put("/listacct/a-private?restype=container").then().statusCode(201);
+        given().header("x-ms-blob-public-access", "blob")
+            .when().put("/listacct/b-public?restype=container").then().statusCode(201);
+
+        given().when().get(account + "/blobServices/default/containers" + API).then().statusCode(200)
+            .body("value.size()", equalTo(2))
+            .body("value[0].name", equalTo("a-private"))
+            .body("value[0].properties.publicAccess", equalTo("None"))
+            .body("value[1].name", equalTo("b-public"))
+            .body("value[1].id", endsWith("/blobServices/default/containers/b-public"))
+            .body("value[1].properties.publicAccess", equalTo("Blob"));
+
+        given().when().delete(account + API).then().statusCode(200);
+    }
+
+    @Test
+    void anAccountThatDisallowsPublicAccessRefusesEveryPublicLevel() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/nopublicacct";
+        String container = account + "/blobServices/default/containers/";
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+            .when().put(account + API).then().statusCode(200);
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+            .when().put(container + "refused" + API).then().statusCode(409)
+            .body("error.code", equalTo("PublicAccessNotPermitted"));
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"None\"}}")
+            .when().put(container + "private" + API).then().statusCode(201);
+        given().header("x-ms-blob-public-access", "blob")
+            .when().put("/nopublicacct/dataplane?restype=container").then().statusCode(409)
+            .header("x-ms-error-code", "PublicAccessNotPermitted");
+        given().header("x-ms-blob-public-access", "container")
+            .when().put("/nopublicacct/private?restype=container&comp=acl").then().statusCode(409)
+            .header("x-ms-error-code", "PublicAccessNotPermitted");
+
+        given().contentType("application/json").body("{\"properties\":{\"allowBlobPublicAccess\":true}}")
+            .when().patch(account + API).then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Container\"}}")
+            .when().patch(container + "private" + API).then().statusCode(200)
+            .body("properties.publicAccess", equalTo("Container"));
+        given().when().get("/nopublicacct/private?restype=container").then().statusCode(200)
+            .header("x-ms-blob-public-access", "container");
+
+        given().when().delete(account + API).then().statusCode(200);
     }
 
     @Test

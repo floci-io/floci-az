@@ -16,6 +16,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -29,6 +30,9 @@ class BlobContainerAclTest {
     private static final String BASE = "/devstoreaccount1/" + CONTAINER;
     private static final String ACL = BASE + "?restype=container&comp=acl";
     private static final String VERSION = "2020-12-06";
+    private static final String ARM_CONTAINERS = "/subscriptions/sub-acl/resourceGroups/rg-acl"
+            + "/providers/Microsoft.Storage/storageAccounts/devstoreaccount1/blobServices/default/containers/";
+    private static final String ARM_API = "?api-version=2023-01-01";
 
     @BeforeEach
     void setup() {
@@ -61,6 +65,50 @@ class BlobContainerAclTest {
         given().get(ACL).then().statusCode(200)
                 .header("x-ms-blob-public-access", nullValue())
                 .body(not(containsString("<Id>")));
+    }
+
+    @Test
+    void listContainersReportsEachPublicLevelAndLeavesItOutForAPrivateContainer() {
+        given().header("x-ms-blob-public-access", "container").put(ACL).then().statusCode(200);
+        given().header("x-ms-blob-public-access", "blob")
+                .put("/devstoreaccount1/acl-blob?restype=container").then().statusCode(201);
+        given().put("/devstoreaccount1/acl-private?restype=container").then().statusCode(201);
+
+        given().get("/devstoreaccount1?comp=list").then().statusCode(200)
+                .body(matchesPattern(publicAccessOf(CONTAINER, "container")))
+                .body(matchesPattern(publicAccessOf("acl-blob", "blob")))
+                .body(not(matchesPattern(publicAccessOf("acl-private", "[a-z]*"))))
+                .body(containsString("<Name>acl-private</Name>"));
+    }
+
+    @Test
+    void aLevelSetOnTheDataPlaneShowsInTheArmContainer() {
+        given().header("x-ms-blob-public-access", "container").put(ACL).then().statusCode(200);
+
+        given().get(ARM_CONTAINERS + CONTAINER + ARM_API).then().statusCode(200)
+                .body("properties.publicAccess", equalTo("Container"));
+
+        given().put(ACL).then().statusCode(200);
+
+        given().get(ARM_CONTAINERS + CONTAINER + ARM_API).then().statusCode(200)
+                .body("properties.publicAccess", equalTo("None"));
+    }
+
+    @Test
+    void anArmPatchSetsTheLevelAndKeepsTheStoredPolicies() {
+        given().body(policies(policy("p1", "r", future()))).put(ACL).then().statusCode(200);
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+                .patch(ARM_CONTAINERS + CONTAINER + ARM_API).then().statusCode(200)
+                .body("properties.publicAccess", equalTo("Blob"));
+
+        given().get(ACL).then().statusCode(200)
+                .header("x-ms-blob-public-access", "blob")
+                .body(containsString("<Id>p1</Id>"));
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+                .patch(ARM_CONTAINERS + "missing" + ARM_API).then().statusCode(404);
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Everyone\"}}")
+                .put(ARM_CONTAINERS + CONTAINER + ARM_API).then().statusCode(400);
     }
 
     @Test
@@ -163,6 +211,12 @@ class BlobContainerAclTest {
 
         given().queryParams(sas).get(BASE + "/file").then().statusCode(403)
                 .header("x-ms-error-code", "AuthenticationFailed");
+    }
+
+    /** A List Containers body in which {@code name}'s properties hold {@code level} as its public access. */
+    private static String publicAccessOf(String name, String level) {
+        return "(?s).*<Name>" + name + "</Name><Properties>(?:(?!</Properties>).)*<PublicAccess>" + level
+                + "</PublicAccess>.*";
     }
 
     private static String policies(String entries) {

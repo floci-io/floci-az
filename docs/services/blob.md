@@ -13,7 +13,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 ## Features
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
-  `409 ContainerAlreadyExists`
+  `409 ContainerAlreadyExists`. List Containers reports each container's public access level as
+  `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container
 - **Container ACL**: Get and Set Container ACL (`?restype=container&comp=acl`) keep the public access
   level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header
   makes the container private, and an empty body removes every policy. Only the account owner (Shared
@@ -274,15 +275,23 @@ runs:
 | None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
 
 A container's public access level is the `x-ms-blob-public-access` header of Create Container or of the
-latest Set Container ACL (`blob` or `container`; any other value or none makes it private). Both store it
-and Get Container Properties and Get Container ACL return it whether or not the switch is on; only the
-refusals depend on the switch:
+latest Set Container ACL (`blob` or `container`; any other value or none makes it private), or the
+`properties.publicAccess` (`None`, `Blob`, `Container`) of the ARM container resource
+(`Microsoft.Storage/storageAccounts/blobServices/containers`, PUT or PATCH). All of them write the same stored
+level, so Get Container Properties, Get Container ACL, List Containers and the ARM container GET and list read
+back what either plane set, whether or not the switch is on; only the refusals depend on the switch:
 
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
 | none (private) | nothing |
 | `blob` | a blob's content and properties (no `comp`) |
 | `container` | as `blob`, plus the container's properties and List Blobs |
+
+An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
+Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or
+`Container`, get `409 PublicAccessNotPermitted`, and with the switch an anonymous request to any of its
+containers is refused as for a private one. Containers keep their stored level and serve it again once the
+property is `true`. An account with no ARM resource, or one that leaves the property unset, allows public levels.
 
 With the switch, each sub-request of a Blob Batch is checked with its own credential: its own `Authorization`
 header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the
@@ -315,8 +324,10 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   default any well-formed `Authorization` header is honored, and floci-az only records which
   account key signed it. See [Account keys](#account-keys).
 - **Anonymous requests are served by default**, private container or not. `parity-overrides.strict-storage-access`
-  turns the [access checks](#access-checks) on. List Containers and the ARM container resource
-  (`publicAccess`) do not report the public access level.
+  turns the [access checks](#access-checks) on. Under an account whose `allowBlobPublicAccess` is `false`, an
+  anonymous request gets the private container's `403 AuthorizationFailure`, where Azure answers `401`, `409` or
+  `404` depending on the request's version. Azure's default for a new account (public access off) is not
+  applied: unset means allowed.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for

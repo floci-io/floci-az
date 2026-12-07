@@ -51,6 +51,9 @@ class BlobStrictStorageAccessTest {
             "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
     private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2025-01-05";
+    private static final String ARM_CONTAINERS = "/subscriptions/sub-strict/resourceGroups/rg-strict"
+            + "/providers/Microsoft.Storage/storageAccounts/" + ACCOUNT + "/blobServices/default/containers/";
+    private static final String ARM_API = "?api-version=2023-01-01";
 
     @Inject
     UserDelegationKeyMaterial keyMaterial;
@@ -193,6 +196,25 @@ class BlobStrictStorageAccessTest {
         given().get("/" + ACCOUNT + "/pub-cont?restype=container").then().statusCode(200)
                 .header("x-ms-blob-public-access", "container");
         given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+    }
+
+    @Test
+    void aBlobLevelSetThroughArmAllowsAnonymousBlobReads() {
+        createContainer("arm-pub", null);
+        putBlob("arm-pub", "a.txt", "hello");
+        given().get("/" + ACCOUNT + "/arm-pub/a.txt").then().statusCode(403);
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+                .put(ARM_CONTAINERS + "arm-pub" + ARM_API).then().statusCode(200)
+                .body("properties.publicAccess", equalTo("Blob"));
+
+        given().get("/" + ACCOUNT + "/arm-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+        given().get("/" + ACCOUNT + "/arm-pub?restype=container&comp=list").then().statusCode(403);
+        signed("GET", "/arm-pub", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/arm-pub?restype=container&comp=acl").then().statusCode(200)
+                .header("x-ms-blob-public-access", "blob");
+        given().get(ARM_CONTAINERS + "arm-pub" + ARM_API).then().statusCode(200)
+                .body("properties.publicAccess", equalTo("Blob"));
     }
 
     @Test

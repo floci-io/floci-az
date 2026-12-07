@@ -107,6 +107,12 @@ what it names onto the account: `tags`, `sku`, `kind` and the properties `Storag
 a client change, such as `minimumTlsVersion`, `networkAcls` or `encryption`. The rest of the account is
 kept. `identity`, `zones` and `placement` are not modelled, on a `PUT` or a `PATCH`.
 
+A blob container under the account (`.../storageAccounts/{name}/blobServices/default/containers/{container}`,
+`PUT`, `PATCH`, `GET`, `DELETE`, and `GET` of the collection to list them) is the data-plane container itself. Its
+`properties.publicAccess` (`None`, `Blob`, `Container`) is the container's public access level, so a level set
+here shows in the Blob data plane and the other way round. An account with `allowBlobPublicAccess: false` refuses
+`Blob` and `Container` with `409 PublicAccessNotPermitted` (see [Blob access checks](blob.md#access-checks)).
+
 ## Quickstart
 
 Point Terraform at the emulator with a minimal `azurerm` provider block (see the
