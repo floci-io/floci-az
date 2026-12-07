@@ -107,7 +107,8 @@ public class BlobAccessGate {
 
     /**
      * The account SAS permissions, any one of which will do, for the operations that have no permission check of
-     * their own: Get and Set Blob Service Properties ({@code r}, {@code w}), Lease Blob ({@code w} or {@code d}) and
+     * their own: Get and Set Blob Service Properties ({@code r}, {@code w}), Lease Blob ({@code w}; a break also takes
+     * {@code d}, as Azurite's account SAS table has it) and
      * a Data Lake rename, which writes the new path and removes the old one (create or write, and delete). Empty for
      * every other operation, which checks its permission where it runs.
      */
@@ -126,10 +127,13 @@ public class BlobAccessGate {
         if (rename && BlobServiceHandler.isDataLakeRequest(request)) {
             return new String[] {"cd", "wd"};
         }
-        if ("lease".equals(query.get("comp"))) {
+        if (!"lease".equals(query.get("comp"))) {
+            return new String[0];
+        }
+        if ("break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"))) {
             return new String[] {"w", "d"};
         }
-        return new String[0];
+        return new String[] {"w"};
     }
 
     /**

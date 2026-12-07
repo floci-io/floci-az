@@ -333,8 +333,14 @@ class BlobStrictStorageAccessTest {
         given().queryParams(accountSas("o", "rcl")).header("x-ms-lease-action", "acquire")
                 .header("x-ms-lease-duration", "15").put(blob + "?comp=lease")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("o", "d")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(blob + "?comp=lease")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("o", "w")).header("x-ms-lease-action", "acquire")
                 .header("x-ms-lease-duration", "15").put(blob + "?comp=lease").then().statusCode(201);
+        given().queryParams(accountSas("o", "rl")).header("x-ms-lease-action", "break")
+                .put(blob + "?comp=lease")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("o", "d")).header("x-ms-lease-action", "break")
                 .put(blob + "?comp=lease").then().statusCode(202);
         given().queryParams(accountSas("o", "wl")).get(blob)

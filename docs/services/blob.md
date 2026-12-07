@@ -302,7 +302,8 @@ account, or anonymously when the source container's public access level allows i
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
-Set Blob Service Properties `w`, Lease Blob `w` or `d`, and a Data Lake rename `c` or `w` together with `d`. A
+Set Blob Service Properties `w`, Lease Blob `w` (a break also takes `d`, as in Azurite's account SAS table), and a
+Data Lake rename `c` or `w` together with `d`. A
 service or user delegation SAS is checked for the same two blob operations, following Azure's service SAS
 permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) on the destination and on the source. The source is checked with the SAS
