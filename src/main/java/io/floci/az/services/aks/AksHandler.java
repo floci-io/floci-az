@@ -659,9 +659,15 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     /**
      * The {@code networkProfile} Azure returns for the one a request sent: the request's settings, with the defaults
      * the ManagedClusters spec declares ({@code podCidr}, {@code serviceCidr}, {@code dnsServiceIP},
-     * {@code outboundType}) and those its examples show for a request that leaves them out ({@code kubenet}, a
-     * {@code standard} load balancer, IPv4). Pods take addresses from {@code podCidr} only with kubenet or Azure CNI
-     * Overlay; plain Azure CNI gives them VNet addresses, so it gets no pod CIDR.
+     * {@code outboundType}) and those its examples show for a request that leaves them out (a {@code standard} load
+     * balancer, IPv4). Pods take addresses from {@code podCidr} only with kubenet or Azure CNI Overlay; plain Azure
+     * CNI gives them VNet addresses, so it gets no pod CIDR.
+     *
+     * <p>The spec declares no plugin default. A create that names no plugin gets Azure CNI Overlay with the Azure
+     * dataplane, as the AKS help documents ({@code --network-plugin} "Defaults to azure") and as every
+     * {@code az aks create} recording since February 2025 returns (earlier ones returned {@code kubenet}). The
+     * recordings also show an {@code azure} plugin getting the {@code azure} dataplane when it names none, and a
+     * cluster without a network policy getting {@code none}, or {@code cilium} on the cilium dataplane.
      *
      * <p>Each CIDR comes as a pair, {@code podCidr}/{@code podCidrs} and {@code serviceCidr}/{@code serviceCidrs},
      * which Azure keeps in step (the DualStackNetworking example). An empty list counts as absent (azurerm sends
@@ -673,8 +679,16 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         Map<String, Object> profile = requested != null && requested.isObject()
                 ? new LinkedHashMap<>(MAPPER.convertValue(requested, Map.class))
                 : new LinkedHashMap<>();
-        String plugin = profile.get("networkPlugin") instanceof String s && !s.isBlank() ? s : "kubenet";
-        profile.put("networkPlugin", plugin);
+        if (!(profile.get("networkPlugin") instanceof String s && !s.isBlank())) {
+            profile.put("networkPlugin", "azure");
+            profile.putIfAbsent("networkPluginMode", "overlay");
+        }
+        String plugin = (String) profile.get("networkPlugin");
+        if ("azure".equalsIgnoreCase(plugin)) {
+            profile.putIfAbsent("networkDataplane", "azure");
+        }
+        boolean cilium = "cilium".equalsIgnoreCase(String.valueOf(profile.get("networkDataplane")));
+        profile.putIfAbsent("networkPolicy", cilium ? "cilium" : "none");
         boolean overlay = "overlay".equalsIgnoreCase(String.valueOf(profile.get("networkPluginMode")));
         boolean podRange = "kubenet".equalsIgnoreCase(plugin) || overlay;
         cidrPair(profile, "podCidr", "podCidrs", podRange ? DEFAULT_POD_CIDR : null);

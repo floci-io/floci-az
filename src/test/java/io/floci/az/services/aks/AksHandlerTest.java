@@ -408,7 +408,7 @@ class AksHandlerTest {
     }
 
     @Test
-    @DisplayName("A cluster created without networkProfile gets Azure's kubenet defaults; plain Azure CNI gets no pod CIDR")
+    @DisplayName("A cluster created without networkProfile gets Azure CNI Overlay; plain Azure CNI gets no pod CIDR")
     void networkProfileDefaults() {
         given()
             .contentType("application/json")
@@ -417,7 +417,10 @@ class AksHandlerTest {
                 """)
             .when().put(BASE + "/managedClusters/plain?api-version=2025-07-01")
             .then().statusCode(201)
-            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile.networkPluginMode", equalTo("overlay"))
+            .body("properties.networkProfile.networkDataplane", equalTo("azure"))
+            .body("properties.networkProfile.networkPolicy", equalTo("none"))
             .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"))
             .body("properties.networkProfile.outboundType", equalTo("loadBalancer"))
             .body("properties.networkProfile.loadBalancerSku", equalTo("standard"));
@@ -431,10 +434,52 @@ class AksHandlerTest {
             .when().put(BASE + "/managedClusters/cni?api-version=2025-07-01")
             .then().statusCode(201)
             .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile", not(hasKey("networkPluginMode")))
+            .body("properties.networkProfile.networkDataplane", equalTo("azure"))
             .body("properties.networkProfile.podCidr", nullValue())
             .body("properties.networkProfile.serviceCidr", equalTo("10.1.0.0/16"))
             .body("properties.networkProfile.serviceCidrs", contains("10.1.0.0/16"))
             .body("properties.networkProfile.dnsServiceIP", equalTo("10.1.0.10"));
+    }
+
+    @Test
+    @DisplayName("networkProfile fills in the dataplane and network policy Azure returns for the plugin sent")
+    void networkProfilePluginDefaults() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "kn",
+                  "networkProfile": {"networkPlugin": "kubenet"}}}
+                """)
+            .when().put(BASE + "/managedClusters/kn?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile", not(hasKey("networkPluginMode")))
+            .body("properties.networkProfile", not(hasKey("networkDataplane")))
+            .body("properties.networkProfile.networkPolicy", equalTo("none"))
+            .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"));
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "cilium",
+                  "networkProfile": {"networkPlugin": "azure", "networkPluginMode": "overlay",
+                    "networkDataplane": "cilium"}}}
+                """)
+            .when().put(BASE + "/managedClusters/cilium?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkDataplane", equalTo("cilium"))
+            .body("properties.networkProfile.networkPolicy", equalTo("cilium"));
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "calico",
+                  "networkProfile": {"networkPlugin": "azure", "networkPolicy": "calico"}}}
+                """)
+            .when().put(BASE + "/managedClusters/calico?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPolicy", equalTo("calico"));
     }
 
     @Test
