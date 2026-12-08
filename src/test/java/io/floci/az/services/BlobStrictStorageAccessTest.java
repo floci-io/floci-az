@@ -743,6 +743,10 @@ class BlobStrictStorageAccessTest {
         given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
         signed("GET", "/no-pub/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/no-pub/a.txt")
                 .then().statusCode(200);
+
+        given().contentType("application/json").body("{\"properties\":{\"allowBlobPublicAccess\":true}}")
+                .patch(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
     }
 
     /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */

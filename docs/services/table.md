@@ -99,7 +99,8 @@ from `parity: strict`) every request needs a credential the service accepts befo
 A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`. A replace
 or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. When the SAS
 sets a key range (`spk`, `srk`, `epk`, `erk`, inclusive), a point operation, an insert and every write in a
-`$batch` must name keys inside it, else `403 AuthorizationFailure`.
+`$batch` must name keys inside it, else `403 AuthorizationFailure`. A query returns only the entities inside the
+range that match its filter.
 
 An account SAS needs the permission Azure's account SAS table gives each operation: Get Table Service Properties
 `r`, Set Table Service Properties `w`, Query Tables `l`, Create Table `c` or `w`, Delete Table `d`, and for
@@ -112,10 +113,9 @@ API; an account SAS with only `srt=s` gets `403 AuthorizationResourceTypeMismatc
 
 A `$batch` is checked once with its own credential. Under a SAS each operation in the change set also needs its
 permission, and under a service SAS its table and its keys in range too; a refused operation fails the change set
-as any failed operation does, with nothing applied.
-
-Not checked yet: the key range of a service SAS on queries. A query with such a SAS returns every entity that
-matches the filter, not only those in the range.
+as any failed operation does, with nothing applied. The keys checked are the ones the operation acts on: the path
+keys of a delete, the body keys of an insert, and for an update or merge the body keys when the body names both,
+else the path keys.
 
 ## Intentional deviations
 
