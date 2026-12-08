@@ -579,6 +579,23 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return Response.status(Response.Status.ACCEPTED).build();
     }
 
+    /**
+     * The blobs of a container whose names start with {@code prefix}, by name, as List Blobs sees them, for services
+     * that read blobs in-process. A Data Lake account's directories are among them: see {@link #isDirectory}.
+     * Uncommitted blocks and snapshots are not.
+     */
+    public List<StoredObject> listBlobs(String accountName, String containerName, String prefix) {
+        String keyPrefix = objKey(accountName, containerName, prefix);
+        List<StoredObject> blobs = new ArrayList<>(store.scan(k -> k.startsWith(keyPrefix)));
+        blobs.sort(Comparator.comparing(so -> so.metadata().getOrDefault("Name", so.key())));
+        return blobs;
+    }
+
+    /** Whether a listed blob is a Data Lake directory rather than a file. */
+    public static boolean isDirectory(StoredObject blob) {
+        return "directory".equals(blob.metadata().get(DATALAKE_RESOURCE_TYPE_KEY));
+    }
+
     /** Whether {@code containerName} exists in {@code accountName}, for the ARM container resource. */
     public boolean containerExists(String accountName, String containerName) {
         return store.get(nsKey(accountName, containerName)).isPresent();
@@ -3489,12 +3506,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         String marker = request.queryParams().getOrDefault("marker", "");
         String startFrom = request.queryParams().getOrDefault("startFrom", "");
         int maxResults = parseMaxResults(request.queryParams().get("maxresults"));
-        String keyPrefix = objKey(request.accountName(), containerName, prefix);
 
         List<BlobModels.BlobPrefix> blobPrefixes = new ArrayList<>();
         List<BlobModels.BlobItem> blobs = new ArrayList<>();
         Set<String> seenPrefixes = new HashSet<>();
-        store.scan(k -> k.startsWith(keyPrefix)).forEach(so -> {
+        listBlobs(request.accountName(), containerName, prefix).forEach(so -> {
             String name = so.metadata().getOrDefault("Name", so.key());
             if (!delimiter.isEmpty()) {
                 String remaining = name.substring(prefix.length());

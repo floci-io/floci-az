@@ -3,6 +3,7 @@ package io.floci.az.services;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlParser;
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
+import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -21,6 +22,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,6 +52,9 @@ public class BlobServiceTest {
 
     @Inject
     StorageFactory storageFactory;
+
+    @Inject
+    BlobServiceHandler blobs;
 
     @BeforeEach
     void reset() {
@@ -5632,4 +5637,56 @@ public class BlobServiceTest {
         }
     }
 
+    // ── In-process listing (BlobServiceHandler.listBlobs, read by other services) ──
+
+    @Test
+    void theBlobsUnderAPrefixAreListedInProcessByNameWithTheirContent() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("docs/b.json", "{\"b\":1}", "application/json");
+        putBlob("docs/a.txt", "alpha", "text/plain");
+        putBlob("other/c.txt", "gamma", "text/plain");
+
+        List<StoredObject> listed = blobs.listBlobs(ACCOUNT, CONTAINER, "docs/");
+
+        assertThat(listed.stream().map(blob -> blob.metadata().get("Name")).toList(),
+                contains("docs/a.txt", "docs/b.json"));
+        assertThat(new String(listed.getFirst().data(), StandardCharsets.UTF_8), equalTo("alpha"));
+        assertThat(listed.getFirst().metadata().get("Content-Type"), equalTo("text/plain"));
+        assertThat(blobs.listBlobs(ACCOUNT, "nosuchcontainer", ""), empty());
+    }
+
+    @Test
+    void uncommittedBlocksAndSnapshotsAreNotListedInProcess() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("kept.txt", "kept", "text/plain");
+        given().body("staged").when()
+                .put("/{account}/{container}/staged.txt?comp=block&blockid=YmxvY2sx", ACCOUNT, CONTAINER)
+                .then().statusCode(201);
+        given().when().put("/{account}/{container}/kept.txt?comp=snapshot", ACCOUNT, CONTAINER)
+                .then().statusCode(201);
+
+        assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, "").stream().map(blob -> blob.metadata().get("Name"))
+                .toList(), contains("kept.txt"));
+    }
+
+    @Test
+    void dataLakeDirectoriesAreListedInProcessAndToldApartFromFiles() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net").header("x-ms-version", "2023-11-03")
+                .when().put("/{container}/dir?resource=directory", CONTAINER).then().statusCode(201);
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net").header("x-ms-version", "2023-11-03")
+                .when().put("/{container}/dir/file.txt?resource=file", CONTAINER).then().statusCode(201);
+
+        List<StoredObject> listed = blobs.listBlobs(ACCOUNT, CONTAINER, "dir");
+
+        assertThat(listed.stream().filter(BlobServiceHandler::isDirectory)
+                .map(blob -> blob.metadata().get("Name")).toList(), contains("dir"));
+        assertThat(listed.stream().filter(blob -> !BlobServiceHandler.isDirectory(blob))
+                .map(blob -> blob.metadata().get("Name")).toList(), contains("dir/file.txt"));
+    }
+
+    private static void putBlob(String name, String content, String contentType) {
+        given().header("x-ms-blob-type", "BlockBlob").header("x-ms-blob-content-type", contentType).body(content)
+                .when().put("/{account}/{container}/" + name, ACCOUNT, CONTAINER).then().statusCode(201);
+    }
 }

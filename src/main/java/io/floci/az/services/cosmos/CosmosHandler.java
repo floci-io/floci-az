@@ -1786,12 +1786,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         // Azure parity: an ORDER BY over two or more properties is only served
         // when the container has a matching composite index; otherwise the
         // service rejects the query with 400 (error code SC2104).
-        if (parsed.orderBy().size() > 1 && !CosmosIndexingPolicy.supportsOrderBy(
-                parseData(collFound.get()).get("indexingPolicy"), parsed.orderBy())) {
-            return errorResponse(400, "BadRequest",
-                    "Message: {\"errors\":[{\"severity\":\"Error\",\"code\":\"SC2104\",\"message\":"
-                    + "\"The order by query does not have a corresponding composite index "
-                    + "that it can be served from.\"}]}");
+        if (!servesOrderBy(parseData(collFound.get()), parsed)) {
+            return errorResponse(400, "BadRequest", ORDER_BY_WITHOUT_INDEX);
         }
 
         List<Map<String, Object>> allDocs =
@@ -2024,6 +2020,50 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return Optional.empty();
         }
         return found;
+    }
+
+    private static final String ORDER_BY_WITHOUT_INDEX =
+            "Message: {\"errors\":[{\"severity\":\"Error\",\"code\":\"SC2104\",\"message\":"
+            + "\"The order by query does not have a corresponding composite index "
+            + "that it can be served from.\"}]}";
+
+    /**
+     * Whether the container can serve the query's ORDER BY: one over two or more properties needs a matching
+     * composite index (Azure answers 400, error code SC2104, otherwise).
+     */
+    private static boolean servesOrderBy(Map<String, Object> container, CosmosQueryEngine.ParsedQuery parsed) {
+        return parsed.orderBy().size() <= 1
+                || CosmosIndexingPolicy.supportsOrderBy(container.get("indexingPolicy"), parsed.orderBy());
+    }
+
+    /**
+     * The results of a query over every partition of a container, in one list, for services that read documents
+     * in-process. {@code params} has the wire shape ({@code [{"name": "@x", "value": 1}]}). Expired documents are
+     * left out, as for a query sent to the data plane.
+     *
+     * @return empty when the container does not exist
+     * @throws IllegalArgumentException when the query does not parse, or orders by two or more properties with no
+     *                                  matching composite index
+     */
+    public Optional<List<Object>> query(String account, String dbId, String collId, String sql,
+                                        List<Map<String, Object>> params) {
+        Optional<StoredObject> collFound = store.get(collKey(account, dbId, collId));
+        if (collFound.isEmpty()) {
+            return Optional.empty();
+        }
+        CosmosQueryEngine.ParsedQuery parsed;
+        try {
+            parsed = queryEngine.prepare(sql, params);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("The query could not be parsed: " + e.getMessage(), e);
+        }
+        if (!servesOrderBy(parseData(collFound.get()), parsed)) {
+            throw new IllegalArgumentException(ORDER_BY_WITHOUT_INDEX);
+        }
+        List<Map<String, Object>> documents = liveDocuments(account, dbId, collId, containerDefaultTtl(collFound));
+        return Optional.of(queryEngine.execute(parsed, documents).items());
     }
 
     /** All non-expired docs of a container; expired docs encountered by the scan are purged. */
