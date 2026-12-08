@@ -47,8 +47,8 @@ public class QueueAccessGate {
         CREATE_QUEUE('c', (char) 0, "c", "w"),
         DELETE_QUEUE('c', (char) 0, "d"),
         SET_QUEUE_METADATA('c', (char) 0, "w"),
-        GET_QUEUE_ACL('c', (char) 0, "r"),
-        SET_QUEUE_ACL('c', (char) 0, "w"),
+        GET_QUEUE_ACL('c', (char) 0),
+        SET_QUEUE_ACL('c', (char) 0),
         QUEUE_READ('c', 'r', "r"),
         QUEUE_OTHER('c', (char) 0),
         PEEK_MESSAGES('o', 'r', "r"),
@@ -76,6 +76,11 @@ public class QueueAccessGate {
 
         char resourceType() {
             return resourceType;
+        }
+
+        /** Get and Set Queue ACL, which Learn authorizes with Microsoft Entra ID or Shared Key only. */
+        boolean isAcl() {
+            return this == GET_QUEUE_ACL || this == SET_QUEUE_ACL;
         }
 
         boolean reachableByServiceSas() {
@@ -160,8 +165,8 @@ public class QueueAccessGate {
     /**
      * An account SAS: signed by one of the account's keys, then granting the Queue service ({@code ss}) and the
      * level the request addresses ({@code srt}), then the operation's permission ({@code sp}) as Azure's account SAS
-     * table lists it. Azure's table leaves out the ACL operations; Get Queue ACL needs read and Set Queue ACL write,
-     * as Blob's container ACL does.
+     * table lists it. The ACL operations are not in that table: Learn's Get and Set Queue ACL pages authorize them with
+     * Microsoft Entra ID or Shared Key only, so an account SAS gets {@code AuthorizationFailure} there, as in Azurite.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
@@ -171,6 +176,9 @@ public class QueueAccessGate {
         Optional<StorageAccessRefusal> unsigned = keyRefusal(auth, Optional.empty());
         if (unsigned.isPresent()) {
             return unsigned;
+        }
+        if (operation.isAcl()) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
         return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(),
                 operation::allowedByAccountSas);

@@ -635,7 +635,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /** Get Container ACL: the public access level as a header and the stored access policies as the body. */
     private Response getContainerAcl(AzureRequest request, String containerName, boolean headOnly) {
-        Response authFailure = authorizeAccountSasOnly(request, containerName, false);
+        Response authFailure = refuseAnySas(request);
         if (authFailure != null) {
             return authFailure;
         }
@@ -665,7 +665,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * body removes them all, which revokes every SAS signed against one).
      */
     private Response setContainerAcl(AzureRequest request, String containerName) {
-        Response authFailure = authorizeAccountSasOnly(request, containerName, true);
+        Response authFailure = refuseAnySas(request);
         if (authFailure != null) {
             return authFailure;
         }
@@ -799,9 +799,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * Only the account owner manages a container's access policy and metadata, so a service or user delegation SAS
-     * grants none of Get and Set Container ACL or Get and Set Container Metadata (Learn: "account SAS only"). An
-     * account SAS needs the read or write permission at the container level ({@code srt=c}).
+     * Get and Set Container ACL take no SAS of any kind: Learn's pages for both authorize them with Microsoft Entra ID
+     * or Shared Key only, and the account SAS operation table has no row for them. Azurite answers an account SAS
+     * there with AuthorizationFailure too.
+     */
+    private static Response refuseAnySas(AzureRequest request) {
+        if (storageSas(request).isEmpty()) {
+            return null;
+        }
+        return BlobAccessGate.authorizationFailure();
+    }
+
+    /**
+     * Only the account owner manages a container's metadata, so a service or user delegation SAS grants neither Get
+     * nor Set Container Metadata (Learn: "account SAS only"). An account SAS needs the read or write permission at the
+     * container level ({@code srt=c}).
      */
     private Response authorizeAccountSasOnly(AzureRequest request, String containerName, boolean write) {
         Optional<StorageSasToken> token = storageSas(request);

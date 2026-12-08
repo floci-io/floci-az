@@ -392,8 +392,10 @@ class TableStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("t", "c", "d", hourFromNow(), DEV_KEY)).delete(BASE + "/Tables('created')")
                 .then().statusCode(204);
-        given().queryParams(accountSas("t", "c", "w", hourFromNow(), DEV_KEY)).get(BASE + "/written?comp=acl")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).get(BASE + "/written?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).put(BASE + "/written?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("t", "s", "l", hourFromNow(), DEV_KEY))
                 .get(BASE + "/?restype=service&comp=properties")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));

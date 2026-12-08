@@ -1,5 +1,6 @@
 package io.floci.az.services;
 
+import io.floci.az.testing.StorageSigning;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -147,6 +148,17 @@ class BlobContainerAclTest {
         given().queryParams(sas).get(ACL).then().statusCode(403)
                 .header("x-ms-error-code", "AuthorizationFailure");
         given().queryParams(sas).put(ACL).then().statusCode(403);
+    }
+
+    /** Learn's Get and Set Container ACL pages take Microsoft Entra ID or Shared Key only, not an account SAS. */
+    @Test
+    void anAccountSasCannotReadOrChangeTheAcl() {
+        Map<String, String> sas = StorageSigning.accountSas("b", "sco", "rwdlacup").query();
+        given().queryParams(sas).get(ACL).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).put(ACL).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).get(BASE + "?restype=container&comp=metadata").then().statusCode(200);
     }
 
     @Test

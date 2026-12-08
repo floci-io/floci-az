@@ -103,7 +103,7 @@ service accepts before the operation runs:
 | None (anonymous) | Always `403 AuthenticationFailed`, as Azurite answers it. Queues have no public access |
 
 The account SAS levels are `s` for the service (List Queues, Get and Set Queue Service Properties),
-`c` for a queue (Create, Delete, Get Properties, Get and Set Metadata, Get and Set ACL) and `o` for
+`c` for a queue (Create, Delete, Get Properties, Get and Set Metadata) and `o` for
 its messages. The permissions follow Azure's account SAS table:
 
 | Operation | Account SAS permission |
@@ -115,7 +115,7 @@ its messages. The permissions follow Azure's account SAS table:
 | Delete Queue | `d` |
 | Get Queue Properties, Get Queue Metadata | `r` |
 | Set Queue Metadata | `w` |
-| Get Queue ACL, Set Queue ACL | `r`, `w` (Azure's table leaves them out; this follows Blob's container ACL) |
+| Get Queue ACL, Set Queue ACL | none: `403 AuthorizationFailure` whatever the SAS grants (Microsoft Learn authorizes them with Microsoft Entra ID or Shared Key only; Azurite refuses them too) |
 | Put Message | `a` |
 | Peek Messages | `r` |
 | Get Messages, Delete Message | `p` |

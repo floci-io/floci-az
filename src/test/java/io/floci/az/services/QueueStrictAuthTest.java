@@ -111,7 +111,7 @@ class QueueStrictAuthTest {
     }
 
     @Test
-    void anAccountSasNeedsUpdateAndProcessForMessagesAndWriteForTheAcl() {
+    void anAccountSasNeedsUpdateAndProcessForMessagesAndNeverReachesTheAcl() {
         createQueue("acct-ops-q");
         putMessage("acct-ops-q", DEV_KEY).then().statusCode(201);
         String queue = "/" + ENDPOINT + "/acct-ops-q";
@@ -138,11 +138,11 @@ class QueueStrictAuthTest {
         String acl = "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers><SignedIdentifier><Id>p1</Id>"
                 + "<AccessPolicy><Expiry>" + Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS)
                 + "</Expiry><Permission>rp</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>";
-        given().queryParams(accountSas("q", "c", "rcd")).contentType("application/xml").body(acl)
+        given().queryParams(accountSas("q", "c", "rwdlacup")).contentType("application/xml").body(acl)
                 .put(queue + "?comp=acl")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(accountSas("q", "c", "w")).contentType("application/xml").body(acl)
-                .put(queue + "?comp=acl").then().statusCode(204);
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "c", "rwdlacup")).get(queue + "?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
     }
 
     @Test
@@ -253,9 +253,8 @@ class QueueStrictAuthTest {
         given().queryParams(accountSas("q", "c", "w")).put(base + "/write-q").then().statusCode(201);
         given().queryParams(accountSas("q", "c", "r")).put(base + "/create-q?comp=metadata")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(accountSas("q", "c", "w")).get(base + "/create-q?comp=acl")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(accountSas("q", "c", "r")).get(base + "/create-q?comp=acl").then().statusCode(200);
+        given().queryParams(accountSas("q", "c", "r")).get(base + "/create-q?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("q", "c", "rwc")).delete(base + "/create-q")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("q", "c", "d")).delete(base + "/create-q").then().statusCode(204);

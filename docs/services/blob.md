@@ -34,8 +34,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   it. Data Lake filesystem properties (`x-ms-properties`) are stored apart from it
 - **Container ACL**: Get and Set Container ACL (`?restype=container&comp=acl`) keep the public access
   level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header
-  makes the container private, and an empty body removes every policy. Only the account owner (Shared
-  Key, Bearer, account SAS) may call them; a service SAS gets `403 AuthorizationFailure`
+  makes the container private, and an empty body removes every policy. Microsoft Learn authorizes both with
+  Microsoft Entra ID or Shared Key only, so Shared Key and Bearer reach them and any SAS (account, service or user
+  delegation) gets `403 AuthorizationFailure`, with or without `strict-storage-access`
 - **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
   acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite; without it `400 MissingRequiredHeader`), renew,
   change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses acquire and change

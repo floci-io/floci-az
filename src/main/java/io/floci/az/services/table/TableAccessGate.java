@@ -208,6 +208,11 @@ public class TableAccessGate {
         if (auth.signingKey().isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
+        if (target == Target.ACL) {
+            // Learn's Get and Set Table ACL pages authorize with Microsoft Entra ID or Shared Key only; Azurite
+            // refuses an account SAS there too.
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
         String[] permissions = accountPermissions(request, target);
         return StorageAccessRefusal.accountScopeRefusal(token, 't', resourceType(target),
                 sas -> sas.grantsAnyOf(permissions));
@@ -216,9 +221,9 @@ public class TableAccessGate {
     /**
      * The permission sets an account SAS may grant for the request, any one of which will do: Get and Set Table
      * Service Properties {@code r} and {@code w}, Query Tables {@code l}, Create Table {@code c} or {@code w},
-     * Delete Table {@code d}, and the entity permissions of {@link #requiredPermissions}. Azure's table leaves out the
-     * ACL operations; Get Table ACL needs read and Set Table ACL write, as Blob's container ACL does. A batch needs
-     * none of its own, and neither does a shape the service does not route.
+     * Delete Table {@code d}, and the entity permissions of {@link #requiredPermissions}. The ACL operations are not in
+     * Azure's table and no account SAS reaches them ({@link #accountSasRefusal}). A batch needs none of its own, and
+     * neither does a shape the service does not route.
      */
     static String[] accountPermissions(AzureRequest request, Target target) {
         String method = request.method();
@@ -227,7 +232,8 @@ public class TableAccessGate {
             case BATCH -> new String[0];
             case TABLES_READ -> new String[] {"l"};
             case TABLES_WRITE -> tablesWritePermissions(method);
-            case SERVICE_PROPERTIES, ACL -> new String[] {read ? "r" : "w"};
+            case SERVICE_PROPERTIES -> new String[] {read ? "r" : "w"};
+            case ACL -> new String[0];
             case ENTITY -> new String[] {entityPermissions(request, entityKeys(request.resourcePath()))};
         };
     }

@@ -268,6 +268,28 @@ class BlobStrictStorageAccessTest {
         given().queryParams(accountSas("c", "r")).get(metadata).then().statusCode(200).header("x-ms-meta-k", "v");
     }
 
+    /**
+     * Learn's Get and Set Container ACL pages authorize with Microsoft Entra ID or Shared Key only, and the account
+     * SAS table has no row for them: no SAS of any kind reaches the ACL, whatever it grants.
+     */
+    @Test
+    void noSasReachesTheContainerAcl() {
+        createContainer("sas-acl", null);
+        String acl = "/" + ACCOUNT + "/sas-acl?restype=container&comp=acl";
+        String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+
+        given().queryParams(accountSas("sco", "rwdlacup")).get(acl)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(accountSas("sco", "rwdlacup")).put(acl)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(containerSas("sas-acl", "racwdl")).get(acl)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(userDelegationSas("sas-acl", null, "racwdl", key)).put(acl)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        signed("GET", "/sas-acl", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
+                .get(acl).then().statusCode(200);
+    }
+
     @Test
     void makingAContainerPrivateThroughItsAclEndsAnonymousReads() {
         createContainer("acl-flip", "blob");
