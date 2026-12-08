@@ -29,6 +29,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -295,8 +297,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             cluster.setAgentPoolProfiles(pools);
             cluster.setTags(tags);
             // A PUT without a networkProfile object keeps the cluster's: most of it can't change after creation.
+            // One that sends the object keeps the stored settings it leaves out, so the create-time defaults never
+            // replace what the cluster has.
             if (props.path("networkProfile").isObject() || cluster.getNetworkProfile() == null) {
-                cluster.setNetworkProfile(networkProfile(props.path("networkProfile")));
+                cluster.setNetworkProfile(networkProfile(
+                        MAPPER.valueToTree(updatedProfile(cluster.getNetworkProfile(), props.path("networkProfile"))),
+                        ipv6Seed(cluster)));
             }
 
             if (config.services().aks().mocked()) {
@@ -611,7 +617,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         // A cluster stored before networkProfile was kept gets Azure's defaults.
         props.put("networkProfile", cluster.getNetworkProfile() != null
                 ? cluster.getNetworkProfile()
-                : networkProfile(MAPPER.createObjectNode()));
+                : networkProfile(MAPPER.createObjectNode(), ipv6Seed(cluster)));
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", cluster.armId());
@@ -673,9 +679,14 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
      * which Azure keeps in step (the DualStackNetworking example). An empty list counts as absent (azurerm sends
      * {@code []} for an unset one), either form fills in the other, and the default applies only when neither is
      * sent. {@code dnsServiceIP} defaults to {@code 10.0.0.10} only inside the default service range.
+     *
+     * <p>A dual-stack cluster ({@code ipFamilies} naming IPv6) gets an IPv6 range beside each IPv4 default, in the
+     * order of {@code ipFamilies}: a unique local {@code /64} for pods and {@code /108} for services, the shape the
+     * {@code test_aks_create_dualstack_with_default_network} recording returns. Azure picks them at random per
+     * cluster; here they come from {@code ipv6Seed}, so they stay the same across reads.
      */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> networkProfile(JsonNode requested) {
+    static Map<String, Object> networkProfile(JsonNode requested, String ipv6Seed) {
         Map<String, Object> profile = requested != null && requested.isObject()
                 ? new LinkedHashMap<>(MAPPER.convertValue(requested, Map.class))
                 : new LinkedHashMap<>();
@@ -691,15 +702,88 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         profile.putIfAbsent("networkPolicy", cilium ? "cilium" : "none");
         boolean overlay = "overlay".equalsIgnoreCase(String.valueOf(profile.get("networkPluginMode")));
         boolean podRange = "kubenet".equalsIgnoreCase(plugin) || overlay;
-        cidrPair(profile, "podCidr", "podCidrs", podRange ? DEFAULT_POD_CIDR : null);
-        boolean defaultServiceRange = cidrPair(profile, "serviceCidr", "serviceCidrs", DEFAULT_SERVICE_CIDR);
-        if (defaultServiceRange) {
+        List<?> families = profile.get("ipFamilies") instanceof List<?> l && !l.isEmpty() ? l : List.of("IPv4");
+        profile.put("ipFamilies", families);
+        byte[] seed = sha256(ipv6Seed == null ? "" : ipv6Seed);
+        cidrPair(profile, "podCidr", "podCidrs",
+                podRange ? byFamily(families, DEFAULT_POD_CIDR, uniqueLocal(seed, 0) + "/64") : null);
+        boolean defaultServiceRange = cidrPair(profile, "serviceCidr", "serviceCidrs",
+                byFamily(families, DEFAULT_SERVICE_CIDR, uniqueLocal(seed, 8) + "/108"));
+        if (defaultServiceRange && DEFAULT_SERVICE_CIDR.equals(profile.get("serviceCidr"))) {
             profile.putIfAbsent("dnsServiceIP", DEFAULT_DNS_SERVICE_IP);
         }
         profile.putIfAbsent("outboundType", "loadBalancer");
         profile.putIfAbsent("loadBalancerSku", "standard");
-        profile.putIfAbsent("ipFamilies", List.of("IPv4"));
         return profile;
+    }
+
+    /**
+     * Settings that go together: a request that sends one of them replaces the stored values of the others, so a new
+     * plugin doesn't keep the old one's mode or dataplane, nor a new range the old one's list or DNS address.
+     */
+    private static final List<List<String>> NETWORK_SETTING_GROUPS = List.of(
+            List.of("networkPlugin", "networkPluginMode", "networkDataplane"),
+            List.of("podCidr", "podCidrs"),
+            List.of("serviceCidr", "serviceCidrs", "dnsServiceIP"));
+
+    /**
+     * The profile to normalize for a PUT: the stored one ({@code null} for a new cluster) with the settings the
+     * request sends. A {@code null}, blank or empty value counts as not sent (azurerm sends {@code []} for an unset
+     * list).
+     */
+    private static Map<String, Object> updatedProfile(Map<String, Object> stored, JsonNode request) {
+        Map<String, Object> sent = new LinkedHashMap<>();
+        request.properties().forEach(field -> {
+            JsonNode value = field.getValue();
+            boolean unset = value.isNull() || value.isString() && value.asString().isBlank()
+                    || value.isArray() && value.isEmpty();
+            if (!unset) {
+                sent.put(field.getKey(), MAPPER.convertValue(value, Object.class));
+            }
+        });
+        Map<String, Object> profile = stored != null ? new LinkedHashMap<>(stored) : new LinkedHashMap<>();
+        for (List<String> group : NETWORK_SETTING_GROUPS) {
+            if (group.stream().anyMatch(sent::containsKey)) {
+                group.forEach(profile::remove);
+            }
+        }
+        profile.putAll(sent);
+        return profile;
+    }
+
+    /** What makes a cluster's IPv6 ranges its own: its instance id, or its name for one stored without one. */
+    private static String ipv6Seed(ManagedCluster cluster) {
+        return cluster.getInstanceId() != null ? cluster.getInstanceId() : cluster.getName();
+    }
+
+    /** The default range for each family in {@code families}, in that order: {@code ipv4}, or {@code ipv6}. */
+    private static List<String> byFamily(List<?> families, String ipv4, String ipv6) {
+        List<String> ranges = new ArrayList<>();
+        for (Object family : families) {
+            String range = "IPv6".equalsIgnoreCase(String.valueOf(family)) ? ipv6 : ipv4;
+            if (!ranges.contains(range)) {
+                ranges.add(range);
+            }
+        }
+        return ranges;
+    }
+
+    /** A unique local (RFC 4193, {@code fd00::/8}) /64 prefix from {@code seed}'s bytes 
+     * {@code [offset, offset + 7)}. */
+    private static String uniqueLocal(byte[] seed, int offset) {
+        StringBuilder prefix = new StringBuilder("fd").append(String.format("%02x", seed[offset] & 0xff));
+        for (int i = 1; i < 7; i += 2) {
+            prefix.append(':').append(Integer.toHexString(((seed[offset + i] & 0xff) << 8) | (seed[offset + i + 1] & 0xff)));
+        }
+        return prefix.append("::").toString();
+    }
+
+    private static byte[] sha256(String value) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static final String DEFAULT_POD_CIDR = "10.244.0.0/16";
@@ -708,10 +792,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     /**
      * Keeps {@code single} and {@code list} in step: a list without the single value gives it its first entry, a
-     * single value without a (non-empty) list becomes the list, and with neither, {@code fallback} fills both when
-     * there is one. Returns whether {@code fallback} was used.
+     * single value without a (non-empty) list becomes the list, and with neither, {@code fallback} fills the list and
+     * its first entry the single value, when there is one. Returns whether {@code fallback} was used.
      */
-    private static boolean cidrPair(Map<String, Object> profile, String single, String list, String fallback) {
+    private static boolean cidrPair(Map<String, Object> profile, String single, String list, List<String> fallback) {
         String value = profile.get(single) instanceof String s && !s.isBlank() ? s : null;
         List<?> values = profile.get(list) instanceof List<?> l && !l.isEmpty() ? l : null;
         if (value == null && values != null) {
@@ -722,8 +806,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             if (fallback == null) {
                 return false;
             }
-            profile.put(single, fallback);
-            profile.put(list, List.of(fallback));
+            profile.put(single, fallback.getFirst());
+            profile.put(list, fallback);
             return true;
         }
         return false;
