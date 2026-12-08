@@ -41,8 +41,6 @@ class QueueStrictAuthTest {
     private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2025-01-05";
     private static final String MESSAGE = "<QueueMessage><MessageText>hello</MessageText></QueueMessage>";
-    private static final String EMPTY_ACL =
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers></SignedIdentifiers>";
 
     @BeforeEach
     void reset() {
@@ -141,10 +139,13 @@ class QueueStrictAuthTest {
         given().queryParams(accountSas("q", "o", "p")).queryParam("popreceipt", updated).delete(message)
                 .then().statusCode(204);
 
-        given().queryParams(accountSas("q", "c", "rcd")).contentType("application/xml").body(EMPTY_ACL)
+        String acl = "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers><SignedIdentifier><Id>p1</Id>"
+                + "<AccessPolicy><Expiry>" + Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS)
+                + "</Expiry><Permission>rp</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>";
+        given().queryParams(accountSas("q", "c", "rcd")).contentType("application/xml").body(acl)
                 .put(queue + "?comp=acl")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(accountSas("q", "c", "w")).contentType("application/xml").body(EMPTY_ACL)
+        given().queryParams(accountSas("q", "c", "w")).contentType("application/xml").body(acl)
                 .put(queue + "?comp=acl").then().statusCode(204);
     }
 
