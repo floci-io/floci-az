@@ -43,13 +43,25 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
   duration, `scopes` holds no resource id or something other than one, `criteria` has no `odata.type`, or
   `properties` or `tags` is not an object. With `parity-overrides.strict-names`, a name outside Azure's rule (1 to
   260 characters without ``*#&+:<>?@%{}\/|`` or control characters, not ending with a space or a period) answers
-  `400 InvalidResourceName`. Action group ids are stored as sent; action groups themselves are not served
+  `400 InvalidResourceName`. Action group ids are stored as sent, whether or not the action group exists
+- **Action groups**: `Microsoft.Insights/actionGroups` (2023-01-01) CreateOrUpdate, Get, Update (PATCH), Delete,
+  and List in a resource group or across the subscription, which `azurerm_monitor_action_group` uses. A group is an
+  ARM document: no receiver is ever notified. A PUT answers 201 when it creates the group and 200 when it replaces
+  one, and keeps the `location` it sends (`global`, or a region for a regional action group), its `tags`, and its
+  receivers as sent. Every response carries all eleven receiver lists, empty when none was sent, and email and SMS
+  receivers carry the read-only `status: Enabled`. A PATCH changes only `properties.enabled` and, when it sends them,
+  the tags. A PUT without a `location` answers `400 LocationRequired`; one without a `groupShortName` of 1 to 12
+  characters or a boolean `enabled`, with a receiver list that is not an array of objects, with a receiver missing a
+  member its definition requires, or with `properties` or `tags` that is not an object answers `400 BadRequest` and
+  changes nothing. With `parity-overrides.strict-names`, a name outside Azure's rule (1 to 260 characters without
+  ``:<>+/&%\?|`` or control characters, not ending with a space or a period) answers `400 InvalidResourceName`. Test
+  notifications (`createNotifications`, `notificationStatus`) and `subscribe` answer 404
 - **Diagnostic settings**: `{resourceUri}/providers/Microsoft.Insights/diagnosticSettings/{name}` on any
   resource, and on a subscription for the Activity Log: CreateOrUpdate, Get, Delete, and List for the resource or
   subscription they extend; see [Diagnostic settings](#diagnostic-settings)
 - **Resource ids** compare case-insensitively, as in ARM: a PUT through another casing of the same id
   updates the one resource, and the id keeps the casing it was created with. Workspaces, data
-  collection endpoints and rules, components, metric alert rules and diagnostic settings persist under the `monitor` storage mode
+  collection endpoints and rules, components, metric alert rules, action groups and diagnostic settings persist under the `monitor` storage mode
 - **Logs Ingestion API**: `POST /dataCollectionRules/{immutableId}/streams/{stream}` accepts a JSON
   array of log records (plain or `Content-Encoding: gzip`, which the ingestion SDKs always send), resolves the DCR's Log Analytics destination, and stores each record against
   the destination workspace (`TimeGenerated` is honoured or defaulted to now)
@@ -99,6 +111,13 @@ GET    /subscriptions/{sub}/providers/Microsoft.Insights/metricAlerts
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
 PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
 DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/metricAlerts/{name}
+
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups
+GET    /subscriptions/{sub}/providers/Microsoft.Insights/actionGroups
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
 
 POST   /dataCollectionRules/{immutableId}/streams/{stream}   # data-plane ingestion
 POST   /v1/workspaces/{workspaceId}/query                    # data-plane query
@@ -312,8 +331,8 @@ restarts in `persistent`/`hybrid`/`wal` modes.
   categories, no tenant-level log (`/providers/Microsoft.Insights/eventtypes/management/values` without a
   subscription), and `authorization.role` is not reported.
 - **Metrics are out of scope.** Only the logs surface (ingestion + Log Analytics query) is emulated;
-  `Microsoft.Insights/metrics`, action groups, and autoscale are not. Metric alert rules are stored but never
-  evaluated, so they never fire, and their `/status` children answer 404.
+  `Microsoft.Insights/metrics` and autoscale are not. Metric alert rules are stored but never evaluated, so they
+  never fire, and their `/status` children answer 404. Action groups are stored but never notify a receiver.
 - **Auth is permissive.** Bearer tokens are accepted but not validated (dev mode), matching the rest
   of the emulator.
 - **Transformations are ignored.** A DCR's `dataFlows`/`transformKql` are stored but not applied;
