@@ -222,6 +222,25 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         };
     }
 
+    /** Query Entities or Get Entity, once the table is known to exist. */
+    private Response readEntities(AzureRequest request, String tableName, String pkRkPart) {
+        if (!tableExists(request.accountName(), tableName)) {
+            return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+        }
+        if (pkRkPart.isEmpty()) {
+            return queryEntities(request, tableName);
+        }
+        return getEntity(request, tableName, pkRkPart);
+    }
+
+    /** Delete Entity, once the table is known to exist; runs inside the write lock. */
+    private Response deleteEntityInTable(AzureRequest request, String tableName, String pkRkPart) {
+        if (!tableExists(request.accountName(), tableName)) {
+            return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+        }
+        return deleteEntity(request, tableName, pkRkPart);
+    }
+
     /**
      * Entity operations against a table that does not exist answer 404 TableNotFound, as Azure does.
      * Writes check inside the write lock so a concurrent Delete Table cannot slip between the check
@@ -230,20 +249,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private Response handleEntity(AzureRequest request, String tableName, String pkRkPart) {
         String method = effectiveMethod(request.method(), request.headers().getHeaderString(X_HTTP_METHOD));
         if ("GET".equalsIgnoreCase(method)) {
-            if (!tableExists(request.accountName(), tableName)) {
-                return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
-            }
-            return pkRkPart.isEmpty()
-                    ? queryEntities(request, tableName)
-                    : getEntity(request, tableName, pkRkPart);
+            return readEntities(request, tableName, pkRkPart);
         }
         if ("DELETE".equalsIgnoreCase(method)) {
-            return mutate(() -> {
-                if (!tableExists(request.accountName(), tableName)) {
-                    return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
-                }
-                return deleteEntity(request, tableName, pkRkPart);
-            });
+            return mutate(() -> deleteEntityInTable(request, tableName, pkRkPart));
         }
         byte[] body = readBody(request);
         // Azure checks the SAS key range before it looks for the table; the path keys were checked by the gate.

@@ -234,15 +234,25 @@ public class StorageSasAuthorization {
         if (token.services().indexOf('b') < 0) {
             return Optional.of(mismatch("AuthorizationServiceMismatch", "service"));
         }
-        char level = container == null || container.isBlank() ? 's'
-                : normalizePath(path) == null || normalizePath(path).isBlank() ? 'c' : 'o';
-        if (token.resourceTypes().indexOf(level) < 0) {
+        if (token.resourceTypes().indexOf(resourceLevel(container, path)) < 0) {
             return Optional.of(mismatch("AuthorizationResourceTypeMismatch", "resource type"));
         }
         if (!allowed.test(token)) {
             return Optional.of(authorizationPermissionMismatch());
         }
         return Optional.empty();
+    }
+
+    /** The account SAS resource type ({@code srt}) a request addresses: the service, a container, or an object. */
+    private static char resourceLevel(String container, String path) {
+        if (container == null || container.isBlank()) {
+            return 's';
+        }
+        String normalized = normalizePath(path);
+        if (normalized == null || normalized.isBlank()) {
+            return 'c';
+        }
+        return 'o';
     }
 
     /**
