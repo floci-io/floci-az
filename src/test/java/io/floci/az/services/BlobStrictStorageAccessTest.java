@@ -1,7 +1,6 @@
 package io.floci.az.services;
 
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
-import io.floci.az.services.entra.EntraStore;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,20 +11,23 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
+import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.DEV_KEY;
+import static io.floci.az.testing.StorageSigning.OTHER_KEY;
+import static io.floci.az.testing.StorageSigning.hmac;
+import static io.floci.az.testing.StorageSigning.now;
+import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -40,10 +42,6 @@ import static org.hamcrest.Matchers.notNullValue;
 @TestProfile(StrictStorageAccessProfile.class)
 class BlobStrictStorageAccessTest {
 
-    private static final String ACCOUNT = "devstoreaccount1";
-    private static final String DEV_KEY =
-            "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
-    private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2025-01-05";
     private static final String ARM_ACCOUNT = "/subscriptions/sub-strict/resourceGroups/rg-strict"
             + "/providers/Microsoft.Storage/storageAccounts/" + ACCOUNT;
@@ -841,15 +839,6 @@ class BlobStrictStorageAccessTest {
         return "SharedKey " + ACCOUNT + ":" + hmac(key, toSign.toString());
     }
 
-    private static String tokenFor(String resource) {
-        return given().formParam("grant_type", "client_credentials")
-                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
-                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
-                .formParam("scope", resource + "/.default")
-                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
-                .then().statusCode(200).extract().path("access_token");
-    }
-
     /** A user delegation SAS (version 2019-12-12 layout) for one blob, read permission, signed with {@code key}. */
     private static Map<String, String> userDelegationSas(String container, String blob, String key) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
@@ -1010,19 +999,5 @@ class BlobStrictStorageAccessTest {
         query.forEach((name, value) -> result.append(result.isEmpty() ? "" : "&").append(name).append('=')
                 .append(URLEncoder.encode(value, StandardCharsets.UTF_8)));
         return result.toString();
-    }
-
-    private static String now() {
-        return DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.now().atOffset(ZoneOffset.UTC));
-    }
-
-    private static String hmac(String key, String value) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(Base64.getDecoder().decode(key), "HmacSHA256"));
-            return Base64.getEncoder().encodeToString(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
     }
 }
