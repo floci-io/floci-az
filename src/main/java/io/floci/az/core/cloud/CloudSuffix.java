@@ -37,7 +37,9 @@ public enum CloudSuffix {
     OPENAI(false),
     COGNITIVE(false),
     COGNITIVE_REGIONAL(false),
-    COSMOS(false);
+    COSMOS(false),
+    /** The zone of a public IP address's DNS name, {@code {domainNameLabel}.{location}.<suffix>}. */
+    CLOUDAPP(false);
 
     private final boolean hostRouted;
 

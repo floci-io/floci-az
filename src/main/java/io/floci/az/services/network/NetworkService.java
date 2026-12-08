@@ -10,11 +10,17 @@ import io.floci.az.core.arm.ArmResourceStore.Stored;
 import io.floci.az.core.arm.ArmResourceStore.Written;
 import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
+import io.floci.az.core.cloud.CloudCatalog;
+import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -201,13 +207,17 @@ public class NetworkService {
             String resourceType = firstCasing(existing, "type", resourceType(tail));
             Map<String, Object> properties = new LinkedHashMap<>(cast(body.get("properties")));
             synthesizeProperties(resourceType, name, id, properties);
+            String location = bodyString(body, "location", null);
+            if ("Microsoft.Network/publicIPAddresses".equalsIgnoreCase(resourceType)) {
+                publicIpFqdn(properties, cloud(request), location, labelScopeKeys(request, rid),
+                        existing.map(previous -> cast(previous.get("properties"))).orElse(null));
+            }
             properties.put("provisioningState", "Succeeded");
 
             Map<String, Object> resource = new LinkedHashMap<>();
             resource.put("id", id);
             resource.put("name", name);
             resource.put("type", resourceType);
-            String location = bodyString(body, "location", null);
             if (location != null) {
                 resource.put("location", location);
             }
@@ -447,6 +457,113 @@ public class NetworkService {
         Map<String, Object> copy = new LinkedHashMap<>(parent);
         copy.put("properties", properties);
         return copy;
+    }
+
+    /**
+     * A public IP's {@code dnsSettings.fqdn}, which Azure derives and returns with a {@code domainNameLabel}:
+     * {@code {label}.{location}.<cloudapp suffix>}, or, with a {@code domainNameLabelScope},
+     * {@code {label}.{hash}.{location}.sysgen.<cloudapp suffix>} (the PublicIpAddressCreateDnsWithDomainNameLabelScope
+     * example). Clients never set it, so a value a request sends is replaced, and dropped when the label or the
+     * location is gone. The catalog leaves the suffix unsettled in a cloud no local source covers; the public cloud's
+     * stands in there.
+     */
+    private static void publicIpFqdn(Map<String, Object> properties, CloudProfile cloud, String location,
+                                     LabelScopeKeys keys, Map<String, Object> previous) {
+        if (!(properties.get("dnsSettings") instanceof Map<?, ?> settings)) {
+            return;
+        }
+        Map<String, Object> dns = new LinkedHashMap<>(cast(settings));
+        properties.put("dnsSettings", dns);
+        dns.remove("fqdn");
+        String label = bodyString(dns, "domainNameLabel", null);
+        String region = location == null ? null : CloudCatalog.normalizeLocation(cloud, location);
+        if (label == null || label.isBlank() || region == null || region.isBlank()) {
+            return;
+        }
+        String name = label.toLowerCase(Locale.ROOT);
+        String suffix = cloud.suffix(CloudSuffix.CLOUDAPP)
+                .or(() -> CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD).suffix(CloudSuffix.CLOUDAPP))
+                .orElseThrow();
+        String scope = bodyString(dns, "domainNameLabelScope", null);
+        if (scope == null || scope.isBlank()) {
+            dns.put("fqdn", name + "." + region + "." + suffix);
+            return;
+        }
+        String hash = labelScopeHash(scope, name, keys, previous);
+        if (hash != null) {
+            dns.put("fqdn", name + "." + hash + "." + region + ".sysgen." + suffix);
+        }
+    }
+
+    /** What a scoped label's hash is unique within: the request's tenant, subscription and resource group. */
+    private record LabelScopeKeys(String tenantId, String subscriptionId, String resourceGroup) {
+    }
+
+    private static LabelScopeKeys labelScopeKeys(AzureRequest request, ArmResourceId rid) {
+        String tenant = request.scope() == null ? null : request.scope().tenantId();
+        return new LabelScopeKeys(tenant == null ? "" : tenant.toLowerCase(Locale.ROOT),
+                rid.subscriptionId().toLowerCase(Locale.ROOT), rid.resourceGroup().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * The 16-letter hash Azure puts after a scoped label. TenantReuse, SubscriptionReuse and ResourceGroupReuse give
+     * every public IP with the same label in the same tenant, subscription or resource group the same hash; NoReuse
+     * gives each public IP its own, kept across updates. Null for a scope outside Azure's four, which gets no name.
+     */
+    private static String labelScopeHash(String scope, String label, LabelScopeKeys keys,
+                                         Map<String, Object> previous) {
+        String key = switch (scope.toLowerCase(Locale.ROOT)) {
+            case "tenantreuse" -> "TenantReuse|" + keys.tenantId() + "|" + label;
+            case "subscriptionreuse" -> "SubscriptionReuse|" + keys.subscriptionId() + "|" + label;
+            case "resourcegroupreuse" -> "ResourceGroupReuse|" + keys.subscriptionId() + "|"
+                    + keys.resourceGroup() + "|" + label;
+            case "noreuse" -> null;
+            default -> "";
+        };
+        if (key == null) {
+            return previousNoReuseHash(label, previous).orElseGet(() -> letters(UUID.randomUUID().toString()));
+        }
+        return key.isEmpty() ? null : letters(key);
+    }
+
+    /** The hash a NoReuse public IP already has, when it is being updated with the same label. */
+    private static Optional<String> previousNoReuseHash(String label, Map<String, Object> previous) {
+        if (previous == null || !(previous.get("dnsSettings") instanceof Map<?, ?> settings)) {
+            return Optional.empty();
+        }
+        Map<String, Object> dns = cast(settings);
+        String fqdn = bodyString(dns, "fqdn", null);
+        if (!"noreuse".equalsIgnoreCase(bodyString(dns, "domainNameLabelScope", null))
+                || !label.equalsIgnoreCase(bodyString(dns, "domainNameLabel", null))
+                || fqdn == null || !fqdn.startsWith(label + ".")) {
+            return Optional.empty();
+        }
+        String rest = fqdn.substring(label.length() + 1);
+        int dot = rest.indexOf('.');
+        return dot == LABEL_HASH_LENGTH ? Optional.of(rest.substring(0, dot)) : Optional.empty();
+    }
+
+    private static final int LABEL_HASH_LENGTH = 16;
+
+    /** {@value #LABEL_HASH_LENGTH} lowercase letters derived from {@code key}, like Azure's label hash. */
+    private static String letters(String key) {
+        byte[] digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+        StringBuilder out = new StringBuilder(LABEL_HASH_LENGTH);
+        for (int i = 0; i < LABEL_HASH_LENGTH; i++) {
+            out.append((char) ('a' + Math.floorMod(digest[i], 26)));
+        }
+        return out.toString();
+    }
+
+    private static CloudProfile cloud(AzureRequest request) {
+        return request.scope() == null
+                ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD)
+                : request.scope().cloud();
     }
 
     @SuppressWarnings("unchecked")

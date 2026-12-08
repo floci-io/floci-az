@@ -11,6 +11,7 @@
       "azure-rest-api-specs/specification/communication/data-plane/Messages/stable/2024-08-30/communicationservicesmessages.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-rest-api-specs/specification/containerservice/resource-manager/Microsoft.ContainerService/aks/stable/2026-02-01/examples/ManagedClustersCreate_Update.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-rest-api-specs/specification/eventgrid/data-plane/EventGrid/stable/2018-01-01/EventGrid.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
+      "azure-rest-api-specs/specification/network/resource-manager/Microsoft.Network/Network/stable/2025-09-01/examples/PublicIpAddressCreateDns.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-rest-api-specs/specification/signalr/resource-manager/Microsoft.SignalRService/SignalRService/stable/2020-05-01/signalr.json": "7efab4ca79331ad2ac48eb67fb944d030745918d",
       "azure-sdk-for-java/sdk/core/azure-core-management/src/main/java/com/azure/core/management/Region.java": "0c8f63d750ab0f468a98cb4677b5999270984c53",
       "azure-sdk-for-java/sdk/identity/azure-identity/src/main/java/com/azure/identity/AzureAuthorityHosts.java": "0c8f63d750ab0f468a98cb4677b5999270984c53",
@@ -802,6 +803,10 @@
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "blob.core.windows.net"
         },
+        "CLOUDAPP": {
+          "source": "azure-rest-api-specs/specification/network/resource-manager/Microsoft.Network/Network/stable/2025-09-01/examples/PublicIpAddressCreateDns.json (public IP fqdn {domainNameLabel}.{location}.cloudapp.azure.com)",
+          "value": "cloudapp.azure.com"
+        },
         "COGNITIVE": {
           "source": "azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Computer Vision, Azure Public)",
           "value": "cognitiveservices.azure.com"
@@ -1190,6 +1195,10 @@
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "blob.core.usgovcloudapi.net"
         },
+        "CLOUDAPP": {
+          "source": "UNSETTLED: CLOUDAPP host suffix in AzureUSGovernment; no local source",
+          "value": null
+        },
         "COGNITIVE": {
           "source": "azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Computer Vision, Azure Government)",
           "value": "cognitiveservices.azure.us"
@@ -1576,6 +1585,10 @@
         "BLOB": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "blob.core.chinacloudapi.cn"
+        },
+        "CLOUDAPP": {
+          "source": "UNSETTLED: CLOUDAPP host suffix in AzureChinaCloud; no local source",
+          "value": null
         },
         "COGNITIVE": {
           "source": "UNSETTLED: Computer Vision host suffix in AzureChinaCloud; no local source",
