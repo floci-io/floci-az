@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -81,7 +82,7 @@ public class TableAccessGate {
     public Optional<StorageAccessRefusal> batchOperationRefusal(
             AzureRequest request, String table, String method, String pkRkPart, Map<String, Object> body,
             String ifMatch, Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
-        boolean insert = "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
+        boolean insert = TableServiceHandler.isBatchInsert(method, pkRkPart);
         Optional<StorageSasToken> account = requestSas(request).filter(StorageSasToken::isAccountSas);
         if (account.isPresent() && !grants(account.get(), requiredPermissions(method, insert, ifMatch))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
@@ -101,9 +102,9 @@ public class TableAccessGate {
         if (!grants(effective.get(), requiredPermissions(method, insert, ifMatch))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
-        String pk = bodyKey(body, "PartitionKey").orElse(TableServiceHandler.extractValue(pkRkPart, "PartitionKey"));
-        String rk = bodyKey(body, "RowKey").orElse(TableServiceHandler.extractValue(pkRkPart, "RowKey"));
-        return keyRangeRefusal(request, pk, rk);
+        TableServiceHandler.BatchKeys keys = TableServiceHandler.batchOperationKeys(method, pkRkPart, body);
+        return keyRangeRefusal(request, Objects.requireNonNullElse(keys.partitionKey(), ""),
+                Objects.requireNonNullElse(keys.rowKey(), ""));
     }
 
     /**
@@ -394,13 +395,6 @@ public class TableAccessGate {
             return compared < 0;
         }
         return endRk == null || rk.compareTo(endRk) <= 0;
-    }
-
-    private static Optional<String> bodyKey(Map<String, Object> body, String name) {
-        if (body == null || !(body.get(name) instanceof String value)) {
-            return Optional.empty();
-        }
-        return Optional.of(value);
     }
 
     private static String raw(Map<String, String> query, String name) {

@@ -183,6 +183,13 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 .build();
     }
 
+    /** Whether a queried entity lies within the key range of the request's table service SAS, if it has one. */
+    private boolean withinSasKeyRange(AzureRequest request, Map<String, Object> entity) {
+        String pk = String.valueOf(entity.getOrDefault("PartitionKey", ""));
+        String rk = String.valueOf(entity.getOrDefault("RowKey", ""));
+        return accessGate.keyRangeRefusal(request, pk, rk).isEmpty();
+    }
+
     /** A refusal with the headers every Table response carries; AuthenticationFailed has its own request id. */
     private static Response withRefusalHeaders(AzureRequest request, Response refusal) {
         Response.ResponseBuilder builder = Response.fromResponse(refusal)
@@ -631,7 +638,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         // Scan → deserialize keeping EntityWithMeta → filter → sort
         List<TableModel.EntityWithMeta> sorted;
         try {
-            sorted = filteredEntities(request.accountName(), tableName, filterPred);
+            sorted = filteredEntities(request.accountName(), tableName,
+                    entity -> withinSasKeyRange(request, entity) && filterPred.test(entity));
         } catch (Exception e) {
             return Response.serverError().build();
         }
@@ -998,20 +1006,11 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 // Execute atomically: save originals before starting
                 Map<String, Optional<StoredObject>> originals = new LinkedHashMap<>();
                 for (BatchOp op : ops) {
-                    if (!op.pkRkPart().isEmpty()) {
-                        String pk = extractValue(op.pkRkPart(), "PartitionKey");
-                        String rk = extractValue(op.pkRkPart(), "RowKey");
-                        if (!pk.isEmpty() && !rk.isEmpty()) {
-                            String storeKey = objKey(op.accountName(), op.tableName(), TableEntityKeys.entityKey(pk, rk));
-                            originals.putIfAbsent(storeKey, store.get(storeKey));
-                        }
-                    } else if (op.entityBody() != null) {
-                        String pk = (String) op.entityBody().get("PartitionKey");
-                        String rk = (String) op.entityBody().get("RowKey");
-                        if (pk != null && rk != null) {
-                            String storeKey = objKey(op.accountName(), op.tableName(), TableEntityKeys.entityKey(pk, rk));
-                            originals.putIfAbsent(storeKey, store.get(storeKey));
-                        }
+                    BatchKeys keys = batchOperationKeys(op.method(), op.pkRkPart(), op.entityBody());
+                    if (keys.complete()) {
+                        String storeKey = objKey(op.accountName(), op.tableName(),
+                                TableEntityKeys.entityKey(keys.partitionKey(), keys.rowKey()));
+                        originals.putIfAbsent(storeKey, store.get(storeKey));
                     }
                 }
 
@@ -1076,7 +1075,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         if (!tableExists(accountName, tableName)) {
             return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
-        if ("POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty())) {
+        if (isBatchInsert(method, pkRkPart)) {
             // INSERT
             return insertEntityDirect(accountName, tableName, entityBody);
         } else if ("PUT".equalsIgnoreCase(method) || "MERGE".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
@@ -1134,18 +1133,15 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         try {
             if (entityBody == null) entityBody = new LinkedHashMap<>();
             Map<String, Object> incoming = new LinkedHashMap<>(entityBody);
-            String pk = (String) incoming.get("PartitionKey");
-            String rk = (String) incoming.get("RowKey");
-            if (pk == null || rk == null) {
-                pk = extractValue(pkRkPart, "PartitionKey");
-                rk = extractValue(pkRkPart, "RowKey");
-                incoming.put("PartitionKey", pk);
-                incoming.put("RowKey", rk);
-            }
+            BatchKeys keys = batchOperationKeys(method, pkRkPart, incoming);
+            String pk = keys.partitionKey();
+            String rk = keys.rowKey();
             if (pk == null || pk.isEmpty() || rk == null || rk.isEmpty()) {
                 return new AzureErrorResponse("PropertiesNeedValue", "PartitionKey and RowKey are required.")
                         .toODataResponse(400);
             }
+            incoming.put("PartitionKey", pk);
+            incoming.put("RowKey", rk);
             String key = TableEntityKeys.entityKey(pk, rk);
             String storeKey = objKey(accountName, tableName, key);
             Optional<StoredObject> existing = store.get(storeKey);
@@ -1184,9 +1180,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * Direct DELETE for batch — returns 204 on success.
      */
     private Response deleteEntityDirect(String accountName, String tableName, String pkRkPart, String ifMatch) {
-        String pk = extractValue(pkRkPart, "PartitionKey");
-        String rk = extractValue(pkRkPart, "RowKey");
-        String storeKey = objKey(accountName, tableName, TableEntityKeys.entityKey(pk, rk));
+        BatchKeys keys = batchOperationKeys("DELETE", pkRkPart, null);
+        String storeKey = objKey(accountName, tableName, TableEntityKeys.entityKey(keys.partitionKey(), keys.rowKey()));
 
         Optional<StoredObject> existing = store.get(storeKey);
         if (existing.isEmpty()) {
@@ -1439,6 +1434,52 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             return path.substring(start + 1, end);
         }
         return "";
+    }
+
+    /** The partition and row keys a {@code $batch} operation acts on; a key it does not name is null. */
+    record BatchKeys(String partitionKey, String rowKey) {
+        boolean complete() {
+            return partitionKey != null && rowKey != null;
+        }
+    }
+
+    /** A {@code $batch} insert: a POST, or a PUT with no keys in its path. */
+    static boolean isBatchInsert(String method, String pkRkPart) {
+        return "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
+    }
+
+    /**
+     * The keys a {@code $batch} operation acts on, for the access gate and the executors alike so that both read the
+     * same entity: an insert takes the body's keys, a delete the path's, and an update or merge the body's when the
+     * body names both, otherwise the path's.
+     */
+    static BatchKeys batchOperationKeys(String method, String pkRkPart, Map<String, Object> body) {
+        if (isBatchInsert(method, pkRkPart)) {
+            return bodyKeys(body);
+        }
+        BatchKeys fromPath = new BatchKeys(extractValue(pkRkPart, "PartitionKey"), extractValue(pkRkPart, "RowKey"));
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return fromPath;
+        }
+        BatchKeys fromBody = bodyKeys(body);
+        if (fromBody.complete()) {
+            return fromBody;
+        }
+        return fromPath;
+    }
+
+    private static BatchKeys bodyKeys(Map<String, Object> body) {
+        if (body == null) {
+            return new BatchKeys(null, null);
+        }
+        return new BatchKeys(stringOrNull(body.get("PartitionKey")), stringOrNull(body.get("RowKey")));
+    }
+
+    private static String stringOrNull(Object value) {
+        if (value instanceof String text) {
+            return text;
+        }
+        return null;
     }
 
     static String extractValue(String part, String key) {

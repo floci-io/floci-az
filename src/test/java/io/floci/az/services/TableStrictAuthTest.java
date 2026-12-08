@@ -236,6 +236,61 @@ class TableStrictAuthTest {
     }
 
     @Test
+    void aBatchDeleteIsCheckedAgainstThePathKeysItDeletes() {
+        createTable("rangedel");
+        insert("rangedel", "z", "r");
+        insert("rangedel", "b", "r");
+        Map<String, String> sas = serviceSas("rangedel", "d", Map.of("spk", "a", "epk", "m"));
+
+        batch(sas, "DELETE", "rangedel(PartitionKey='z',RowKey='r')", "{\"PartitionKey\":\"b\",\"RowKey\":\"r\"}")
+                .then().statusCode(202).body(containsString("403 Forbidden"))
+                .body(containsString("AuthorizationFailure"));
+        signed("GET", "rangedel", null, null, DEV_KEY).get(BASE + "/rangedel")
+                .then().statusCode(200).body(containsString("\"PartitionKey\":\"z\""));
+
+        batch(sas, "DELETE", "rangedel(PartitionKey='b',RowKey='r')", "")
+                .then().statusCode(202).body(not(containsString("403 Forbidden")));
+        signed("GET", "rangedel", null, null, DEV_KEY).get(BASE + "/rangedel")
+                .then().statusCode(200).body(not(containsString("\"PartitionKey\":\"b\"")));
+    }
+
+    @Test
+    void aBatchMergeIsCheckedAgainstTheKeysItWrites() {
+        createTable("rangemerge");
+        insert("rangemerge", "z", "r");
+        insert("rangemerge", "b", "r");
+        Map<String, String> sas = serviceSas("rangemerge", "au", Map.of("spk", "a", "epk", "m"));
+
+        batch(sas, "MERGE", "rangemerge(PartitionKey='z',RowKey='r')", "{\"PartitionKey\":\"b\",\"v\":\"hit\"}")
+                .then().statusCode(202).body(containsString("403 Forbidden"))
+                .body(containsString("AuthorizationFailure"));
+        signed("GET", "rangemerge", null, null, DEV_KEY).get(BASE + "/rangemerge")
+                .then().statusCode(200).body(not(containsString("hit")));
+
+        batch(sas, "MERGE", "rangemerge(PartitionKey='b',RowKey='r')", "{\"PartitionKey\":\"b\",\"v\":\"ok\"}")
+                .then().statusCode(202).body(not(containsString("403 Forbidden")));
+        signed("GET", "rangemerge", null, null, DEV_KEY).get(BASE + "/rangemerge")
+                .then().statusCode(200).body(containsString("\"v\":\"ok\""));
+    }
+
+    @Test
+    void aQueryReturnsOnlyTheEntitiesInTheKeyRange() {
+        createTable("rangequery");
+        insert("rangequery", "a", "1");
+        insert("rangequery", "b", "2");
+        insert("rangequery", "z", "3");
+        Map<String, String> sas = serviceSas("rangequery", "r", Map.of("spk", "a", "epk", "b"));
+
+        given().queryParams(sas).get(BASE + "/rangequery").then().statusCode(200)
+                .body(containsString("\"RowKey\":\"1\"")).body(containsString("\"RowKey\":\"2\""))
+                .body(not(containsString("\"RowKey\":\"3\"")));
+        given().queryParams(sas).queryParam("$filter", "PartitionKey eq 'z'").get(BASE + "/rangequery")
+                .then().statusCode(200).body(not(containsString("\"RowKey\":\"3\"")));
+        given().queryParams(serviceSas("rangequery", "r", Map.of())).get(BASE + "/rangequery").then().statusCode(200)
+                .body(containsString("\"RowKey\":\"3\""));
+    }
+
+    @Test
     void onlyABearerTokenTheEmulatorIssuedForStorageIsAccepted() {
         createTable("bearer");
 
@@ -448,6 +503,17 @@ class TableStrictAuthTest {
         query.values().removeIf(String::isEmpty);
         query.put("sig", hmac(key, fields));
         return query;
+    }
+
+    /** A {@code $batch} with one changeset operation, sent with {@code sas}. */
+    private static io.restassured.response.Response batch(Map<String, String> sas, String method, String path,
+                                                          String json) {
+        String body = "--batch_k\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_k\r\n\r\n"
+                + "--changeset_k\r\n" + operation(method, path, json)
+                + "--changeset_k--\r\n--batch_k--\r\n";
+        return given().queryParams(sas).contentType("multipart/mixed; boundary=batch_k")
+                .body(body.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch");
     }
 
     private static String operation(String method, String path, String json) {
