@@ -335,7 +335,9 @@ permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows.
 SAS the same way, with or without the switch. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) on the destination and on the source. The source is checked with the SAS
 in its `x-ms-rename-source` value (`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, or
-with the request's own SAS when the source carries none. A SAS that is short of the permission gets
+with the request's own SAS when the source carries none. A rename whose request carries an account SAS has its
+source checked the same way: Learn gives only the header's format, and the clients send the source's SAS
+whenever they authorize with one. A SAS that is short of the permission gets
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
 

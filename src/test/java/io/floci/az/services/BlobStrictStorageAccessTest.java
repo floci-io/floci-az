@@ -552,6 +552,32 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void anAccountSasRenameChecksTheSasItsSourceCarries() {
+        createContainer("acct-ren", null);
+        putBlob("acct-ren", "a.txt", "moved");
+        putBlob("acct-ren", "b.txt", "moved");
+        String host = ACCOUNT + ".dfs.core.windows.net";
+
+        given().queryParams(accountSas("o", "cwd")).header("Host", host)
+                .header("x-ms-rename-source", "/acct-ren/a.txt?" + queryString(blobSas("acct-ren", "a.txt", "rw")))
+                .put("/acct-ren/a2.txt")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().queryParams(accountSas("o", "cwd")).header("Host", host)
+                .header("x-ms-rename-source", "/acct-ren/a.txt?" + queryString(accountSas("o", "r")))
+                .put("/acct-ren/a2.txt")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+
+        given().queryParams(accountSas("o", "cwd")).header("Host", host)
+                .header("x-ms-rename-source", "/acct-ren/a.txt?" + queryString(blobSas("acct-ren", "a.txt", "m")))
+                .put("/acct-ren/a2.txt").then().statusCode(201);
+        given().queryParams(accountSas("o", "cwd")).header("Host", host)
+                .header("x-ms-rename-source", "/acct-ren/b.txt?" + queryString(accountSas("o", "cwd")))
+                .put("/acct-ren/b2.txt").then().statusCode(201);
+        given().queryParams(accountSas("o", "cwd")).header("Host", host)
+                .header("x-ms-rename-source", "/acct-ren/b2.txt").put("/acct-ren/b3.txt").then().statusCode(201);
+    }
+
+    @Test
     void anAccountSasOutsideItsTimeWindowIsRefused() {
         String soon = Instant.now().plusSeconds(30).truncatedTo(ChronoUnit.SECONDS).toString();
         String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();

@@ -108,7 +108,18 @@ public class BlobAccessGate {
         if (permissions.length == 0) {
             return Optional.empty();
         }
-        return sasAuthorization.authorizeAccountSas(request, scope, blob, token.get(), permissions);
+        Optional<Response> refused =
+                sasAuthorization.authorizeAccountSas(request, scope, blob, token.get(), permissions);
+        if (refused.isPresent() || blob == null || !isDataLakeRename(request)) {
+            return refused;
+        }
+        return renameSourceRefusal(request, token.get(), request.headers().getHeaderString("x-ms-rename-source"));
+    }
+
+    /** A Data Lake rename: Path - Create with {@code x-ms-rename-source}. */
+    private static boolean isDataLakeRename(AzureRequest request) {
+        return request.headers().getHeaderString("x-ms-rename-source") != null
+                && BlobServiceHandler.isDataLakeRequest(request);
     }
 
     /**
@@ -132,8 +143,7 @@ public class BlobAccessGate {
         if (blob == null) {
             return isContainerLease(request) ? leasePermissions(request) : new String[0];
         }
-        boolean rename = request.headers().getHeaderString("x-ms-rename-source") != null;
-        if (rename && BlobServiceHandler.isDataLakeRequest(request)) {
+        if (isDataLakeRename(request)) {
             return new String[] {"cd", "wd"};
         }
         if (!"lease".equals(query.get("comp"))) {
@@ -177,9 +187,8 @@ public class BlobAccessGate {
         if (blob == null || !"PUT".equalsIgnoreCase(request.method())) {
             return Optional.empty();
         }
-        String renameSource = request.headers().getHeaderString("x-ms-rename-source");
-        if (renameSource != null && BlobServiceHandler.isDataLakeRequest(request)) {
-            return renameRefusal(request, container, blob, token, renameSource);
+        if (isDataLakeRename(request)) {
+            return renameRefusal(request, container, blob, token);
         }
         if (!"lease".equals(request.queryParams().get("comp"))) {
             return Optional.empty();
@@ -207,11 +216,22 @@ public class BlobAccessGate {
     }
 
     private Optional<Response> renameRefusal(AzureRequest request, String container, String blob,
-                                             StorageSasToken token, String renameSource) {
+                                             StorageSasToken token) {
         Optional<Response> destination = sasAuthorization.authorizeMove(request, container, blob, token);
         if (destination.isPresent()) {
             return destination;
         }
+        return renameSourceRefusal(request, token, request.headers().getHeaderString("x-ms-rename-source"));
+    }
+
+    /**
+     * The source side of a Data Lake rename, whatever SAS the destination request carries. The source is checked with
+     * the SAS its {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's
+     * own SAS when it carries none. Learn's Path - Create gives only that format; checking the source's own SAS for an
+     * account SAS destination as well follows the clients, which append the source's SAS whenever they authorize with
+     * a SAS (Hadoop ABFS {@code AbfsDfsClient.renamePath}, also for a fixed account SAS, and the Azure SDKs).
+     */
+    private Optional<Response> renameSourceRefusal(AzureRequest request, StorageSasToken token, String renameSource) {
         BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
         if (source == null) {
             // A malformed source is the handler's 400 (InvalidSourceUri), not an authorization failure.
@@ -219,7 +239,7 @@ public class BlobAccessGate {
         }
         int queryStart = renameSource.indexOf('?');
         if (queryStart < 0) {
-            return sasAuthorization.authorizeMove(request, source.filesystem(), source.path(), token);
+            return sourceRefusalWith(request, source, token);
         }
         String rawQuery = renameSource.substring(queryStart + 1);
         Map<String, List<String>> multi = CopySource.queryParameters(rawQuery);
@@ -227,18 +247,26 @@ public class BlobAccessGate {
         multi.forEach((name, values) -> single.put(name, values.getFirst()));
         Optional<StorageSasToken> sourceToken = StorageSasToken.from(single);
         if (sourceToken.isEmpty()) {
-            return sasAuthorization.authorizeMove(request, source.filesystem(), source.path(), token);
+            return sourceRefusalWith(request, source, token);
         }
         String path = source.filesystem() + "/" + source.path();
         AzureRequest sourceRequest = new AzureRequest("PUT", request.accountName(), request.serviceType(), path,
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), single, multi, null,
                 request.secure(), request.host(), request.remoteAddress(), path, rawQuery, request.authority())
                 .withScope(request.scope());
-        if (sourceToken.get().isAccountSas()) {
-            return sasAuthorization.authorizeAccountSas(sourceRequest, source.filesystem(), source.path(),
-                    sourceToken.get(), "cd", "wd");
+        return sourceRefusalWith(sourceRequest, source, sourceToken.get());
+    }
+
+    /**
+     * The rename source checked with {@code token}: an account SAS needs create or write, and delete, as on the
+     * destination; a service or user delegation SAS needs Move ({@code m}).
+     */
+    private Optional<Response> sourceRefusalWith(AzureRequest request, BlobServiceHandler.RenameSource source,
+                                                 StorageSasToken token) {
+        if (token.isAccountSas()) {
+            return sasAuthorization.authorizeAccountSas(request, source.filesystem(), source.path(), token, "cd", "wd");
         }
-        return sasAuthorization.authorizeMove(sourceRequest, source.filesystem(), source.path(), sourceToken.get());
+        return sasAuthorization.authorizeMove(request, source.filesystem(), source.path(), token);
     }
 
     private Optional<Response> bearerRefusal(AzureRequest request) {
