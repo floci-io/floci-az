@@ -349,7 +349,9 @@ refused there as well. List Blobs, List Paths, Find Blobs by Tags and Blob Batch
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
 permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. Data Lake Lease Path checks any
 SAS the same way, with or without the switch. A Data Lake rename needs Move
-(`m`, SAS version 2020-02-10 or later) on the destination and on the source. The source is checked with the SAS
+(`m`, SAS version 2020-02-10 or later) or Write (`w`) on the destination, and Move or Read and Delete (`r` and `d`)
+on the source, so a container SAS of `rdw` renames, as in Learn's `Move-AzDataLakeGen2Item` example and Hadoop
+ABFS's tests. The source is checked with the SAS
 in its `x-ms-rename-source` value (`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, or
 with the request's own SAS when the source carries none. A rename whose request carries an account SAS has its
 source checked the same way: Learn gives only the header's format, and the clients send the source's SAS

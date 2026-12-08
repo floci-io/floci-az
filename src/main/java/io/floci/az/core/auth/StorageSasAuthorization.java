@@ -95,11 +95,22 @@ public class StorageSasAuthorization {
     }
 
     /**
-     * One side of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10 and
-     * later) on the path, checked for the destination and for the source alike.
+     * The destination of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10
+     * and later) or Write ({@code w}). Learn's Move-AzDataLakeGen2Item renames with a container SAS of {@code rdw}, and
+     * Hadoop ABFS with {@code racwdl}, so the permissions from before Move still rename.
      */
-    public Optional<Response> authorizeMove(AzureRequest request, String container, String path, StorageSasToken token) {
-        return authorize(request, container, path, token, Operation.MOVE);
+    public Optional<Response> authorizeRenameDestination(
+            AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.RENAME_DESTINATION);
+    }
+
+    /**
+     * The source of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10 and
+     * later), or Read ({@code r}) and Delete ({@code d}) together, as Move-AzDataLakeGen2Item's source SAS has them.
+     */
+    public Optional<Response> authorizeRenameSource(
+            AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.RENAME_SOURCE);
     }
 
     /**
@@ -570,14 +581,25 @@ public class StorageSasAuthorization {
                 return token.hasAnyPermission('w', 'd');
             }
         },
-        MOVE {
+        RENAME_DESTINATION {
             @Override
             boolean allowedBy(StorageSasToken token) {
-                return token.hasPermission('m') && token.version().compareTo("2020-02-10") >= 0;
+                return grantsMove(token) || token.hasPermission('w');
+            }
+        },
+        RENAME_SOURCE {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return grantsMove(token) || (token.hasPermission('r') && token.hasPermission('d'));
             }
         };
 
         abstract boolean allowedBy(StorageSasToken token);
+
+        /** Move ({@code m}) exists from SAS version 2020-02-10; an older SAS does not grant it. */
+        private static boolean grantsMove(StorageSasToken token) {
+            return token.hasPermission('m') && token.version().compareTo("2020-02-10") >= 0;
+        }
     }
 
     private enum SasLayout {

@@ -566,32 +566,49 @@ class BlobStrictStorageAccessTest {
                 .get("/" + ACCOUNT + "/svc-fs?restype=container").then().statusCode(200);
     }
 
+    /**
+     * Learn's Move-AzDataLakeGen2Item renames with a container SAS of {@code rdw}: the destination needs Write, the
+     * source Read and Delete. Move ({@code m}) alone covers both sides.
+     */
     @Test
-    void aServiceSasRenameNeedsMove() {
+    void aServiceSasRenamesWithMoveOrWithReadDeleteAndWrite() {
         createContainer("svc-ren", null);
         putBlob("svc-ren", "old.txt", "moved");
+        String host = ACCOUNT + ".dfs.core.windows.net";
 
-        given().queryParams(containerSas("svc-ren", "rcwd")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+        given().queryParams(containerSas("svc-ren", "rcd")).header("Host", host)
                 .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(containerSas("svc-ren", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+        given().queryParams(containerSas("svc-ren", "cwd")).header("Host", host)
                 .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-ren", "rcw")).header("Host", host)
+                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+
+        given().queryParams(containerSas("svc-ren", "rdw")).header("Host", host)
+                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
+                .then().statusCode(201);
+        given().queryParams(containerSas("svc-ren", "m")).header("Host", host)
+                .header("x-ms-rename-source", "/svc-ren/new.txt").put("/svc-ren/newer.txt")
                 .then().statusCode(201);
     }
 
     @Test
-    void aUserDelegationSasRenameNeedsMove() {
+    void aUserDelegationSasRenamesWithMoveOrWithReadDeleteAndWrite() {
         createContainer("ud-ren", null);
         putBlob("ud-ren", "old.txt", "moved");
         String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+        String host = ACCOUNT + ".dfs.core.windows.net";
 
-        given().queryParams(userDelegationSas("ud-ren", null, "rcwd", key))
-                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+        given().queryParams(userDelegationSas("ud-ren", null, "rcd", key)).header("Host", host)
                 .header("x-ms-rename-source", "/ud-ren/old.txt").put("/ud-ren/new.txt")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(userDelegationSas("ud-ren", null, "m", key))
-                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+        given().queryParams(userDelegationSas("ud-ren", null, "rdw", key)).header("Host", host)
                 .header("x-ms-rename-source", "/ud-ren/old.txt").put("/ud-ren/new.txt")
+                .then().statusCode(201);
+        given().queryParams(userDelegationSas("ud-ren", null, "m", key)).header("Host", host)
+                .header("x-ms-rename-source", "/ud-ren/new.txt").put("/ud-ren/newer.txt")
                 .then().statusCode(201);
     }
 
@@ -607,6 +624,10 @@ class BlobStrictStorageAccessTest {
         given().queryParams(blobSas("src-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
                 .header("x-ms-rename-source", "/src-ren/old.txt?" + queryString(blobSas("src-ren", "old.txt", "m")))
                 .put("/src-ren/new.txt")
+                .then().statusCode(201);
+        given().queryParams(blobSas("src-ren", "newer.txt", "w")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/src-ren/new.txt?" + queryString(blobSas("src-ren", "new.txt", "rd")))
+                .put("/src-ren/newer.txt")
                 .then().statusCode(201);
     }
 
@@ -813,6 +834,10 @@ class BlobStrictStorageAccessTest {
         given().queryParams(legacyContainerSas("old-sv", "m", "2020-02-10"))
                 .header("Host", ACCOUNT + ".dfs.core.windows.net")
                 .header("x-ms-rename-source", "/old-sv/old.txt").put("/old-sv/new.txt")
+                .then().statusCode(201);
+        given().queryParams(legacyContainerSas("old-sv", "rdw", "2019-12-12"))
+                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/old-sv/new.txt").put("/old-sv/newer.txt")
                 .then().statusCode(201);
     }
 

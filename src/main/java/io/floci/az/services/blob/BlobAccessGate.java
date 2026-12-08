@@ -175,8 +175,8 @@ public class BlobAccessGate {
      * service SAS and Create a user delegation SAS pages give the same list of what neither grants: a container is
      * never created, deleted, leased, or has its properties or metadata read or written with one, so those answer
      * AuthorizationFailure whatever the SAS's permissions. Lease Blob needs Write ({@code w}), or for a break Write or
-     * Delete ({@code d}). A Data Lake rename needs Move ({@code m}) on the destination and on the source
-     * ({@link #renameSourceRefusal}). Every other operation checks its permission where it runs.
+     * Delete ({@code d}). A Data Lake rename needs Move ({@code m}) or Write ({@code w}) on the destination, and
+     * Move or Read and Delete on the source ({@link #renameSourceRefusal}). Every other operation checks its permission where it runs.
      */
     private Optional<Response> serviceSasRefusal(AzureRequest request, String container, String blob,
                                                  StorageSasToken token) {
@@ -216,7 +216,7 @@ public class BlobAccessGate {
 
     private Optional<Response> renameRefusal(AzureRequest request, String container, String blob,
                                              StorageSasToken token) {
-        Optional<Response> destination = sasAuthorization.authorizeMove(request, container, blob, token);
+        Optional<Response> destination = sasAuthorization.authorizeRenameDestination(request, container, blob, token);
         if (destination.isPresent()) {
             return destination;
         }
@@ -259,14 +259,15 @@ public class BlobAccessGate {
 
     /**
      * The rename source checked with {@code token}: an account SAS needs create or write, and delete, as on the
-     * destination; a service or user delegation SAS needs Move ({@code m}).
+     * destination; a service or user delegation SAS needs Move ({@code m}), or Read ({@code r}) and Delete
+     * ({@code d}).
      */
     private Optional<Response> sourceRefusalWith(AzureRequest request, BlobServiceHandler.RenameSource source,
                                                  StorageSasToken token) {
         if (token.isAccountSas()) {
             return sasAuthorization.authorizeAccountSas(request, source.filesystem(), source.path(), token, "cd", "wd");
         }
-        return sasAuthorization.authorizeMove(request, source.filesystem(), source.path(), token);
+        return sasAuthorization.authorizeRenameSource(request, source.filesystem(), source.path(), token);
     }
 
     private Optional<Response> bearerRefusal(AzureRequest request) {
