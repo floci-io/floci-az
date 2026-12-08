@@ -29,23 +29,62 @@ public final class KvFilters {
         return label;
     }
 
-    /** Supports exact match and trailing-wildcard ({@code *}) key/name patterns. */
+    /**
+     * Key/name filter: comma-separated alternatives (OR), each an exact value or a trailing-wildcard
+     * ({@code *}) prefix. {@code \\}, {@code \*} and {@code \,} escape the reserved characters.
+     */
     public static boolean matchesKeyFilter(String value, String filter) {
-        if (filter == null || "*".equals(filter)) {
+        if (filter == null) {
             return true;
         }
-        if (filter.endsWith("*")) {
-            return value.startsWith(filter.substring(0, filter.length() - 1));
+        for (FilterTerm term : parseFilter(filter)) {
+            if (term.prefix() ? value.startsWith(term.text()) : value.equals(term.text())) {
+                return true;
+            }
         }
-        return value.equals(filter);
+        return false;
     }
 
-    /** Null/absent filter → match all. Empty or {@code \0} → match no-label items only. */
+    /**
+     * Null/absent filter → match all. Otherwise the same syntax as {@link #matchesKeyFilter}, where an
+     * empty or {@code \0} alternative matches no-label items.
+     */
     public static boolean matchesLabelFilter(String label, String filter) {
-        if (filter == null || "*".equals(filter)) {
+        if (filter == null) {
             return true;
         }
-        return label.equals(normalizeLabel(filter));
+        for (FilterTerm term : parseFilter(filter)) {
+            if (term.prefix() ? label.startsWith(term.text()) : label.equals(normalizeLabel(term.text()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private record FilterTerm(String text, boolean prefix) {
+    }
+
+    /** Splits a filter on unescaped commas, unescapes {@code \x}, and marks unescaped trailing {@code *}. */
+    private static List<FilterTerm> parseFilter(String filter) {
+        List<FilterTerm> terms = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        boolean prefix = false;
+        for (int i = 0; i < filter.length(); i++) {
+            char c = filter.charAt(i);
+            if (c == '\\' && i + 1 < filter.length()) {
+                text.append(filter.charAt(++i));
+            } else if (c == ',') {
+                terms.add(new FilterTerm(text.toString(), prefix));
+                text.setLength(0);
+                prefix = false;
+            } else if (c == '*' && (i + 1 == filter.length() || filter.charAt(i + 1) == ',')) {
+                prefix = true;
+            } else {
+                text.append(c);
+            }
+        }
+        terms.add(new FilterTerm(text.toString(), prefix));
+        return terms;
     }
 
     /** Parses a {@code $select} CSV into a field list, or {@code null} when no projection is requested. */
