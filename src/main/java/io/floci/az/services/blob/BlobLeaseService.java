@@ -32,6 +32,10 @@ public class BlobLeaseService {
 
     private static final String CONTAINER_LEASE_PREFIX = "container-lease:";
 
+    /** The message Azure gives when a container with an active lease is deleted without its lease ID. */
+    public static final String CONTAINER_LEASE_ID_MISSING =
+            "There is currently a lease on the container and no lease ID was specified in the request.";
+
     private final Map<String, BlobLease> leases = new ConcurrentHashMap<>();
 
     /**
@@ -407,12 +411,8 @@ public class BlobLeaseService {
      * {@link #exclusively}.
      */
     Response validateContainerDelete(AzureRequest request, String containerKey) {
-        BlobLease lease = leases.get(containerKey);
-        boolean active = lease != null && lease.activeAt(Instant.now());
-        if (active && header(request, "x-ms-lease-id") == null) {
-            return new AzureErrorResponse("LeaseIdMissing",
-                    "There is currently a lease on the container and no lease ID was specified in the request.")
-                    .toXmlResponse(412);
+        if (hasActiveContainerLease(containerKey) && header(request, "x-ms-lease-id") == null) {
+            return new AzureErrorResponse("LeaseIdMissing", CONTAINER_LEASE_ID_MISSING).toXmlResponse(412);
         }
         return validateContainerLeaseId(request, containerKey);
     }

@@ -19,6 +19,7 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.queue.QueueServiceHandler;
 import io.floci.core.storage.StorageFactory;
@@ -782,7 +783,7 @@ public class StorageAccountArmService
         return switch (blobHandler.deleteContainer(account, container)) {
             case DELETED -> Response.status(200).build();
             case NOT_FOUND -> Response.status(204).build();
-            case LEASED -> ArmErrors.error(409, "LeaseIdMissing", BlobServiceHandler.CONTAINER_LEASE_ID_MISSING);
+            case LEASED -> ArmErrors.error(409, "LeaseIdMissing", BlobLeaseService.CONTAINER_LEASE_ID_MISSING);
         };
     }
 

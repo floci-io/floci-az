@@ -90,10 +90,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             .ofPattern("EEE MMM ppd HH:mm:ss yyyy", Locale.US)
             .withZone(ZoneId.of("GMT"));
 
-    /** The message Azure gives when a container with an active lease is deleted without its lease ID. */
-    public static final String CONTAINER_LEASE_ID_MISSING =
-            "There is currently a lease on the container and no lease ID was specified in the request.";
-
     private static final String NS_PREFIX  = "__ns__:";
     private static final String BLK_PREFIX = "__blk__:";
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
@@ -1579,7 +1575,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
             // Filesystem Delete has no lease header, so an active container lease always refuses it.
             if (leaseService.hasActiveContainerLease(BlobLeaseService.containerKey(request.accountName(), filesystem))) {
-                return new AzureErrorResponse("LeaseIdMissing", CONTAINER_LEASE_ID_MISSING)
+                return new AzureErrorResponse("LeaseIdMissing", BlobLeaseService.CONTAINER_LEASE_ID_MISSING)
                         .toDataLakeJsonResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
             }
             removeContainer(request.accountName(), filesystem);
