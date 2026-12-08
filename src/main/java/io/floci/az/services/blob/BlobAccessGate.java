@@ -233,7 +233,8 @@ public class BlobAccessGate {
         String path = source.filesystem() + "/" + source.path();
         AzureRequest sourceRequest = new AzureRequest("PUT", request.accountName(), request.serviceType(), path,
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), single, multi, null,
-                request.secure(), request.host(), request.remoteAddress(), path, rawQuery, request.authority());
+                request.secure(), request.host(), request.remoteAddress(), path, rawQuery, request.authority())
+                .withScope(request.scope());
         if (sourceToken.get().isAccountSas()) {
             return sasAuthorization.authorizeAccountSas(sourceRequest, source.filesystem(), source.path(),
                     sourceToken.get(), "cd", "wd");

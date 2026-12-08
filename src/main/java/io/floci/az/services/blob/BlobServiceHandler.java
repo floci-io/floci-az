@@ -1388,7 +1388,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         String path = source.container() + "/" + source.blob();
         AzureRequest sourceRead = new AzureRequest("GET", source.account(), request.serviceType(), path,
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), query, source.query(), null,
-                request.secure(), request.host(), request.remoteAddress(), path, null, request.authority());
+                request.secure(), request.host(), request.remoteAddress(), path, null, request.authority())
+                .withScope(request.scope());
         return sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get())
                 .map(denied -> cannotVerifyCopySourceSas(denied.getStatus()))
                 .orElse(null);
@@ -3283,7 +3284,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         AzureRequest unauthenticated = new AzureRequest("DELETE", request.accountName(), request.serviceType(), path,
                 new SyntheticHttpHeaders(subRequest.headers()), InputStream.nullInputStream(),
                 subRequest.singleQuery(), subRequest.query(), null, request.secure(),
-                request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority());
+                request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority())
+                .withScope(request.scope());
         AzureRequest subRequestScope = unauthenticated.withAuthContext(subRequestAuth(request, unauthenticated));
         Response deleted = subRequestRefusal(subRequestScope, path)
                 .orElseGet(() -> deleteBlob(subRequestScope, subRequest.container(), subRequest.blob()));
