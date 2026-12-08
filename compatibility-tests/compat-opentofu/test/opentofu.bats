@@ -251,7 +251,7 @@ setup() {
     assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.Compute/virtualMachines/extensions"
     assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
     assert_equal "$(echo "$output" | jq -r '.properties.publisher + "/" + .properties.type + "/" + .properties.typeHandlerVersion')" "Microsoft.Azure.Extensions/CustomScript/2.1"
-    assert_equal "$(echo "$output" | jq -r '.properties.settings.commandToExecute')" "echo floci"
+    assert_equal "$(echo "$output" | jq -r '.properties.settings.timestamp')" "20261208"
     assert_equal "$(echo "$output" | jq -r '.properties | has("protectedSettings")')" "false"
     assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
 }

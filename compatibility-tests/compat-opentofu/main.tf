@@ -214,7 +214,8 @@ resource "azurerm_linux_virtual_machine" "vm" {
   }
 }
 
-# protected_settings is write-only: Azure never returns it, and neither does floci-az.
+# protected_settings is write-only: Azure never returns it, and neither does floci-az. The script is the only
+# entry point: Custom Script refuses one that also sets commandToExecute.
 resource "azurerm_virtual_machine_extension" "vm_script" {
   name                       = "floci-test-vm-script"
   virtual_machine_id         = azurerm_linux_virtual_machine.vm.id
@@ -224,7 +225,7 @@ resource "azurerm_virtual_machine_extension" "vm_script" {
   auto_upgrade_minor_version = true
 
   settings = jsonencode({
-    commandToExecute = "echo floci"
+    timestamp = 20261208
   })
 
   protected_settings = jsonencode({

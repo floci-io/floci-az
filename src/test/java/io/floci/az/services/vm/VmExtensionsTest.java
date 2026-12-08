@@ -77,6 +77,8 @@ class VmExtensionsTest {
         given().contentType(ContentType.JSON).body("{\"tags\":{}}")
             .when().patch(orphan + API)
             .then().statusCode(404).body("error.code", equalTo("ParentResourceNotFound"));
+        given().when().delete(orphan + API)
+            .then().statusCode(404).body("error.code", equalTo("ParentResourceNotFound"));
         given().when().get(VMS + "nope/extensions" + API)
             .then().statusCode(404).body("error.code", equalTo("ParentResourceNotFound"));
     }
@@ -202,6 +204,44 @@ class VmExtensionsTest {
     }
 
     @Test
+    void aPatchMayNotAddAKeyVaultReferenceToAnExtensionWithInlineProtectedSettings() {
+        put(EXT, """
+            {"properties": {"publisher": "p", "type": "t", "typeHandlerVersion": "1.0",
+              "protectedSettings": {"script": "ZWNobyBoaQ=="}}}
+            """, 201);
+        String reference = """
+            {"properties": {"protectedSettingsFromKeyVault": {"secretUrl": "https://kv.vault.azure.net/secrets/s/1",
+              "sourceVault": {"id": "/subscriptions/s/resourceGroups/r/providers/Microsoft.KeyVault/vaults/kv"}}}}
+            """;
+        given().contentType(ContentType.JSON).body(reference)
+            .when().patch(EXT + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidParameter"));
+        given().when().get(EXT + API).then().statusCode(200)
+            .body("properties", not(hasKey("protectedSettingsFromKeyVault")))
+            .body("properties", not(hasKey("protectedSettings")))
+            .body("$", not(hasKey("_inlineProtectedSettings")));
+        given().when().get(VM + "/extensions" + API).then().statusCode(200)
+            .body("value[0]", not(hasKey("_inlineProtectedSettings")));
+
+        given().contentType(ContentType.JSON).body("{\"tags\":{\"env\":\"test\"}}")
+            .when().patch(EXT + API)
+            .then().statusCode(200).body("$", not(hasKey("_inlineProtectedSettings")));
+        given().contentType(ContentType.JSON).body(reference)
+            .when().patch(EXT + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidParameter"));
+
+        put(EXT, """
+            {"properties": {"publisher": "p", "type": "t", "typeHandlerVersion": "1.0",
+              "protectedSettingsFromKeyVault": {"secretUrl": "https://kv.vault.azure.net/secrets/s/2",
+                "sourceVault": {"id": "/subscriptions/s/resourceGroups/r/providers/Microsoft.KeyVault/vaults/kv"}}}}
+            """, 200);
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"suppressFailures\":true}}")
+            .when().patch(EXT + API)
+            .then().statusCode(200)
+            .body("properties.protectedSettingsFromKeyVault.secretUrl", equalTo("https://kv.vault.azure.net/secrets/s/2"));
+    }
+
+    @Test
     void theListHoldsOnlyTheVmsOwnExtensions() {
         createVm(VMS + "vm2");
         put(EXT, MINIMAL_BODY, 201);
@@ -229,7 +269,6 @@ class VmExtensionsTest {
         given().when().delete(EXT + API).then().statusCode(200);
         given().when().get(EXT + API).then().statusCode(404).body("error.code", equalTo("ResourceNotFound"));
         given().when().delete(EXT + API).then().statusCode(204);
-        given().when().delete(VMS + "nope/extensions/script" + API).then().statusCode(204);
     }
 
     @Test

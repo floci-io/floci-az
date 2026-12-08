@@ -40,6 +40,11 @@ class VmExtensions {
     private static final List<String> READ_ONLY = List.of("provisioningState", "instanceView");
     private static final String PROTECTED_SETTINGS = "protectedSettings";
     private static final String KEY_VAULT_SETTINGS = "protectedSettingsFromKeyVault";
+    /**
+     * Kept on a stored extension, never answered: whether it was given inline {@code protectedSettings}. The settings
+     * themselves are not kept, but a PATCH must still see that the extension has them.
+     */
+    private static final String INLINE_MARKER = "_inlineProtectedSettings";
 
     private final ArmResourceStore<Map<String, Object>> extensions;
 
@@ -63,16 +68,14 @@ class VmExtensions {
             return vm == null ? parentNotFound(vmId) : ok(Map.of("value", list(vmId)));
         }
         ArmResourceId id = extensionId(vmId, extension);
-        if ("DELETE".equals(method)) {
-            return delete(id);
-        }
         if (vm == null) {
             return parentNotFound(vmId);
         }
         return switch (method) {
             case "PUT" -> put(req, id, vm);
-            case "GET" -> extensions.get(id).map(stored -> ok(stored.value())).orElseGet(() -> notFound(id));
+            case "GET" -> extensions.get(id).map(stored -> ok(view(stored.value()))).orElseGet(() -> notFound(id));
             case "PATCH" -> patch(req, id);
+            case "DELETE" -> delete(id);
             default -> ArmErrors.error(405, "MethodNotAllowed", "Method not allowed");
         };
     }
@@ -93,7 +96,8 @@ class VmExtensions {
             return malformed;
         }
         Map<String, Object> properties = properties(body);
-        Response invalid = validate(properties, properties.containsKey(PROTECTED_SETTINGS));
+        boolean inline = properties.get(PROTECTED_SETTINGS) != null;
+        Response invalid = validate(properties, inline);
         if (invalid != null) {
             return invalid;
         }
@@ -101,14 +105,16 @@ class VmExtensions {
         ArmResourceStore.Written<Map<String, Object>> written = extensions.createOrUpdate(id, existing -> document(
             existing.map(stored -> String.valueOf(stored.get("id"))).orElse(id.id()),
             existing.map(stored -> String.valueOf(stored.get("name"))).orElse(id.name()),
-            location, tags(body), properties));
-        return Response.status(written.created() ? 201 : 200).entity(written.stored().value())
+            location, tags(body), properties, inline));
+        return Response.status(written.created() ? 201 : 200).entity(view(written.stored().value()))
             .type(MediaType.APPLICATION_JSON).build();
     }
 
     /**
      * {@code VirtualMachineExtensions_Update}: the members a {@code VirtualMachineExtensionUpdate} sends replace the
      * stored ones, and {@code tags}, when sent, replaces the tags. An invalid result leaves the extension as it was.
+     * Inline {@code protectedSettings} the extension already has count as kept, so a PATCH cannot add a Key Vault
+     * reference beside them, as it cannot add them beside a stored reference; a PUT switches between the two.
      */
     private Response patch(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body;
@@ -129,14 +135,16 @@ class VmExtensions {
         Map<String, Object> sent = properties(body);
         Map<String, Object> merged = new LinkedHashMap<>(ArmJson.cast(existing.get("properties")));
         merged.putAll(sent);
-        Response invalid = validate(merged, sent.containsKey(PROTECTED_SETTINGS));
+        boolean inline = sent.containsKey(PROTECTED_SETTINGS) ? sent.get(PROTECTED_SETTINGS) != null
+            : Boolean.TRUE.equals(existing.get(INLINE_MARKER));
+        Response invalid = validate(merged, inline);
         if (invalid != null) {
             return invalid;
         }
         Map<String, Object> sentTags = tags(body);
-        return ok(extensions.put(document(String.valueOf(existing.get("id")), String.valueOf(existing.get("name")),
-            String.valueOf(existing.get("location")), sentTags != null ? sentTags : existingTags(existing),
-            merged)).value());
+        return ok(view(extensions.put(document(String.valueOf(existing.get("id")),
+            String.valueOf(existing.get("name")), String.valueOf(existing.get("location")),
+            sentTags != null ? sentTags : existingTags(existing), merged, inline)).value()));
     }
 
     /** {@code VirtualMachineExtensions_Delete}: 200 when an extension was deleted, 204 when there was none. */
@@ -146,7 +154,7 @@ class VmExtensions {
 
     /** {@code VirtualMachineExtensions_List}: the VM's extensions. */
     private List<Map<String, Object>> list(ArmResourceId vmId) {
-        return extensions.under(vmId).stream().map(ArmResourceStore.Stored::value).toList();
+        return extensions.under(vmId).stream().map(stored -> view(stored.value())).toList();
     }
 
     /** Removes the extensions of a deleted VM, as Azure deletes a VM's extensions with it. */
@@ -180,7 +188,7 @@ class VmExtensions {
      * {@code protectedSettingsFromKeyVault} needs its required {@code secretUrl} and {@code sourceVault}, and an
      * extension carries it or {@code protectedSettings}, not both.
      */
-    private static Response validate(Map<String, Object> properties, boolean sendsProtectedSettings) {
+    private static Response validate(Map<String, Object> properties, boolean hasProtectedSettings) {
         for (String member : STRING_MEMBERS) {
             if (properties.get(member) != null && !(properties.get(member) instanceof String)) {
                 return invalidContent("The property '" + member + "' must be a string.");
@@ -207,7 +215,7 @@ class VmExtensions {
             if (!(reference.get("sourceVault") instanceof Map<?, ?> vault) || !(vault.get("id") instanceof String)) {
                 return invalidParameter("The property '" + KEY_VAULT_SETTINGS + ".sourceVault.id' is required.");
             }
-            if (sendsProtectedSettings) {
+            if (hasProtectedSettings) {
                 return invalidParameter("An extension carries either '" + PROTECTED_SETTINGS + "' or '"
                     + KEY_VAULT_SETTINGS + "', not both.");
             }
@@ -217,10 +225,11 @@ class VmExtensions {
 
     /**
      * The stored extension. {@code protectedSettings} is dropped: Azure never returns it, and no reader of the
-     * emulator needs it, so it is not kept. The read-only members are the emulator's own.
+     * emulator needs it, so it is not kept; only the fact that it was sent is. The read-only members are the
+     * emulator's own.
      */
     private static Map<String, Object> document(String id, String name, String location, Map<String, Object> tags,
-                                                Map<String, Object> sent) {
+                                                Map<String, Object> sent, boolean inline) {
         Map<String, Object> properties = new LinkedHashMap<>(sent);
         properties.remove(PROTECTED_SETTINGS);
         READ_ONLY.forEach(properties::remove);
@@ -235,6 +244,19 @@ class VmExtensions {
             extension.put("tags", tags);
         }
         extension.put("properties", properties);
+        if (inline) {
+            extension.put(INLINE_MARKER, true);
+        }
+        return extension;
+    }
+
+    /** A stored extension as ARM answers it, without the emulator's own marker. */
+    private static Map<String, Object> view(Map<String, Object> stored) {
+        if (!stored.containsKey(INLINE_MARKER)) {
+            return stored;
+        }
+        Map<String, Object> extension = new LinkedHashMap<>(stored);
+        extension.remove(INLINE_MARKER);
         return extension;
     }
 

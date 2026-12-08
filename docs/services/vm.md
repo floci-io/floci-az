@@ -129,7 +129,7 @@ mode, and every extension is `provisioningState: Succeeded`.
 - A PATCH replaces the properties it sends, and the tags when it sends them; `{"tags":{}}` clears them. An invalid
   PATCH leaves the extension as it was.
 - DELETE answers `200`, or `204` when there was nothing to delete. Deleting the VM deletes its extensions.
-- A PUT, GET, PATCH or list under a VM that does not exist answers `404 ParentResourceNotFound`.
+- A PUT, GET, PATCH, DELETE or list under a VM that does not exist answers `404 ParentResourceNotFound`.
 - `400 InvalidRequestContent` for a body that is not JSON, or a member that does not have its spec type: the string
   members (`publisher`, `type`, `typeHandlerVersion`, `forceUpdateTag`), the boolean members
   (`autoUpgradeMinorVersion`, `enableAutomaticUpgrade`, `suppressFailures`), the object members (`settings`,
