@@ -408,7 +408,7 @@ class AksHandlerTest {
     }
 
     @Test
-    @DisplayName("A cluster created without networkProfile gets Azure's kubenet defaults; plain Azure CNI gets no pod CIDR")
+    @DisplayName("A cluster created without networkProfile gets Azure CNI Overlay; plain Azure CNI gets no pod CIDR")
     void networkProfileDefaults() {
         given()
             .contentType("application/json")
@@ -417,7 +417,10 @@ class AksHandlerTest {
                 """)
             .when().put(BASE + "/managedClusters/plain?api-version=2025-07-01")
             .then().statusCode(201)
-            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile.networkPluginMode", equalTo("overlay"))
+            .body("properties.networkProfile.networkDataplane", equalTo("azure"))
+            .body("properties.networkProfile.networkPolicy", equalTo("none"))
             .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"))
             .body("properties.networkProfile.outboundType", equalTo("loadBalancer"))
             .body("properties.networkProfile.loadBalancerSku", equalTo("standard"));
@@ -431,10 +434,52 @@ class AksHandlerTest {
             .when().put(BASE + "/managedClusters/cni?api-version=2025-07-01")
             .then().statusCode(201)
             .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile", not(hasKey("networkPluginMode")))
+            .body("properties.networkProfile.networkDataplane", equalTo("azure"))
             .body("properties.networkProfile.podCidr", nullValue())
             .body("properties.networkProfile.serviceCidr", equalTo("10.1.0.0/16"))
             .body("properties.networkProfile.serviceCidrs", contains("10.1.0.0/16"))
             .body("properties.networkProfile.dnsServiceIP", equalTo("10.1.0.10"));
+    }
+
+    @Test
+    @DisplayName("networkProfile fills in the dataplane and network policy Azure returns for the plugin sent")
+    void networkProfilePluginDefaults() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "kn",
+                  "networkProfile": {"networkPlugin": "kubenet"}}}
+                """)
+            .when().put(BASE + "/managedClusters/kn?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile", not(hasKey("networkPluginMode")))
+            .body("properties.networkProfile", not(hasKey("networkDataplane")))
+            .body("properties.networkProfile.networkPolicy", equalTo("none"))
+            .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"));
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "cilium",
+                  "networkProfile": {"networkPlugin": "azure", "networkPluginMode": "overlay",
+                    "networkDataplane": "cilium"}}}
+                """)
+            .when().put(BASE + "/managedClusters/cilium?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkDataplane", equalTo("cilium"))
+            .body("properties.networkProfile.networkPolicy", equalTo("cilium"));
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "calico",
+                  "networkProfile": {"networkPlugin": "azure", "networkPolicy": "calico"}}}
+                """)
+            .when().put(BASE + "/managedClusters/calico?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPolicy", equalTo("calico"));
     }
 
     @Test
@@ -513,6 +558,100 @@ class AksHandlerTest {
             .body("properties.networkProfile.serviceCidr", equalTo("10.1.0.0/16"))
             .body("properties.agentPoolProfiles[0].count", equalTo(2))
             .body("properties.agentPoolProfiles[0].type", equalTo("VirtualMachines"));
+    }
+
+    @Test
+    @DisplayName("A cluster PUT keeps the stored network settings its networkProfile leaves out")
+    void partialNetworkProfileUpdateKeepsStoredSettings() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "partial",
+                  "networkProfile": {"networkPlugin": "kubenet", "podCidr": "10.10.0.0/16"}}}
+                """)
+            .when().put(BASE + "/managedClusters/partial?api-version=2025-07-01")
+            .then().statusCode(201);
+
+        // No plugin and no pod range sent: the cluster stays kubenet on its own range.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "partial",
+                  "networkProfile": {"networkPolicy": "calico", "podCidrs": []}}}
+                """)
+            .when().put(BASE + "/managedClusters/partial?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile", not(hasKey("networkPluginMode")))
+            .body("properties.networkProfile.networkPolicy", equalTo("calico"))
+            .body("properties.networkProfile.podCidr", equalTo("10.10.0.0/16"))
+            .body("properties.networkProfile.podCidrs", contains("10.10.0.0/16"));
+
+        // A new pod range replaces the stored list with it.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "partial",
+                  "networkProfile": {"podCidr": "10.20.0.0/16"}}}
+                """)
+            .when().put(BASE + "/managedClusters/partial?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile.podCidrs", contains("10.20.0.0/16"));
+
+        // A new plugin brings its own mode and dataplane rather than the stored plugin's.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "partial",
+                  "networkProfile": {"networkPlugin": "azure", "networkPluginMode": "overlay"}}}
+                """)
+            .when().put(BASE + "/managedClusters/partial?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.networkPluginMode", equalTo("overlay"))
+            .body("properties.networkProfile.networkDataplane", equalTo("azure"))
+            .body("properties.networkProfile.podCidr", equalTo("10.20.0.0/16"));
+    }
+
+    @Test
+    @DisplayName("A dual-stack cluster gets an IPv6 range beside each IPv4 default, stable per cluster")
+    void dualStackDefaults() {
+        String ula64 = "fd[0-9a-f]{2}(:[0-9a-f]{1,4}){3}::/64";
+        String ula108 = "fd[0-9a-f]{2}(:[0-9a-f]{1,4}){3}::/108";
+        String podV6 = given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "dual",
+                  "networkProfile": {"ipFamilies": ["IPv4", "IPv6"]}}}
+                """)
+            .when().put(BASE + "/managedClusters/dual?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.ipFamilies", contains("IPv4", "IPv6"))
+            .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"))
+            .body("properties.networkProfile.podCidrs[0]", equalTo("10.244.0.0/16"))
+            .body("properties.networkProfile.podCidrs[1]", matchesPattern(ula64))
+            .body("properties.networkProfile.serviceCidr", equalTo("10.0.0.0/16"))
+            .body("properties.networkProfile.serviceCidrs[1]", matchesPattern(ula108))
+            .body("properties.networkProfile.dnsServiceIP", equalTo("10.0.0.10"))
+            .extract().path("properties.networkProfile.podCidrs[1]");
+
+        given().when().get(BASE + "/managedClusters/dual?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.podCidrs[1]", equalTo(podV6));
+
+        // Another cluster gets ranges of its own, and IPv6 first puts the IPv6 range first.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "dual6",
+                  "networkProfile": {"ipFamilies": ["IPv6", "IPv4"]}}}
+                """)
+            .when().put(BASE + "/managedClusters/dual6?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.podCidr", matchesPattern(ula64))
+            .body("properties.networkProfile.podCidr", not(equalTo(podV6)))
+            .body("properties.networkProfile.podCidrs[1]", equalTo("10.244.0.0/16"))
+            .body("properties.networkProfile", not(hasKey("dnsServiceIP")));
     }
 
     @Test
