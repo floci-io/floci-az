@@ -5,7 +5,9 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.RequestUrls;
 import jakarta.ws.rs.core.Response;
 
+import java.time.Instant;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Why a storage request was refused before its operation ran, independent of the service's error format: Queue
@@ -54,6 +56,38 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
             return Optional.empty();
         }
         return Optional.of(mismatch("AuthorizationProtocolMismatch", "protocol"));
+    }
+
+    /**
+     * {@code AuthenticationFailed} for a service SAS that, with any stored access policy applied, has no permissions
+     * or no expiry, or is used outside its start and expiry time.
+     */
+    public static Optional<StorageAccessRefusal> timeWindowRefusal(StorageSasToken effective) {
+        if (effective.permissions() == null || effective.expiryTime() == null) {
+            return Optional.of(authenticationFailed(Optional.empty()));
+        }
+        if (!effective.isValidAt(Instant.now())) {
+            return Optional.of(authenticationFailed(Optional.empty()));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The checks an account SAS meets after its signature, in Azure's order: it grants the service ({@code ss}),
+     * then the level the request addresses ({@code srt}), then the operation's permission ({@code sp}).
+     */
+    public static Optional<StorageAccessRefusal> accountScopeRefusal(
+            StorageSasToken token, char service, char resourceType, Predicate<StorageSasToken> allowed) {
+        if (token.services().indexOf(service) < 0) {
+            return Optional.of(mismatch("AuthorizationServiceMismatch", "service"));
+        }
+        if (token.resourceTypes().indexOf(resourceType) < 0) {
+            return Optional.of(mismatch("AuthorizationResourceTypeMismatch", "resource type"));
+        }
+        if (!allowed.test(token)) {
+            return Optional.of(permissionMismatch());
+        }
+        return Optional.empty();
     }
 
     /** A Bearer token this emulator's Entra did not issue for storage, or one out of its lifetime. */

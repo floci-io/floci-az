@@ -15,7 +15,6 @@ import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -209,16 +208,9 @@ public class TableAccessGate {
         if (auth.signingKey().isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
-        if (token.services().indexOf('t') < 0) {
-            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationServiceMismatch", "service"));
-        }
-        if (token.resourceTypes().indexOf(resourceType(target)) < 0) {
-            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationResourceTypeMismatch", "resource type"));
-        }
-        if (!token.grantsAnyOf(accountPermissions(request, target))) {
-            return Optional.of(StorageAccessRefusal.permissionMismatch());
-        }
-        return Optional.empty();
+        String[] permissions = accountPermissions(request, target);
+        return StorageAccessRefusal.accountScopeRefusal(token, 't', resourceType(target),
+                sas -> sas.grantsAnyOf(permissions));
     }
 
     /**
@@ -324,11 +316,9 @@ public class TableAccessGate {
      */
     private Optional<StorageAccessRefusal> signatureRefusal(AzureRequest request, StorageSasToken token,
                                                             StorageSasToken effective, String tableName) {
-        if (effective.permissions() == null || effective.expiryTime() == null) {
-            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
-        }
-        if (!effective.isValidAt(Instant.now())) {
-            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        Optional<StorageAccessRefusal> outOfTime = StorageAccessRefusal.timeWindowRefusal(effective);
+        if (outOfTime.isPresent()) {
+            return outOfTime;
         }
         Map<String, String> query = request.queryParams();
         String canonicalName = "/table/" + request.accountName() + "/" + tableName.toLowerCase(Locale.ROOT);

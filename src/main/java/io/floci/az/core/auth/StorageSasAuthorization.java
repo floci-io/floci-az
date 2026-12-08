@@ -169,11 +169,12 @@ public class StorageSasAuthorization {
             StorageSasToken token,
             StorageSasToken effective
     ) {
-        if (effective.resource() == null || effective.permissions() == null || effective.expiryTime() == null) {
+        if (effective.resource() == null) {
             return Optional.of(authenticationFailed());
         }
-        if (!effective.isValidAt(Instant.now())) {
-            return Optional.of(authenticationFailed());
+        Optional<StorageAccessRefusal> outOfTime = StorageAccessRefusal.timeWindowRefusal(effective);
+        if (outOfTime.isPresent()) {
+            return outOfTime.map(StorageAccessRefusal::toXml);
         }
         if (!isSupportedResource(token.resource()) || layoutFor(token.version()) == null
                 || token.delegatedUserTenantId() != null || token.delegatedUserObjectId() != null) {
@@ -231,16 +232,8 @@ public class StorageSasAuthorization {
         if (unauthenticated.isPresent()) {
             return unauthenticated;
         }
-        if (token.services().indexOf('b') < 0) {
-            return Optional.of(mismatch("AuthorizationServiceMismatch", "service"));
-        }
-        if (token.resourceTypes().indexOf(resourceLevel(container, path)) < 0) {
-            return Optional.of(mismatch("AuthorizationResourceTypeMismatch", "resource type"));
-        }
-        if (!allowed.test(token)) {
-            return Optional.of(authorizationPermissionMismatch());
-        }
-        return Optional.empty();
+        return StorageAccessRefusal.accountScopeRefusal(token, 'b', resourceLevel(container, path), allowed)
+                .map(StorageAccessRefusal::toXml);
     }
 
     /** The account SAS resource type ({@code srt}) a request addresses: the service, a container, or an object. */
@@ -503,13 +496,6 @@ public class StorageSasAuthorization {
 
     private static Response authenticationFailed() {
         return AuthenticationFailed.xml(Optional.empty());
-    }
-
-    /** One of the SAS error codes: "This request is not authorized to perform this operation using this ...". */
-    private static Response mismatch(String code, String what) {
-        return new AzureErrorResponse(code,
-                "This request is not authorized to perform this operation using this " + what + ".")
-                .toXmlResponse(Response.Status.FORBIDDEN.getStatusCode());
     }
 
     private static Response authorizationPermissionMismatch() {

@@ -15,7 +15,6 @@ import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -173,16 +172,8 @@ public class QueueAccessGate {
         if (unsigned.isPresent()) {
             return unsigned;
         }
-        if (token.services().indexOf('q') < 0) {
-            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationServiceMismatch", "service"));
-        }
-        if (token.resourceTypes().indexOf(operation.resourceType()) < 0) {
-            return Optional.of(StorageAccessRefusal.mismatch("AuthorizationResourceTypeMismatch", "resource type"));
-        }
-        if (!operation.allowedByAccountSas(token)) {
-            return Optional.of(StorageAccessRefusal.permissionMismatch());
-        }
-        return Optional.empty();
+        return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(),
+                operation::allowedByAccountSas);
     }
 
     /**
@@ -200,11 +191,9 @@ public class QueueAccessGate {
         if (effective.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
-        if (effective.get().permissions() == null || effective.get().expiryTime() == null) {
-            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
-        }
-        if (!effective.get().isValidAt(Instant.now())) {
-            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        Optional<StorageAccessRefusal> outOfTime = StorageAccessRefusal.timeWindowRefusal(effective.get());
+        if (outOfTime.isPresent()) {
+            return outOfTime;
         }
         String stringToSign = String.join("\n", value(presented.permissions()), value(presented.startTime()),
                 value(presented.expiryTime()), "/queue/" + request.accountName() + "/" + queue,
