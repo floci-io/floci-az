@@ -329,7 +329,8 @@ Delete and Get Container Properties, container metadata, Lease Container, and th
 delete, get and set properties answer `403 AuthorizationFailure` whatever the SAS grants; a blob SAS (`sr=b`) is
 refused there as well. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
-permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. A Data Lake rename needs Move
+permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. Data Lake Lease Path checks any
+SAS the same way, with or without the switch. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) on the destination and on the source. The source is checked with the SAS
 in its `x-ms-rename-source` value (`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, or
 with the request's own SAS when the source carries none. A SAS that is short of the permission gets

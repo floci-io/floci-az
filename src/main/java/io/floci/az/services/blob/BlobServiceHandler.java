@@ -1883,7 +1883,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response leaseDataLakePath(AzureRequest request, String filesystem, String path) {
-        Response authFailure = authorizeWrite(request, filesystem, path);
+        Response authFailure = authorizeLease(request, filesystem, path);
         if (authFailure != null) {
             return authFailure;
         }
@@ -4602,6 +4602,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return storageSas(request)
                 .flatMap(token -> sasAuthorization.authorizeWrite(
                         request, containerName, blobName, token))
+                .orElse(null);
+    }
+
+    /** Data Lake Lease Path takes Lease Blob's SAS permissions: Write, or for a break Write or Delete. */
+    private Response authorizeLease(AzureRequest request, String containerName, String blobName) {
+        boolean breakLease = "break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"));
+        return storageSas(request)
+                .flatMap(token -> sasAuthorization.authorizeLease(request, containerName, blobName, token, breakLease))
                 .orElse(null);
     }
 
