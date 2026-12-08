@@ -5,6 +5,7 @@ import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -12,8 +13,14 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -32,10 +39,17 @@ public class WebSiteRuntimeManager {
 
     private static final Logger LOG = Logger.getLogger(WebSiteRuntimeManager.class);
     private static final String SERVICE_TOKEN = "appservice";
+    /** The path App Service's warmup requests, so a site's own logs show the same probe there as in Azure. */
+    static final String WARMUP_PATH = "/robots933456.txt";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
+    private final WebSitePackageStore packages;
+    private final HttpClient warmup = HttpClient.newBuilder()
+        .version(HttpClient.Version.HTTP_1_1)
+        .connectTimeout(Duration.ofMillis(500))
+        .build();
     private final Map<String, SiteRuntime> runtimes = new ConcurrentHashMap<>();
     /**
      * One lock per site, so a site's container starting does not hold up requests to the others. Kept after the site
@@ -45,10 +59,11 @@ public class WebSiteRuntimeManager {
 
     @Inject
     public WebSiteRuntimeManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                 EmulatorConfig config) {
+                                 EmulatorConfig config, WebSitePackageStore packages) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
+        this.packages = packages;
     }
 
     /**
@@ -133,24 +148,48 @@ public class WebSiteRuntimeManager {
         if (!container.command().isEmpty()) {
             builder.withCmd(container.command());
         }
-        ContainerLifecycleManager.ContainerInfo info = lifecycleManager.createAndStart(builder.build());
-        EndpointInfo endpoint = info.getEndpoint(container.port());
+        ContainerSpec spec = builder.build();
+        String containerId = lifecycleManager.create(spec);
+        EndpointInfo endpoint;
         try {
+            if (container.deploymentId() != null) {
+                copyPackage(site, container.deploymentId(), containerId);
+            }
+            endpoint = lifecycleManager.startCreated(containerId, spec).getEndpoint(container.port());
             waitUntilReady(site, endpoint);
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(info.containerId(), null);
+            lifecycleManager.stopAndRemove(containerId, null);
             throw e;
         }
         LOG.infof("Started App Service site %s from %s on port %d", site.name(), container.image(),
             container.port());
-        return new SiteRuntime(info.containerId(), container, endpoint);
+        return new SiteRuntime(containerId, container, endpoint);
     }
 
+    /** Streams the deployment's package into {@code /home/site/wwwroot} of the created, not yet started, container. */
+    private void copyPackage(HostedSite site, String deploymentId, String containerId) {
+        if (!packages.exists(site.id(), deploymentId)) {
+            throw new IllegalStateException("The package of deployment " + deploymentId + " is no longer on disk; "
+                + "deploy the site again");
+        }
+        try (InputStream tar = packages.open(site.id(), deploymentId)) {
+            lifecycleManager.copyArchiveToContainer(containerId, tar);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not read the package of deployment " + deploymentId + ": "
+                + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Waits for the container to answer HTTP, as App Service warms a site up: a {@code GET} of
+     * {@value #WARMUP_PATH}, which any response, of any status, passes. A TCP connection alone does not: Docker's
+     * port publishing accepts connections before the app inside listens.
+     */
     private void waitUntilReady(HostedSite site, EndpointInfo endpoint) {
         Duration timeout = Duration.ofSeconds(config.services().appService().startTimeoutSeconds());
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
-            if (isReachable(endpoint, 500)) {
+            if (answersHttp(endpoint)) {
                 return;
             }
             try {
@@ -160,9 +199,23 @@ public class WebSiteRuntimeManager {
                 throw new IllegalStateException("Interrupted while waiting for App Service site " + site.name(), e);
             }
         }
-        throw new IllegalStateException("App Service site '" + site.name() + "' did not accept connections on port "
+        throw new IllegalStateException("App Service site '" + site.name() + "' did not answer HTTP on port "
             + endpoint.port() + " within " + timeout.toSeconds() + " seconds; set WEBSITES_PORT to the port the "
             + "container listens on");
+    }
+
+    private boolean answersHttp(EndpointInfo endpoint) {
+        try {
+            URI uri = new URI("http", null, endpoint.host(), endpoint.port(), WARMUP_PATH, null, null);
+            warmup.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build(),
+                HttpResponse.BodyHandlers.discarding());
+            return true;
+        } catch (IOException | URISyntaxException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for an App Service site to answer", e);
+        }
     }
 
     private static boolean isReachable(EndpointInfo endpoint, int timeoutMillis) {

@@ -1,5 +1,6 @@
 package io.floci.az.services.web;
 
+import com.sun.net.httpserver.HttpServer;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.docker.ContainerBuilder;
@@ -10,14 +11,21 @@ import io.floci.az.services.web.WebSiteRuntimeManager.Launch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -27,6 +35,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.when;
 
 /** The runtime reads the site again under the site's lock, so a request that waited acts on the site as it is now. */
@@ -35,31 +44,47 @@ class WebSiteRuntimeManagerTest {
     private static final ArmResourceId ID = ArmResourceId.parse(
         "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Web/sites/shop").orElseThrow();
     private static final HostedSite SITE =
-        new HostedSite(ID, "shop", "eastus", true, false, "DOCKER|nginx", null, Map.of(), Map.of());
+        new HostedSite(ID, "shop", "eastus", true, false, false, "DOCKER|nginx", null, Map.of(), Map.of(), null);
     private static final Launch LAUNCH =
         new Launch(SITE, new WebSiteContainer("nginx", 80, List.of(), List.of()));
 
-    private ServerSocket listening;
+    private static final Launch CODE_LAUNCH = new Launch(SITE,
+        new WebSiteContainer("node:20", 8080, List.of(), List.of("sh", "-c", "node server.js"), "d1"));
+
+    private final AtomicReference<String> warmupPath = new AtomicReference<>();
+    private HttpServer listening;
+    private EmulatorConfig config;
     private ContainerLifecycleManager lifecycleManager;
+    private WebSitePackageStore packages;
     private WebSiteRuntimeManager runtime;
 
     @BeforeEach
     void setUp() throws Exception {
-        listening = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        // A site that answers 404 to everything: the warmup passes on any response.
+        listening = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        listening.createContext("/", exchange -> {
+            warmupPath.set(exchange.getRequestURI().getPath());
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        listening.start();
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dockerNetwork()).thenReturn(Optional.empty());
         when(config.services().appService().startTimeoutSeconds()).thenReturn(5);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.newContainer(any())).thenReturn(mock(ContainerBuilder.Builder.class, RETURNS_SELF));
         lifecycleManager = mock(ContainerLifecycleManager.class);
-        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
-            Map.of(80, new EndpointInfo("127.0.0.1", listening.getLocalPort()))));
-        runtime = new WebSiteRuntimeManager(containerBuilder, lifecycleManager, config);
+        when(lifecycleManager.create(any())).thenReturn("container-1");
+        when(lifecycleManager.startCreated(eq("container-1"), any())).thenReturn(new ContainerInfo("container-1",
+            Map.of(80, new EndpointInfo("127.0.0.1", listening.getAddress().getPort()),
+                8080, new EndpointInfo("127.0.0.1", listening.getAddress().getPort()))));
+        packages = mock(WebSitePackageStore.class);
+        runtime = new WebSiteRuntimeManager(containerBuilder, lifecycleManager, config, packages);
     }
 
     @AfterEach
     void tearDown() throws Exception {
-        listening.close();
+        listening.stop(0);
     }
 
     @Test
@@ -68,7 +93,29 @@ class WebSiteRuntimeManagerTest {
         Optional<EndpointInfo> second = runtime.endpoint(ID, () -> Optional.of(LAUNCH));
 
         assertEquals(first, second);
-        verify(lifecycleManager, times(1)).createAndStart(any());
+        verify(lifecycleManager, times(1)).create(any());
+    }
+
+    @Test
+    void aSiteIsReadyWhenItAnswersTheWarmupWithAnyStatus() {
+        assertTrue(runtime.endpoint(ID, () -> Optional.of(LAUNCH)).isPresent());
+
+        assertEquals("/robots933456.txt", warmupPath.get());
+    }
+
+    @Test
+    void aPortThatAcceptsButNeverAnswersHttpIsNotReady() throws Exception {
+        when(config.services().appService().startTimeoutSeconds()).thenReturn(1);
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            when(lifecycleManager.startCreated(eq("container-1"), any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(80, new EndpointInfo("127.0.0.1", silent.getLocalPort()))));
+
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> runtime.endpoint(ID, () -> Optional.of(LAUNCH)));
+
+            assertTrue(failure.getMessage().contains("did not answer HTTP"), failure.getMessage());
+            verify(lifecycleManager).stopAndRemove(eq("container-1"), isNull());
+        }
     }
 
     @Test
@@ -78,7 +125,7 @@ class WebSiteRuntimeManagerTest {
         Optional<EndpointInfo> endpoint = runtime.endpoint(ID, Optional::empty);
 
         assertEquals(Optional.empty(), endpoint);
-        verify(lifecycleManager, times(1)).createAndStart(any());
+        verify(lifecycleManager, times(1)).create(any());
         verify(lifecycleManager).stopAndRemove(eq("container-1"), isNull());
     }
 
@@ -86,7 +133,41 @@ class WebSiteRuntimeManagerTest {
     void aSiteGoneBeforeItEverRanStartsNothing() {
         assertEquals(Optional.empty(), runtime.endpoint(ID, Optional::empty));
 
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void aCodeSiteGetsItsPackageCopiedInBeforeItStarts() throws Exception {
+        InputStream tar = new ByteArrayInputStream(new byte[] {1, 2, 3});
+        when(packages.exists(ID, "d1")).thenReturn(true);
+        when(packages.open(ID, "d1")).thenReturn(tar);
+
+        runtime.endpoint(ID, () -> Optional.of(CODE_LAUNCH));
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).create(any());
+        order.verify(lifecycleManager).copyArchiveToContainer("container-1", tar);
+        order.verify(lifecycleManager).startCreated(eq("container-1"), any());
+    }
+
+    @Test
+    void aCodeSiteWhosePackageIsGoneDoesNotStartAndLeavesNoContainer() {
+        when(packages.exists(ID, "d1")).thenReturn(false);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> runtime.endpoint(ID, () -> Optional.of(CODE_LAUNCH)));
+
+        assertTrue(failure.getMessage().contains("deploy the site again"), failure.getMessage());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(lifecycleManager).stopAndRemove(eq("container-1"), isNull());
+    }
+
+    @Test
+    void aContainerSiteCopiesNoPackage() {
+        runtime.endpoint(ID, () -> Optional.of(LAUNCH));
+
+        verify(lifecycleManager, never()).copyArchiveToContainer(any(), any());
+        verify(packages, never()).exists(any(), any());
     }
 
     @Test

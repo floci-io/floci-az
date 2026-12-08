@@ -121,8 +121,12 @@ class TlsConfigSourceCertificateGenerationTest {
             "SANs should include '*.azurewebsites.us' for sites in the US Government cloud");
         assertTrue(sans.contains("*.azurewebsites.localhost"),
             "SANs should include '*.azurewebsites.localhost', which '*.localhost' does not cover");
-        assertEquals(21, sans.size(),
-            "Default cert should have exactly 21 SANs (localhost, 127.0.0.1, 0.0.0.0, *.localhost, localhost.floci.io, *.localhost.floci.io, localhost.floci-az.io, *.localhost.floci-az.io, *.vault.azure.net, *.managedhsm.azure.net, *.azurecr.io, *.blob.core.windows.net, *.dfs.core.windows.net, *.queue.core.windows.net, *.table.core.windows.net, *.azure-devices.net, *.azure-devices.us, *.azurewebsites.net, *.azurewebsites.us, *.azurewebsites.localhost, host.docker.internal)");
+        assertTrue(sans.contains("*.scm.azurewebsites.net"),
+            "SANs should include '*.scm.azurewebsites.net' so clients trust a site's Kudu host");
+        assertTrue(sans.contains("*.scm.azurewebsites.us"),
+            "SANs should include '*.scm.azurewebsites.us' for Kudu hosts in the US Government cloud");
+        assertEquals(23, sans.size(),
+            "Default cert should have exactly 23 SANs (localhost, 127.0.0.1, 0.0.0.0, *.localhost, localhost.floci.io, *.localhost.floci.io, localhost.floci-az.io, *.localhost.floci-az.io, *.vault.azure.net, *.managedhsm.azure.net, *.azurecr.io, *.blob.core.windows.net, *.dfs.core.windows.net, *.queue.core.windows.net, *.table.core.windows.net, *.azure-devices.net, *.azure-devices.us, *.azurewebsites.net, *.azurewebsites.us, *.scm.azurewebsites.net, *.scm.azurewebsites.us, *.azurewebsites.localhost, host.docker.internal)");
     }
 
     @Test

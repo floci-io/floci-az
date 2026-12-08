@@ -21,8 +21,10 @@ import java.util.Optional;
 /**
  * App Service's front end: a request to a site's {@code defaultHostName} ({@code {site}.azurewebsites.net}, or
  * {@code {site}.azurewebsites.localhost} on an emulator hostname) is served by the site's container, which
- * {@link WebSiteRuntimeManager} starts on the first request. Only a site whose {@code linuxFxVersion} names an image
- * ({@code DOCKER|<image>}) runs; a code site's Function App is invoked through the Functions data plane, as before.
+ * {@link WebSiteRuntimeManager} starts on the first request: a web app's custom container
+ * ({@code DOCKER|<image>}), or its code stack running the package last deployed through its Kudu host
+ * ({@code {site}.scm.azurewebsites.net}), which {@link WebSiteKuduService} serves. A Function App's functions are
+ * invoked through the Functions data plane, as before.
  *
  * <p>The site's ARM API stays in {@link WebArmService}, on ARM's provider lane; this handler serves hosts only.
  */
@@ -30,6 +32,9 @@ import java.util.Optional;
 public class WebSiteHostHandler implements AzureServiceHandler {
 
     private static final Logger LOG = Logger.getLogger(WebSiteHostHandler.class);
+
+    /** The label a site's Kudu host adds after its name: {@code {site}.scm.azurewebsites.net}. */
+    private static final String SCM_LABEL = ".scm";
 
     /** The App Service host suffix of every cloud the catalog settles one for. */
     private static final List<String> HOST_SUFFIXES = CloudCatalog.all().stream()
@@ -41,14 +46,16 @@ public class WebSiteHostHandler implements AzureServiceHandler {
     private final WebArmService sites;
     private final WebSiteRuntimeManager runtime;
     private final WebSiteProxy proxy;
+    private final WebSiteKuduService kudu;
 
     @Inject
     public WebSiteHostHandler(EmulatorConfig config, WebArmService sites, WebSiteRuntimeManager runtime,
-                              WebSiteProxy proxy) {
+                              WebSiteProxy proxy, WebSiteKuduService kudu) {
         this.config = config;
         this.sites = sites;
         this.runtime = runtime;
         this.proxy = proxy;
+        this.kudu = kudu;
     }
 
     @Override
@@ -69,17 +76,30 @@ public class WebSiteHostHandler implements AzureServiceHandler {
     }
 
     /**
-     * A host that names no site, or names one through a sub-domain such as {@code {site}.scm.azurewebsites.net} (Kudu,
-     * which floci-az does not serve), answers App Service's 404 page.
+     * A site's Kudu host ({@code {site}.scm.azurewebsites.net}) is served by {@link WebSiteKuduService}. A host that
+     * names no site, or names one through any other sub-domain, answers App Service's 404 page.
      */
     @Override
     public Response handle(AzureRequest request) {
+        String siteName = request.accountName();
+        if (siteName != null && siteName.toLowerCase(Locale.ROOT).endsWith(SCM_LABEL)) {
+            String target = siteName.substring(0, siteName.length() - SCM_LABEL.length());
+            return validSiteName(target)
+                ? locate(request.host(), target)
+                    .map(found -> kudu.handle(request, found.site(), webSuffix(found.cloud())))
+                    .orElseGet(WebSiteHostHandler::siteNotFound)
+                : siteNotFound();
+        }
         return serve(request, true);
+    }
+
+    private static boolean validSiteName(String siteName) {
+        return siteName != null && !siteName.isBlank() && !siteName.contains(".");
     }
 
     private Response serve(AzureRequest request, boolean retry) {
         String siteName = request.accountName();
-        if (siteName == null || siteName.isBlank() || siteName.contains(".")) {
+        if (!validSiteName(siteName)) {
             return siteNotFound();
         }
         Optional<Located> found = locate(request.host(), siteName);
@@ -116,8 +136,9 @@ public class WebSiteHostHandler implements AzureServiceHandler {
     }
 
     /**
-     * The container the site runs, or the page its host answers instead: 403 for a stopped site, 503 for a site that
-     * names no image, an invalid {@code WEBSITES_PORT}, or mocked mode.
+     * The container the site runs, or the page its host answers instead: 403 for a stopped site, App Service's
+     * placeholder page for a code site nothing was deployed to, 503 for a Function App, a site that names no image
+     * and no code stack floci-az runs, an invalid {@code WEBSITES_PORT}, or mocked mode.
      */
     private Plan plan(Located located) {
         HostedSite site = located.site();
@@ -125,24 +146,24 @@ public class WebSiteHostHandler implements AzureServiceHandler {
             return Plan.refused(errorPage(403, "Error 403 - This web app is stopped.",
                 "The web app you have attempted to reach is currently stopped."));
         }
-        String hostName = site.name().toLowerCase(Locale.ROOT) + "." + located.cloud().suffix(CloudSuffix.WEB)
-            .orElseGet(HOST_SUFFIXES::getFirst);
-        Optional<WebSiteContainer> container;
+        if (site.functionApp() && !WebSiteContainer.isContainerSite(site.linuxFxVersion())) {
+            return Plan.refused(errorPage(503, "503 Service Unavailable", "This site is a Function App: floci-az "
+                + "invokes its functions through the Functions data plane, not on its hostname."));
+        }
+        String hostName = site.name().toLowerCase(Locale.ROOT) + "." + webSuffix(located.cloud());
+        WebSiteContainer container;
         try {
             container = WebSiteContainer.of(site, hostName);
+        } catch (WebSiteContainer.NoContentException e) {
+            return Plan.refused(hostingStartPage(hostName));
         } catch (IllegalArgumentException e) {
             return Plan.refused(errorPage(503, "503 Service Unavailable", e.getMessage()));
-        }
-        if (container.isEmpty()) {
-            return Plan.refused(errorPage(503, "503 Service Unavailable", "floci-az runs only App Service sites "
-                + "whose linuxFxVersion names a container image (DOCKER|<image>); this site's is '"
-                + site.linuxFxVersion() + "'."));
         }
         if (config.services().appService().mocked()) {
             return Plan.refused(errorPage(503, "503 Service Unavailable", "App Service is in mocked mode; set "
                 + "floci-az.services.app-service.mocked=false to run the site's container."));
         }
-        return new Plan(null, new Launch(site, container.get()));
+        return new Plan(null, new Launch(site, container));
     }
 
     /**
@@ -160,6 +181,10 @@ public class WebSiteHostHandler implements AzureServiceHandler {
         return Optional.empty();
     }
 
+    private static String webSuffix(CloudProfile cloud) {
+        return cloud.suffix(CloudSuffix.WEB).orElseGet(HOST_SUFFIXES::getFirst);
+    }
+
     private static List<CloudProfile> cloudsOf(String host) {
         String lower = host == null ? "" : host.toLowerCase(Locale.ROOT);
         return CloudCatalog.all().stream()
@@ -175,6 +200,15 @@ public class WebSiteHostHandler implements AzureServiceHandler {
         String path = request.rawPath() == null ? "" : request.rawPath();
         String query = request.rawQuery() == null || request.rawQuery().isEmpty() ? "" : "?" + request.rawQuery();
         return Response.status(301).header("Location", "https://" + authority + "/" + path + query).build();
+    }
+
+    /** The page a code site answers until a package is deployed to it, as App Service serves its hostingstart page. */
+    private static Response hostingStartPage(String hostName) {
+        String html = "<!DOCTYPE html><html><head><title>Microsoft Azure App Service - Welcome</title></head><body>"
+            + "<h1>Your web app is running and waiting for your content</h1><p>Deploy your code to "
+            + escape(hostName) + " through its Kudu host, " + escape(hostName.replaceFirst("\\.", ".scm."))
+            + ", with zip deploy.</p></body></html>";
+        return Response.ok(html).type("text/html; charset=utf-8").build();
     }
 
     private static Response siteNotFound() {

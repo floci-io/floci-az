@@ -929,6 +929,10 @@ public interface EmulatorConfig {
         /** Timeout for a request proxied to a site's container; App Service's own front end allows 230 seconds. */
         @WithDefault("230")
         int requestTimeoutSeconds();
+
+        /** Where packages deployed through a site's Kudu host ({@code /api/zipdeploy}, {@code /api/publish}) are kept. */
+        @WithDefault("${user.home}/.floci-az/appservice")
+        String codePath();
     }
 
     interface ServiceBusConfig {

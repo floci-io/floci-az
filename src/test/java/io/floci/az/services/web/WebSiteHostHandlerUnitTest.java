@@ -63,6 +63,7 @@ class WebSiteHostHandlerUnitTest {
     private EmulatorConfig config;
     private WebArmService sites;
     private WebSiteRuntimeManager runtime;
+    private WebSiteKuduService kudu;
     private WebSiteHostHandler handler;
 
     @BeforeEach
@@ -101,7 +102,8 @@ class WebSiteHostHandlerUnitTest {
         runtime = mock(WebSiteRuntimeManager.class);
         when(runtime.endpoint(any(), any()))
             .thenReturn(Optional.of(new EndpointInfo("127.0.0.1", server.getAddress().getPort())));
-        handler = new WebSiteHostHandler(config, sites, runtime, new WebSiteProxy(config));
+        kudu = mock(WebSiteKuduService.class);
+        handler = new WebSiteHostHandler(config, sites, runtime, new WebSiteProxy(config), kudu);
     }
 
     @AfterEach
@@ -110,11 +112,13 @@ class WebSiteHostHandlerUnitTest {
     }
 
     private static HostedSite site(String linuxFxVersion, boolean running, Map<String, String> appSettings) {
-        return new HostedSite(ID, "shop", "eastus", running, false, linuxFxVersion, null, appSettings, Map.of());
+        return new HostedSite(ID, "shop", "eastus", running, false, false, linuxFxVersion, null, appSettings, Map.of(),
+            null);
     }
 
     private static HostedSite site(String linuxFxVersion, boolean running, boolean httpsOnly) {
-        return new HostedSite(ID, "shop", "eastus", running, httpsOnly, linuxFxVersion, null, Map.of(), Map.of());
+        return new HostedSite(ID, "shop", "eastus", running, httpsOnly, false, linuxFxVersion, null, Map.of(),
+            Map.of(), null);
     }
 
     private static AzureRequest request(String method, String account, String host, String rawPath,
@@ -163,7 +167,7 @@ class WebSiteHostHandlerUnitTest {
 
         handler.handle(request("GET", "shop", "shop.azurewebsites.localhost", "", null, null));
 
-        WebSiteContainer expected = WebSiteContainer.of(site, "shop.azurewebsites.net").orElseThrow();
+        WebSiteContainer expected = WebSiteContainer.of(site, "shop.azurewebsites.net");
         assertEquals(Optional.of(new Launch(site, expected)), launchAskedFor());
     }
 
@@ -190,7 +194,8 @@ class WebSiteHostHandlerUnitTest {
         ArmResourceId other = ArmResourceId.parse(
             "/subscriptions/sub/resourceGroups/rg2/providers/Microsoft.Web/sites/shop").orElseThrow();
         when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())),
-            Optional.of(new HostedSite(other, "shop", "eastus", true, false, "DOCKER|nginx", null, Map.of(), Map.of())));
+            Optional.of(new HostedSite(other, "shop", "eastus", true, false, false, "DOCKER|nginx", null, Map.of(),
+                Map.of(), null)));
 
         handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
 
@@ -280,7 +285,7 @@ class WebSiteHostHandlerUnitTest {
     @Test
     void aResponseBodyThatStallsTimesOut() {
         when(config.services().appService().requestTimeoutSeconds()).thenReturn(1);
-        handler = new WebSiteHostHandler(config, sites, runtime, new WebSiteProxy(config));
+        handler = new WebSiteHostHandler(config, sites, runtime, new WebSiteProxy(config), kudu);
         when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())));
 
         Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "stall", null, null));
@@ -299,16 +304,37 @@ class WebSiteHostHandlerUnitTest {
     }
 
     @Test
-    void anUnknownSiteOrAKuduHostAnswersNotFound() {
+    void anUnknownSiteOrItsKuduHostOrAnotherSubDomainAnswersNotFound() {
         when(sites.hostedSite(any(), any())).thenReturn(Optional.empty());
 
         Response unknown = handler.handle(request("GET", "nosuch", "nosuch.azurewebsites.net", "", null, null));
-        Response kudu = handler.handle(request("GET", "shop.scm", "shop.scm.azurewebsites.net", "", null, null));
+        Response unknownKudu = handler.handle(request("GET", "nosuch.scm", "nosuch.scm.azurewebsites.net", "", null,
+            null));
+        Response nested = handler.handle(request("GET", "a.b.scm", "a.b.scm.azurewebsites.net", "", null, null));
+        Response other = handler.handle(request("GET", "shop.ftp", "shop.ftp.azurewebsites.net", "", null, null));
 
         assertEquals(404, unknown.getStatus());
         assertThat(body(unknown), containsString("404 Web Site not found."));
-        assertEquals(404, kudu.getStatus());
+        assertEquals(404, unknownKudu.getStatus());
+        assertEquals(404, nested.getStatus());
+        assertEquals(404, other.getStatus());
         verify(sites, never()).hostedSite(any(), eq("shop.scm"));
+        verify(sites, never()).hostedSite(any(), eq("a.b"));
+        verify(kudu, never()).handle(any(), any(), any());
+    }
+
+    @Test
+    void aSitesKuduHostIsServedByKuduWithItsCloudsSuffix() {
+        HostedSite site = site("NODE|20-lts", true, Map.of());
+        when(sites.hostedSite(GOV, "shop")).thenReturn(Optional.of(site));
+        when(kudu.handle(any(), eq(site), eq("azurewebsites.us"))).thenReturn(Response.ok("kudu").build());
+
+        Response response = handler.handle(request("GET", "shop.scm", "shop.scm.azurewebsites.us", "api/deployments",
+            null, null));
+
+        assertEquals(200, response.getStatus());
+        assertEquals("kudu", response.getEntity());
+        verify(runtime, never()).endpoint(any(), any());
     }
 
     @Test
@@ -324,15 +350,52 @@ class WebSiteHostHandlerUnitTest {
     }
 
     @Test
-    void aCodeSiteOrABadPortIsUnavailableWithTheReason() {
+    void aCodeSiteWithNothingDeployedAnswersThePlaceholderPage() {
         when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("PYTHON|3.12", true, Map.of())));
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(200, response.getStatus());
+        assertThat(body(response), containsString("waiting for your content"));
+        assertThat(body(response), containsString("shop.scm.azurewebsites.net"));
+        verify(runtime, never()).endpoint(any(), any());
+    }
+
+    @Test
+    void aCodeSiteRunsItsActiveDeployment() {
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(new HostedSite(ID, "shop", "eastus", true,
+            false, false, "NODE|20-lts", null, Map.of(), Map.of(), "d1")));
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(201, response.getStatus());
+        WebSiteContainer container = launchAskedFor().orElseThrow().container();
+        assertEquals("node:20-slim", container.image());
+        assertEquals("d1", container.deploymentId());
+    }
+
+    @Test
+    void aFunctionAppsCodeSiteIsNotServedOnItsHostname() {
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(new HostedSite(ID, "shop", "eastus", true,
+            false, true, "NODE|20", null, Map.of(), Map.of(), "d1")));
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(503, response.getStatus());
+        assertThat(body(response), containsString("Function App"));
+        verify(runtime, never()).endpoint(any(), any());
+    }
+
+    @Test
+    void anUnsupportedStackOrABadPortIsUnavailableWithTheReason() {
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("PHP|8.3", true, Map.of())));
         Response code = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
         when(sites.hostedSite(PUBLIC, "shop"))
             .thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of("WEBSITES_PORT", "abc"))));
         Response port = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
 
         assertEquals(503, code.getStatus());
-        assertThat(body(code), containsString("PYTHON|3.12"));
+        assertThat(body(code), containsString("PHP|8.3"));
         assertEquals(503, port.getStatus());
         assertThat(body(port), containsString("WEBSITES_PORT"));
         verify(runtime, never()).endpoint(any(), any());

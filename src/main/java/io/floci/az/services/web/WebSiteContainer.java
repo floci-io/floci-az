@@ -6,26 +6,46 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * The container a site runs, derived from its ARM state the way App Service on Linux runs a custom container: the
- * image named by {@code linuxFxVersion} ({@code DOCKER|<image>}), the site's {@code appCommandLine} appended to the
- * run as the container's command, its app settings and connection strings as environment variables, and HTTP served
- * on the port its {@code WEBSITES_PORT} app setting names, 80 by default.
+ * The container a site runs, derived from its ARM state the way App Service on Linux runs it.
  *
- * <p>Two containers are equal when they would start the same way, so a site whose settings changed since its
- * container started is restarted on its next request.
+ * <p>A custom container site ({@code linuxFxVersion} {@code DOCKER|<image>}) runs that image, with the site's
+ * {@code appCommandLine} appended to the run as the container's command, and serves HTTP on the port its
+ * {@code WEBSITES_PORT} app setting names, 80 by default.
  *
- * @param environment {@code NAME=value} entries, in a stable order
- * @param command     the container's command, empty to keep the image's own
+ * <p>A code site ({@code NODE|20-lts}, {@code PYTHON|3.12}, {@code DOTNETCORE|8.0}, {@code JAVA|17-java17}) runs the
+ * stack's official image with its active deployment's package in {@value #WWWROOT}, and serves on
+ * {@code WEBSITES_PORT}, 8080 by default, which it is told in {@code PORT}. Its {@code appCommandLine} is run by a
+ * shell there, else the stack's own way to start an app: {@code npm start} or the first of {@code server.js},
+ * {@code app.js} and {@code index.js}; gunicorn on {@code app:app} or {@code application:app}; the one
+ * {@code *.runtimeconfig.json}'s dll; {@code app.jar}, or the one jar. With the app setting
+ * {@code SCM_DO_BUILD_DURING_DEPLOYMENT} true, a Node or Python site installs its dependencies first, as App Service's
+ * build would.
+ *
+ * <p>Both kinds get the site's app settings and connection strings as environment variables. Two containers are equal
+ * when they would start the same way, so a site whose settings or deployment changed since its container started is
+ * restarted on its next request.
+ *
+ * @param environment  {@code NAME=value} entries, in a stable order
+ * @param command      the container's command, empty to keep the image's own
+ * @param deploymentId the deployment whose package is copied into {@value #WWWROOT}; null for a container site
  */
-record WebSiteContainer(String image, int port, List<String> environment, List<String> command) {
+record WebSiteContainer(String image, int port, List<String> environment, List<String> command,
+                        String deploymentId) {
 
     static final String DOCKER_PREFIX = "DOCKER|";
     static final int DEFAULT_PORT = 80;
+    static final int CODE_DEFAULT_PORT = 8080;
     static final String PORT_SETTING = "WEBSITES_PORT";
+    static final String BUILD_SETTING = "SCM_DO_BUILD_DURING_DEPLOYMENT";
+    static final String WWWROOT = "/home/site/wwwroot";
+
+    /** A code stack and its version: {@code NODE|20-lts} is NODE 20. Group 1 the stack, group 2 the version. */
+    private static final Pattern CODE_STACK = Pattern.compile("([A-Za-z]+)\\|(\\d+(?:\\.\\d+)*)(?:-[A-Za-z0-9.]*)?");
     private static final List<String> DOCKER_HUB_HOSTS =
         List.of("index.docker.io/", "registry-1.docker.io/", "docker.io/");
 
@@ -45,33 +65,189 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         Map.entry("rediscache", "REDISCACHECONNSTR_"),
         Map.entry("custom", "CUSTOMCONNSTR_"));
 
+    /** The code stacks floci-az runs, with the official image of each version. */
+    private enum Stack {
+        NODE {
+            @Override
+            String image(String version) {
+                return "node:" + major(version) + "-slim";
+            }
+
+            @Override
+            String build() {
+                return "if [ -f package.json ]; then npm install --no-audit --no-fund || exit 1; fi";
+            }
+
+            @Override
+            String start() {
+                return "if [ -f package.json ] && grep -q '\"start\"[[:space:]]*:' package.json; then exec npm start; fi\n"
+                    + "for f in server.js app.js index.js; do if [ -f \"$f\" ]; then exec node \"$f\"; fi; done\n"
+                    + fail("found no start script in package.json and no server.js, app.js or index.js; "
+                    + "set the site's startup command (appCommandLine)");
+            }
+        },
+        PYTHON {
+            @Override
+            String image(String version) {
+                return "python:" + version + "-slim";
+            }
+
+            @Override
+            String build() {
+                return "if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt || exit 1; fi";
+            }
+
+            @Override
+            String start() {
+                return "for m in app application; do if [ -f \"$m.py\" ] && command -v gunicorn >/dev/null; then "
+                    + "exec gunicorn --bind=0.0.0.0:\"$PORT\" \"$m:app\"; fi; done\n"
+                    + fail("needs app.py or application.py with gunicorn installed (list it in requirements.txt "
+                    + "and set " + BUILD_SETTING + "=true), or the site's startup command (appCommandLine)");
+            }
+        },
+        DOTNETCORE {
+            @Override
+            String image(String version) {
+                return "mcr.microsoft.com/dotnet/aspnet:" + version;
+            }
+
+            @Override
+            List<String> environment(int port) {
+                return List.of("ASPNETCORE_URLS=http://+:" + port);
+            }
+
+            @Override
+            String start() {
+                return "set -- *.runtimeconfig.json\n"
+                    + "if [ \"$#\" -eq 1 ] && [ -f \"$1\" ]; then exec dotnet \"${1%.runtimeconfig.json}.dll\"; fi\n"
+                    + fail("found no single *.runtimeconfig.json to run; set the site's startup command "
+                    + "(appCommandLine)");
+            }
+        },
+        JAVA {
+            @Override
+            String image(String version) {
+                return "eclipse-temurin:" + major(version) + "-jre";
+            }
+
+            @Override
+            List<String> environment(int port) {
+                return List.of("SERVER_PORT=" + port);
+            }
+
+            @Override
+            String start() {
+                return "if [ -f app.jar ]; then exec java -jar app.jar; fi\n"
+                    + "set -- *.jar\n"
+                    + "if [ \"$#\" -eq 1 ] && [ -f \"$1\" ]; then exec java -jar \"$1\"; fi\n"
+                    + fail("found no app.jar and no single jar to run; set the site's startup command "
+                    + "(appCommandLine)");
+            }
+        };
+
+        abstract String image(String version);
+
+        /** Variables the stack's runtime reads its port from, besides {@code PORT}. */
+        List<String> environment(int port) {
+            return List.of();
+        }
+
+        /** Installs the package's dependencies; empty for a stack whose packages are built before they are deployed. */
+        String build() {
+            return "";
+        }
+
+        abstract String start();
+
+        private static String major(String version) {
+            int dot = version.indexOf('.');
+            return dot < 0 ? version : version.substring(0, dot);
+        }
+
+        private static String fail(String reason) {
+            return "echo 'App Service: the deployed package " + reason.replace("'", "") + ".' >&2\nexit 1";
+        }
+    }
+
     WebSiteContainer {
         environment = List.copyOf(environment);
         command = List.copyOf(command);
     }
 
-    /** Whether {@code linuxFxVersion} names a container image, which is the only kind of site floci-az runs. */
+    /** A custom container site's container, which runs no deployed package. */
+    WebSiteContainer(String image, int port, List<String> environment, List<String> command) {
+        this(image, port, environment, command, null);
+    }
+
+    /** Whether {@code linuxFxVersion} names a container image rather than a code stack. */
     static boolean isContainerSite(String linuxFxVersion) {
         return linuxFxVersion != null
             && linuxFxVersion.regionMatches(true, 0, DOCKER_PREFIX, 0, DOCKER_PREFIX.length());
     }
 
     /**
-     * The container {@code site} runs, served under {@code hostName}; empty when its {@code linuxFxVersion} names no
-     * image.
+     * The container {@code site} runs, served under {@code hostName}.
      *
-     * @throws IllegalArgumentException when {@code WEBSITES_PORT} is not a port number
+     * @throws IllegalArgumentException when the site cannot run: it names no image and no code stack floci-az runs,
+     *                                  is a code site with no deployment, or its {@code WEBSITES_PORT} is not a port
+     *                                  number. The message says why, for the page its host answers
      */
-    static Optional<WebSiteContainer> of(HostedSite site, String hostName) {
-        if (!isContainerSite(site.linuxFxVersion())) {
-            return Optional.empty();
+    static WebSiteContainer of(HostedSite site, String hostName) {
+        if (isContainerSite(site.linuxFxVersion())) {
+            String image = dockerHubName(site.linuxFxVersion().substring(DOCKER_PREFIX.length()).trim());
+            if (image.isEmpty()) {
+                throw new IllegalArgumentException("The site's linuxFxVersion names no image: '"
+                    + site.linuxFxVersion() + "'.");
+            }
+            return new WebSiteContainer(image, port(site.appSettings(), DEFAULT_PORT),
+                environment(site, hostName, List.of()), command(site.appCommandLine()));
         }
-        String image = dockerHubName(site.linuxFxVersion().substring(DOCKER_PREFIX.length()).trim());
-        if (image.isEmpty()) {
-            return Optional.empty();
+        Matcher matcher = site.linuxFxVersion() == null ? null : CODE_STACK.matcher(site.linuxFxVersion().trim());
+        Stack stack = matcher != null && matcher.matches() ? stack(matcher.group(1)) : null;
+        if (stack == null) {
+            throw new IllegalArgumentException("floci-az runs App Service sites whose linuxFxVersion names a "
+                + "container image (DOCKER|<image>) or a NODE, PYTHON, DOTNETCORE or JAVA stack; this site's is '"
+                + site.linuxFxVersion() + "'.");
         }
-        return Optional.of(new WebSiteContainer(image, port(site.appSettings()), environment(site, hostName),
-            command(site.appCommandLine())));
+        if (site.activeDeployment() == null) {
+            throw new NoContentException();
+        }
+        int port = port(site.appSettings(), CODE_DEFAULT_PORT);
+        List<String> stackEnvironment = new ArrayList<>();
+        stackEnvironment.add("PORT=" + port);
+        stackEnvironment.addAll(stack.environment(port));
+        return new WebSiteContainer(stack.image(matcher.group(2)), port,
+            environment(site, hostName, stackEnvironment), List.of("sh", "-c", script(site, stack)),
+            site.activeDeployment());
+    }
+
+    /** A code site that nothing was deployed to yet, whose host answers App Service's placeholder page. */
+    static final class NoContentException extends IllegalArgumentException {
+        NoContentException() {
+            super("The site has no deployed content.");
+        }
+    }
+
+    private static Stack stack(String name) {
+        String upper = name.toUpperCase(Locale.ROOT);
+        for (Stack stack : Stack.values()) {
+            if (stack.name().equals(upper)) {
+                return stack;
+            }
+        }
+        return null;
+    }
+
+    /** The code site's start: in {@value #WWWROOT}, its build when asked for, then its startup command or the stack's. */
+    private static String script(HostedSite site, Stack stack) {
+        StringBuilder script = new StringBuilder("cd " + WWWROOT + " || exit 1\n");
+        String build = site.appSettings().getOrDefault(BUILD_SETTING, "").trim();
+        if (("true".equalsIgnoreCase(build) || "1".equals(build)) && !stack.build().isEmpty()) {
+            script.append(stack.build()).append('\n');
+        }
+        String appCommandLine = site.appCommandLine();
+        script.append(appCommandLine == null || appCommandLine.isBlank() ? stack.start() : appCommandLine.trim());
+        return script.toString();
     }
 
     /**
@@ -88,10 +264,10 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         return image;
     }
 
-    static int port(Map<String, String> appSettings) {
+    static int port(Map<String, String> appSettings, int defaultPort) {
         String value = appSettings.get(PORT_SETTING);
         if (value == null || value.isBlank()) {
-            return DEFAULT_PORT;
+            return defaultPort;
         }
         try {
             int port = Integer.parseInt(value.trim());
@@ -106,14 +282,16 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
     }
 
     /**
-     * The site's own variables first, then its connection strings under their type's prefix, then its app settings,
-     * each group sorted by name so the order does not depend on how the settings were stored.
+     * The site's own variables first, then the stack's, then its connection strings under their type's prefix, then
+     * its app settings, each group sorted by name so the order does not depend on how the settings were stored. An app
+     * setting of the same name as an earlier variable comes later, so it is the one the container sees.
      */
-    private static List<String> environment(HostedSite site, String hostName) {
+    private static List<String> environment(HostedSite site, String hostName, List<String> stackEnvironment) {
         List<String> environment = new ArrayList<>();
         environment.add("WEBSITE_SITE_NAME=" + site.name());
         environment.add("WEBSITE_HOSTNAME=" + hostName);
         environment.add("WEBSITE_RESOURCE_GROUP=" + site.id().resourceGroup());
+        environment.addAll(stackEnvironment);
         new TreeMap<>(site.connectionStrings()).forEach((name, connection) ->
             environment.add(connectionStringPrefix(connection) + name + "=" + connection.value()));
         new TreeMap<>(site.appSettings()).forEach((name, value) -> environment.add(name + "=" + value));

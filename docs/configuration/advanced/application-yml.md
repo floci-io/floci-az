@@ -124,6 +124,7 @@ floci-az:
       mocked: true
       start-timeout-seconds: 60
       request-timeout-seconds: 230
+      code-path: ${user.home}/.floci-az/appservice
     search:
       enabled: true
       engine:
@@ -171,6 +172,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_APP_CONFIG_ENABLED` | `true` | Enable/disable App Configuration |
 | `FLOCI_AZ_SERVICES_CONTAINER_APPS_MOCKED` | `true` | Keep Container Apps ARM state without Docker runtimes |
 | `FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED` | `true` | Keep App Service sites as ARM state without running their containers |
+| `FLOCI_AZ_SERVICES_APP_SERVICE_CODE_PATH` | `~/.floci-az/appservice` | Packages deployed through App Service sites' Kudu hosts |
 | `FLOCI_AZ_SERVICES_FUNCTIONS_CODE_PATH` | `~/.floci-az/functions` | Function code directory |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_ENABLED` | `true` | Run Azure AI Search queries in the Solr sidecar; `false` never pulls or starts it, and searches answer `503` |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_IMAGE` | `solr:10.1.0-slim` | Solr image of the AI Search sidecar |

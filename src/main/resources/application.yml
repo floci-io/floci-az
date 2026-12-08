@@ -345,6 +345,7 @@ floci-az:
       mocked: true          # true = ARM state only. false = run DOCKER|<image> sites in Docker, on their defaultHostName
       start-timeout-seconds: 60
       request-timeout-seconds: 230
+      code-path: ${user.home}/.floci-az/appservice   # packages deployed through a site's Kudu host
     vm:
       enabled: true
       mocked: true          # true = no Docker; VMs are pure ARM state. false = back VMs with containers (phase 2)
@@ -449,3 +450,6 @@ floci-az:
       search:
         engine:
           enabled: false
+      app-service:
+        # Kept under the build directory, so tests never write packages into the home directory.
+        code-path: target/appservice-packages

@@ -6,11 +6,11 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,13 +22,24 @@ class WebSiteContainerTest {
 
     private static HostedSite site(String linuxFxVersion, String appCommandLine, Map<String, String> appSettings,
                                    Map<String, ConnectionString> connectionStrings) {
-        return new HostedSite(ID, "shop", "eastus", true, false, linuxFxVersion, appCommandLine, appSettings,
-            connectionStrings);
+        return new HostedSite(ID, "shop", "eastus", true, false, false, linuxFxVersion, appCommandLine,
+            appSettings, connectionStrings, null);
+    }
+
+    private static HostedSite codeSite(String linuxFxVersion, String appCommandLine, Map<String, String> appSettings,
+                                       String deployment) {
+        return new HostedSite(ID, "shop", "eastus", true, false, false, linuxFxVersion, appCommandLine,
+            appSettings, Map.of(), deployment);
     }
 
     private static WebSiteContainer container(String linuxFxVersion, String appCommandLine,
                                               Map<String, String> appSettings) {
-        return WebSiteContainer.of(site(linuxFxVersion, appCommandLine, appSettings, Map.of()), HOST).orElseThrow();
+        return WebSiteContainer.of(site(linuxFxVersion, appCommandLine, appSettings, Map.of()), HOST);
+    }
+
+    private static WebSiteContainer code(String linuxFxVersion, String appCommandLine,
+                                         Map<String, String> appSettings) {
+        return WebSiteContainer.of(codeSite(linuxFxVersion, appCommandLine, appSettings, "d1"), HOST);
     }
 
     @Test
@@ -51,12 +62,80 @@ class WebSiteContainerTest {
     }
 
     @Test
-    void aCodeStackOrAnEmptyImageRunsNoContainer() {
-        assertEquals(Optional.empty(), WebSiteContainer.of(site("PYTHON|3.12", null, Map.of(), Map.of()), HOST));
-        assertEquals(Optional.empty(), WebSiteContainer.of(site("DOCKER|  ", null, Map.of(), Map.of()), HOST));
-        assertEquals(Optional.empty(), WebSiteContainer.of(site(null, null, Map.of(), Map.of()), HOST));
+    void anEmptyImageOrAStackFlociAzDoesNotRunIsRefusedWithTheReason() {
+        IllegalArgumentException empty = assertThrows(IllegalArgumentException.class,
+            () -> WebSiteContainer.of(site("DOCKER|  ", null, Map.of(), Map.of()), HOST));
+        assertTrue(empty.getMessage().contains("names no image"), empty.getMessage());
+        for (String unsupported : new String[] {null, "PHP|8.3", "TOMCAT|10.0-java17", "COMPOSE|dmVyc2lvbjogJzMn"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> WebSiteContainer.of(codeSite(unsupported, null, Map.of(), "d1"), HOST));
+            assertTrue(refused.getMessage().contains("NODE, PYTHON, DOTNETCORE or JAVA"), refused.getMessage());
+        }
         assertFalse(WebSiteContainer.isContainerSite("COMPOSE|dmVyc2lvbjogJzMn"));
         assertTrue(WebSiteContainer.isContainerSite("Docker|nginx"));
+    }
+
+    @Test
+    void aCodeSiteWithNothingDeployedHasNoContent() {
+        assertThrows(WebSiteContainer.NoContentException.class,
+            () -> WebSiteContainer.of(codeSite("NODE|20-lts", null, Map.of(), null), HOST));
+    }
+
+    @Test
+    void aCodeStackRunsItsOfficialImage() {
+        assertEquals("node:20-slim", code("NODE|20-lts", null, Map.of()).image());
+        assertEquals("node:22-slim", code("node|22-lts", null, Map.of()).image());
+        assertEquals("python:3.12-slim", code("PYTHON|3.12", null, Map.of()).image());
+        assertEquals("mcr.microsoft.com/dotnet/aspnet:8.0", code("DOTNETCORE|8.0", null, Map.of()).image());
+        assertEquals("eclipse-temurin:17-jre", code("JAVA|17-java17", null, Map.of()).image());
+        assertEquals("eclipse-temurin:21-jre", code("JAVA|21-java21", null, Map.of()).image());
+    }
+
+    @Test
+    void aCodeSiteRunsItsDeploymentOnPort8080WithItsStackPortVariables() {
+        WebSiteContainer node = code("NODE|20-lts", null, Map.of());
+        assertEquals(8080, node.port());
+        assertEquals("d1", node.deploymentId());
+        assertTrue(node.environment().contains("PORT=8080"), node.environment().toString());
+        assertEquals(3000, code("NODE|20-lts", null, Map.of("WEBSITES_PORT", "3000")).port());
+        assertTrue(code("DOTNETCORE|8.0", null, Map.of()).environment().contains("ASPNETCORE_URLS=http://+:8080"));
+        assertTrue(code("JAVA|17-java17", null, Map.of("WEBSITES_PORT", "9000")).environment()
+            .contains("SERVER_PORT=9000"));
+        assertNull(container("DOCKER|nginx", null, Map.of()).deploymentId());
+        assertFalse(container("DOCKER|nginx", null, Map.of()).environment().contains("PORT=80"));
+    }
+
+    @Test
+    void anAppSettingOverridesAStackVariableByComingLater() {
+        List<String> environment = code("NODE|20-lts", null, Map.of("PORT", "1234")).environment();
+        assertTrue(environment.indexOf("PORT=1234") > environment.indexOf("PORT=8080"), environment.toString());
+    }
+
+    @Test
+    void aCodeSiteStartsItsCommandLineInWwwrootThroughAShell() {
+        List<String> command = code("PYTHON|3.12", "gunicorn --bind=0.0.0.0 app:app", Map.of()).command();
+        assertEquals(List.of("sh", "-c", "cd /home/site/wwwroot || exit 1\ngunicorn --bind=0.0.0.0 app:app"),
+            command);
+    }
+
+    @Test
+    void aCodeSiteWithoutACommandLineStartsTheStacksWay() {
+        assertTrue(code("NODE|20-lts", null, Map.of()).command().get(2).contains("exec npm start"));
+        assertTrue(code("PYTHON|3.12", null, Map.of()).command().get(2).contains("exec gunicorn"));
+        assertTrue(code("DOTNETCORE|8.0", null, Map.of()).command().get(2).contains("*.runtimeconfig.json"));
+        assertTrue(code("JAVA|17-java17", null, Map.of()).command().get(2).contains("java -jar app.jar"));
+    }
+
+    @Test
+    void theBuildSettingInstallsDependenciesFirst() {
+        String built = code("NODE|20-lts", "node server.js", Map.of("SCM_DO_BUILD_DURING_DEPLOYMENT", "true"))
+            .command().get(2);
+        assertTrue(built.indexOf("npm install") < built.indexOf("node server.js"), built);
+        assertTrue(code("PYTHON|3.12", null, Map.of("SCM_DO_BUILD_DURING_DEPLOYMENT", "1")).command().get(2)
+            .contains("pip install --no-cache-dir -r requirements.txt"));
+        assertFalse(code("NODE|20-lts", null, Map.of()).command().get(2).contains("npm install"));
+        assertFalse(code("JAVA|17-java17", null, Map.of("SCM_DO_BUILD_DURING_DEPLOYMENT", "true")).command().get(2)
+            .contains("install"));
     }
 
     @Test
@@ -80,7 +159,7 @@ class WebSiteContainerTest {
             Map.of("ZETA", "z", "ALPHA", "a=b"),
             Map.of("orders", new ConnectionString("Server=db", "SQLAzure"),
                 "cache", new ConnectionString("redis:6379", "RedisCache"),
-                "legacy", new ConnectionString("x", "ApiHub"))), HOST).orElseThrow();
+                "legacy", new ConnectionString("x", "ApiHub"))), HOST);
 
         assertEquals(List.of(
             "WEBSITE_SITE_NAME=shop",
@@ -119,5 +198,8 @@ class WebSiteContainerTest {
         assertEquals(first, container("DOCKER|nginx", "nginx -g 'daemon off;'", Map.of("A", "1")));
         assertNotEquals(first, container("DOCKER|nginx", "nginx -g 'daemon off;'", Map.of("A", "2")));
         assertNotEquals(first, container("DOCKER|nginx:2", "nginx -g 'daemon off;'", Map.of("A", "1")));
+        WebSiteContainer deployed = code("NODE|20-lts", null, Map.of());
+        assertEquals(deployed, code("NODE|20-lts", null, Map.of()));
+        assertNotEquals(deployed, WebSiteContainer.of(codeSite("NODE|20-lts", null, Map.of(), "d2"), HOST));
     }
 }
