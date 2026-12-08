@@ -592,6 +592,27 @@ class BlobStrictStorageAccessTest {
                 .header("x-ms-lease-duration", "15").put(url);
     }
 
+    @Test
+    void aRenameSourceAccountSasOutsideItsTimeWindowIsRefused() {
+        createContainer("exp-ren", null);
+        putBlob("exp-ren", "old.txt", "moved");
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(blobSas("exp-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/exp-ren/old.txt?" + queryString(accountSas("o", "wd", "", past)))
+                .put("/exp-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(blobSas("exp-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/exp-ren/old.txt?" + queryString(accountSas("o", "wd", later, later)))
+                .put("/exp-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(blobSas("exp-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/exp-ren/old.txt?" + queryString(accountSas("o", "wd", "", later)))
+                .put("/exp-ren/new.txt")
+                .then().statusCode(201);
+    }
+
     /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */
     private static Map<String, String> accountSas(String resourceTypes, String permissions) {
         return accountSas(resourceTypes, permissions, "",

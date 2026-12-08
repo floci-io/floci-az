@@ -258,6 +258,9 @@ public class StorageSasAuthorization {
         if (token.permissions() == null || token.expiryTime() == null) {
             return Optional.of(authenticationFailed());
         }
+        if (!token.isValidAt(Instant.now())) {
+            return Optional.of(authenticationFailed());
+        }
         String stringToSign = token.accountStringToSign(request.accountName());
         if (keys.signer(request.accountName(), stringToSign, token.signature()).isEmpty()) {
             return Optional.of(AuthenticationFailed.xml(Optional.of(signatureMismatch(stringToSign))));
