@@ -121,17 +121,28 @@ class BlobStrictStorageAccessTest {
         String junk = "sv=" + VERSION + "&sig=junk&sr=b&sp=rwdl&se=2099-01-01T00:00:00Z";
         String base = "/" + ACCOUNT;
 
-        given().get(base + "?restype=service&comp=properties&" + junk).then().statusCode(403);
-        given().put(base + "?restype=service&comp=properties&" + junk).then().statusCode(403);
-        given().post(base + "?restype=service&comp=userdelegationkey&" + junk).then().statusCode(403);
-        given().put(base + "/junk-c2?restype=container&" + junk).then().statusCode(403);
-        given().get(base + "/junk-c?restype=container&comp=list&" + junk).then().statusCode(403);
+        // A service SAS reaches nothing at the service level, whatever it carries.
+        given().get(base + "?restype=service&comp=properties&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().put(base + "?restype=service&comp=properties&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().post(base + "?restype=service&comp=userdelegationkey&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        // Below the service level its signature is checked first.
+        given().put(base + "/junk-c2?restype=container&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
+        given().get(base + "/junk-c?restype=container&comp=list&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
         given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "15")
-                .put(base + "/junk-c/a.txt?comp=lease&" + junk).then().statusCode(403);
-        given().header("x-ms-meta-x", "1").put(base + "/junk-c/a.txt?comp=metadata&" + junk).then().statusCode(403);
+                .put(base + "/junk-c/a.txt?comp=lease&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
+        given().header("x-ms-meta-x", "1").put(base + "/junk-c/a.txt?comp=metadata&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
         given().contentType("multipart/mixed; boundary=batch_x").body("--batch_x--".getBytes())
-                .post(base + "/junk-c?restype=container&comp=batch&" + junk).then().statusCode(403);
-        given().get(base + "/junk-c/a.txt?" + junk).then().statusCode(403);
+                .post(base + "/junk-c?restype=container&comp=batch&" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
+        given().get(base + "/junk-c/a.txt?" + junk).then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
     }
 
     @Test
@@ -157,6 +168,14 @@ class BlobStrictStorageAccessTest {
                 .get("/" + ACCOUNT + "/ud-c/a.txt").then().statusCode(200).body(equalTo("secret"));
         given().queryParams(userDelegationSas("ud-c", "a.txt", OTHER_KEY))
                 .get("/" + ACCOUNT + "/ud-c/a.txt").then().statusCode(403);
+        // Lease Blob has no permission check of its own, so only the gate can refuse a forged one.
+        given().queryParams(userDelegationSas("ud-c", "a.txt", "w", OTHER_KEY))
+                .header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "15")
+                .put("/" + ACCOUNT + "/ud-c/a.txt?comp=lease").then().statusCode(403)
+                .header("x-ms-error-code", "AuthenticationFailed");
+        given().queryParams(userDelegationSas("ud-c", "a.txt", "w", keyMaterial.signingKeyForAccount(ACCOUNT)))
+                .header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "15")
+                .put("/" + ACCOUNT + "/ud-c/a.txt?comp=lease").then().statusCode(201);
     }
 
     @Test
