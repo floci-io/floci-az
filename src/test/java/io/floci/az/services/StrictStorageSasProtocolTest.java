@@ -1,5 +1,6 @@
 package io.floci.az.services;
 
+import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,7 +19,7 @@ import static org.hamcrest.Matchers.containsString;
  * forwards with {@code X-Forwarded-Proto: https} counts as HTTPS.
  */
 @QuarkusTest
-@TestProfile(BlobStrictStorageAccessTest.StrictAuthProfile.class)
+@TestProfile(StrictStorageAccessProfile.class)
 class StrictStorageSasProtocolTest {
 
     @BeforeEach

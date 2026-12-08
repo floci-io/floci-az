@@ -1,5 +1,6 @@
 package io.floci.az.services;
 
+import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,7 +17,7 @@ import static org.hamcrest.Matchers.containsString;
  * Delete ({@code d}) for a break.
  */
 @QuarkusTest
-@TestProfile(BlobStrictStorageAccessTest.StrictAuthProfile.class)
+@TestProfile(StrictStorageAccessProfile.class)
 class BlobStrictDataLakeLeaseTest {
 
     private static final String DFS_HOST = ACCOUNT + ".dfs.core.windows.net";

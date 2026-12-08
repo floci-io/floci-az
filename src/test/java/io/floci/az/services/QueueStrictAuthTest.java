@@ -1,8 +1,8 @@
 package io.floci.az.services;
 
 import io.floci.az.services.entra.EntraStore;
+import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -30,15 +30,8 @@ import static org.hamcrest.Matchers.containsString;
  * keys or the emulator's Entra signed. Queues have no public access.
  */
 @QuarkusTest
-@TestProfile(QueueStrictAuthTest.StrictAuthProfile.class)
+@TestProfile(StrictStorageAccessProfile.class)
 class QueueStrictAuthTest {
-
-    public static class StrictAuthProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.parity-overrides.strict-storage-access", "true");
-        }
-    }
 
     private static final String ACCOUNT = "devstoreaccount1";
     /** The path-style queue endpoint the SDKs use against the emulator. */

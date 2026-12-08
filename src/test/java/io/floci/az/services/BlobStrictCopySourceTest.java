@@ -1,5 +1,6 @@
 package io.floci.az.services;
 
+import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,7 +20,7 @@ import static org.hamcrest.Matchers.containsString;
  * Asynchronous Copy Blob takes no such header.
  */
 @QuarkusTest
-@TestProfile(BlobStrictStorageAccessTest.StrictAuthProfile.class)
+@TestProfile(StrictStorageAccessProfile.class)
 class BlobStrictCopySourceTest {
 
     private static final String SOURCE = "http://localhost/" + ACCOUNT + "/cs-src/a.txt";

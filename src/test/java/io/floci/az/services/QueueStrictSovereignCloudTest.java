@@ -1,13 +1,11 @@
 package io.floci.az.services;
 
 import io.floci.az.services.entra.EntraStore;
+import io.floci.az.testing.StrictStorageAccessChinaCloudProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -17,16 +15,8 @@ import static org.hamcrest.Matchers.containsString;
  * account's China queue endpoint is accepted, one for its public cloud endpoint is not.
  */
 @QuarkusTest
-@TestProfile(QueueStrictSovereignCloudTest.ChinaCloudProfile.class)
+@TestProfile(StrictStorageAccessChinaCloudProfile.class)
 class QueueStrictSovereignCloudTest {
-
-    public static class ChinaCloudProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.parity-overrides.strict-storage-access", "true",
-                    "floci-az.cloud.default", "AzureChinaCloud");
-        }
-    }
 
     private static final String ACCOUNT = "devstoreaccount1";
     private static final String ENDPOINT = "/" + ACCOUNT + "-queue";
