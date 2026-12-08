@@ -104,12 +104,15 @@ public class BlobLeaseService {
                     "The value for one of the HTTP headers is not in the correct format.", 400, dataLake);
         }
 
-        if (lease != null && lease.activeAt(now)) {
-            boolean reacquireSameId = lease.stateAt(now) == BlobLease.State.LEASED
-                    && proposed != null && proposed.equalsIgnoreCase(lease.leaseId());
-            if (!reacquireSameId) {
-                return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
-            }
+        BlobLease.State state = lease == null ? null : lease.stateAt(now);
+        if (state == BlobLease.State.BREAKING) {
+            return error("LeaseIsBreakingAndCannotBeAcquired",
+                    "The lease ID matched, but the lease is currently in breaking state and cannot be acquired until "
+                            + "it is broken.", 409, dataLake);
+        }
+        boolean reacquireSameId = proposed != null && lease != null && proposed.equalsIgnoreCase(lease.leaseId());
+        if (state == BlobLease.State.LEASED && !reacquireSameId) {
+            return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
         }
 
         String leaseId = proposed != null && !proposed.isBlank() ? proposed : UUID.randomUUID().toString();
@@ -161,6 +164,11 @@ public class BlobLeaseService {
             return error("LeaseIdMismatchWithLeaseOperation",
                     "The lease ID specified did not match the lease ID for the blob.", 409, dataLake);
         }
+        if (lease.stateAt(now) == BlobLease.State.BREAKING) {
+            return error("LeaseIsBreakingAndCannotBeChanged",
+                    "The lease ID matched, but the lease is currently in breaking state and cannot be changed.",
+                    409, dataLake);
+        }
         BlobLease changed = lease.changed(proposed);
         leases.put(blobKey, changed);
         return Response.ok().header("x-ms-lease-id", changed.leaseId()).build();
@@ -184,35 +192,56 @@ public class BlobLeaseService {
         return Response.ok().build();
     }
 
+    /**
+     * Break Lease. A leased lease starts breaking; a breaking one breaks sooner when the request gives a shorter
+     * {@code x-ms-lease-break-period} and keeps its break when it gives none; a broken one stays broken and answers
+     * 202 with a lease time of 0. With no lease, or an expired one, there is nothing to break.
+     */
     private Response breakLease(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake) {
-        if (lease == null || !lease.activeAt(now)) {
+        BlobLease.State state = lease == null ? null : lease.stateAt(now);
+        if (state == null || state == BlobLease.State.EXPIRED) {
             return error("LeaseNotPresentWithLeaseOperation",
                     "There is currently no lease on the blob.", 409, dataLake);
         }
-        int breakPeriod;
         String breakPeriodHeader = header(request, "x-ms-lease-break-period");
-        if (breakPeriodHeader != null) {
-            try {
-                breakPeriod = Integer.parseInt(breakPeriodHeader);
-            } catch (NumberFormatException e) {
-                return error("InvalidHeaderValue",
+        int breakPeriod = breakPeriodHeader == null
+                ? defaultBreakPeriod(lease, now) : parseBreakPeriod(breakPeriodHeader);
+        if (breakPeriod < 0 || breakPeriod > 60) {
+            return error("InvalidHeaderValue",
                     "The value for one of the HTTP headers is not in the correct format.", 400, dataLake);
-            }
-            if (breakPeriod < 0 || breakPeriod > 60) {
-                return error("InvalidHeaderValue",
-                    "The value for one of the HTTP headers is not in the correct format.", 400, dataLake);
-            }
-        } else {
-            // Default: infinite leases break immediately, fixed leases run out their term.
-            breakPeriod = lease.expiresAt() == null ? 0
-                    : (int) Math.max(0, Duration.between(now, lease.expiresAt()).getSeconds());
         }
-        BlobLease broken = lease.stateAt(now) == BlobLease.State.BREAKING
-                ? lease : lease.broken(breakPeriod, now);
+        if (state == BlobLease.State.BROKEN) {
+            return breakAccepted(lease, now);
+        }
+        if (state == BlobLease.State.BREAKING && breakPeriodHeader == null) {
+            return breakAccepted(lease, now);
+        }
+        BlobLease broken = lease.broken(breakPeriod, now);
         leases.put(blobKey, broken);
+        return breakAccepted(broken, now);
+    }
+
+    private static Response breakAccepted(BlobLease lease, Instant now) {
         return Response.status(202)
-                .header("x-ms-lease-time", String.valueOf(broken.remainingBreakSeconds(now)))
+                .header("x-ms-lease-time", String.valueOf(lease.remainingBreakSeconds(now)))
                 .build();
+    }
+
+    /** Without a break period an infinite lease breaks at once and a fixed one runs out its term. */
+    private static int defaultBreakPeriod(BlobLease lease, Instant now) {
+        if (lease.expiresAt() == null) {
+            return 0;
+        }
+        return (int) Math.max(0, Duration.between(now, lease.expiresAt()).getSeconds());
+    }
+
+    /** The {@code x-ms-lease-break-period} value, or -1 when it is not a number. */
+    private static int parseBreakPeriod(String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private static Response error(String code, String message, int status, boolean dataLake) {
@@ -255,21 +284,23 @@ public class BlobLeaseService {
     Response validateWrite(AzureRequest request, String blobKey) {
         String requestLeaseId = header(request, "x-ms-lease-id");
         BlobLease lease = leases.get(blobKey);
-        Instant now = Instant.now();
-        if (lease != null && lease.activeAt(now)) {
-            if (requestLeaseId == null) {
-                return new AzureErrorResponse("LeaseIdMissing",
-                        "There is currently a lease on the blob and no lease ID was specified in the request.")
-                        .toXmlResponse(412);
-            }
-            if (!lease.leaseId().equalsIgnoreCase(requestLeaseId)) {
-                return new AzureErrorResponse("LeaseIdMismatchWithBlobOperation",
-                        "The lease ID specified did not match the lease ID for the blob.")
-                        .toXmlResponse(412);
-            }
-        } else if (requestLeaseId != null) {
+        boolean active = lease != null && lease.activeAt(Instant.now());
+        if (!active && requestLeaseId == null) {
+            return null;
+        }
+        if (!active) {
             return new AzureErrorResponse("LeaseNotPresentWithBlobOperation",
                     "There is currently no lease on the blob.").toXmlResponse(412);
+        }
+        if (requestLeaseId == null) {
+            return new AzureErrorResponse("LeaseIdMissing",
+                    "There is currently a lease on the blob and no lease ID was specified in the request.")
+                    .toXmlResponse(412);
+        }
+        if (!lease.leaseId().equalsIgnoreCase(requestLeaseId)) {
+            return new AzureErrorResponse("LeaseIdMismatchWithBlobOperation",
+                    "The lease ID specified did not match the lease ID for the blob.")
+                    .toXmlResponse(412);
         }
         return null;
     }
@@ -287,20 +318,22 @@ public class BlobLeaseService {
     Response validateDataLakeWrite(AzureRequest request, String blobKey) {
         String requestLeaseId = header(request, "x-ms-lease-id");
         BlobLease lease = leases.get(blobKey);
-        Instant now = Instant.now();
-        if (lease != null && lease.activeAt(now)) {
-            if (requestLeaseId == null) {
-                return error("LeaseIdMissing",
-                        "There is currently a lease on the path and no lease ID was specified in the request.",
-                        412, true);
-            }
-            if (!lease.leaseId().equalsIgnoreCase(requestLeaseId)) {
-                return error("LeaseIdMismatchWithBlobOperation",
-                        "The lease ID specified did not match the lease ID for the path.", 412, true);
-            }
-        } else if (requestLeaseId != null) {
+        boolean active = lease != null && lease.activeAt(Instant.now());
+        if (!active && requestLeaseId == null) {
+            return null;
+        }
+        if (!active) {
             return error("LeaseNotPresentWithBlobOperation",
                     "There is currently no lease on the path.", 412, true);
+        }
+        if (requestLeaseId == null) {
+            return error("LeaseIdMissing",
+                    "There is currently a lease on the path and no lease ID was specified in the request.",
+                    412, true);
+        }
+        if (!lease.leaseId().equalsIgnoreCase(requestLeaseId)) {
+            return error("LeaseIdMismatchWithBlobOperation",
+                    "The lease ID specified did not match the lease ID for the path.", 412, true);
         }
         return null;
     }

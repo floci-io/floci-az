@@ -175,6 +175,53 @@ class BlobContainerLeaseTest {
     }
 
     @Test
+    void acquireDuringABreakIsAConflict() {
+        acquire(CONTAINER, "60");
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202);
+
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1").then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIsBreakingAndCannotBeAcquired");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "breaking");
+    }
+
+    @Test
+    void changeDuringABreakIsAConflict() {
+        String id = acquire(CONTAINER, "60");
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202);
+
+        lease(CONTAINER, "change", "x-ms-lease-id", id, "x-ms-proposed-lease-id", otherId()).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIsBreakingAndCannotBeChanged");
+        lease(CONTAINER, "change", "x-ms-lease-id", otherId(), "x-ms-proposed-lease-id", otherId())
+                .then().statusCode(409).header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+    }
+
+    @Test
+    void breakingABrokenLeaseSucceedsAndLeavesItBroken() {
+        acquire(CONTAINER, "-1");
+        lease(CONTAINER, "break").then().statusCode(202).header("x-ms-lease-time", "0");
+
+        lease(CONTAINER, "break").then().statusCode(202).header("x-ms-lease-time", "0");
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202)
+                .header("x-ms-lease-time", "0");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "broken");
+    }
+
+    @Test
+    void aSecondBreakWithAShorterPeriodShortensTheBreak() {
+        acquire(CONTAINER, "60");
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202);
+
+        lease(CONTAINER, "break").then().statusCode(202)
+                .header("x-ms-lease-time", matchesPattern("2[0-9]|30"));
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "breaking");
+
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "0").then().statusCode(202)
+                .header("x-ms-lease-time", "0");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "broken");
+        given().delete(PROPS).then().statusCode(202);
+    }
+
+    @Test
     void deletingALeasedContainerNeedsItsLeaseId() {
         String id = acquire(CONTAINER, "-1");
 
