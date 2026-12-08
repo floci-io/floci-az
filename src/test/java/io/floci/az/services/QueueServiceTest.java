@@ -873,6 +873,21 @@ public class QueueServiceTest {
     }
 
     @Test
+    void aServiceSasWithABadSignatureIsStillServedByDefault() {
+        given().when().put("/{account}/{queue}", ACCOUNT, "junk-sas-q").then().statusCode(201);
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        // Read only and signed with nothing: strict-storage-access would refuse both.
+        given()
+            .queryParam("sv", "2022-11-02").queryParam("sp", "r")
+            .queryParam("se", inAnHour).queryParam("sig", "c2lnbmF0dXJl")
+            .contentType("application/xml")
+            .body("<QueueMessage><MessageText>hi</MessageText></QueueMessage>")
+            .when().post("/{account}/{queue}/messages", ACCOUNT, "junk-sas-q")
+            .then().statusCode(201);
+    }
+
+    @Test
     void aSasOutsideItsTimeWindowIsStillServedByDefault() {
         String hourAgo = Instant.now().minusSeconds(3600).toString();
         String inAnHour = Instant.now().plusSeconds(3600).toString();

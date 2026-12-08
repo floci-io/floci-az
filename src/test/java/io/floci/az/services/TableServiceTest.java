@@ -797,6 +797,21 @@ public class TableServiceTest {
     }
 
     @Test
+    void aServiceSasWithABadSignatureIsStillServedByDefault() {
+        createTable("junksas");
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        // Read only, for another table and signed with nothing: strict-storage-access would refuse all three.
+        given()
+            .queryParam("sv", "2022-11-02").queryParam("tn", "othertable").queryParam("sp", "r")
+            .queryParam("se", inAnHour).queryParam("sig", "c2lnbmF0dXJl")
+            .contentType("application/json")
+            .body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
+            .when().post("/{account}/{table}", ACCOUNT, "junksas")
+            .then().statusCode(201);
+    }
+
+    @Test
     void aSasOutsideItsTimeWindowIsStillServedByDefault() {
         String hourAgo = Instant.now().minusSeconds(3600).toString();
         String inAnHour = Instant.now().plusSeconds(3600).toString();
