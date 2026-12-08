@@ -227,8 +227,9 @@ public class BlobAccessGate {
      * The source side of a Data Lake rename, whatever SAS the destination request carries. The source is checked with
      * the SAS its {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's
      * own SAS when it carries none. Learn's Path - Create gives only that format; checking the source's own SAS for an
-     * account SAS destination as well follows the clients, which append the source's SAS whenever they authorize with
-     * a SAS (Hadoop ABFS {@code AbfsDfsClient.renamePath}, also for a fixed account SAS, and the Azure SDKs).
+     * account SAS destination as well follows the clients. Hadoop ABFS ({@code AbfsDfsClient.renamePath}) appends the
+     * source's SAS under auth type SAS, which includes a fixed account SAS token, and the JavaScript SDK's
+     * {@code move()} sends the source client's URL query, whatever SAS that client holds.
      */
     private Optional<Response> renameSourceRefusal(AzureRequest request, StorageSasToken token, String renameSource) {
         BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
