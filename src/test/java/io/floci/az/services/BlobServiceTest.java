@@ -32,6 +32,7 @@ import static io.restassured.RestAssured.given;
 import static java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 public class BlobServiceTest {
@@ -5640,21 +5641,44 @@ public class BlobServiceTest {
     // ── In-process listing (BlobServiceHandler.listBlobs, read by other services) ──
 
     @Test
-    void theBlobsUnderAPrefixAreListedInProcessByNameWithTheirContent() {
+    void theBlobsUnderAPrefixAreListedInProcessByNameWithoutTheirContent() {
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
         putBlob("docs/b.json", "{\"b\":1}", "application/json");
-        putBlob("docs/a.txt", "alpha", "text/plain");
+        given().header("x-ms-blob-type", "BlockBlob").header("x-ms-blob-content-type", "text/plain")
+                .header("x-ms-blob-content-md5", "LBdDo5EwX782ffjk8Gn5+Q==").header("x-ms-meta-Origin", "test").body("alpha")
+                .when().put("/{account}/{container}/docs/a.txt", ACCOUNT, CONTAINER).then().statusCode(201);
         putBlob("other/c.txt", "gamma", "text/plain");
 
-        List<StoredObject> listed = blobs.listBlobs(ACCOUNT, CONTAINER, "docs/");
+        List<BlobServiceHandler.ListedBlob> listed = blobs.listBlobs(ACCOUNT, CONTAINER, "docs/");
 
-        assertThat(listed.stream().map(blob -> blob.metadata().get("Name")).toList(),
+        assertThat(listed.stream().map(BlobServiceHandler.ListedBlob::name).toList(),
                 contains("docs/a.txt", "docs/b.json"));
-        assertThat(new String(listed.getFirst().data(), StandardCharsets.UTF_8), equalTo("alpha"));
-        assertThat(listed.getFirst().metadata().get("Content-Type"), equalTo("text/plain"));
-        assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, null).stream().map(blob -> blob.metadata().get("Name"))
+        assertThat(listed.getFirst().size(), equalTo(5L));
+        assertThat(listed.getFirst().contentType(), equalTo("text/plain"));
+        assertThat(listed.getFirst().contentMd5(), equalTo("LBdDo5EwX782ffjk8Gn5+Q=="));
+        assertThat(listed.getFirst().directory(), equalTo(false));
+        assertThat(listed.getFirst().metadata(), equalTo(Map.of("origin", "test")));
+        assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, null).stream().map(BlobServiceHandler.ListedBlob::name)
                 .toList(), contains("docs/a.txt", "docs/b.json", "other/c.txt"));
         assertThat(blobs.listBlobs(ACCOUNT, "nosuchcontainer", ""), empty());
+    }
+
+    @Test
+    void aBlobReadInProcessIsACopyThatCannotChangeTheStoredBlob() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("doc.txt", "alpha", "text/plain");
+
+        byte[] read = blobs.readBlob(ACCOUNT, CONTAINER, "doc.txt").orElseThrow();
+        assertThat(new String(read, StandardCharsets.UTF_8), equalTo("alpha"));
+        read[0] = 'X';
+        assertThrows(UnsupportedOperationException.class,
+                () -> blobs.listBlobs(ACCOUNT, CONTAINER, "").getFirst().metadata().put("origin", "x"));
+
+        assertThat(new String(blobs.readBlob(ACCOUNT, CONTAINER, "doc.txt").orElseThrow(), StandardCharsets.UTF_8),
+                equalTo("alpha"));
+        given().when().get("/{account}/{container}/doc.txt", ACCOUNT, CONTAINER)
+                .then().statusCode(200).body(equalTo("alpha"));
+        assertThat(blobs.readBlob(ACCOUNT, CONTAINER, "missing.txt").isPresent(), equalTo(false));
     }
 
     @Test
@@ -5667,7 +5691,7 @@ public class BlobServiceTest {
         given().when().put("/{account}/{container}/kept.txt?comp=snapshot", ACCOUNT, CONTAINER)
                 .then().statusCode(201);
 
-        assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, "").stream().map(blob -> blob.metadata().get("Name"))
+        assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, "").stream().map(BlobServiceHandler.ListedBlob::name)
                 .toList(), contains("kept.txt"));
     }
 
@@ -5679,16 +5703,17 @@ public class BlobServiceTest {
         given().header("Host", ACCOUNT + ".dfs.core.windows.net").header("x-ms-version", "2023-11-03")
                 .when().put("/{container}/dir/file.txt?resource=file", CONTAINER).then().statusCode(201);
 
-        List<StoredObject> listed = blobs.listBlobs(ACCOUNT, CONTAINER, "dir");
+        List<BlobServiceHandler.ListedBlob> listed = blobs.listBlobs(ACCOUNT, CONTAINER, "dir");
 
-        assertThat(listed.stream().filter(BlobServiceHandler::isDirectory)
-                .map(blob -> blob.metadata().get("Name")).toList(), contains("dir"));
-        assertThat(listed.stream().filter(blob -> !BlobServiceHandler.isDirectory(blob))
-                .map(blob -> blob.metadata().get("Name")).toList(), contains("dir/file.txt"));
+        assertThat(listed.stream().filter(BlobServiceHandler.ListedBlob::directory)
+                .map(BlobServiceHandler.ListedBlob::name).toList(), contains("dir"));
+        assertThat(listed.stream().filter(blob -> !blob.directory())
+                .map(BlobServiceHandler.ListedBlob::name).toList(), contains("dir/file.txt"));
     }
 
     private static void putBlob(String name, String content, String contentType) {
-        given().header("x-ms-blob-type", "BlockBlob").header("x-ms-blob-content-type", contentType).body(content)
+        given().header("x-ms-blob-type", "BlockBlob").header("x-ms-blob-content-type", contentType)
+                .header("x-ms-meta-Origin", "test").body(content)
                 .when().put("/{account}/{container}/" + name, ACCOUNT, CONTAINER).then().statusCode(201);
     }
 }

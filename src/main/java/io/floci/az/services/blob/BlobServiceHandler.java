@@ -39,6 +39,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -582,24 +583,46 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * The blobs of a container whose names start with {@code prefix} (the whole container when it is null), by
      * name, as List Blobs sees them, for services that read blobs in-process. A Data Lake account's directories are
-     * among them: see {@link #isDirectory}. Uncommitted blocks and snapshots are not.
+     * among them, marked {@link ListedBlob#directory()}. Uncommitted blocks and snapshots are not. The returned
+     * listing holds no content: read it one blob at a time with {@link #readBlob}.
      */
-    public List<StoredObject> listBlobs(String accountName, String containerName, String prefix) {
-        List<StoredObject> blobs = new ArrayList<>(scanBlobs(accountName, containerName,
-                prefix == null ? "" : prefix));
-        blobs.sort(Comparator.comparing(so -> so.metadata().getOrDefault("Name", so.key())));
+    public List<ListedBlob> listBlobs(String accountName, String containerName, String prefix) {
+        List<ListedBlob> blobs = new ArrayList<>();
+        for (StoredObject blob : scanBlobs(accountName, containerName, prefix == null ? "" : prefix)) {
+            blobs.add(new ListedBlob(blob.metadata().getOrDefault("Name", blob.key()),
+                    blob.data() == null ? 0 : blob.data().length,
+                    usableContentType(blob.metadata().get("Content-Type")), blob.metadata().get("Content-MD5"),
+                    Collections.unmodifiableMap(userMetadata(blob.metadata())), blob.lastModified(), blob.etag(),
+                    "directory".equals(blob.metadata().get(DATALAKE_RESOURCE_TYPE_KEY))));
+        }
+        blobs.sort(Comparator.comparing(ListedBlob::name));
         return blobs;
     }
+
+    /**
+     * A copy of one blob's current content, so a caller cannot change what is stored; empty when there is no such
+     * blob. A blob written or deleted after a listing named it reads as it is now.
+     */
+    public Optional<byte[]> readBlob(String accountName, String containerName, String blobName) {
+        return store.get(objKey(accountName, containerName, blobName))
+                .map(blob -> blob.data() == null ? new byte[0] : blob.data().clone());
+    }
+
+    /**
+     * A blob as {@link #listBlobs} names it: its properties, without content.
+     *
+     * @param contentType the content type List Blobs reports
+     * @param contentMd5  the Content-MD5 property, base64, or null when the blob has none
+     * @param metadata    the user metadata ({@code x-ms-meta-*} names, lowercased), unmodifiable
+     * @param directory   whether it is a Data Lake directory rather than a file
+     */
+    public record ListedBlob(String name, long size, String contentType, String contentMd5,
+                             Map<String, String> metadata, Instant lastModified, String etag, boolean directory) {}
 
     /** The blobs whose names start with {@code prefix}, in store order: List Blobs sorts after grouping them. */
     private List<StoredObject> scanBlobs(String accountName, String containerName, String prefix) {
         String keyPrefix = objKey(accountName, containerName, prefix);
         return store.scan(k -> k.startsWith(keyPrefix));
-    }
-
-    /** Whether a listed blob is a Data Lake directory rather than a file. */
-    public static boolean isDirectory(StoredObject blob) {
-        return "directory".equals(blob.metadata().get(DATALAKE_RESOURCE_TYPE_KEY));
     }
 
     /** Whether {@code containerName} exists in {@code accountName}, for the ARM container resource. */
