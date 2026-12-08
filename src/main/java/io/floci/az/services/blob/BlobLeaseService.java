@@ -84,13 +84,13 @@ public class BlobLeaseService {
     }
 
     private Response acquire(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake) {
-        int duration;
-        try {
-            duration = Integer.parseInt(header(request, "x-ms-lease-duration") == null
-                    ? "-1" : header(request, "x-ms-lease-duration"));
-        } catch (NumberFormatException e) {
-            duration = 0;
+        String durationHeader = header(request, "x-ms-lease-duration");
+        if (durationHeader == null) {
+            // Acquire takes no default: Learn lists x-ms-lease-duration as required for it.
+            return error("MissingRequiredHeader",
+                    "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
+        int duration = parseLeaseDuration(durationHeader);
         if (duration != -1 && (duration < 15 || duration > 60)) {
             return error("InvalidHeaderValue",
                     "The value for one of the HTTP headers is not in the correct format.", 400, dataLake);
@@ -223,6 +223,15 @@ public class BlobLeaseService {
             return 0;
         }
         return (int) Math.max(0, Duration.between(now, lease.expiresAt()).getSeconds());
+    }
+
+    /** The {@code x-ms-lease-duration} value, or 0 (outside every valid range) when it is not a number. */
+    private static int parseLeaseDuration(String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** The {@code x-ms-lease-break-period} value, or -1 when it is not a number. */

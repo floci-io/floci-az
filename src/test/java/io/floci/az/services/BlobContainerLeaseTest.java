@@ -88,6 +88,13 @@ class BlobContainerLeaseTest {
     }
 
     @Test
+    void acquireWithoutADurationIsRefused() {
+        lease(CONTAINER, "acquire").then().statusCode(400)
+                .header("x-ms-error-code", "MissingRequiredHeader");
+        given().get(PROPS).then().header("x-ms-lease-state", "available");
+    }
+
+    @Test
     void anUnknownLeaseActionIsRefused() {
         lease(CONTAINER, "steal").then().statusCode(400);
     }

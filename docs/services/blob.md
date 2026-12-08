@@ -23,8 +23,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   makes the container private, and an empty body removes every policy. Only the account owner (Shared
   Key, Bearer, account SAS) may call them; a service SAS gets `403 AuthorizationFailure`
 - **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
-  acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite), renew, change, release and break, with the
-  same status codes and errors as Lease Blob. A breaking lease refuses acquire and change
+  acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite; without it `400 MissingRequiredHeader`), renew,
+  change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses acquire and change
   (`409 LeaseIsBreakingAndCannotBeAcquired`, `409 LeaseIsBreakingAndCannotBeChanged`); a second break with a
   shorter `x-ms-lease-break-period` brings the break forward, and a break on a broken lease answers `202`
   with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container; a
