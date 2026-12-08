@@ -525,6 +525,44 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(200);
     }
 
+    @Test
+    void aDirectorySasCannotLeaseOutsideItsDirectoryThroughDotSegments() {
+        createContainer("dot-c", null);
+        putBlob("dot-c", "dir/f", "inside");
+        putBlob("dot-c", "other/f", "outside");
+        String sas = queryString(directorySas("dot-c", "dir", "w"));
+
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-c/dir/f?comp=lease&" + sas).then().statusCode(201);
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-c/dir/%2E%2E/other/f?comp=lease&" + sas).then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-c/dir/../other/f?comp=lease&" + sas).then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+
+        signed("GET", "/dot-c/other/f", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/dot-c/other/f")
+                .then().statusCode(200).header("x-ms-lease-state", "available");
+    }
+
+    @Test
+    void aDirectorySasCannotRenameOutsideItsDirectoryThroughDotSegments() {
+        createContainer("dot-ren", null);
+        putBlob("dot-ren", "dir/old.txt", "moved");
+        String sas = queryString(directorySas("dot-ren", "dir", "m"));
+
+        given().urlEncodingEnabled(false).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/dot-ren/dir/old.txt")
+                .put("/dot-ren/dir/%2E%2E/other/new.txt?" + sas)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().urlEncodingEnabled(false).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/dot-ren/dir/old.txt")
+                .put("/dot-ren/dir/new.txt?" + sas)
+                .then().statusCode(201);
+    }
+
+    private static io.restassured.response.Response leaseWithRawUrl(String url) {
+        return given().urlEncodingEnabled(false).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "15").put(url);
+    }
+
     /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */
     private static Map<String, String> accountSas(String resourceTypes, String permissions) {
         return accountSas(resourceTypes, permissions, "",
@@ -691,6 +729,17 @@ class BlobStrictStorageAccessTest {
         String stringToSign = String.join("\n", permissions, "", expiry, "/blob/" + ACCOUNT + "/" + container, "",
                 "", "", version, "c", "", "", "", "", "", "", "");
         return Map.of("sv", version, "sr", "c", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** A directory service SAS ({@code sr=d}, depth 1, 2020-12-06 layout) with {@code permissions}, valid an hour. */
+    private static Map<String, String> directorySas(String container, String directory, String permissions) {
+        String version = "2020-12-06";
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry,
+                "/blob/" + ACCOUNT + "/" + container + "/" + directory, "", "", "", version, "d", "", "", "", "", "",
+                "", "");
+        return Map.of("sv", version, "sr", "d", "sdd", "1", "sp", permissions, "se", expiry,
+                "sig", hmac(DEV_KEY, stringToSign));
     }
 
     /** A blob service SAS (2020-12-06 layout) with {@code permissions}, valid for an hour. */
