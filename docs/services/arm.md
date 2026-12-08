@@ -496,6 +496,7 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerGroups` | 1 to 50 letters, digits, hyphens, periods and underscores, or `$Default`; checked with or without `strict-names` |
 | `Microsoft.EventGrid/eventSubscriptions` | 3 to 64 letters, digits and hyphens |
 | `Microsoft.EventGrid/systemTopics` | 3 to 128 letters, digits and hyphens |
+| `Microsoft.EventGrid/systemTopics/eventSubscriptions` | 3 to 64 letters, digits and hyphens |
 | `Microsoft.EventGrid/topics` | 3 to 50 letters, digits and hyphens |
 | `Microsoft.KeyVault/managedHSMs` | 3 to 24 letters, digits and hyphens, starting with a letter, ending with a letter or digit, no consecutive hyphens |
 | `Microsoft.KeyVault/vaults` | 3 to 24 letters, digits and hyphens, starting with a letter, ending with a letter or digit, no consecutive hyphens |

@@ -667,6 +667,22 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "Terraform: event subscription on the system topic stored with its storage queue destination" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic/eventSubscriptions/floci-test-systopic-sub?api-version=2025-02-15"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.destination.endpointType')" "StorageQueue"
+    assert_equal "$(echo "$output" | jq -r '.properties.destination.properties.queueName')" "floci-test-queue"
+    assert_equal "$(echo "$output" | jq -r '.properties.filter.includedEventTypes[0]')" "Microsoft.Storage.BlobCreated"
+}
+
+@test "Terraform: a plan after apply leaves the system topic event subscription unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventgrid_system_topic_event_subscription.sts
+    assert_success
+    assert_output --partial "No changes"
+}
+
 # Runs last: the destroy in teardown_file ignores failures, and leaves nothing to do when this passes.
 @test "Terraform: destroying everything removes the resource group and purges the key vault and the API Management service" {
     cd "$TF_DIR"

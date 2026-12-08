@@ -16,6 +16,7 @@ import java.util.Map;
 @RegisterForReflection(targets = {
         EventGridModels.Topic.class,
         EventGridModels.SystemTopic.class,
+        EventGridModels.SystemTopicSubscription.class,
         EventGridModels.EventSubscription.class,
         EventGridModels.Filter.class,
         EventGridModels.RetryPolicy.class,
@@ -103,6 +104,28 @@ public final class EventGridModels {
         public SystemTopic with(Map<String, Object> newTags, Map<String, Object> newIdentity) {
             return new SystemTopic(subscriptionId, resourceGroup, name, location, source, topicType,
                     metricResourceId, newTags, newIdentity);
+        }
+    }
+
+    /**
+     * An event subscription on a system topic. Its {@code properties} are kept as the last PUT sent them, since
+     * nothing is delivered through one: no events reach a system topic in floci-az.
+     *
+     * @param systemTopicId the ARM id of the system topic it is on, which Azure answers as its {@code topic}
+     * @param properties    the {@code properties} of the last PUT, as sent
+     */
+    public record SystemTopicSubscription(
+            String systemTopicId,
+            String name,
+            Map<String, Object> properties) {
+
+        public String resourceId() {
+            return systemTopicId + "/eventSubscriptions/" + name;
+        }
+
+        /** The same subscription with the properties a later PUT sent. */
+        public SystemTopicSubscription withProperties(Map<String, Object> newProperties) {
+            return new SystemTopicSubscription(systemTopicId, name, newProperties);
         }
     }
 
