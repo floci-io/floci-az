@@ -32,6 +32,7 @@ import static io.restassured.RestAssured.given;
 import static java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 public class BlobServiceTest {
@@ -5655,6 +5656,21 @@ public class BlobServiceTest {
         assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, null).stream().map(blob -> blob.metadata().get("Name"))
                 .toList(), contains("docs/a.txt", "docs/b.json", "other/c.txt"));
         assertThat(blobs.listBlobs(ACCOUNT, "nosuchcontainer", ""), empty());
+    }
+
+    @Test
+    void blobsListedInProcessAreCopiesThatCannotChangeTheStoredBlob() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("doc.txt", "alpha", "text/plain");
+
+        StoredObject listed = blobs.listBlobs(ACCOUNT, CONTAINER, "").getFirst();
+        listed.data()[0] = 'X';
+        assertThrows(UnsupportedOperationException.class, () -> listed.metadata().put("Content-Type", "x/y"));
+
+        StoredObject again = blobs.listBlobs(ACCOUNT, CONTAINER, "").getFirst();
+        assertThat(new String(again.data(), StandardCharsets.UTF_8), equalTo("alpha"));
+        given().when().get("/{account}/{container}/doc.txt", ACCOUNT, CONTAINER)
+                .then().statusCode(200).body(equalTo("alpha"));
     }
 
     @Test

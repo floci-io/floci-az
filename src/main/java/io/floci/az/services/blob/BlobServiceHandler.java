@@ -39,6 +39,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -583,10 +584,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * The blobs of a container whose names start with {@code prefix} (the whole container when it is null), by
      * name, as List Blobs sees them, for services that read blobs in-process. A Data Lake account's directories are
      * among them: see {@link #isDirectory}. Uncommitted blocks and snapshots are not.
+     *
+     * <p>Each blob is a copy, its metadata unmodifiable, so a caller cannot change what is stored. Copying is fast,
+     * but a listing holds a second copy of its blobs' bytes while it is used.
      */
     public List<StoredObject> listBlobs(String accountName, String containerName, String prefix) {
-        List<StoredObject> blobs = new ArrayList<>(scanBlobs(accountName, containerName,
-                prefix == null ? "" : prefix));
+        List<StoredObject> blobs = new ArrayList<>();
+        for (StoredObject blob : scanBlobs(accountName, containerName, prefix == null ? "" : prefix)) {
+            blobs.add(new StoredObject(blob.key(), blob.data() == null ? null : blob.data().clone(),
+                    Collections.unmodifiableMap(new HashMap<>(blob.metadata())), blob.lastModified(), blob.etag()));
+        }
         blobs.sort(Comparator.comparing(so -> so.metadata().getOrDefault("Name", so.key())));
         return blobs;
     }
