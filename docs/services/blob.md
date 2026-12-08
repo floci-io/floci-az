@@ -166,14 +166,23 @@ http://127.0.0.1:4577/{account}/{container}/{blob}           # blob operations
 http://127.0.0.1:4577/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths, Host: {account}.dfs.core.windows.net
 ```
 
-ADLS Gen2 operations need a Data Lake (DFS) host. On it the account comes from the host, so the path
-starts at the filesystem; a path-style `/{account}/{filesystem}` request is a Blob request.
-
 The account also answers at the host-style address `{account}.blob.core.windows.net` (and the Data
 Lake Gen2 alias `{account}.dfs.core.windows.net`, which maps to the same blob backend) when the
 `Host` header is set, matching how the SDKs address storage endpoints. When TLS is enabled
 (`floci-az.tls.enabled=true`), the generated server certificate covers `*.blob.core.windows.net`
 and `*.dfs.core.windows.net`, and ARM `primaryEndpoints` advertises `https://` URLs.
+
+ARM storage accounts are kept in the `arm-storage` store, which follows the global storage mode, so under
+`persistent` or `hybrid` an account survives a restart with its data, its tags and its `isHnsEnabled`
+setting. ARM ids are case-insensitive: a `PUT` that differs from the account's id only in case updates that
+account, and responses keep the casing of its first `PUT`. An account name is owned by one account across every
+subscription, resource group and cloud until that account is deleted; `checkNameAvailability` answers from that
+ownership.
+
+### Data Lake Storage Gen2 (DFS)
+
+ADLS Gen2 operations need a Data Lake (DFS) host. On it the account comes from the host, so the path
+starts at the filesystem; a path-style `/{account}/{filesystem}` request is a Blob request.
 
 The Data Lake Gen2 (DFS) and Blob APIs share URL shapes, so floci-az tells them apart by the host, as
 Azure does: a host whose second label is `dfs` selects the DFS API. Any `{account}.dfs.{host}` works, so
@@ -189,13 +198,6 @@ A request without a DFS host is handled by the Blob API, which does not know the
 
 ARM storage account responses include both `blob` and `dfs` primary endpoints so Data Lake SDK
 clients can discover the Gen2 endpoint shape.
-
-ARM storage accounts are kept in the `arm-storage` store, which follows the global storage mode, so under
-`persistent` or `hybrid` an account survives a restart with its data, its tags and its `isHnsEnabled`
-setting. ARM ids are case-insensitive: a `PUT` that differs from the account's id only in case updates that
-account, and responses keep the casing of its first `PUT`. An account name is owned by one account across every
-subscription, resource group and cloud until that account is deleted; `checkNameAvailability` answers from that
-ownership.
 
 ## Quickstart
 
