@@ -805,7 +805,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * the partition is the value at the container's partition key paths, the change feed records a create or a
      * replace, and the system properties are set afresh. {@code document} itself is not changed.
      *
-     * @throws Refusal 404 when the database or the container does not exist; 400 when {@code document} is not
+     * @throws Refusal 404 when the database or the container does not exist; 400 when {@code document} is null or not
      *                 serialisable as JSON, {@code id} is not a valid id ({@link #idViolation}) or a partition key
      *                 value is not a JSON scalar; and 413 when the item is over {@link #MAX_ITEM_BYTES}
      */
@@ -825,6 +825,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             body = MAPPER.readValue(MAPPER.writeValueAsBytes(document), new TypeReference<>() {});
         } catch (JacksonException e) {
             throw new Refusal(400, "BadRequest", "The document is not valid JSON: " + e.getOriginalMessage());
+        }
+        if (body == null) {
+            throw new Refusal(400, "BadRequest", "The document is required.");
         }
         String idProblem = idViolation(body.get("id"));
         if (idProblem != null) {
@@ -852,7 +855,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * not be addressed by its URL.
      */
     private static String idViolation(Object id) {
-        if (!(id instanceof String text) || text.isBlank()) {
+        if (!(id instanceof String text) || text.isEmpty()) {
             return "'id' is required and must be a string.";
         }
         if (text.indexOf('/') >= 0 || text.indexOf('\\') >= 0) {

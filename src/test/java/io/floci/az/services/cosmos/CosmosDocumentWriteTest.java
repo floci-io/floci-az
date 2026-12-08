@@ -106,8 +106,10 @@ class CosmosDocumentWriteTest {
             assertEquals(400, refusal.status());
         }
         cosmos.upsertDocument(ACCT, DB, "items", Map.of("id", "x".repeat(1023), "pk", "p"));
+        // Learn allows every Unicode character but '/' and '\', so an id of whitespace alone is an id.
+        cosmos.upsertDocument(ACCT, DB, "items", Map.of("id", "\u2003", "pk", "p"));
 
-        given().get(DOCS).then().statusCode(200).body("_count", is(1));
+        given().get(DOCS).then().statusCode(200).body("_count", is(2));
     }
 
     @Test
@@ -167,15 +169,30 @@ class CosmosDocumentWriteTest {
     }
 
     @Test
-    void anUpsertWithoutAStringIdOrWithAnObjectPartitionKeyIsRefused() {
+    void anUpsertWithoutADocumentOrAStringIdIsRefused() {
+        Refusal noDocument = assertThrows(Refusal.class, () -> cosmos.upsertDocument(ACCT, DB, "items", null));
         Refusal noId = assertThrows(Refusal.class,
                 () -> cosmos.upsertDocument(ACCT, DB, "items", Map.of("pk", "p")));
         Refusal numericId = assertThrows(Refusal.class,
                 () -> cosmos.upsertDocument(ACCT, DB, "items", Map.of("id", 7, "pk", "p")));
-        Refusal objectKey = assertThrows(Refusal.class,
-                () -> cosmos.upsertDocument(ACCT, DB, "items", Map.of("id", "one", "pk", Map.of("a", 1))));
+        Refusal emptyId = assertThrows(Refusal.class,
+                () -> cosmos.upsertDocument(ACCT, DB, "items", Map.of("id", "", "pk", "p")));
 
-        assertEquals(List.of(400, 400, 400), List.of(noId.status(), numericId.status(), objectKey.status()));
+        assertEquals(List.of(400, 400, 400, 400),
+                List.of(noDocument.status(), noId.status(), numericId.status(), emptyId.status()));
+        given().get(DOCS).then().statusCode(200).body("_count", is(0));
+    }
+
+    /** A present {@code {}} would read as the undefined-partition marker, so no object or array is a key value. */
+    @Test
+    void anObjectOrArrayPartitionKeyValueIsRefusedEvenWhenEmpty() {
+        for (Object value : List.of(Map.of("a", 1), Map.of(), List.of("p"), List.of())) {
+            Refusal refusal = assertThrows(Refusal.class,
+                    () -> cosmos.upsertDocument(ACCT, DB, "items", Map.of("id", "one", "pk", value)),
+                    String.valueOf(value));
+            assertEquals(400, refusal.status());
+        }
+
         given().get(DOCS).then().statusCode(200).body("_count", is(0));
     }
 
