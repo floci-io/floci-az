@@ -30,8 +30,9 @@ import java.util.function.Function;
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
  * anonymously when the container's public access level allows the read. Permission checks of a SAS stay with each
  * operation; this gate also checks the few operations that have none of their own: service properties, Lease
- * Container, Lease Blob and Data Lake rename for an account SAS, Lease Container, Lease Blob and Data Lake rename for
- * a service or user delegation SAS.
+ * Container, Lease Blob and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a service or
+ * user delegation SAS. A service or user delegation SAS never reaches a container's creation, deletion, lease,
+ * properties or metadata.
  * Without the switch every request passes, as before.
  */
 @ApplicationScoped
@@ -156,22 +157,20 @@ public class BlobAccessGate {
     }
 
     /**
-     * A service or user delegation SAS for the operations with no permission check of their own. Lease Container
-     * and Lease Blob need Write ({@code w}), or for a break Write or Delete ({@code d}); a container lease takes a
-     * container SAS ({@code sr=c}), a blob SAS cannot reach it. A Data Lake rename needs Move ({@code m}) on the
-     * destination and on the source; the source is checked with the SAS its {@code x-ms-rename-source} value carries
-     * ({@code /{filesystem}/{path}?{sas}}), or with the request's own SAS when it carries none. Every other operation
-     * checks its permission where it runs.
+     * A service or user delegation SAS for the operations with no permission check of their own. Learn (Create a
+     * service SAS) lists what no service SAS grants: a container is never created, deleted, leased, or has its
+     * properties or metadata read or written with one, so those answer AuthorizationFailure whatever the SAS's
+     * permissions. Lease Blob needs Write ({@code w}), or for a break Write or Delete ({@code d}). A Data Lake rename
+     * needs Move ({@code m}) on the destination and on the source; the source is checked with the SAS its
+     * {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's own SAS
+     * when it carries none. Every other operation checks its permission where it runs.
      */
     private Optional<Response> serviceSasRefusal(AzureRequest request, String container, String blob,
                                                  StorageSasToken token) {
-        if (!"PUT".equalsIgnoreCase(request.method())) {
-            return Optional.empty();
+        if (blob == null && isContainerManagement(request)) {
+            return Optional.of(authorizationFailure());
         }
-        if (blob == null && isContainerLease(request)) {
-            return sasAuthorization.authorizeLease(request, container, null, token, isBreakLease(request));
-        }
-        if (blob == null) {
+        if (blob == null || !"PUT".equalsIgnoreCase(request.method())) {
             return Optional.empty();
         }
         String renameSource = request.headers().getHeaderString("x-ms-rename-source");
@@ -182,6 +181,25 @@ public class BlobAccessGate {
             return Optional.empty();
         }
         return sasAuthorization.authorizeLease(request, container, blob, token, isBreakLease(request));
+    }
+
+    /**
+     * A container request no service SAS reaches: Create, Delete and Get Container Properties
+     * ({@code ?restype=container}), Container Metadata and Lease Container ({@code comp=metadata}, {@code comp=lease}),
+     * and every Data Lake filesystem operation but List Paths ({@code GET ?resource=filesystem}). List Blobs, Find
+     * Blobs by Tags, Blob Batch, the container ACL (refused where it runs) and the Data Lake root path operations
+     * ({@code action=...}) are left to their own checks.
+     */
+    static boolean isContainerManagement(AzureRequest request) {
+        Map<String, String> query = request.queryParams();
+        if (BlobServiceHandler.isDataLakeRequest(request) && "filesystem".equals(query.get("resource"))) {
+            return !"GET".equalsIgnoreCase(request.method());
+        }
+        if (!"container".equals(query.get("restype"))) {
+            return false;
+        }
+        String comp = query.get("comp");
+        return comp == null || "metadata".equals(comp) || "lease".equals(comp);
     }
 
     private Optional<Response> renameRefusal(AzureRequest request, String container, String blob,

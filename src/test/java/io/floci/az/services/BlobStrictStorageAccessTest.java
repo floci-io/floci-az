@@ -417,30 +417,30 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
-    void aServiceSasMustGrantWriteToLeaseAContainerAndWriteOrDeleteToBreak() {
+    void aServiceSasCannotLeaseAContainer() {
         createContainer("svc-clease", null);
         String lease = "/" + ACCOUNT + "/svc-clease?restype=container&comp=lease";
 
-        given().queryParams(containerSas("svc-clease", "d")).header("x-ms-lease-action", "acquire")
+        given().queryParams(containerSas("svc-clease", "rwdl")).header("x-ms-lease-action", "acquire")
                 .header("x-ms-lease-duration", "15").put(lease)
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(containerSas("svc-clease", "w")).header("x-ms-lease-action", "acquire")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(containerSas("svc-clease", "rwdl")).header("x-ms-lease-action", "break").put(lease)
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("c", "w")).header("x-ms-lease-action", "acquire")
                 .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
-        given().queryParams(containerSas("svc-clease", "d")).header("x-ms-lease-action", "break").put(lease)
-                .then().statusCode(202);
     }
 
     @Test
-    void aUserDelegationSasMustGrantWriteToLeaseAContainer() {
+    void aUserDelegationSasCannotLeaseAContainer() {
         createContainer("ud-clease", null);
         String lease = "/" + ACCOUNT + "/ud-clease?restype=container&comp=lease";
         String key = keyMaterial.signingKeyForAccount(ACCOUNT);
 
-        given().queryParams(userDelegationSas("ud-clease", null, "d", key)).header("x-ms-lease-action", "acquire")
+        given().queryParams(userDelegationSas("ud-clease", null, "rwdl", key)).header("x-ms-lease-action", "acquire")
                 .header("x-ms-lease-duration", "15").put(lease)
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(userDelegationSas("ud-clease", null, "w", key)).header("x-ms-lease-action", "acquire")
-                .header("x-ms-lease-duration", "15").put(lease).then().statusCode(201);
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(userDelegationSas("ud-clease", null, "rwdl", key))
+                .get("/" + ACCOUNT + "/ud-clease?restype=container&comp=list").then().statusCode(200);
     }
 
     @Test
@@ -454,17 +454,46 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
         given().queryParams(blobScopedSasOverContainer("svc-bclease", "rwd")).header("x-ms-lease-action", "acquire")
                 .header("x-ms-lease-duration", "15").put(lease)
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
     }
 
     @Test
-    void aContainerScopedServiceSasWithWriteLeasesItsContainer() {
-        createContainer("svc-cclease", null);
-        String lease = "/" + ACCOUNT + "/svc-cclease?restype=container&comp=lease";
+    void aServiceSasCannotCreateDeleteOrReadAContainer() {
+        createContainer("svc-cont", null);
+        Map<String, String> sas = containerSas("svc-cont", "racwdl");
+        String container = "/" + ACCOUNT + "/svc-cont?restype=container";
 
-        given().queryParams(containerSas("svc-cclease", "w")).header("x-ms-lease-action", "acquire")
-                .header("x-ms-lease-duration", "15").put(lease)
-                .then().statusCode(201).header("x-ms-lease-id", notNullValue());
+        given().queryParams(sas).get(container).then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).head(container).then().statusCode(403);
+        given().queryParams(sas).header("x-ms-meta-x", "1").put(container + "&comp=metadata")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).delete(container).then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(containerSas("svc-new", "racwdl")).put("/" + ACCOUNT + "/svc-new?restype=container")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+
+        given().queryParams(sas).get(container + "&comp=list").then().statusCode(200);
+        signed("GET", "/svc-cont", Map.of("restype", "container"), null, DEV_KEY).get(container)
+                .then().statusCode(200);
+    }
+
+    @Test
+    void aServiceSasCannotCreateDeleteOrReadADataLakeFilesystem() {
+        createContainer("svc-fs", null);
+        Map<String, String> sas = containerSas("svc-fs", "racwdlm");
+        String host = ACCOUNT + ".dfs.core.windows.net";
+
+        given().queryParams(sas).header("Host", host).head("/svc-fs?resource=filesystem").then().statusCode(403);
+        given().queryParams(sas).header("Host", host).header("X-Http-Method-Override", "PATCH")
+                .put("/svc-fs?resource=filesystem").then().statusCode(403);
+        given().queryParams(sas).header("Host", host).delete("/svc-fs?resource=filesystem")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(containerSas("svc-fs2", "racwdlm")).header("Host", host)
+                .put("/svc-fs2?resource=filesystem").then().statusCode(403).body(containsString("AuthorizationFailure"));
+
+        given().queryParams(sas).header("Host", host).get("/svc-fs?resource=filesystem&recursive=false")
+                .then().statusCode(200);
+        signed("GET", "/svc-fs", Map.of("restype", "container"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/svc-fs?restype=container").then().statusCode(200);
     }
 
     @Test
