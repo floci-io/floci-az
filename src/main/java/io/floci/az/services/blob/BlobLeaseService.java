@@ -154,6 +154,12 @@ public class BlobLeaseService {
         if (lease == null || !lease.activeAt(now)) {
             return noLease(blobKey, dataLake);
         }
+        boolean alreadyChanged = lease.stateAt(now) == BlobLease.State.LEASED
+                && proposed.equalsIgnoreCase(lease.leaseId());
+        if (alreadyChanged) {
+            // Learn's lease table: a change to the ID the lease already has succeeds, so a retried change is safe.
+            return Response.ok().header("x-ms-lease-id", lease.leaseId()).build();
+        }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
             return leaseIdMismatch(blobKey, dataLake);
         }

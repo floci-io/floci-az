@@ -142,6 +142,19 @@ class BlobContainerLeaseTest {
     }
 
     @Test
+    void aRetriedChangeToTheCurrentIdSucceeds() {
+        String id = acquire(CONTAINER, "-1");
+        String proposed = UUID.randomUUID().toString();
+        lease(CONTAINER, "change", "x-ms-lease-id", id, "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(200).header("x-ms-lease-id", equalTo(proposed));
+
+        // The retry still names the old ID; the lease already has the proposed one.
+        lease(CONTAINER, "change", "x-ms-lease-id", id, "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(200).header("x-ms-lease-id", equalTo(proposed));
+        lease(CONTAINER, "renew", "x-ms-lease-id", proposed).then().statusCode(200);
+    }
+
+    @Test
     void releaseWithAWrongIdIsAConflictAndWithTheRightIdFreesTheContainer() {
         String id = acquire(CONTAINER, "-1");
 
