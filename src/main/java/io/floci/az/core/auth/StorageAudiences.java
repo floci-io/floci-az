@@ -36,6 +36,15 @@ public final class StorageAudiences {
     }
 
     /**
+     * The audiences for {@code account}, which need not be the one the request addresses (a copy source), in the
+     * request's resolved cloud or, when it has none, in {@code defaultCloud}.
+     */
+    public static Set<String> forAccount(AzureRequest request, String defaultCloud, String account,
+                                         CloudSuffix... services) {
+        return of(cloudOf(request, defaultCloud), account, services);
+    }
+
+    /**
      * The audiences for {@code account} in {@code cloud}: the storage resource and the account's endpoint for each
      * of {@code services}. A suffix the cloud leaves unsettled adds nothing. A null account counts as empty.
      */

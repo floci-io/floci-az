@@ -1149,7 +1149,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return invalidHeaderValue();
         }
         CopySource copySource = parsedSource.get();
-        Response sourceAccess = authorizeCopySource(request, copySource);
+        boolean fromUrl = "true".equalsIgnoreCase(request.headers().getHeaderString("x-ms-requires-sync"));
+        Response sourceAccess = authorizeCopySource(request, copySource, fromUrl);
         if (sourceAccess != null) {
             return sourceAccess;
         }
@@ -1277,7 +1278,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return CopySourceRead.failed(invalidHeaderValue());
         }
         CopySource copySource = parsedSource.get();
-        Response sourceAccess = authorizeCopySource(request, copySource);
+        Response sourceAccess = authorizeCopySource(request, copySource, true);
         if (sourceAccess != null) {
             return CopySourceRead.failed(sourceAccess);
         }
@@ -1375,12 +1376,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * SAS outside its start and expiry times is refused here, as that verifier refuses it on a direct read. A source
      * without a SAS needs no check by default; with {@code strict-storage-access} see
      * {@link #authorizeCopySourceWithoutSas}.
+     *
+     * @param fromUrl whether the operation is one of the From URL family, which takes the source's own credential
+     *                in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob does not
      */
-    private Response authorizeCopySource(AzureRequest request, CopySource source) {
+    private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl) {
         Map<String, String> query = source.singleQuery();
         Optional<StorageSasToken> token = StorageSasToken.from(query);
         if (token.isEmpty()) {
-            return authorizeCopySourceWithoutSas(request, source);
+            return authorizeCopySourceWithoutSas(request, source, fromUrl);
         }
         if (!token.get().isValidAt(Instant.now())) {
             return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
@@ -1398,13 +1402,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * With {@code strict-storage-access}, a copy source that carries no SAS is read as Azure reads it: by the
      * destination request's own identity when that is the account key (Shared Key) or a Bearer token and the source
-     * is in the same account, else anonymously, which only a source container with a public access level allows.
+     * is in the same account, by a Bearer token for the source account in {@code x-ms-copy-source-authorization}
+     * on a From URL operation, else anonymously, which only a source container with a public access level allows.
      */
-    private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source) {
+    private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source, boolean fromUrl) {
         if (!config.strictStorageAccess()) {
             return null;
         }
         if (publicAccessLevel(source.account(), source.container()).isPresent()) {
+            return null;
+        }
+        if (fromUrl && accessGate.acceptsCopySourceBearer(request, source.account())) {
             return null;
         }
         AuthContext auth = request.authContext();

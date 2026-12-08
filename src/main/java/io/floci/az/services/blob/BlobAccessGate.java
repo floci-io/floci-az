@@ -251,6 +251,22 @@ public class BlobAccessGate {
     }
 
     /**
+     * Whether the request's {@code x-ms-copy-source-authorization} carries a Bearer token that this emulator's Entra
+     * issued for the source account's storage, in the cloud the request addresses. The From URL operations (Put Blob
+     * From URL, Put Block From URL, Append Block From URL, Copy Blob From URL) read the source with it; Entra is the
+     * only scheme that header takes.
+     */
+    public boolean acceptsCopySourceBearer(AzureRequest request, String sourceAccount) {
+        String authorization = request.headers().getHeaderString("x-ms-copy-source-authorization");
+        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return false;
+        }
+        Set<String> audiences = StorageAudiences.forAccount(request, config.cloud().defaultCloud(), sourceAccount,
+                CloudSuffix.BLOB, CloudSuffix.DFS);
+        return tokenValidator.validate(authorization, audiences::contains).isEmpty();
+    }
+
+    /**
      * Azure lets an anonymous caller read a blob in a container whose level is {@code blob} or {@code container},
      * and read the container's properties or list its blobs only at {@code container}. Everything else, including
      * any write and any sub-resource ({@code comp}) of a blob, is refused.

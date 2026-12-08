@@ -314,8 +314,9 @@ With the switch, each sub-request of a Blob Batch is checked with its own creden
 header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the
 batch's SAS, if it has one, and is refused otherwise. A copy source without a SAS (Copy Blob, Put Blob From URL,
 Put Block From URL) is read with the destination request's Shared Key or Bearer token when both are in the same
-account, or anonymously when the source container's public access level allows it; else the copy gets
-`403 CannotVerifyCopySource`.
+account, with a Bearer token for the source account in `x-ms-copy-source-authorization` (Put Blob From URL, Put
+Block From URL and Copy Blob From URL; asynchronous Copy Blob takes no such header), or anonymously when the source
+container's public access level allows it; else the copy gets `403 CannotVerifyCopySource`.
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
