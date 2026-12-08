@@ -382,14 +382,16 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   A service SAS that names a stored access policy (`si`) takes its start, expiry and permissions from
   the container's policy ([Container ACL](#features)). It is refused when the container no longer holds
   that policy, so removing a policy revokes the SAS, and when the SAS repeats a field the policy sets.
-  IP and protocol restrictions (`sip`, `spr`) are signed but not enforced, and a version SAS (`sr=bv`) is not
-  supported. User delegation keys are protected by a process-local secret, so SAS
+  A blob version SAS (`sr=bv`) is refused with `403 AuthenticationFailed`, since blob versions are not
+  served. The signed protocol (`spr`) is checked only with `strict-storage-access`, the signed IP range
+  (`sip`) never.
+  User delegation keys are protected by a process-local secret, so SAS
   tokens issued by a previous emulator process are invalid after restart.
 - **Copies complete at once and stay inside the emulator.** Copy Blob reports `success` in its
   `202`, so there is no pending state to poll and Abort Copy Blob is not served. A source outside
-  the emulator, `x-ms-source-if-tags`, `x-ms-copy-source-authorization`, `x-ms-content-crc64`, and Get Blob
-  Properties' `x-ms-copy-*` fields are not modeled. A source without a SAS is read like any other
-  request, since the emulator enforces only SAS tokens. Append Block From URL (`?comp=appendblock` with
+  the emulator, `x-ms-source-if-tags`, `x-ms-content-crc64`, and Get Blob
+  Properties' `x-ms-copy-*` fields are not modeled. Without `strict-storage-access` a source without a SAS
+  is read like any other request; with it, see [Access checks](#access-checks). Append Block From URL (`?comp=appendblock` with
   `x-ms-copy-source`) answers `501`, as does a copy source with any `x-ms-blob-type` other than `BlockBlob`.
 - **Blob snapshots are modeled.** They capture immutable blob state and support creation, reads,
   and deletion. Listing snapshots with `include=snapshots` on List Blobs is not modeled. Deleting a
