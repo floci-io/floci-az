@@ -629,7 +629,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         Map<String, Object> previous = settings.of(key, database);
         Map<String, Object> written = new LinkedHashMap<>();
         written.put("rid", database.get("_rid"));
-        written.put("options", ArmJson.cast(properties.get("options")));
+        written.put("options", normalizedOptions(ArmJson.cast(properties.get("options")), sentThroughput));
         withPrevious(sentThroughput, previous.get("throughput"))
                 .ifPresent(throughput -> written.put("throughput", throughput));
         settings.put(key, written);
@@ -704,7 +704,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         Map<String, Object> previous = settings.of(key, written.container());
         Map<String, Object> stored = new LinkedHashMap<>();
         stored.put("rid", written.container().get("_rid"));
-        stored.put("options", ArmJson.cast(properties.get("options")));
+        stored.put("options", normalizedOptions(ArmJson.cast(properties.get("options")), sentThroughput));
         // The data plane always stores partition key version 2. A container ARM created answers the version its
         // create sent, or none; one the data plane created keeps the version it answers there.
         if (written.created() || Boolean.TRUE.equals(previous.get(ARM_CREATED))) {
@@ -823,6 +823,28 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             return sent;
         }
         return previous instanceof Map<?, ?> map ? Optional.of(ArmJson.cast(map)) : Optional.empty();
+    }
+
+    /**
+     * The options as sent, with the throughput they set as the integers {@link #throughputOf} read, since the spec
+     * types {@code OptionsResource.throughput} as an integer and a string sent would otherwise read back as one. Only
+     * those numbers change: anything else, in the options or beside {@code maxThroughput}, is kept as sent.
+     */
+    private static Map<String, Object> normalizedOptions(Map<String, Object> options,
+                                                         Optional<Map<String, Object>> throughput) {
+        Map<String, Object> normalized = new LinkedHashMap<>(options);
+        throughput.ifPresent(sent -> {
+            if (sent.containsKey("throughput")) {
+                normalized.put("throughput", sent.get("throughput"));
+            }
+            Map<String, Object> autoscale = ArmJson.cast(sent.get("autoscaleSettings"));
+            if (autoscale.containsKey("maxThroughput")) {
+                Map<String, Object> settings = new LinkedHashMap<>(ArmJson.cast(options.get("autoscaleSettings")));
+                settings.put("maxThroughput", autoscale.get("maxThroughput"));
+                normalized.put("autoscaleSettings", settings);
+            }
+        });
+        return normalized;
     }
 
     /** Manual {@code throughput} or {@code autoscaleSettings.maxThroughput}, as an options or a resource names them. */
