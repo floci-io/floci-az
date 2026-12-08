@@ -113,7 +113,9 @@ class MonitorActionGroupsTest {
         }
 
         String sentStatus = AZURERM_BODY.replace("\"useCommonAlertSchema\":true}],\"smsReceivers\"",
-            "\"useCommonAlertSchema\":true,\"status\":\"Disabled\"}],\"smsReceivers\"");
+                "\"useCommonAlertSchema\":true,\"status\":\"Disabled\"}],\"smsReceivers\"")
+            .replace("\"useAadAuth\":false}]", "\"useAadAuth\":false,\"status\":\"Enabled\"}]")
+            .replace("\"phoneNumber\":\"5555550101\"}]", "\"phoneNumber\":\"5555550101\",\"status\":\"Disabled\"}]");
         put("ops", sentStatus, 201);
         given().when().get(GROUP + "/ops" + API)
             .then().statusCode(200)
@@ -176,6 +178,16 @@ class MonitorActionGroupsTest {
             .when().patch(GROUP + "/ops" + API)
             .then().statusCode(400)
             .body("error.message", equalTo("The property 'tags' must be an object."));
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"enabled\":null}}")
+            .when().patch(GROUP + "/ops" + API)
+            .then().statusCode(400)
+            .body("error.message", equalTo("The property 'enabled' must be true or false."));
+        for (String nulled : new String[] {"tags", "properties"}) {
+            given().contentType(ContentType.JSON).body("{\"" + nulled + "\":null}")
+                .when().patch(GROUP + "/ops" + API)
+                .then().statusCode(400)
+                .body("error.message", equalTo("The property '" + nulled + "' must be an object."));
+        }
         given().when().get(GROUP + "/ops" + API)
             .then().statusCode(200)
             .body("properties.enabled", equalTo(true))
@@ -251,7 +263,38 @@ class MonitorActionGroupsTest {
             "The property 'automationRunbookReceivers[0].isGlobalRunbook' is required.");
         refused(prefix + "\"eventHubReceivers\":[{\"name\":\"e\",\"eventHubNameSpace\":\"ns\",\"eventHubName\":\"h\"}]}}",
             "BadRequest", "The property 'eventHubReceivers[0].subscriptionId' is required.");
+        refused(prefix + "\"webhookReceivers\":null}}", "BadRequest", "The property 'webhookReceivers' must be an array.");
         given().when().get(GROUP + API).then().statusCode(200).body("value", empty());
+    }
+
+    @Test
+    void receiverMembersOfTheWrongTypeAreRefusedAndLeaveTheGroupAsItWas() {
+        put("ops", AZURERM_BODY, 201);
+        String prefix = "{\"location\":\"global\",\"properties\":{\"groupShortName\":\"ops\",\"enabled\":true,";
+        String[][] cases = {
+            {"\"emailReceivers\":[{\"name\":\"a\",\"emailAddress\":{\"to\":\"a@example.com\"}}]",
+                "The property 'emailReceivers[0].emailAddress' must be a string."},
+            {"\"smsReceivers\":[{\"name\":\"s\",\"countryCode\":1,\"phoneNumber\":\"5555550100\"}]",
+                "The property 'smsReceivers[0].countryCode' must be a string."},
+            {"\"webhookReceivers\":[{\"name\":\"h\",\"serviceUri\":\"https://example.com\",\"useAadAuth\":\"yes\"}]",
+                "The property 'webhookReceivers[0].useAadAuth' must be true or false."},
+            {"\"automationRunbookReceivers\":[{\"automationAccountId\":\"a\",\"runbookName\":\"r\","
+                + "\"webhookResourceId\":\"w\",\"isGlobalRunbook\":\"false\"}]",
+                "The property 'automationRunbookReceivers[0].isGlobalRunbook' must be true or false."},
+            {"\"armRoleReceivers\":[{\"name\":\"o\",\"roleId\":\"r\",\"useCommonAlertSchema\":null}]",
+                "The property 'armRoleReceivers[0].useCommonAlertSchema' must be true or false."},
+        };
+        for (String[] invalid : cases) {
+            given().contentType(ContentType.JSON).body(prefix + invalid[0] + "}}")
+                .when().put(GROUP + "/ops" + API)
+                .then().statusCode(400)
+                .body("error.code", equalTo("BadRequest"))
+                .body("error.message", equalTo(invalid[1]));
+        }
+        given().when().get(GROUP + "/ops" + API)
+            .then().statusCode(200)
+            .body("properties.emailReceivers[0].emailAddress", equalTo("oncall@example.com"))
+            .body("properties.smsReceivers[0].countryCode", equalTo("1"));
     }
 
     @Test
@@ -259,6 +302,8 @@ class MonitorActionGroupsTest {
         refused("{\"location\":\"global\",\"properties\":[]}", "BadRequest",
             "The property 'properties' must be an object.");
         refused("{\"location\":\"global\",\"tags\":\"env\",\"properties\":{\"groupShortName\":\"ops\","
+            + "\"enabled\":true}}", "BadRequest", "The property 'tags' must be an object.");
+        refused("{\"location\":\"global\",\"tags\":null,\"properties\":{\"groupShortName\":\"ops\","
             + "\"enabled\":true}}", "BadRequest", "The property 'tags' must be an object.");
     }
 

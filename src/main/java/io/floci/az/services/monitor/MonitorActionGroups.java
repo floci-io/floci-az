@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,6 +44,14 @@ class MonitorActionGroups {
     private static final Map<String, List<String>> RECEIVERS = receivers();
     /** The receivers whose read-only {@code status} Azure fills in. */
     private static final List<String> RECEIVERS_WITH_STATUS = List.of("emailReceivers", "smsReceivers");
+    /** The boolean members of the receiver definitions; every other member they declare is a string. */
+    private static final Set<String> BOOLEAN_MEMBERS = Set.of("useCommonAlertSchema", "useAadAuth", "isGlobalRunbook");
+    /** The string members of the receiver definitions. */
+    private static final Set<String> STRING_MEMBERS = Set.of("name", "emailAddress", "countryCode", "phoneNumber",
+        "serviceUri", "objectId", "identifierUri", "tenantId", "workspaceId", "connectionId", "ticketConfiguration",
+        "region", "eventHubNameSpace", "eventHubName", "subscriptionId", "automationAccountId", "runbookName",
+        "webhookResourceId", "resourceId", "callbackUrl", "functionAppResourceId", "functionName", "httpTriggerUrl",
+        "roleId");
     /** The members of a request body that must be JSON objects when they are sent. */
     private static final List<String> OBJECT_MEMBERS = List.of("properties", "tags");
     private static final int MAX_SHORT_NAME = 12;
@@ -108,8 +117,9 @@ class MonitorActionGroups {
         if (malformed != null) {
             return malformed;
         }
-        Object enabled = properties(body).get("enabled");
-        if (enabled != null && !(enabled instanceof Boolean)) {
+        Map<String, Object> sent = properties(body);
+        Object enabled = sent.get("enabled");
+        if (sent.containsKey("enabled") && !(enabled instanceof Boolean)) {
             return badRequest("The property 'enabled' must be true or false.");
         }
         Optional<ArmResourceStore.Stored<Map<String, Object>>> current = groups.get(id);
@@ -135,11 +145,13 @@ class MonitorActionGroups {
         return groups.delete(id).isPresent() ? Response.ok().build() : Response.noContent().build();
     }
 
-    /** A {@code 400 BadRequest} when {@code properties} or {@code tags} is sent but is not an object, else null. */
+    /**
+     * A {@code 400 BadRequest} when {@code properties} or {@code tags} is sent but is not an object, else null. An
+     * explicit JSON null is sent, and is not an object.
+     */
     private static Response malformed(Map<String, Object> body) {
         for (String member : OBJECT_MEMBERS) {
-            Object value = body.get(member);
-            if (value != null && !(value instanceof Map<?, ?>)) {
+            if (body.containsKey(member) && !(body.get(member) instanceof Map<?, ?>)) {
                 return badRequest("The property '" + member + "' must be an object.");
             }
         }
@@ -158,6 +170,9 @@ class MonitorActionGroups {
             return badRequest("The property 'enabled' is required and must be true or false.");
         }
         for (Map.Entry<String, List<String>> receiver : RECEIVERS.entrySet()) {
+            if (!properties.containsKey(receiver.getKey())) {
+                continue;
+            }
             Response invalid = validateReceivers(receiver.getKey(), receiver.getValue(), properties.get(receiver.getKey()));
             if (invalid != null) {
                 return invalid;
@@ -166,11 +181,11 @@ class MonitorActionGroups {
         return null;
     }
 
-    /** A receiver list, when sent, is an array of objects that each carry the members its definition requires. */
+    /**
+     * A sent receiver list is an array of objects that each carry the members its definition requires, with every
+     * member it sends of its declared type.
+     */
     private static Response validateReceivers(String list, List<String> required, Object sent) {
-        if (sent == null) {
-            return null;
-        }
         if (!(sent instanceof List<?> receivers)) {
             return badRequest("The property '" + list + "' must be an array.");
         }
@@ -183,13 +198,32 @@ class MonitorActionGroups {
                     return badRequest("The property '" + list + "[" + i + "]." + member + "' is required.");
                 }
             }
+            for (Map.Entry<?, ?> member : receiver.entrySet()) {
+                String type = memberType(String.valueOf(member.getKey()), member.getValue());
+                if (type != null) {
+                    return badRequest("The property '" + list + "[" + i + "]." + member.getKey() + "' must be "
+                        + type + ".");
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The type a declared receiver member must have when its value does not have it, else null. */
+    private static String memberType(String member, Object value) {
+        if (BOOLEAN_MEMBERS.contains(member) && !(value instanceof Boolean)) {
+            return "true or false";
+        }
+        if (STRING_MEMBERS.contains(member) && !(value instanceof String)) {
+            return "a string";
         }
         return null;
     }
 
     /**
      * The stored group: every receiver list, empty when none was sent, and email and SMS receivers with the
-     * read-only {@code status} {@code Enabled}, whatever a client sends for it.
+     * read-only {@code status} {@code Enabled}, whatever a client sends for it. The other receivers define no
+     * {@code status}, and one a client sends is dropped.
      */
     private static Map<String, Object> document(String id, String name, String location, Map<String, Object> tags,
                                                 Map<String, Object> sent) {
@@ -218,6 +252,8 @@ class MonitorActionGroups {
                 Map<String, Object> receiver = new LinkedHashMap<>(ArmJson.cast(item));
                 if (RECEIVERS_WITH_STATUS.contains(list)) {
                     receiver.put("status", ENABLED_STATUS);
+                } else {
+                    receiver.remove("status");
                 }
                 receivers.add(receiver);
             }
