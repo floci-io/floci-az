@@ -48,6 +48,8 @@ class QueueStrictAuthTest {
     private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2025-01-05";
     private static final String MESSAGE = "<QueueMessage><MessageText>hello</MessageText></QueueMessage>";
+    private static final String EMPTY_ACL =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers></SignedIdentifiers>";
 
     @BeforeEach
     void reset() {
@@ -90,6 +92,67 @@ class QueueStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(queueSas("sas-q", "p")).get("/" + ENDPOINT + "/sas-q/messages")
                 .then().statusCode(200).body(containsString("hello"));
+    }
+
+    @Test
+    void aServiceSasNeedsReadUpdateAndProcessForTheirMessageOperations() {
+        createQueue("ops-q");
+        putMessage("ops-q", DEV_KEY).then().statusCode(201);
+        String messages = "/" + ENDPOINT + "/ops-q/messages";
+
+        given().queryParams(queueSas("ops-q", "aup")).get(messages + "?peekonly=true")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(queueSas("ops-q", "r")).get(messages + "?peekonly=true")
+                .then().statusCode(200).body(containsString("hello"));
+
+        io.restassured.response.Response received = given().queryParams(queueSas("ops-q", "p")).get(messages);
+        received.then().statusCode(200);
+        String message = messages + "/" + received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given().queryParams(queueSas("ops-q", "rap")).queryParam("popreceipt", popReceipt)
+                .queryParam("visibilitytimeout", "0").put(message)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        String updated = given().queryParams(queueSas("ops-q", "u")).queryParam("popreceipt", popReceipt)
+                .queryParam("visibilitytimeout", "0").put(message)
+                .then().statusCode(204).extract().header("x-ms-popreceipt");
+
+        given().queryParams(queueSas("ops-q", "rau")).queryParam("popreceipt", updated).delete(message)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(queueSas("ops-q", "p")).queryParam("popreceipt", updated).delete(message)
+                .then().statusCode(204);
+    }
+
+    @Test
+    void anAccountSasNeedsUpdateAndProcessForMessagesAndWriteForTheAcl() {
+        createQueue("acct-ops-q");
+        putMessage("acct-ops-q", DEV_KEY).then().statusCode(201);
+        String queue = "/" + ENDPOINT + "/acct-ops-q";
+
+        io.restassured.response.Response received = given().queryParams(accountSas("q", "o", "p"))
+                .get(queue + "/messages");
+        received.then().statusCode(200);
+        String message = queue + "/messages/"
+                + received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given().queryParams(accountSas("q", "o", "rwdap")).queryParam("popreceipt", popReceipt)
+                .queryParam("visibilitytimeout", "0").put(message)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        String updated = given().queryParams(accountSas("q", "o", "u")).queryParam("popreceipt", popReceipt)
+                .queryParam("visibilitytimeout", "0").put(message)
+                .then().statusCode(204).extract().header("x-ms-popreceipt");
+
+        given().queryParams(accountSas("q", "o", "rwdau")).queryParam("popreceipt", updated).delete(message)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "o", "p")).queryParam("popreceipt", updated).delete(message)
+                .then().statusCode(204);
+
+        given().queryParams(accountSas("q", "c", "rcd")).contentType("application/xml").body(EMPTY_ACL)
+                .put(queue + "?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "c", "w")).contentType("application/xml").body(EMPTY_ACL)
+                .put(queue + "?comp=acl").then().statusCode(204);
     }
 
     @Test
