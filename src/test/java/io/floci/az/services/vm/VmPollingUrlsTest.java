@@ -47,6 +47,7 @@ class VmPollingUrlsTest {
         when(config.services().vm().mocked()).thenReturn(true);
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("vm")).thenReturn(new InMemoryStorage<String, StoredObject>());
+        when(factory.<StoredObject>create("vm-extensions")).thenReturn(new InMemoryStorage<String, StoredObject>());
         handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly());
     }
 

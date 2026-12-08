@@ -1,6 +1,7 @@
 # Azure Virtual Machines (VM)
 
-Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azurerm_linux_virtual_machine`, and any ARM-speaking client.
+Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azurerm_linux_virtual_machine` and
+`azurerm_virtual_machine_extension`, and any ARM-speaking client.
 
 > **Mocked mode (default): no Docker required.** VMs are emulated as pure ARM control-plane
 > resources: they provision instantly and report power state.
@@ -20,6 +21,8 @@ Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azur
 - **Lifecycle**: CreateOrUpdate, Get, Delete, List (by subscription and by resource group), UpdateTags
 - **Power actions**: `start`, `powerOff`, `deallocate`, `restart`, `redeploy`, `reapply`
 - **instanceView**: reports `ProvisioningState/*` and `PowerState/*` statuses
+- **Extensions** (`virtualMachines/extensions`): CreateOrUpdate, Get, Update, Delete and List, stored as ARM
+  documents under their VM; see [Extensions](#extensions)
 - **Network integration**: VM ARM resources can reference `Microsoft.Network` network
   interfaces. The Network emulator supplies VNet, subnet, NIC, public IP, and NSG ARM resources
   so `azurerm_linux_virtual_machine` and its dependencies apply end-to-end.
@@ -50,6 +53,11 @@ GET    .../virtualMachines/{name}/instanceView
 POST   .../virtualMachines/{name}/{start|powerOff|deallocate|restart|redeploy|reapply}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/virtualMachines
 GET    /subscriptions/{sub}/providers/Microsoft.Compute/virtualMachines
+PUT    .../virtualMachines/{name}/extensions/{extension}
+GET    .../virtualMachines/{name}/extensions/{extension}
+PATCH  .../virtualMachines/{name}/extensions/{extension}
+DELETE .../virtualMachines/{name}/extensions/{extension}
+GET    .../virtualMachines/{name}/extensions
 
 # Network resources are handled by the Microsoft.Network emulator.
 ```
@@ -109,6 +117,30 @@ curl -s "$BASE/instanceView?api-version=2024-11-01"
 
 ---
 
+## Extensions
+
+`Microsoft.Compute/virtualMachines/extensions`, at the shapes of Compute 2024-03-01, the version azurerm 3.x and 4.x
+call. An extension is an ARM document under its VM: no extension handler runs, in mocked mode or in container-backed
+mode, and every extension is `provisioningState: Succeeded`.
+
+- A PUT answers `201` for a new extension and `200` for a replaced one, synchronously. A `location` left out is the
+  VM's. The read-only `provisioningState` and `instanceView` a client sends are ignored.
+- `protectedSettings` is accepted and never returned, as on Azure. It is not stored either.
+- A PATCH replaces the properties it sends, and the tags when it sends them; `{"tags":{}}` clears them. An invalid
+  PATCH leaves the extension as it was.
+- DELETE answers `200`, or `204` when there was nothing to delete. Deleting the VM deletes its extensions.
+- A PUT, GET, PATCH or list under a VM that does not exist answers `404 ParentResourceNotFound`.
+- `400 InvalidRequestContent` for a body that is not JSON, or a member that does not have its spec type: the string
+  members (`publisher`, `type`, `typeHandlerVersion`, `forceUpdateTag`), the boolean members
+  (`autoUpgradeMinorVersion`, `enableAutomaticUpgrade`, `suppressFailures`), the object members (`settings`,
+  `protectedSettings`, `protectedSettingsFromKeyVault`), `provisionAfterExtensions` (an array of names), and `tags`
+  (an object of strings).
+- `400 InvalidParameter` for a `protectedSettingsFromKeyVault` without its required `secretUrl` or `sourceVault.id`,
+  and for an extension that would carry both `protectedSettings` and `protectedSettingsFromKeyVault`.
+- `$expand=instanceView` is not applied, and extensions are not listed in the VM's `resources`.
+
+---
+
 ## Container start failures
 
 In container-backed mode, a create whose backing container cannot be started keeps the VM
@@ -149,6 +181,8 @@ floci-az:
 ## Notes & limitations
 
 - Mocked mode does not run a real OS: there is no SSH, no guest agent, and `runCommand` is not executed.
+- Extensions are never executed, in either mode: a `CustomScript` extension's command does not run in a
+  container-backed VM.
 - Container-backed mode (`mocked=false`) runs a stock base image kept alive with `tail -f /dev/null`;
   it is a real Linux container, not a true VM/hypervisor: there is no separate kernel, no cloud-init,
   and `osProfile.customData` / SSH key injection are not applied.

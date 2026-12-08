@@ -41,6 +41,8 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -56,6 +58,8 @@ import java.util.stream.Stream;
  *   PATCH  .../virtualMachines/{vm}            update tags
  *   DELETE .../virtualMachines/{vm}
  *   GET    .../virtualMachines/{vm}/instanceView
+ *   GET    .../virtualMachines/{vm}/extensions                                               (list, {@link VmExtensions})
+ *   PUT    .../virtualMachines/{vm}/extensions/{ext}      create/update; also GET, PATCH, DELETE
  *   POST   .../virtualMachines/{vm}/{start|powerOff|deallocate|restart|redeploy|reapply}
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/operations/{opId}   (LRO status; &amp;monitor=true for the Location form)
  * </pre>
@@ -80,8 +84,12 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     private static final String MONITOR = "&monitor=true";
     private static final String RETRY_AFTER_SECONDS = "1";
     private static final String OPERATION_ERROR_CODE = "InternalServerError";
+    /** A VM's extensions collection, or one extension: the VM's name, then the extension's when there is one. */
+    private static final Pattern EXTENSIONS = Pattern.compile(
+            "(?i:virtualMachines)/([^/?]+)/(?i:extensions)(?:/([^/?]+))?/?(?:[?].*)?");
 
     private final VmOperations operations = new VmOperations();
+    private final VmExtensions extensions;
 
     private final EmulatorConfig config;
     private final VmContainerManager containerManager;
@@ -114,6 +122,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         this.containerManager = containerManager;
         this.store = ArmResourceStore.create(storageFactory, "vm", VirtualMachine.class, VirtualMachine::armId,
                 key -> true);
+        this.extensions = new VmExtensions(storageFactory);
     }
 
     @PostConstruct
@@ -200,6 +209,15 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
         String sub = extractSubscriptionId(fullPath);
         String rg = extractResourceGroup(fullPath);
+
+        // ── Extensions, under their VM's lock ───────────────────────────────────
+        Matcher extension = EXTENSIONS.matcher(tail);
+        if (extension.matches()) {
+            ArmResourceId id = vmId(sub, rg, extension.group(1));
+            synchronized (lockFor(id)) {
+                return extensions.handle(req, method, id, getVm(id).orElse(null), extension.group(2));
+            }
+        }
 
         // ── instanceView ──────────────────────────────────────────────────────
         if (tail.matches("(?i:virtualMachines)/[^/]+/instanceView(?:[?].*)?") && "GET".equals(method)) {
@@ -338,6 +356,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                 });
             }
             store.delete(id);
+            extensions.deleteAll(id);
             operations.settle(id, VmOperations.Status.FAILED, vmGoneMessage(id));
         }
         // Delete synchronously with 204 No Content. The azurerm provider's virtualmachines
@@ -756,6 +775,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     /** Wipes all VM data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
+        extensions.clear();
         operations.clear();
     }
 

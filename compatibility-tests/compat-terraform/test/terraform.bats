@@ -245,6 +245,30 @@ setup() {
     assert_output --partial "PowerState/running"
 }
 
+@test "Terraform: VM extension created under the VM with its settings and tags, protected settings not returned" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}/extensions/floci-test-vm-script?api-version=2024-03-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.Compute/virtualMachines/extensions"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.publisher + "/" + .properties.type + "/" + .properties.typeHandlerVersion')" "Microsoft.Azure.Extensions/CustomScript/2.1"
+    assert_equal "$(echo "$output" | jq -r '.properties.settings.commandToExecute')" "echo floci"
+    assert_equal "$(echo "$output" | jq -r '.properties | has("protectedSettings")')" "false"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+# The targeted plan also refreshes the VM, which drifts on its own (additional_capabilities), so this reads the
+# extension's planned action rather than looking for "No changes".
+@test "Terraform: a plan after apply leaves the VM extension unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -out=vm-extension.tfplan -target=azurerm_virtual_machine_extension.vm_script
+    assert_success
+    terraform show -json vm-extension.tfplan > vm-extension-plan.json
+    run jq -c '[.resource_changes[] | select(.address == "azurerm_virtual_machine_extension.vm_script") | .change.actions]' vm-extension-plan.json
+    rm -f vm-extension.tfplan vm-extension-plan.json
+    assert_success
+    assert_output '[["no-op"]]'
+}
+
 @test "Terraform: redis cache created with Succeeded state" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Cache/redis/${REDIS_NAME}"
     assert_success
