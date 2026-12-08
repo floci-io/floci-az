@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Ensures each Docker image is pulled only once per process lifetime.
@@ -26,6 +27,9 @@ public class ImageCacheService {
 
     static final int MAX_PULL_ATTEMPTS = 3;
     static final long INITIAL_BACKOFF_MS = 500L;
+    static final long PULL_TIMEOUT_MINUTES = 5L;
+    // A full image ID. Docker refuses a 64-hex repository name, so such a reference is never a name.
+    private static final Pattern FULL_IMAGE_ID = Pattern.compile("[0-9a-f]{64}");
 
     private final DockerClient dockerClient;
     private final List<EmulatorConfig.DockerConfig.RegistryCredential> registryCredentials;
@@ -38,7 +42,8 @@ public class ImageCacheService {
         this.registryCredentials = config.docker().registryCredentials();
     }
 
-    public void ensureImageExists(String imageUri) {
+    public void ensureImageExists(String image) {
+        String imageUri = withDefaultTag(image);
         if (pulledImages.contains(imageUri)) {
             return;
         }
@@ -54,11 +59,16 @@ public class ImageCacheService {
             }
             LOG.infov("Pulling image: {0}", imageUri);
             try {
-                runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS,
-                        () -> dockerClient.pullImageCmd(imageUri)
-                                .withAuthConfig(resolveAuth(imageUri))
-                                .exec(new PullImageResultCallback())
-                                .awaitCompletion(5, TimeUnit.MINUTES));
+                runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, () -> {
+                    boolean completed = dockerClient.pullImageCmd(imageUri)
+                            .withAuthConfig(resolveAuth(imageUri))
+                            .exec(new PullImageResultCallback())
+                            .awaitCompletion(PULL_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+                    if (!completed) {
+                        throw new DockerClientException("Timed out after " + PULL_TIMEOUT_MINUTES
+                                + " minutes pulling image: " + imageUri);
+                    }
+                });
                 pulledImages.add(imageUri);
                 LOG.infov("Image pulled successfully: {0}", imageUri);
             } catch (InterruptedException e) {
@@ -142,6 +152,20 @@ public class ImageCacheService {
             }
         }
         return new AuthConfig();
+    }
+
+    /**
+     * Gives a reference with neither a tag nor a digest the {@code latest} tag, as {@code docker pull}
+     * does. The Engine API's pull fetches every tag of the repository when the tag is empty, so an
+     * untagged name downloads the whole repository and then finds no {@code :latest} to start.
+     * A full image ID, bare or as {@code sha256:<id>}, names a local image and is left alone.
+     */
+    static String withDefaultTag(String imageUri) {
+        if (imageUri.contains("@") || FULL_IMAGE_ID.matcher(imageUri).matches()) {
+            return imageUri;
+        }
+        int lastSlash = imageUri.lastIndexOf('/');
+        return imageUri.indexOf(':', lastSlash + 1) >= 0 ? imageUri : imageUri + ":latest";
     }
 
     static String extractRegistryHost(String imageUri) {

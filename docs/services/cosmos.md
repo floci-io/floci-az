@@ -464,12 +464,12 @@ request. Two APIs are **embedded** (NoSQL and Table): in-process, no Docker pull
 
 ### Docker-backed engines
 
-| Variable                                              | Default | Engine image                | Native port |
-|-------------------------------------------------------|---------|-----------------------------|-------------|
-| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_MONGODB_ENABLED`    | `false` | `mongo:7`                   | `27017`     |
-| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_POSTGRESQL_ENABLED` | `false` | `citusdata/citus`           | `5432`      |
-| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_CASSANDRA_ENABLED`  | `false` | `scylladb/scylla:6.2`       | `9042`      |
-| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_GREMLIN_ENABLED`    | `false` | `tinkerpop/gremlin-server`  | `8182`      |
+| Variable                                              | Default | Engine image                     | Native port |
+|-------------------------------------------------------|---------|----------------------------------|-------------|
+| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_MONGODB_ENABLED`    | `false` | `mongo:7`                        | `27017`     |
+| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_POSTGRESQL_ENABLED` | `false` | `citusdata/citus:12`             | `5432`      |
+| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_CASSANDRA_ENABLED`  | `false` | `scylladb/scylla:6.2`            | `9042`      |
+| `FLOCI_AZ_SERVICES_COSMOS_ENGINES_GREMLIN_ENABLED`    | `false` | `tinkerpop/gremlin-server:3.7.8` | `8182`      |
 
 You can override the Docker image or host port for any Docker-backed engine:
 
