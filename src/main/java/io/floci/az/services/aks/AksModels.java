@@ -38,6 +38,8 @@ public class AksModels {
         private Instant createdAt;
         private Map<String, String> tags;
         private List<AgentPoolProfile> agentPoolProfiles;
+        /** {@code properties.networkProfile} as the cluster was created with it, Azure's defaults filled in. */
+        private Map<String, Object> networkProfile;
 
         public String getInstanceId() { return instanceId; }
         public void setInstanceId(String instanceId) { this.instanceId = instanceId; }
@@ -92,6 +94,9 @@ public class AksModels {
             this.agentPoolProfiles = agentPoolProfiles;
         }
 
+        public Map<String, Object> getNetworkProfile() { return networkProfile; }
+        public void setNetworkProfile(Map<String, Object> networkProfile) { this.networkProfile = networkProfile; }
+
         /** ARM resource ID for this cluster. */
         public String armId() {
             return String.format(
@@ -109,6 +114,8 @@ public class AksModels {
         private String vmSize;
         private String osType;
         private String mode;
+        /** {@code VirtualMachineScaleSets}, {@code AvailabilitySet} or {@code VirtualMachines}. */
+        private String type;
         private String provisioningState;
 
         public String getName() { return name; }
@@ -126,8 +133,15 @@ public class AksModels {
         public String getMode() { return mode; }
         public void setMode(String mode) { this.mode = mode; }
 
+        /** The pool's type; a pool stored before the field existed reads as Azure's default. */
+        public String getType() { return type != null ? type : DEFAULT_TYPE; }
+        public void setType(String type) { this.type = type; }
+
         public String getProvisioningState() { return provisioningState; }
         public void setProvisioningState(String provisioningState) { this.provisioningState = provisioningState; }
+
+        /** The type Azure gives a pool whose request names none. */
+        public static final String DEFAULT_TYPE = "VirtualMachineScaleSets";
 
         public static AgentPoolProfile defaultPool() {
             AgentPoolProfile p = new AgentPoolProfile();
@@ -136,6 +150,7 @@ public class AksModels {
             p.vmSize = "Standard_DS2_v2";
             p.osType = "Linux";
             p.mode = "System";
+            p.type = DEFAULT_TYPE;
             p.provisioningState = "Succeeded";
             return p;
         }
