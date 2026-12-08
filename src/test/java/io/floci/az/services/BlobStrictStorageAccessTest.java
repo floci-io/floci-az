@@ -556,6 +556,35 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void dotSegmentsSentOnTheWireCannotWidenADirectorySas() throws Exception {
+        createContainer("wire-c", null);
+        putBlob("wire-c", "other/f", "outside");
+        String sas = queryString(directorySas("wire-c", "dir", "w"));
+
+        // A raw socket, so no client library can collapse or re-encode the dot segments before they are sent.
+        assertThat(rawLeaseStatus("/" + ACCOUNT + "/wire-c/dir/%2E%2E/other/f?comp=lease&" + sas),
+                containsString(" 403 "));
+        assertThat(rawLeaseStatus("/" + ACCOUNT + "/wire-c/dir/../other/f?comp=lease&" + sas),
+                containsString(" 403 "));
+        signed("GET", "/wire-c/other/f", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/wire-c/other/f")
+                .then().statusCode(200).header("x-ms-lease-state", "available");
+    }
+
+    /** The status line of a Lease Blob acquire sent over a plain socket with {@code target} exactly as given. */
+    private static String rawLeaseStatus(String target) throws java.io.IOException {
+        try (java.net.Socket socket = new java.net.Socket("localhost", RestAssured.port)) {
+            String request = "PUT " + target + " HTTP/1.1\r\nHost: localhost:" + RestAssured.port
+                    + "\r\nx-ms-lease-action: acquire\r\nx-ms-lease-duration: 15\r\nContent-Length: 0\r\n"
+                    + "Connection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            return reader.readLine();
+        }
+    }
+
+    @Test
     void aDirectorySasCannotLeaseOutsideItsDirectoryThroughDotSegments() {
         createContainer("dot-c", null);
         putBlob("dot-c", "dir/f", "inside");
