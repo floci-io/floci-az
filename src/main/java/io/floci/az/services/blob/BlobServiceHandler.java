@@ -312,10 +312,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 } else if ("PUT".equalsIgnoreCase(method) && "lease".equals(comp)
                         && "container".equals(query.get("restype"))) {
                     response = leaseContainer(request, containerName);
+                } else if ("metadata".equals(comp) && "container".equals(query.get("restype"))) {
+                    response = containerMetadata(request, containerName);
                 } else if (comp != null) {
-                    // Container ops are multiplexed onto the same URL by `comp` (metadata, ...);
+                    // Container ops are multiplexed onto the same URL by `comp` (rename, undelete, ...);
                     // the ones not routed above are not implemented. This branch must stay ABOVE the
-                    // restype=container ones: they ignore `comp`, so SetContainerMetadata would
+                    // restype=container ones: they ignore `comp`, so an unknown container op would
                     // otherwise land in createContainer and answer 409.
                     response = notImplemented();
                 } else if ("PUT".equalsIgnoreCase(method) && "container".equals(query.get("restype"))) {
@@ -592,6 +594,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .header("x-ms-blob-public-access", container.get().metadata().get(PUBLIC_ACCESS_KEY))
                 .header("x-ms-has-immutability-policy", "false")
                 .header("x-ms-has-legal-hold", "false");
+        addUserMetadataHeaders(builder, container.get().metadata());
         // Get Container Properties always reports the lease state, and strict SDK clients read it unconditionally.
         leaseService.addLeaseHeaders(builder, leaseKey);
         return builder.build();
@@ -632,7 +635,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /** Get Container ACL: the public access level as a header and the stored access policies as the body. */
     private Response getContainerAcl(AzureRequest request, String containerName, boolean headOnly) {
-        Response authFailure = authorizeContainerAcl(request, containerName, false);
+        Response authFailure = authorizeAccountSasOnly(request, containerName, false);
         if (authFailure != null) {
             return authFailure;
         }
@@ -662,7 +665,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * body removes them all, which revokes every SAS signed against one).
      */
     private Response setContainerAcl(AzureRequest request, String containerName) {
-        Response authFailure = authorizeContainerAcl(request, containerName, true);
+        Response authFailure = authorizeAccountSasOnly(request, containerName, true);
         if (authFailure != null) {
             return authFailure;
         }
@@ -709,11 +712,98 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         });
     }
 
+    private Response containerMetadata(AzureRequest request, String containerName) {
+        String method = request.method();
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            return getContainerMetadata(request, containerName);
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return setContainerMetadata(request, containerName);
+        }
+        return notImplemented();
+    }
+
     /**
-     * Only the account owner manages a container's access policy, so a service SAS grants neither ACL operation. An
-     * account SAS needs the read or write permission at the container level, as for the other container operations.
+     * Get Container Metadata: the user metadata as {@code x-ms-meta-*} headers with the ETag and Last-Modified, and no
+     * body. A lease ID, when sent, must name the container's active lease.
      */
-    private Response authorizeContainerAcl(AzureRequest request, String containerName, boolean write) {
+    private Response getContainerMetadata(AzureRequest request, String containerName) {
+        Response authFailure = authorizeAccountSasOnly(request, containerName, false);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        String key = nsKey(request.accountName(), containerName);
+        Optional<StoredObject> container = readContainer(key);
+        if (container.isEmpty()) {
+            return containerNotFound();
+        }
+        Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                BlobLeaseService.containerKey(request.accountName(), containerName));
+        if (leaseFailure != null) {
+            return leaseFailure;
+        }
+        Response.ResponseBuilder builder = Response.ok()
+                .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
+                .header("ETag", effectiveEtag(container.get(), key));
+        addUserMetadataHeaders(builder, container.get().metadata());
+        return builder.build();
+    }
+
+    /**
+     * Set Container Metadata replaces all of the container's user metadata with the request's {@code x-ms-meta-*}
+     * headers (none clears it) and gives the container a new ETag and Last-Modified. Of the conditional headers Learn
+     * lists only {@code If-Modified-Since} for it, so the others are not evaluated. A lease ID, when sent, must name
+     * the container's active lease; an active lease does not require one.
+     */
+    private Response setContainerMetadata(AzureRequest request, String containerName) {
+        Response authFailure = authorizeAccountSasOnly(request, containerName, true);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        List<Map.Entry<String, String>> entries = ContainerMetadata.fromHeaders(request);
+        Optional<AzureErrorResponse> invalid = ContainerMetadata.refusal(entries);
+        if (invalid.isPresent()) {
+            return invalid.get().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        String key = nsKey(request.accountName(), containerName);
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> current = readContainer(key);
+            if (current.isEmpty()) {
+                return containerNotFound();
+            }
+            Response conditionFailure = validateIfModifiedSince(request, current.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+            Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                    BlobLeaseService.containerKey(request.accountName(), containerName));
+            if (leaseFailure != null) {
+                return leaseFailure;
+            }
+            Map<String, String> metadata = new HashMap<>(current.get().metadata());
+            replaceUserMetadata(metadata, ContainerMetadata.toMap(entries));
+            Instant now = Instant.now();
+            String etag = etags.next();
+            store.put(key, new StoredObject(current.get().key(), current.get().data(), metadata, now, etag));
+            return Response.ok()
+                    .header("Last-Modified", RFC1123_DATE_TIME.format(now))
+                    .header("ETag", etag)
+                    .build();
+        });
+    }
+
+    /** Swaps the user metadata in a stored record's metadata for {@code userMetadata}, leaving every other key. */
+    private static void replaceUserMetadata(Map<String, String> stored, Map<String, String> userMetadata) {
+        stored.keySet().removeIf(name -> name.startsWith(USER_METADATA_PREFIX));
+        userMetadata.forEach((name, value) -> stored.put(USER_METADATA_PREFIX + name, value));
+    }
+
+    /**
+     * Only the account owner manages a container's access policy and metadata, so a service or user delegation SAS
+     * grants none of Get and Set Container ACL or Get and Set Container Metadata (Learn: "account SAS only"). An
+     * account SAS needs the read or write permission at the container level ({@code srt=c}).
+     */
+    private Response authorizeAccountSasOnly(AzureRequest request, String containerName, boolean write) {
         Optional<StorageSasToken> token = storageSas(request);
         if (token.isEmpty()) {
             return null;
@@ -747,6 +837,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (publicAccessLevelOf(publicAccess).isPresent() && !publicAccessAllowed(request.accountName())) {
             return publicAccessNotPermitted();
         }
+        List<Map.Entry<String, String>> entries = ContainerMetadata.fromHeaders(request);
+        Optional<AzureErrorResponse> invalid = ContainerMetadata.refusal(entries);
+        if (invalid.isPresent()) {
+            return invalid.get().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        Map<String, String> userMetadata = ContainerMetadata.toMap(entries);
         String key = nsKey(request.accountName(), containerName);
         // Check-and-create must share the lease monitor, or a create that
         // observed absence can re-put the sentinel after a concurrent deletion
@@ -757,7 +853,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("ContainerAlreadyExists", "The specified container already exists.")
                         .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
             }
-            StoredObject container = newContainerRecord(publicAccess);
+            StoredObject container = newContainerRecord(publicAccess, userMetadata);
             store.put(key, container);
             return Response.status(Response.Status.CREATED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(container.lastModified()))
@@ -856,6 +952,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return null;
     }
 
+    /** {@code If-Modified-Since} alone, for Set Container Metadata: {@code 412 ConditionNotMet} when it fails. */
+    private static Response validateIfModifiedSince(AzureRequest request, StoredObject container) {
+        Instant lastModified = effectiveLastModified(container).truncatedTo(ChronoUnit.SECONDS);
+        Optional<Instant> modifiedSince = httpDate(request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE));
+        if (modifiedSince.isPresent() && !lastModified.isAfter(modifiedSince.get())) {
+            return containerConditionNotMet();
+        }
+        return null;
+    }
+
     private static Response containerConditionNotMet() {
         return new AzureErrorResponse("ConditionNotMet",
                 "The condition specified using HTTP conditional header(s) is not met.")
@@ -917,11 +1023,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         String prefix = request.queryParams().getOrDefault("prefix", "");
         String nsFilter = NS_PREFIX + request.accountName() + "/" + prefix;
+        boolean withMetadata = includes(request.queryParams().get("include"), "metadata");
 
         List<BlobModels.ContainerItem> containers = store.keys().stream()
                 .filter(k -> k.startsWith(nsFilter))
-                .flatMap(k -> readContainer(k).map(container -> listedContainer(request.accountName(), k, container))
-                        .stream())
+                .flatMap(k -> readContainer(k).map(container -> listedContainer(request.accountName(), k, container,
+                                withMetadata)).stream())
                 .collect(Collectors.toList());
 
         BlobModels.ContainerListResponse response = new BlobModels.ContainerListResponse(
@@ -932,14 +1039,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return Response.ok(XmlUtils.toXml(response)).type(MediaType.APPLICATION_XML).build();
     }
 
-    private BlobModels.ContainerItem listedContainer(String accountName, String key, StoredObject container) {
+    /** A listed container, with its user metadata when {@code withMetadata} (List Containers' {@code include=metadata}). */
+    private BlobModels.ContainerItem listedContainer(String accountName, String key, StoredObject container,
+                                                     boolean withMetadata) {
         String name = key.substring(NS_PREFIX.length() + accountName.length() + 1);
         BlobLeaseService.LeaseView lease = leaseService.leaseView(BlobLeaseService.containerKey(accountName, name));
         return new BlobModels.ContainerItem(name, new BlobModels.ContainerProperties(
                 RFC1123_DATE_TIME.format(effectiveLastModified(container)),
                 effectiveEtag(container, key),
                 lease.status(), lease.state(), lease.duration(),
-                container.metadata().get(PUBLIC_ACCESS_KEY)));
+                container.metadata().get(PUBLIC_ACCESS_KEY)),
+                withMetadata ? userMetadata(container.metadata()) : null);
     }
 
     private Response putBlob(AzureRequest request, String containerName, String blobName) {
@@ -4797,57 +4907,71 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * Creates the container when it does not exist, for the ARM container resource. An existing container
      * keeps its record, so its ETag, Last-Modified and Data Lake properties stay as they are, unless the call
-     * changes its public access level.
+     * changes its public access level or its metadata.
      *
      * @param publicAccess the level to store ({@code blob}, {@code container}, anything else private), or
      *                     {@code null} to leave an existing container's level as it is
+     * @param userMetadata the user metadata to store in place of the container's, or {@code null} to leave it; the
+     *                     caller has checked it with {@link #containerMetadataRefusal}
      */
-    public ContainerVersion ensureContainer(String accountName, String containerName, String publicAccess) {
+    public ContainerVersion ensureContainer(String accountName, String containerName, String publicAccess,
+                                            Map<String, String> userMetadata) {
         String key = nsKey(accountName, containerName);
         AtomicReference<ContainerVersion> version = new AtomicReference<>();
         leaseService.exclusively(() -> {
             Optional<StoredObject> existing = readContainer(key);
             if (existing.isEmpty()) {
-                StoredObject created = newContainerRecord(publicAccess);
+                StoredObject created = newContainerRecord(publicAccess,
+                        Objects.requireNonNullElse(userMetadata, Map.of()));
                 store.put(key, created);
                 version.set(containerVersion(key, created, true));
                 return;
             }
-            StoredObject container = withPublicAccess(key, existing.get(), publicAccess);
+            StoredObject container = withArmProperties(key, existing.get(), publicAccess, userMetadata);
             version.set(containerVersion(key, container, false));
         });
         return version.get();
     }
 
     /**
-     * Sets an existing container's public access level, for an ARM container update; empty when there is no such
-     * container. A {@code null} level leaves it as it is.
+     * Sets an existing container's public access level and metadata, for an ARM container update; empty when there
+     * is no such container. A {@code null} level or metadata leaves that as it is.
      */
-    public Optional<ContainerVersion> updateContainerPublicAccess(String accountName, String containerName,
-                                                                  String publicAccess) {
+    public Optional<ContainerVersion> updateContainer(String accountName, String containerName, String publicAccess,
+                                                      Map<String, String> userMetadata) {
         String key = nsKey(accountName, containerName);
         AtomicReference<ContainerVersion> version = new AtomicReference<>();
-        leaseService.exclusively(() -> readContainer(key).ifPresent(existing ->
-                version.set(containerVersion(key, withPublicAccess(key, existing, publicAccess), false))));
+        leaseService.exclusively(() -> readContainer(key).ifPresent(existing -> version.set(
+                containerVersion(key, withArmProperties(key, existing, publicAccess, userMetadata), false))));
         return Optional.ofNullable(version.get());
     }
 
     /**
-     * The container record with {@code publicAccess} as its level, stored with a new ETag and Last-Modified when
-     * that changes the level. Every other piece of the record, the stored access policies too, stays.
+     * Why Azure refuses {@code userMetadata} as a container's metadata, or empty when it takes it: the rules of Set
+     * Container Metadata, for the ARM container's {@code metadata}.
      */
-    private StoredObject withPublicAccess(String key, StoredObject container, String publicAccess) {
-        if (publicAccess == null) {
-            return container;
-        }
-        Optional<String> level = publicAccessLevelOf(publicAccess);
-        String current = container.metadata().get(PUBLIC_ACCESS_KEY);
-        if (Objects.equals(current, level.orElse(null))) {
-            return container;
-        }
+    public static Optional<AzureErrorResponse> containerMetadataRefusal(Map<String, String> userMetadata) {
+        return ContainerMetadata.refusal(List.copyOf(userMetadata.entrySet()));
+    }
+
+    /**
+     * The container record with {@code publicAccess} as its level and {@code userMetadata} as its metadata, stored
+     * with a new ETag and Last-Modified when that changes either. Every other piece of the record, the stored access
+     * policies too, stays.
+     */
+    private StoredObject withArmProperties(String key, StoredObject container, String publicAccess,
+                                           Map<String, String> userMetadata) {
         Map<String, String> metadata = new HashMap<>(container.metadata());
-        metadata.remove(PUBLIC_ACCESS_KEY);
-        level.ifPresent(value -> metadata.put(PUBLIC_ACCESS_KEY, value));
+        if (publicAccess != null) {
+            metadata.remove(PUBLIC_ACCESS_KEY);
+            publicAccessLevelOf(publicAccess).ifPresent(value -> metadata.put(PUBLIC_ACCESS_KEY, value));
+        }
+        if (userMetadata != null) {
+            replaceUserMetadata(metadata, userMetadata);
+        }
+        if (metadata.equals(container.metadata())) {
+            return container;
+        }
         StoredObject updated = new StoredObject(container.key(), container.data(), metadata, Instant.now(),
                 etags.next());
         store.put(key, updated);
@@ -4872,14 +4996,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private ContainerVersion containerVersion(String key, StoredObject container, boolean created) {
         return new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container), created,
-                container.metadata().get(PUBLIC_ACCESS_KEY));
+                container.metadata().get(PUBLIC_ACCESS_KEY), userMetadata(container.metadata()));
     }
 
     /**
-     * A container's ETag and Last-Modified, whether the call that answered them created it, and its stored public
-     * access level ({@code blob} or {@code container}, {@code null} when private).
+     * A container's ETag and Last-Modified, whether the call that answered them created it, its stored public
+     * access level ({@code blob} or {@code container}, {@code null} when private) and its user metadata.
      */
-    public record ContainerVersion(String etag, Instant lastModified, boolean created, String publicAccess) {}
+    public record ContainerVersion(String etag, Instant lastModified, boolean created, String publicAccess,
+                                   Map<String, String> metadata) {}
 
     /**
      * Reads a container's record. A record stored without an ETag or Last-Modified gets both once, here, so
@@ -4903,21 +5028,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && container.etag() != null && !container.etag().isBlank();
     }
 
-    /** A container's stored record: the ETag and Last-Modified it keeps until the container changes. */
-    private StoredObject newContainerRecord() {
-        return new StoredObject("", new byte[0], Map.of(), Instant.now(), etags.next());
-    }
-
     /**
-     * A new container's record, keeping the {@code x-ms-blob-public-access} level it was created with. Only
-     * {@code blob} and {@code container} are levels; any other value leaves the container private.
+     * A new container's record, with the ETag and Last-Modified it keeps until the container changes, the
+     * {@code x-ms-blob-public-access} level it was created with and its user metadata. Only {@code blob} and
+     * {@code container} are levels; any other value leaves the container private.
      */
-    private StoredObject newContainerRecord(String publicAccess) {
-        Optional<String> level = publicAccessLevelOf(publicAccess);
-        if (level.isEmpty()) {
-            return newContainerRecord();
-        }
-        return new StoredObject("", new byte[0], Map.of(PUBLIC_ACCESS_KEY, level.get()), Instant.now(), etags.next());
+    private StoredObject newContainerRecord(String publicAccess, Map<String, String> userMetadata) {
+        Map<String, String> metadata = new HashMap<>();
+        publicAccessLevelOf(publicAccess).ifPresent(level -> metadata.put(PUBLIC_ACCESS_KEY, level));
+        replaceUserMetadata(metadata, userMetadata);
+        return new StoredObject("", new byte[0], metadata, Instant.now(), etags.next());
     }
 
     /** The level an {@code x-ms-blob-public-access} header names: only {@code blob} and {@code container} are levels. */

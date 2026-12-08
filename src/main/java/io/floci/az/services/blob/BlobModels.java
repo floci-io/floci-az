@@ -24,10 +24,13 @@ public class BlobModels {
         @JacksonXmlProperty(localName = "NextMarker") String NextMarker
     ) {}
 
+    /** A listed container; {@code Metadata} is left out unless the request asked for it with {@code include=metadata}. */
     @RegisterForReflection
     public record ContainerItem(
         @JacksonXmlProperty(localName = "Name") String Name,
-        @JacksonXmlProperty(localName = "Properties") ContainerProperties Properties
+        @JacksonXmlProperty(localName = "Properties") ContainerProperties Properties,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JacksonXmlProperty(localName = "Metadata") Map<String, String> Metadata
     ) {}
 
     /**

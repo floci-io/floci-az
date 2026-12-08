@@ -1,6 +1,7 @@
 package io.floci.az.services.storageaccounts;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmErrors;
@@ -716,9 +717,9 @@ public class StorageAccountArmService
     // ── Blob Container (via ARM) ──────────────────────────────────────────────
 
     /**
-     * {@code BlobContainers_Create} (PUT), {@code _Update} (PATCH), {@code _Get} and {@code _Delete}. The container
-     * and its {@code publicAccess} live in the data plane, so a level set on either plane reads back on both. A body
-     * without {@code publicAccess} leaves the level as it is.
+     * {@code BlobContainers_Create} (PUT), {@code _Update} (PATCH), {@code _Get} and {@code _Delete}. The container,
+     * its {@code publicAccess} and its {@code metadata} live in the data plane, so what is set on either plane reads
+     * back on both. A body without {@code publicAccess} or {@code metadata} leaves that as it is.
      */
     private Response handleBlobContainer(AzureRequest req, String path, String method) {
         String account   = accountName(path);
@@ -741,7 +742,8 @@ public class StorageAccountArmService
      * plane refuses it.
      */
     private Response writeBlobContainer(AzureRequest req, String path, String account, String container) {
-        Object requested = ArmJson.cast(ArmJson.parseBodyLenient(req).get("properties")).get("publicAccess");
+        Map<String, Object> properties = ArmJson.cast(ArmJson.parseBodyLenient(req).get("properties"));
+        Object requested = properties.get("publicAccess");
         String level = publicAccessHeader(requested);
         if (requested != null && level == null) {
             return ArmErrors.error(400, "InvalidValuesForRequestParameters",
@@ -751,12 +753,24 @@ public class StorageAccountArmService
             return ArmErrors.error(409, "PublicAccessNotPermitted",
                     "Public access is not permitted on this storage account.");
         }
+        Object requestedMetadata = properties.get("metadata");
+        Map<String, String> metadata = containerMetadata(requestedMetadata);
+        if (requestedMetadata != null && metadata == null) {
+            return ArmErrors.error(400, "InvalidValuesForRequestParameters",
+                    "Invalid value for metadata: must be an object of string values.");
+        }
+        Optional<AzureErrorResponse> invalidMetadata = metadata == null
+                ? Optional.empty() : BlobServiceHandler.containerMetadataRefusal(metadata);
+        if (invalidMetadata.isPresent()) {
+            return ArmErrors.error(400, "ContainerOperationFailure", invalidMetadata.get().Message());
+        }
         if ("PATCH".equals(req.method())) {
-            return blobHandler.updateContainerPublicAccess(account, container, level)
+            return blobHandler.updateContainer(account, container, level, metadata)
                     .map(version -> Response.ok(blobContainer(path, container, version)).build())
                     .orElseGet(StorageAccountArmService::containerNotFound);
         }
-        BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container, level);
+        BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container, level,
+                metadata);
         return Response.status(version.created() ? 201 : 200)
                 .entity(blobContainer(path, container, version)).build();
     }
@@ -806,6 +820,24 @@ public class StorageAccountArmService
         return level;
     }
 
+    /**
+     * The ARM {@code metadata} object as name-value pairs, or {@code null} when it is absent or not an object whose
+     * values are all strings.
+     */
+    private static Map<String, String> containerMetadata(Object metadata) {
+        if (!(metadata instanceof Map<?, ?> entries)) {
+            return null;
+        }
+        Map<String, String> pairs = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : entries.entrySet()) {
+            if (!(entry.getValue() instanceof String value)) {
+                return null;
+            }
+            pairs.put(String.valueOf(entry.getKey()), value);
+        }
+        return pairs;
+    }
+
     /** The ARM {@code publicAccess} for a stored data-plane level: {@code Blob}, {@code Container} or {@code None}. */
     private static String armPublicAccess(String level) {
         if ("blob".equals(level)) {
@@ -824,7 +856,8 @@ public class StorageAccountArmService
                 "publicAccess",      armPublicAccess(version.publicAccess()),
                 "leaseStatus",       "Unlocked",
                 "leaseState",        "Available",
-                "lastModifiedTime",  version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString());
+                "lastModifiedTime",  version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString(),
+                "metadata",          version.metadata());
         return Map.of(
                 "id",         path,
                 "name",       container,

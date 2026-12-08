@@ -238,6 +238,36 @@ class BlobStrictStorageAccessTest {
         given().put("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(403);
     }
 
+    /** Learn's anonymous access page: a container-level public container still keeps its metadata from callers. */
+    @Test
+    void anonymousCallersCannotReadOrChangeContainerMetadata() {
+        createContainer("meta-public", "container");
+        String metadata = "/" + ACCOUNT + "/meta-public?restype=container&comp=metadata";
+
+        given().get(metadata).then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().head(metadata).then().statusCode(403);
+        given().header("x-ms-meta-x", "1").put(metadata).then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void anAccountSasNeedsContainerReadOrWriteForContainerMetadata() {
+        createContainer("acct-meta", null);
+        String metadata = "/" + ACCOUNT + "/acct-meta?restype=container&comp=metadata";
+
+        given().queryParams(accountSas("c", "rl")).header("x-ms-meta-k", "v").put(metadata)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("o", "w")).header("x-ms-meta-k", "v").put(metadata)
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        given().queryParams(accountSas("c", "w")).header("x-ms-meta-k", "v").put(metadata).then().statusCode(200);
+
+        given().queryParams(accountSas("c", "wl")).get(metadata)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("o", "r")).get(metadata)
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        given().queryParams(accountSas("c", "r")).get(metadata).then().statusCode(200).header("x-ms-meta-k", "v");
+    }
+
     @Test
     void makingAContainerPrivateThroughItsAclEndsAnonymousReads() {
         createContainer("acl-flip", "blob");
@@ -478,6 +508,8 @@ class BlobStrictStorageAccessTest {
         given().queryParams(sas).head(container).then().statusCode(403);
         given().queryParams(sas).header("x-ms-meta-x", "1").put(container + "&comp=metadata")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).get(container + "&comp=metadata")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(sas).delete(container).then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(containerSas("svc-new", "racwdl")).put("/" + ACCOUNT + "/svc-new?restype=container")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
@@ -499,6 +531,8 @@ class BlobStrictStorageAccessTest {
                 .header("x-ms-error-code", "AuthorizationFailure");
         given().queryParams(sas).header("x-ms-meta-x", "1").put(container + "&comp=metadata")
                 .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).get(container + "&comp=metadata").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
         given().queryParams(sas).delete(container).then().statusCode(403)
                 .header("x-ms-error-code", "AuthorizationFailure");
         given().queryParams(userDelegationSas("ud-new", null, "racwdl", key))
