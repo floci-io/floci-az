@@ -33,6 +33,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * {@code parity-overrides.strict-storage-access} on its own: every Blob request needs a credential the account's keys
@@ -238,7 +239,11 @@ class BlobStrictStorageAccessTest {
         given().put("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(403);
     }
 
-    /** Learn's anonymous access page: a container-level public container still keeps its metadata from callers. */
+    /**
+     * Learn's anonymous access page: anonymous callers can't read container metadata, even in a container-level public
+     * container. Get and Set Container Metadata are refused; Get Container Properties is checked in
+     * {@link #anonymousContainerPropertiesLeaveOutTheMetadata}.
+     */
     @Test
     void anonymousCallersCannotReadOrChangeContainerMetadata() {
         createContainer("meta-public", "container");
@@ -248,6 +253,25 @@ class BlobStrictStorageAccessTest {
         given().head(metadata).then().statusCode(403);
         given().header("x-ms-meta-x", "1").put(metadata).then().statusCode(403)
                 .body(containsString("AuthorizationFailure"));
+    }
+
+    /**
+     * Learn's anonymous access page: an anonymous caller reads a container-level public container's properties, but
+     * not its metadata, so Get Container Properties leaves out the {@code x-ms-meta-*} headers for that caller only.
+     */
+    @Test
+    void anonymousContainerPropertiesLeaveOutTheMetadata() {
+        TreeMap<String, String> ms = new TreeMap<>(Map.of("x-ms-blob-public-access", "container",
+                "x-ms-meta-color", "blue"));
+        signedWith(ms, "PUT", "/meta-props", Map.of("restype", "container"), null, DEV_KEY)
+                .put("/" + ACCOUNT + "/meta-props?restype=container").then().statusCode(201);
+        String properties = "/" + ACCOUNT + "/meta-props?restype=container";
+
+        given().get(properties).then().statusCode(200)
+                .header("x-ms-blob-public-access", "container").header("x-ms-meta-color", nullValue());
+        given().head(properties).then().statusCode(200).header("x-ms-meta-color", nullValue());
+        signed("GET", "/meta-props", Map.of("restype", "container"), null, DEV_KEY)
+                .get(properties).then().statusCode(200).header("x-ms-meta-color", "blue");
     }
 
     @Test

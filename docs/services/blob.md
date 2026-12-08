@@ -320,7 +320,7 @@ back what either plane set, whether or not the switch is on; only the refusals d
 |---|---|
 | none (private) | nothing |
 | `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only) |
-| `container` | as `blob`, plus the container's properties and List Blobs (not Get Container Metadata or the ACL) |
+| `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL) |
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
 Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or

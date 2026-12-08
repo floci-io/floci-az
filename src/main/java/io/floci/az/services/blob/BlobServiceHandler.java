@@ -594,10 +594,24 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .header("x-ms-blob-public-access", container.get().metadata().get(PUBLIC_ACCESS_KEY))
                 .header("x-ms-has-immutability-policy", "false")
                 .header("x-ms-has-legal-hold", "false");
-        addUserMetadataHeaders(builder, container.get().metadata());
+        if (!isStrictAnonymous(request)) {
+            addUserMetadataHeaders(builder, container.get().metadata());
+        }
         // Get Container Properties always reports the lease state, and strict SDK clients read it unconditionally.
         leaseService.addLeaseHeaders(builder, leaseKey);
         return builder.build();
+    }
+
+    /**
+     * An anonymous request that {@code strict-storage-access} let through on a container's public access level. Learn's
+     * anonymous access page says such a caller can't read container metadata, so Get Container Properties leaves out
+     * the {@code x-ms-meta-*} headers. Without the switch every request is served as the account owner, as before.
+     */
+    private boolean isStrictAnonymous(AzureRequest request) {
+        if (!config.strictStorageAccess()) {
+            return false;
+        }
+        return request.authContext() != null && request.authContext().type() == AuthType.ANONYMOUS;
     }
 
     /**
