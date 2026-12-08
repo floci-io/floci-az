@@ -5652,6 +5652,8 @@ public class BlobServiceTest {
                 contains("docs/a.txt", "docs/b.json"));
         assertThat(new String(listed.getFirst().data(), StandardCharsets.UTF_8), equalTo("alpha"));
         assertThat(listed.getFirst().metadata().get("Content-Type"), equalTo("text/plain"));
+        assertThat(blobs.listBlobs(ACCOUNT, CONTAINER, null).stream().map(blob -> blob.metadata().get("Name"))
+                .toList(), contains("docs/a.txt", "docs/b.json", "other/c.txt"));
         assertThat(blobs.listBlobs(ACCOUNT, "nosuchcontainer", ""), empty());
     }
 

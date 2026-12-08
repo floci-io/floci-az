@@ -332,4 +332,11 @@ class CosmosQueryContinuationTest {
                 "continuationacct", "pagination", "items", "SELECT * FROM c ORDER BY c.tenant, c.id", List.of()));
         assertThat(refused.getMessage(), containsString("SC2104"));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "DELETE FROM c", "c.id"})
+    void anInProcessQueryThatIsNotASelectStatementIsRefused(String sql) {
+        assertThrows(IllegalArgumentException.class,
+                () -> cosmos.query("continuationacct", "pagination", "items", sql, List.of()));
+    }
 }

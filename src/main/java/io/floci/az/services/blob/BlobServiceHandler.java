@@ -580,15 +580,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The blobs of a container whose names start with {@code prefix}, by name, as List Blobs sees them, for services
-     * that read blobs in-process. A Data Lake account's directories are among them: see {@link #isDirectory}.
-     * Uncommitted blocks and snapshots are not.
+     * The blobs of a container whose names start with {@code prefix} (the whole container when it is null), by
+     * name, as List Blobs sees them, for services that read blobs in-process. A Data Lake account's directories are
+     * among them: see {@link #isDirectory}. Uncommitted blocks and snapshots are not.
      */
     public List<StoredObject> listBlobs(String accountName, String containerName, String prefix) {
-        String keyPrefix = objKey(accountName, containerName, prefix);
-        List<StoredObject> blobs = new ArrayList<>(store.scan(k -> k.startsWith(keyPrefix)));
+        List<StoredObject> blobs = new ArrayList<>(scanBlobs(accountName, containerName,
+                prefix == null ? "" : prefix));
         blobs.sort(Comparator.comparing(so -> so.metadata().getOrDefault("Name", so.key())));
         return blobs;
+    }
+
+    /** The blobs whose names start with {@code prefix}, in store order: List Blobs sorts after grouping them. */
+    private List<StoredObject> scanBlobs(String accountName, String containerName, String prefix) {
+        String keyPrefix = objKey(accountName, containerName, prefix);
+        return store.scan(k -> k.startsWith(keyPrefix));
     }
 
     /** Whether a listed blob is a Data Lake directory rather than a file. */
@@ -3510,7 +3516,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         List<BlobModels.BlobPrefix> blobPrefixes = new ArrayList<>();
         List<BlobModels.BlobItem> blobs = new ArrayList<>();
         Set<String> seenPrefixes = new HashSet<>();
-        listBlobs(request.accountName(), containerName, prefix).forEach(so -> {
+        scanBlobs(request.accountName(), containerName, prefix).forEach(so -> {
             String name = so.metadata().getOrDefault("Name", so.key());
             if (!delimiter.isEmpty()) {
                 String remaining = name.substring(prefix.length());

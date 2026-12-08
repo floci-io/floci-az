@@ -1,15 +1,22 @@
 package io.floci.az.services.cosmos;
 
+import io.floci.az.core.StoredObject;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.Matchers.contains;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -27,6 +34,12 @@ public class CosmosContainerTtlTest {
     private static final String ACCT = "ttlacct";
     private static final String BASE = "/" + ACCT + "-cosmos";
     private static final String DB   = "ttldb";
+
+    @Inject
+    CosmosHandler cosmos;
+
+    @Inject
+    StorageFactory storageFactory;
 
     @BeforeEach
     void reset() {
@@ -233,5 +246,28 @@ public class CosmosContainerTtlTest {
         // an expired doc no longer blocks re-creating the same id
         insertDoc("events", "{\"id\":\"a\",\"category\":\"x\"}");
         given().when().get(BASE + "/dbs/" + DB + "/colls/events/docs/a").then().statusCode(200);
+    }
+
+    /**
+     * {@link CosmosHandler#query} leaves an expired document out but does not purge it: it takes no write lock, so a
+     * purge could remove a document a concurrent write has just stored under the same key.
+     */
+    @Test
+    void anInProcessQueryLeavesExpiredDocumentsOutWithoutPurgingThem() throws InterruptedException {
+        createContainer("events", "1").then().statusCode(201);
+        insertDoc("events", "{\"id\":\"a\",\"category\":\"x\"}");
+        insertDoc("events", "{\"id\":\"b\",\"category\":\"x\",\"ttl\":-1}");
+
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (cosmos.query(ACCT, DB, "events", "SELECT VALUE c.id FROM c", List.of()).orElseThrow().size() != 1) {
+            if (System.currentTimeMillis() > deadline) fail("doc 'a' did not expire within 8s");
+            Thread.sleep(200);
+        }
+
+        assertEquals(List.of("b"), cosmos.query(ACCT, DB, "events", "SELECT VALUE c.id FROM c", List.of())
+                .orElseThrow());
+        assertTrue(storageFactory.<StoredObject>create("cosmos").keys().stream()
+                .anyMatch(key -> key.startsWith(ACCT + "|doc|" + DB + "|events|") && key.endsWith("|a")),
+                "the expired document is still stored");
     }
 }

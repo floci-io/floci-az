@@ -47,6 +47,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -2022,6 +2023,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return found;
     }
 
+    private static final Pattern SELECT_STATEMENT = Pattern.compile("(?i)\\s*SELECT\\b");
+
     private static final String ORDER_BY_WITHOUT_INDEX =
             "Message: {\"errors\":[{\"severity\":\"Error\",\"code\":\"SC2104\",\"message\":"
             + "\"The order by query does not have a corresponding composite index "
@@ -2042,14 +2045,18 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * left out, as for a query sent to the data plane.
      *
      * @return empty when the container does not exist
-     * @throws IllegalArgumentException when the query does not parse, or orders by two or more properties with no
-     *                                  matching composite index
+     * @throws IllegalArgumentException when the query is not a SELECT statement or does not parse, or orders by two
+     *                                  or more properties with no matching composite index
      */
     public Optional<List<Object>> query(String account, String dbId, String collId, String sql,
                                         List<Map<String, Object>> params) {
         Optional<StoredObject> collFound = store.get(collKey(account, dbId, collId));
         if (collFound.isEmpty()) {
             return Optional.empty();
+        }
+        // The data plane's parser is lenient and reads anything else as "every document".
+        if (sql == null || !SELECT_STATEMENT.matcher(sql).lookingAt()) {
+            throw new IllegalArgumentException("The query must be a SELECT statement.");
         }
         CosmosQueryEngine.ParsedQuery parsed;
         try {
@@ -2062,20 +2069,32 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (!servesOrderBy(parseData(collFound.get()), parsed)) {
             throw new IllegalArgumentException(ORDER_BY_WITHOUT_INDEX);
         }
-        List<Map<String, Object>> documents = liveDocuments(account, dbId, collId, containerDefaultTtl(collFound));
+        // Expired documents are left out but not purged: this read takes no write lock, so a purge could remove a
+        // document a concurrent write has just stored under the same key.
+        List<Map<String, Object>> documents =
+                liveDocuments(account, dbId, collId, containerDefaultTtl(collFound), false);
         return Optional.of(queryEngine.execute(parsed, documents).items());
     }
 
     /** All non-expired docs of a container; expired docs encountered by the scan are purged. */
     private List<Map<String, Object>> liveDocuments(String account, String dbId, String collId,
             Object defaultTtl) {
+        return liveDocuments(account, dbId, collId, defaultTtl, true);
+    }
+
+    /** All non-expired docs of a container; with {@code purge}, expired docs encountered by the scan are deleted. */
+    private List<Map<String, Object>> liveDocuments(String account, String dbId, String collId,
+            Object defaultTtl, boolean purge) {
         String prefix = account + K_DOC + dbId + "|" + collId + "|";
         long now = Instant.now().getEpochSecond();
         List<Map<String, Object>> live = new ArrayList<>();
         for (StoredObject obj : store.scan(k -> k.startsWith(prefix))) {
             Map<String, Object> doc = parseData(obj);
-            if (CosmosTtl.isExpired(doc, defaultTtl, now)) store.delete(obj.key());
-            else live.add(doc);
+            if (!CosmosTtl.isExpired(doc, defaultTtl, now)) {
+                live.add(doc);
+            } else if (purge) {
+                store.delete(obj.key());
+            }
         }
         return live;
     }
