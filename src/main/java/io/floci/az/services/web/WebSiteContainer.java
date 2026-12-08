@@ -26,6 +26,8 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
     static final String DOCKER_PREFIX = "DOCKER|";
     static final int DEFAULT_PORT = 80;
     static final String PORT_SETTING = "WEBSITES_PORT";
+    private static final List<String> DOCKER_HUB_HOSTS =
+        List.of("index.docker.io/", "registry-1.docker.io/", "docker.io/");
 
     /**
      * App Service's environment variable prefix for each {@code ConnectionStringType}, keyed lowercased. A type with
@@ -64,12 +66,26 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         if (!isContainerSite(site.linuxFxVersion())) {
             return Optional.empty();
         }
-        String image = site.linuxFxVersion().substring(DOCKER_PREFIX.length()).trim();
+        String image = dockerHubName(site.linuxFxVersion().substring(DOCKER_PREFIX.length()).trim());
         if (image.isEmpty()) {
             return Optional.empty();
         }
         return Optional.of(new WebSiteContainer(image, port(site.appSettings()), environment(site, hostName),
             command(site.appCommandLine())));
+    }
+
+    /**
+     * The image name without a Docker Hub host. azurerm writes the registry into {@code linuxFxVersion}
+     * ({@code DOCKER|index.docker.io/hashicorp/http-echo:latest}), which App Service pulls, but Docker refuses a pull
+     * of {@code index.docker.io/...}: Docker Hub images are named without their host.
+     */
+    static String dockerHubName(String image) {
+        for (String host : DOCKER_HUB_HOSTS) {
+            if (image.regionMatches(true, 0, host, 0, host.length())) {
+                return image.substring(host.length());
+            }
+        }
+        return image;
     }
 
     static int port(Map<String, String> appSettings) {

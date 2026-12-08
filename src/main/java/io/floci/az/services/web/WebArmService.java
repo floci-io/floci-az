@@ -644,9 +644,31 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         return ArmResourceId.parse(siteId.id() + "/config/" + configName).orElseThrow();
     }
 
+    /**
+     * The stored config, or Azure's defaults for one never written: every logging switch off for {@code logs}, which
+     * azurerm reads as no {@code logs} block only when all four sections are present, and empty {@code properties} for
+     * the others.
+     */
     private Map<String, Object> readSiteConfig(ArmResourceId id, String configName) {
         return siteConfigs.get(id).map(Stored::value)
-            .orElseGet(() -> siteConfigDocument(id.id(), configName, Map.of()));
+            .orElseGet(() -> siteConfigDocument(id.id(), configName,
+                "logs".equals(configName) ? defaultLogsProperties() : Map.of()));
+    }
+
+    private static Map<String, Object> defaultLogsProperties() {
+        Map<String, Object> applicationLogs = new LinkedHashMap<>();
+        applicationLogs.put("fileSystem", Map.of("level", "Off"));
+        applicationLogs.put("azureTableStorage", Map.of("level", "Off"));
+        applicationLogs.put("azureBlobStorage", Map.of("level", "Off"));
+        Map<String, Object> httpLogs = new LinkedHashMap<>();
+        httpLogs.put("fileSystem", Map.of("retentionInMb", 35, "enabled", false));
+        httpLogs.put("azureBlobStorage", Map.of("enabled", false));
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("applicationLogs", applicationLogs);
+        properties.put("httpLogs", httpLogs);
+        properties.put("failedRequestsTracing", Map.of("enabled", false));
+        properties.put("detailedErrorMessages", Map.of("enabled", false));
+        return properties;
     }
 
     private static Map<String, Object> siteConfigDocument(String id, String configName,

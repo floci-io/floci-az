@@ -38,6 +38,18 @@ class WebSiteContainerTest {
             container("docker|mcr.microsoft.com/appsvc/staticsite:latest", null, Map.of()).image());
     }
 
+    /** azurerm writes the registry it was given into linuxFxVersion; Docker pulls Hub images without their host. */
+    @Test
+    void aDockerHubHostIsDroppedFromTheImage() {
+        assertEquals("hashicorp/http-echo:latest",
+            container("DOCKER|index.docker.io/hashicorp/http-echo:latest", null, Map.of()).image());
+        assertEquals("nginx", container("DOCKER|Docker.io/nginx", null, Map.of()).image());
+        assertEquals("nginx:1", container("DOCKER|registry-1.docker.io/nginx:1", null, Map.of()).image());
+        assertEquals("myregistry.azurecr.io/app:v1",
+            container("DOCKER|myregistry.azurecr.io/app:v1", null, Map.of()).image());
+        assertEquals("ghcr.io/docker.io/app", container("DOCKER|ghcr.io/docker.io/app", null, Map.of()).image());
+    }
+
     @Test
     void aCodeStackOrAnEmptyImageRunsNoContainer() {
         assertEquals(Optional.empty(), WebSiteContainer.of(site("PYTHON|3.12", null, Map.of(), Map.of()), HOST));
