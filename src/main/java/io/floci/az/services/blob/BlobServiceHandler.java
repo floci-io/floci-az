@@ -1539,17 +1539,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("LeaseIdMissing", CONTAINER_LEASE_ID_MISSING)
                         .toDataLakeJsonResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
             }
-            store.delete(nsKey);
-            String objectPrefix = request.accountName() + "/" + filesystem + "/";
-            String blockPrefix = BLK_PREFIX + objectPrefix;
-            String appendPrefix = DATALAKE_APPEND_PREFIX + objectPrefix;
-            store.keys().stream()
-                    .filter(key -> key.startsWith(objectPrefix)
-                            || key.startsWith(blockPrefix)
-                            || key.startsWith(appendPrefix))
-                    .toList()
-                    .forEach(store::delete);
-            leaseService.onContainerDeleted(objectPrefix);
+            removeContainer(request.accountName(), filesystem);
             return Response.status(Response.Status.ACCEPTED).build();
         });
     }

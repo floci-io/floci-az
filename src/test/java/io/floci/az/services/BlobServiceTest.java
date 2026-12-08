@@ -983,6 +983,28 @@ public class BlobServiceTest {
     }
 
     @Test
+    void aDataLakeFilesystemDeleteRemovesItsSnapshots() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        given().header("x-ms-blob-type", "BlockBlob").body("original")
+            .put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB).then().statusCode(201);
+        String snapshot = given().put("/{account}/{container}/{blob}?comp=snapshot", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201).extract().header("x-ms-snapshot");
+        given().get("/{account}/{container}/{blob}?snapshot=" + snapshot, ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(200).body(equalTo("original"));
+
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .when().delete("/{container}?resource=filesystem", CONTAINER)
+            .then().statusCode(202);
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        given().header("x-ms-blob-type", "BlockBlob").body("new")
+            .put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB).then().statusCode(201);
+
+        given().get("/{account}/{container}/{blob}?snapshot=" + snapshot, ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(404);
+        given().delete("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB).then().statusCode(202);
+    }
+
+    @Test
     void dataLakeFilesystemPropertiesKeepTheEtagGivenToAFilesystemStoredWithoutOne() {
         storeLegacyContainer();
 
