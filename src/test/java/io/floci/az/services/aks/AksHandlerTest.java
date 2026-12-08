@@ -438,6 +438,84 @@ class AksHandlerTest {
     }
 
     @Test
+    @DisplayName("networkProfile keeps each CIDR and its list in step, and treats an empty list as unset")
+    void networkProfileCidrPairs() {
+        // azurerm sends empty lists for CIDRs it leaves unset.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "empty",
+                  "networkProfile": {"networkPlugin": "kubenet", "podCidrs": [], "serviceCidrs": []}}}
+                """)
+            .when().put(BASE + "/managedClusters/empty?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"))
+            .body("properties.networkProfile.podCidrs", contains("10.244.0.0/16"))
+            .body("properties.networkProfile.serviceCidr", equalTo("10.0.0.0/16"))
+            .body("properties.networkProfile.serviceCidrs", contains("10.0.0.0/16"))
+            .body("properties.networkProfile.dnsServiceIP", equalTo("10.0.0.10"));
+
+        // Lists alone give the single values, and a custom service range gets no default DNS address.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "lists",
+                  "networkProfile": {"podCidrs": ["10.200.0.0/16"], "serviceCidrs": ["10.2.0.0/16"]}}}
+                """)
+            .when().put(BASE + "/managedClusters/lists?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.podCidr", equalTo("10.200.0.0/16"))
+            .body("properties.networkProfile.podCidrs", contains("10.200.0.0/16"))
+            .body("properties.networkProfile.serviceCidr", equalTo("10.2.0.0/16"))
+            .body("properties.networkProfile.serviceCidrs", contains("10.2.0.0/16"))
+            .body("properties.networkProfile", not(hasKey("dnsServiceIP")));
+
+        // A single service range without a DNS address gets none either.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "svc",
+                  "networkProfile": {"serviceCidr": "10.3.0.0/16"}}}
+                """)
+            .when().put(BASE + "/managedClusters/svc?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.serviceCidrs", contains("10.3.0.0/16"))
+            .body("properties.networkProfile", not(hasKey("dnsServiceIP")));
+    }
+
+    @Test
+    @DisplayName("A cluster PUT keeps the stored networkProfile and pool types it leaves out")
+    void clusterUpdateKeepsCreateTimeSettings() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "keep",
+                  "networkProfile": {"networkPlugin": "azure", "serviceCidr": "10.1.0.0/16", "dnsServiceIP": "10.1.0.10"},
+                  "agentPoolProfiles": [
+                    {"name": "system", "count": 1, "vmSize": "Standard_D2as_v4", "mode": "System",
+                     "type": "VirtualMachines"}
+                  ]}}
+                """)
+            .when().put(BASE + "/managedClusters/keep?api-version=2025-07-01")
+            .then().statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "keep", "networkProfile": null,
+                  "agentPoolProfiles": [
+                    {"name": "system", "count": 2, "vmSize": "Standard_D2as_v4", "mode": "System"}
+                  ]}}
+                """)
+            .when().put(BASE + "/managedClusters/keep?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile.serviceCidr", equalTo("10.1.0.0/16"))
+            .body("properties.agentPoolProfiles[0].count", equalTo(2))
+            .body("properties.agentPoolProfiles[0].type", equalTo("VirtualMachines"));
+    }
+
+    @Test
     @DisplayName("LIST agentPools returns value array")
     void listAgentPools() {
         given()

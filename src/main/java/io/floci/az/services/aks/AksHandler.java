@@ -244,6 +244,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             String dnsPrefix = props.path("dnsPrefix").asString(clusterName + "-dns");
             Map<String, String> tags = parseTags(body.path("tags"));
 
+            Optional<ManagedCluster> existing = getCluster(clusterId(sub, rg, clusterName));
+
             List<AgentPoolProfile> pools = new ArrayList<>();
             JsonNode poolsNode = props.path("agentPoolProfiles");
             if (poolsNode.isArray() && !poolsNode.isEmpty()) {
@@ -254,7 +256,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     pool.setVmSize(p.path("vmSize").asString("Standard_DS2_v2"));
                     pool.setOsType(p.path("osType").asString("Linux"));
                     pool.setMode(p.path("mode").asString("System"));
-                    pool.setType(p.path("type").asString(AgentPoolProfile.DEFAULT_TYPE));
+                    // A pool's type is fixed when it is created: one the PUT leaves out keeps the stored type.
+                    pool.setType(p.path("type").asString(storedPoolType(existing, pool.getName())));
                     pool.setProvisioningState("Succeeded");
                     pools.add(pool);
                 }
@@ -271,8 +274,6 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             if (pools.isEmpty()) {
                 pools.add(AgentPoolProfile.defaultPool());
             }
-
-            Optional<ManagedCluster> existing = getCluster(clusterId(sub, rg, clusterName));
 
             boolean isNew = existing.isEmpty();
             ManagedCluster cluster;
@@ -293,8 +294,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             cluster.setFqdn(dnsPrefix + ".hcp." + location + ".azmk8s.io");
             cluster.setAgentPoolProfiles(pools);
             cluster.setTags(tags);
-            // A PUT without a networkProfile keeps the cluster's: most of it can't change after creation.
-            if (props.has("networkProfile") || cluster.getNetworkProfile() == null) {
+            // A PUT without a networkProfile object keeps the cluster's: most of it can't change after creation.
+            if (props.path("networkProfile").isObject() || cluster.getNetworkProfile() == null) {
                 cluster.setNetworkProfile(networkProfile(props.path("networkProfile")));
             }
 
@@ -646,12 +647,26 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         return out;
     }
 
+    /** The stored type of the cluster's pool {@code name}, or Azure's default for a new pool. */
+    private static String storedPoolType(Optional<ManagedCluster> cluster, String name) {
+        return cluster.map(ManagedCluster::getAgentPoolProfiles).orElse(List.of()).stream()
+                .filter(pool -> pool.getName().equals(name))
+                .map(AgentPoolProfile::getType)
+                .findFirst()
+                .orElse(AgentPoolProfile.DEFAULT_TYPE);
+    }
+
     /**
      * The {@code networkProfile} Azure returns for the one a request sent: the request's settings, with the defaults
      * the ManagedClusters spec declares ({@code podCidr}, {@code serviceCidr}, {@code dnsServiceIP},
      * {@code outboundType}) and those its examples show for a request that leaves them out ({@code kubenet}, a
      * {@code standard} load balancer, IPv4). Pods take addresses from {@code podCidr} only with kubenet or Azure CNI
      * Overlay; plain Azure CNI gives them VNet addresses, so it gets no pod CIDR.
+     *
+     * <p>Each CIDR comes as a pair, {@code podCidr}/{@code podCidrs} and {@code serviceCidr}/{@code serviceCidrs},
+     * which Azure keeps in step (the DualStackNetworking example). An empty list counts as absent (azurerm sends
+     * {@code []} for an unset one), either form fills in the other, and the default applies only when neither is
+     * sent. {@code dnsServiceIP} defaults to {@code 10.0.0.10} only inside the default service range.
      */
     @SuppressWarnings("unchecked")
     static Map<String, Object> networkProfile(JsonNode requested) {
@@ -661,17 +676,43 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         String plugin = profile.get("networkPlugin") instanceof String s && !s.isBlank() ? s : "kubenet";
         profile.put("networkPlugin", plugin);
         boolean overlay = "overlay".equalsIgnoreCase(String.valueOf(profile.get("networkPluginMode")));
-        if ("kubenet".equalsIgnoreCase(plugin) || overlay) {
-            profile.putIfAbsent("podCidr", "10.244.0.0/16");
-            profile.putIfAbsent("podCidrs", List.of(profile.get("podCidr")));
+        boolean podRange = "kubenet".equalsIgnoreCase(plugin) || overlay;
+        cidrPair(profile, "podCidr", "podCidrs", podRange ? DEFAULT_POD_CIDR : null);
+        boolean defaultServiceRange = cidrPair(profile, "serviceCidr", "serviceCidrs", DEFAULT_SERVICE_CIDR);
+        if (defaultServiceRange) {
+            profile.putIfAbsent("dnsServiceIP", DEFAULT_DNS_SERVICE_IP);
         }
-        profile.putIfAbsent("serviceCidr", "10.0.0.0/16");
-        profile.putIfAbsent("serviceCidrs", List.of(profile.get("serviceCidr")));
-        profile.putIfAbsent("dnsServiceIP", "10.0.0.10");
         profile.putIfAbsent("outboundType", "loadBalancer");
         profile.putIfAbsent("loadBalancerSku", "standard");
         profile.putIfAbsent("ipFamilies", List.of("IPv4"));
         return profile;
+    }
+
+    private static final String DEFAULT_POD_CIDR = "10.244.0.0/16";
+    private static final String DEFAULT_SERVICE_CIDR = "10.0.0.0/16";
+    private static final String DEFAULT_DNS_SERVICE_IP = "10.0.0.10";
+
+    /**
+     * Keeps {@code single} and {@code list} in step: a list without the single value gives it its first entry, a
+     * single value without a (non-empty) list becomes the list, and with neither, {@code fallback} fills both when
+     * there is one. Returns whether {@code fallback} was used.
+     */
+    private static boolean cidrPair(Map<String, Object> profile, String single, String list, String fallback) {
+        String value = profile.get(single) instanceof String s && !s.isBlank() ? s : null;
+        List<?> values = profile.get(list) instanceof List<?> l && !l.isEmpty() ? l : null;
+        if (value == null && values != null) {
+            profile.put(single, values.getFirst());
+        } else if (value != null && values == null) {
+            profile.put(list, List.of(value));
+        } else if (value == null) {
+            if (fallback == null) {
+                return false;
+            }
+            profile.put(single, fallback);
+            profile.put(list, List.of(fallback));
+            return true;
+        }
+        return false;
     }
 
     // ── Mock kubeconfig ────────────────────────────────────────────────────────
