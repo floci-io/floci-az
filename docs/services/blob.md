@@ -18,6 +18,20 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   container's `LeaseStatus`/`LeaseState` (plus `LeaseDuration` while leased); Get Container Properties
   sends the same as `x-ms-lease-status`/`x-ms-lease-state`/`x-ms-lease-duration`. Delete Container
   answers `404 ContainerNotFound` for a missing container
+- **Container metadata**: Create Container keeps its `x-ms-meta-*` headers. Set Container Metadata
+  (`PUT ?restype=container&comp=metadata`) replaces all of the container's metadata (no headers clears it) and
+  gives the container a new ETag and Last-Modified. Get Container Metadata (`GET`/`HEAD`, same query) and Get
+  Container Properties return it as `x-ms-meta-*`, and List Containers with `include=metadata` as a `<Metadata>`
+  element per container (left out without it). Names keep the case they were sent in. A name that is not a C#
+  identifier (ASCII letters, digits and `_`, not starting with a digit) or that is sent twice is
+  `400 InvalidMetadata`, an empty one `400 EmptyMetadataKey`, and more than 8 KiB of names and values
+  `400 MetadataTooLarge`. Two headers whose names differ only in case reach the service as one, the last one sent.
+  Set takes `If-Modified-Since` (`412 ConditionNotMet`) and ignores the other conditional headers, as Learn lists
+  only that one for it. Neither operation needs a lease ID while the container is leased; one that is sent must
+  match the active lease. Only the account owner (Shared Key, Bearer, or an account SAS with `srt=c` and `w` for
+  Set, `r` for Get) may call them; a service or user delegation SAS gets `403 AuthorizationFailure`. The ARM
+  container's `properties.metadata` is the same metadata: a PUT or PATCH with it replaces it, one without it leaves
+  it. Data Lake filesystem properties (`x-ms-properties`) are stored apart from it
 - **Container ACL**: Get and Set Container ACL (`?restype=container&comp=acl`) keep the public access
   level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header
   makes the container private, and an empty body removes every policy. Only the account owner (Shared
@@ -305,7 +319,7 @@ back what either plane set, whether or not the switch is on; only the refusals d
 |---|---|
 | none (private) | nothing |
 | `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only) |
-| `container` | as `blob`, plus the container's properties and List Blobs |
+| `container` | as `blob`, plus the container's properties and List Blobs (not Get Container Metadata or the ACL) |
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
 Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or
