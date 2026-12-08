@@ -15,9 +15,12 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Runs each hosted site's container through the shared Docker lifecycle infrastructure. A site's container starts on
@@ -49,16 +52,27 @@ public class WebSiteRuntimeManager {
     }
 
     /**
-     * The endpoint {@code container} serves {@code site} on, starting it when it is not running as specified.
+     * The endpoint the site's container serves on, starting it when it is not running as the site's settings describe.
+     * {@code current} reads the site again once the site's lock is held, so a request that waited behind a DELETE, a
+     * stop or newer settings acts on the site as it is now, not as it was when the request arrived.
      *
+     * @param current the site and the container it runs now; empty when it no longer runs one
+     * @return the endpoint, or empty when {@code current} found no container to run, whose container is then stopped
      * @throws RuntimeException when the container cannot be started or does not accept connections in time
      */
-    public EndpointInfo endpoint(HostedSite site, WebSiteContainer container) {
-        String key = key(site.id());
-        synchronized (siteLocks.computeIfAbsent(key, ignored -> new Object())) {
+    public Optional<EndpointInfo> endpoint(ArmResourceId siteId, Supplier<Optional<Launch>> current) {
+        String key = key(siteId);
+        synchronized (lock(key)) {
+            Optional<Launch> launch = current.get();
+            if (launch.isEmpty()) {
+                stopLocked(key, siteId);
+                return Optional.empty();
+            }
+            HostedSite site = launch.get().site();
+            WebSiteContainer container = launch.get().container();
             SiteRuntime running = runtimes.get(key);
             if (running != null && running.container().equals(container) && isReachable(running.endpoint(), 250)) {
-                return running.endpoint();
+                return Optional.of(running.endpoint());
             }
             if (running != null) {
                 runtimes.remove(key);
@@ -67,30 +81,41 @@ public class WebSiteRuntimeManager {
             }
             SiteRuntime started = start(site, container);
             runtimes.put(key, started);
-            return started.endpoint();
+            return Optional.of(started.endpoint());
         }
     }
 
-    /** Stops the site's container, if one runs: the site was deleted. */
+    /** Stops the site's container, if one runs: the site was deleted, stopped or no longer names an image. */
     public void stop(ArmResourceId siteId) {
         String key = key(siteId);
-        synchronized (siteLocks.computeIfAbsent(key, ignored -> new Object())) {
-            SiteRuntime running = runtimes.remove(key);
-            if (running != null) {
-                lifecycleManager.stopAndRemove(running.containerId(), null);
-                LOG.infov("Stopped App Service site {0}", siteId.name());
-            }
+        synchronized (lock(key)) {
+            stopLocked(key, siteId);
         }
     }
 
+    /** Stops every site's container, each under its site's lock so none is started beside the sweep. */
     @PreDestroy
     public void stopAll() {
-        runtimes.keySet().forEach(key -> {
-            SiteRuntime running = runtimes.remove(key);
-            if (running != null) {
-                lifecycleManager.stopAndRemove(running.containerId(), null);
+        List.copyOf(runtimes.keySet()).forEach(key -> {
+            synchronized (lock(key)) {
+                SiteRuntime running = runtimes.remove(key);
+                if (running != null) {
+                    lifecycleManager.stopAndRemove(running.containerId(), null);
+                }
             }
         });
+    }
+
+    private void stopLocked(String key, ArmResourceId siteId) {
+        SiteRuntime running = runtimes.remove(key);
+        if (running != null) {
+            lifecycleManager.stopAndRemove(running.containerId(), null);
+            LOG.infov("Stopped App Service site {0}", siteId.name());
+        }
+    }
+
+    private Object lock(String key) {
+        return siteLocks.computeIfAbsent(key, ignored -> new Object());
     }
 
     private SiteRuntime start(HostedSite site, WebSiteContainer container) {
@@ -167,6 +192,10 @@ public class WebSiteRuntimeManager {
 
     private static String key(ArmResourceId siteId) {
         return siteId.id().toLowerCase(Locale.ROOT);
+    }
+
+    /** A site and the container it runs, as its ARM state reads now. */
+    record Launch(HostedSite site, WebSiteContainer container) {
     }
 
     private record SiteRuntime(String containerId, WebSiteContainer container, EndpointInfo endpoint) {

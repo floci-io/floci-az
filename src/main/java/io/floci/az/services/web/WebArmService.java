@@ -939,7 +939,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
                 ArmJson.string(connection, "value", ""), ArmJson.string(connection, "type", "Custom")));
         });
         return new HostedSite(id, nameOf(site), String.valueOf(site.get("location")),
-            !Boolean.FALSE.equals(properties.get("enabled")),
+            !Boolean.FALSE.equals(properties.get("enabled")), Boolean.TRUE.equals(properties.get("httpsOnly")),
             ArmJson.string(siteConfig, "linuxFxVersion", null), ArmJson.string(siteConfig, "appCommandLine", null),
             appSettings, connectionStrings);
     }
@@ -954,11 +954,12 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
 
     @Override
     public void clear() {
-        runtime.stopAll();
         sites.clear();
         serverFarms.clear();
         siteConfigs.clear();
         publishingPolicies.clear();
+        // After the sites are gone: a request that held a site's lock through the sweep then finds no site to start.
+        runtime.stopAll();
     }
 
     /** The cloud the request's subscription belongs to, as the routing filter resolved it; public without a scope. */

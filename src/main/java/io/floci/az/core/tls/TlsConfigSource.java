@@ -329,8 +329,13 @@ public class TlsConfigSource implements ConfigSource {
 
     /** Every cloud's IoT Hub suffix the catalog settles, public first. */
     private static List<String> iotHubSuffixes() {
+        return suffixes(CloudSuffix.IOTHUB);
+    }
+
+    /** Every cloud's {@code suffix} the catalog settles, public first. */
+    private static List<String> suffixes(CloudSuffix suffix) {
         return CloudCatalog.all().stream()
-                .flatMap(cloud -> cloud.suffix(CloudSuffix.IOTHUB).stream())
+                .flatMap(cloud -> cloud.suffix(suffix).stream())
                 .distinct()
                 .toList();
     }
@@ -348,6 +353,10 @@ public class TlsConfigSource implements ConfigSource {
                 "*." + publicSuffix(CloudSuffix.QUEUE), "*." + publicSuffix(CloudSuffix.TABLE)));
         // A hub's service API answers on the hostName its own cloud gives it.
         iotHubSuffixes().forEach(suffix -> all.add("*." + suffix));
+        // An App Service site answers on its own cloud's defaultHostName, and on {site}.azurewebsites.localhost,
+        // which *.localhost does not cover: a wildcard matches one label.
+        suffixes(CloudSuffix.WEB).forEach(suffix -> all.add("*." + suffix));
+        all.add("*.azurewebsites.localhost");
         all.add("host.docker.internal");
         all.addAll(customHostnames);
         return all;

@@ -125,10 +125,14 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         return CONNECTION_STRING_PREFIXES.getOrDefault(type, "CUSTOMCONNSTR_");
     }
 
+    /** The characters a backslash escapes inside double quotes, as in a POSIX shell; before any other it is kept. */
+    private static final String DOUBLE_QUOTE_ESCAPES = "$`\"\\\n";
+
     /**
-     * {@code appCommandLine} split into arguments as a shell would split the end of a {@code docker run}: on
-     * whitespace, with single or double quotes grouping, and a backslash escaping the next character outside single
-     * quotes.
+     * {@code appCommandLine} split into arguments as a POSIX shell would split the end of a {@code docker run}: on
+     * whitespace, with single or double quotes grouping. A backslash escapes the next character outside quotes; inside
+     * double quotes it escapes only {@code $}, {@code `}, {@code "}, {@code \} and a newline, and is kept before any
+     * other character. A backslash before a newline joins the lines.
      */
     static List<String> command(String appCommandLine) {
         List<String> arguments = new ArrayList<>();
@@ -147,8 +151,14 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
                     current.append(c);
                 }
             } else if (c == '\\' && i + 1 < appCommandLine.length()) {
-                current.append(appCommandLine.charAt(++i));
-                inArgument = true;
+                char next = appCommandLine.charAt(++i);
+                if (quote == '"' && DOUBLE_QUOTE_ESCAPES.indexOf(next) < 0) {
+                    current.append(c);
+                }
+                if (next != '\n') {
+                    current.append(next);
+                    inArgument = true;
+                }
             } else if (quote == '"') {
                 if (c == '"') {
                     quote = 0;

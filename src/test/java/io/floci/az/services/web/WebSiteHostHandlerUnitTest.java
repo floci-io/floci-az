@@ -13,23 +13,37 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import io.floci.az.services.web.WebSiteRuntimeManager.Launch;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -54,6 +68,17 @@ class WebSiteHostHandlerUnitTest {
     @BeforeEach
     void startSite() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/stall", exchange -> {
+            exchange.sendResponseHeaders(200, 100);
+            exchange.getResponseBody().write('x');
+            exchange.getResponseBody().flush();
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
         server.createContext("/", exchange -> {
             receivedUri.set(exchange.getRequestURI().getRawPath() + "?" + exchange.getRequestURI().getRawQuery());
             receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
@@ -75,7 +100,7 @@ class WebSiteHostHandlerUnitTest {
         sites = mock(WebArmService.class);
         runtime = mock(WebSiteRuntimeManager.class);
         when(runtime.endpoint(any(), any()))
-            .thenReturn(new EndpointInfo("127.0.0.1", server.getAddress().getPort()));
+            .thenReturn(Optional.of(new EndpointInfo("127.0.0.1", server.getAddress().getPort())));
         handler = new WebSiteHostHandler(config, sites, runtime, new WebSiteProxy(config));
     }
 
@@ -85,11 +110,20 @@ class WebSiteHostHandlerUnitTest {
     }
 
     private static HostedSite site(String linuxFxVersion, boolean running, Map<String, String> appSettings) {
-        return new HostedSite(ID, "shop", "eastus", running, linuxFxVersion, null, appSettings, Map.of());
+        return new HostedSite(ID, "shop", "eastus", running, false, linuxFxVersion, null, appSettings, Map.of());
+    }
+
+    private static HostedSite site(String linuxFxVersion, boolean running, boolean httpsOnly) {
+        return new HostedSite(ID, "shop", "eastus", running, httpsOnly, linuxFxVersion, null, Map.of(), Map.of());
     }
 
     private static AzureRequest request(String method, String account, String host, String rawPath,
                                         String rawQuery, String body) {
+        return request(method, account, host, rawPath, rawQuery, body, true);
+    }
+
+    private static AzureRequest request(String method, String account, String host, String rawPath,
+                                        String rawQuery, String body, boolean secure) {
         HttpHeaders headers = mock(HttpHeaders.class);
         MultivaluedMap<String, String> values = new MultivaluedHashMap<>();
         values.add("X-Custom", "kept");
@@ -98,7 +132,7 @@ class WebSiteHostHandlerUnitTest {
         when(headers.getRequestHeaders()).thenReturn(values);
         return new AzureRequest(method, account, "appservice", rawPath, headers,
             body == null ? null : new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), Map.of(),
-            Map.of(), null, true, host, "10.1.2.3", rawPath, rawQuery);
+            Map.of(), null, secure, host, "10.1.2.3", rawPath, rawQuery, host + ":4577");
     }
 
     private static String body(Response response) {
@@ -130,7 +164,128 @@ class WebSiteHostHandlerUnitTest {
         handler.handle(request("GET", "shop", "shop.azurewebsites.localhost", "", null, null));
 
         WebSiteContainer expected = WebSiteContainer.of(site, "shop.azurewebsites.net").orElseThrow();
-        verify(runtime).endpoint(site, expected);
+        assertEquals(Optional.of(new Launch(site, expected)), launchAskedFor());
+    }
+
+    /** The site as the runtime reads it again under the site's lock. */
+    @SuppressWarnings("unchecked")
+    private Optional<Launch> launchAskedFor() {
+        ArgumentCaptor<Supplier<Optional<Launch>>> current = ArgumentCaptor.forClass(Supplier.class);
+        verify(runtime).endpoint(eq(ID), current.capture());
+        return current.getValue().get();
+    }
+
+    @Test
+    void aSiteDeletedWhileTheRequestWaitedIsReadAgainUnderTheLock() {
+        when(sites.hostedSite(PUBLIC, "shop"))
+            .thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())), Optional.empty());
+
+        handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(Optional.empty(), launchAskedFor());
+    }
+
+    @Test
+    void aNameTakenByAnotherSiteWhileTheRequestWaitedIsNotTheSiteToStart() {
+        ArmResourceId other = ArmResourceId.parse(
+            "/subscriptions/sub/resourceGroups/rg2/providers/Microsoft.Web/sites/shop").orElseThrow();
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())),
+            Optional.of(new HostedSite(other, "shop", "eastus", true, false, "DOCKER|nginx", null, Map.of(), Map.of())));
+
+        handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(Optional.empty(), launchAskedFor());
+    }
+
+    @Test
+    void aSiteThatChangedWhileTheRequestWaitedIsAnsweredAsItIsNow() {
+        when(sites.hostedSite(PUBLIC, "shop"))
+            .thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())), Optional.empty());
+        when(runtime.endpoint(any(), any())).thenReturn(Optional.empty());
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(404, response.getStatus());
+    }
+
+    @Test
+    void aSiteThatKeepsChangingIsUnavailable() {
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())));
+        when(runtime.endpoint(any(), any())).thenReturn(Optional.empty());
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null));
+
+        assertEquals(503, response.getStatus());
+        assertThat(body(response), containsString("changed"));
+    }
+
+    @Test
+    void aLocalhostHostFindsASiteInAnotherCloud() {
+        when(sites.hostedSite(GOV, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())));
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.localhost", "", null, null));
+
+        assertEquals(201, response.getStatus());
+        assertThat(launchAskedFor().orElseThrow().container().environment(),
+            hasItem("WEBSITE_HOSTNAME=shop.azurewebsites.us"));
+    }
+
+    @Test
+    void anHttpsOnlySiteRedirectsPlainHttpWhenTlsIsOn() {
+        when(config.tls().enabled()).thenReturn(true);
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, true)));
+
+        Response plain = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "a/b", "x=1", null, false));
+        Response secure = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "a/b", "x=1", null, true));
+
+        assertEquals(301, plain.getStatus());
+        assertEquals("https://shop.azurewebsites.net:4577/a/b?x=1", plain.getHeaderString("Location"));
+        assertEquals(201, secure.getStatus());
+    }
+
+    @Test
+    void anHttpsOnlySiteServesPlainHttpWhenTlsIsOff() {
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, true)));
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "", null, null, false));
+
+        assertEquals(201, response.getStatus());
+    }
+
+    /** The JDK's HttpServer refuses {@code //twice}, so a bare socket reads the request line the container gets. */
+    @Test
+    void aPathKeepsItsRepeatedSlashes() throws Exception {
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())));
+        try (ServerSocket container = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            when(runtime.endpoint(any(), any()))
+                .thenReturn(Optional.of(new EndpointInfo("127.0.0.1", container.getLocalPort())));
+            CompletableFuture<String> requestLine = CompletableFuture.supplyAsync(() -> {
+                try (Socket socket = container.accept()) {
+                    String line = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                        StandardCharsets.US_ASCII)).readLine();
+                    socket.getOutputStream().write(
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    return line;
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+
+            handler.handle(request("GET", "shop", "shop.azurewebsites.net", "/twice", null, null));
+
+            assertEquals("GET //twice HTTP/1.1", requestLine.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aResponseBodyThatStallsTimesOut() {
+        when(config.services().appService().requestTimeoutSeconds()).thenReturn(1);
+        handler = new WebSiteHostHandler(config, sites, runtime, new WebSiteProxy(config));
+        when(sites.hostedSite(PUBLIC, "shop")).thenReturn(Optional.of(site("DOCKER|nginx", true, Map.of())));
+
+        Response response = handler.handle(request("GET", "shop", "shop.azurewebsites.net", "stall", null, null));
+
+        assertEquals(504, response.getStatus());
     }
 
     @Test
@@ -165,6 +320,7 @@ class WebSiteHostHandlerUnitTest {
         assertEquals(403, response.getStatus());
         assertThat(body(response), containsString("This web app is stopped."));
         verify(runtime, never()).endpoint(any(), any());
+        verify(runtime).stop(ID);
     }
 
     @Test
@@ -180,6 +336,7 @@ class WebSiteHostHandlerUnitTest {
         assertEquals(503, port.getStatus());
         assertThat(body(port), containsString("WEBSITES_PORT"));
         verify(runtime, never()).endpoint(any(), any());
+        verify(runtime, times(2)).stop(ID);
     }
 
     @Test

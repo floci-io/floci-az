@@ -25,7 +25,8 @@ A site whose settings change (a site PUT, a `config/web` PUT, new app settings o
 running container until its next request, which restarts it with the new settings. A container that stopped is
 started again the same way. Deleting the site stops and removes its container.
 
-A site with `enabled: false` answers `403`. A site whose `linuxFxVersion` is a code stack (`PYTHON|3.12`,
+A site with `enabled: false` answers `403`, and its next request stops the container it ran. A site whose
+`linuxFxVersion` is a code stack (`PYTHON|3.12`,
 `NODE|20-lts` and the like) answers `503`: deploying code to a site is not supported yet. A code stack on a Function
 App still provisions the app in the [Functions](functions.md) data plane, as before.
 
@@ -38,12 +39,17 @@ body and headers the client sent, plus `X-Forwarded-For` and `X-Forwarded-Proto`
 curl -H "Host: mysite.azurewebsites.net" http://localhost:4577/
 ```
 
-`{site}.azurewebsites.localhost` reaches the same site without a hosts-file entry. A site in the US Government
-cloud answers on `{site}.azurewebsites.us`. A host that names no site answers App Service's `404 Web Site not found`
+`{site}.azurewebsites.localhost` reaches the same site without a hosts-file entry; it looks the name up in the
+public cloud first, then in the other clouds. A site in the US Government cloud answers on `{site}.azurewebsites.us`. A host that names no site answers App Service's `404 Web Site not found`
 page; so does a site's Kudu host, `{site}.scm.azurewebsites.net`, which is not served yet.
+
+A site with `httpsOnly: true` answers a plain HTTP request with a `301` to the same URL over HTTPS when
+`floci-az.tls.enabled` is on; with TLS off there is no HTTPS to send it to, so it serves HTTP. The generated TLS
+certificate names `*.azurewebsites.net`, `*.azurewebsites.us` and `*.azurewebsites.localhost`.
 
 | Status | When |
 |---|---|
+| `301` | `httpsOnly: true` on a plain HTTP request, with TLS on |
 | `403` | The site has `enabled: false` |
 | `404` | No site owns the hostname |
 | `502` | The container stopped answering |

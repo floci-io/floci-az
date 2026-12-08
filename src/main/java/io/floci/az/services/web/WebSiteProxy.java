@@ -17,6 +17,10 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Forwards a request made to a site's host to the site's container, over HTTP/1.1, as App Service's front end does:
@@ -52,7 +56,8 @@ public class WebSiteProxy {
 
     public Response proxy(AzureRequest request, EndpointInfo endpoint) {
         String query = request.rawQuery() == null || request.rawQuery().isEmpty() ? "" : "?" + request.rawQuery();
-        String path = request.rawPath() == null ? "" : request.rawPath().replaceFirst("^/+", "");
+        // rawPath has lost only its first slash, so //path reaches the container as //path.
+        String path = request.rawPath() == null ? "" : request.rawPath();
         try {
             URI target = URI.create("http://" + endpoint.host() + ":" + endpoint.port() + "/" + path + query);
             byte[] body = request.bodyStream() == null ? new byte[0] : request.bodyStream().readAllBytes();
@@ -74,7 +79,7 @@ public class WebSiteProxy {
             }
             outgoing.header("X-Forwarded-Proto", request.secure() ? "https" : "http");
 
-            HttpResponse<byte[]> backend = httpClient.send(outgoing.build(), HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> backend = send(outgoing.build());
             Response.ResponseBuilder response = Response.status(backend.statusCode()).entity(backend.body());
             backend.headers().map().forEach((name, values) -> {
                 if (!HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT))) {
@@ -82,7 +87,7 @@ public class WebSiteProxy {
                 }
             });
             return response.build();
-        } catch (HttpTimeoutException e) {
+        } catch (HttpTimeoutException | TimeoutException e) {
             return WebSiteHostHandler.errorPage(504, "504 Gateway Timeout",
                 "The site did not answer within " + timeout.toSeconds() + " seconds.");
         } catch (IOException e) {
@@ -91,6 +96,27 @@ public class WebSiteProxy {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return WebSiteHostHandler.errorPage(502, "502 Bad Gateway", "The request to the site was interrupted.");
+        }
+    }
+
+    /**
+     * The container's whole response, within the timeout. The request's own timeout ends when the response headers
+     * arrive, so a body that stalls after them is bounded here, and the exchange is cancelled when the time runs out.
+     */
+    private HttpResponse<byte[]> send(HttpRequest outgoing)
+        throws IOException, InterruptedException, TimeoutException {
+        CompletableFuture<HttpResponse<byte[]>> pending =
+            httpClient.sendAsync(outgoing, HttpResponse.BodyHandlers.ofByteArray());
+        try {
+            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException | InterruptedException e) {
+            pending.cancel(true);
+            throw e;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException(e.getCause());
         }
     }
 }

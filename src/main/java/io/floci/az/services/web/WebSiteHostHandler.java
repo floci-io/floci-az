@@ -8,6 +8,7 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.az.services.web.WebSiteRuntimeManager.Launch;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -73,58 +74,107 @@ public class WebSiteHostHandler implements AzureServiceHandler {
      */
     @Override
     public Response handle(AzureRequest request) {
+        return serve(request, true);
+    }
+
+    private Response serve(AzureRequest request, boolean retry) {
         String siteName = request.accountName();
         if (siteName == null || siteName.isBlank() || siteName.contains(".")) {
             return siteNotFound();
         }
-        CloudProfile cloud = cloudOf(request.host());
-        Optional<HostedSite> found = sites.hostedSite(cloud, siteName);
+        Optional<Located> found = locate(request.host(), siteName);
         if (found.isEmpty()) {
             return siteNotFound();
         }
-        HostedSite site = found.get();
-        if (!site.running()) {
-            return errorPage(403, "Error 403 - This web app is stopped.",
-                "The web app you have attempted to reach is currently stopped.");
+        HostedSite site = found.get().site();
+        if (site.httpsOnly() && !request.secure() && config.tls().enabled()) {
+            return redirectToHttps(request);
         }
-        String hostName = siteName.toLowerCase(Locale.ROOT) + "." + cloud.suffix(CloudSuffix.WEB)
-            .orElseGet(() -> HOST_SUFFIXES.getFirst());
-        Optional<WebSiteContainer> container;
+        Plan plan = plan(found.get());
+        if (plan.refusal() != null) {
+            // A site that was stopped, or no longer names an image, stops the container it ran before.
+            runtime.stop(site.id());
+            return plan.refusal();
+        }
+        Optional<EndpointInfo> endpoint;
         try {
-            container = WebSiteContainer.of(site, hostName);
-        } catch (IllegalArgumentException e) {
-            return errorPage(503, "503 Service Unavailable", e.getMessage());
-        }
-        if (container.isEmpty()) {
-            return errorPage(503, "503 Service Unavailable", "floci-az runs only App Service sites whose "
-                + "linuxFxVersion names a container image (DOCKER|<image>); this site's is '"
-                + site.linuxFxVersion() + "'.");
-        }
-        if (config.services().appService().mocked()) {
-            return errorPage(503, "503 Service Unavailable", "App Service is in mocked mode; set "
-                + "floci-az.services.app-service.mocked=false to run the site's container.");
-        }
-        EndpointInfo endpoint;
-        try {
-            endpoint = runtime.endpoint(site, container.get());
+            endpoint = runtime.endpoint(site.id(), () -> locate(request.host(), siteName)
+                .filter(current -> current.site().id().id().equalsIgnoreCase(site.id().id()))
+                .map(this::plan)
+                .map(Plan::launch));
         } catch (RuntimeException e) {
             LOG.errorv(e, "App Service site {0} failed to start", site.name());
             return errorPage(503, "503 Service Unavailable", "The site's container failed to start: "
                 + e.getMessage());
         }
-        return proxy.proxy(request, endpoint);
+        if (endpoint.isEmpty()) {
+            // The site was deleted, stopped or changed while this request waited for it: answer as the site is now.
+            return retry ? serve(request, false) : errorPage(503, "503 Service Unavailable",
+                "The site changed while its container was starting.");
+        }
+        return proxy.proxy(request, endpoint.get());
     }
 
     /**
-     * The cloud a production host belongs to ({@code azurewebsites.us} is the US Government cloud's); the public
-     * cloud for an emulator hostname, which names none.
+     * The container the site runs, or the page its host answers instead: 403 for a stopped site, 503 for a site that
+     * names no image, an invalid {@code WEBSITES_PORT}, or mocked mode.
      */
-    private static CloudProfile cloudOf(String host) {
+    private Plan plan(Located located) {
+        HostedSite site = located.site();
+        if (!site.running()) {
+            return Plan.refused(errorPage(403, "Error 403 - This web app is stopped.",
+                "The web app you have attempted to reach is currently stopped."));
+        }
+        String hostName = site.name().toLowerCase(Locale.ROOT) + "." + located.cloud().suffix(CloudSuffix.WEB)
+            .orElseGet(HOST_SUFFIXES::getFirst);
+        Optional<WebSiteContainer> container;
+        try {
+            container = WebSiteContainer.of(site, hostName);
+        } catch (IllegalArgumentException e) {
+            return Plan.refused(errorPage(503, "503 Service Unavailable", e.getMessage()));
+        }
+        if (container.isEmpty()) {
+            return Plan.refused(errorPage(503, "503 Service Unavailable", "floci-az runs only App Service sites "
+                + "whose linuxFxVersion names a container image (DOCKER|<image>); this site's is '"
+                + site.linuxFxVersion() + "'."));
+        }
+        if (config.services().appService().mocked()) {
+            return Plan.refused(errorPage(503, "503 Service Unavailable", "App Service is in mocked mode; set "
+                + "floci-az.services.app-service.mocked=false to run the site's container."));
+        }
+        return new Plan(null, new Launch(site, container.get()));
+    }
+
+    /**
+     * The site that owns {@code siteName} on {@code host}: in the cloud a production host belongs to
+     * ({@code azurewebsites.us} is the US Government cloud's) or, on an emulator hostname, which names no cloud, in the
+     * first cloud with a site of that name, the public cloud first.
+     */
+    private Optional<Located> locate(String host, String siteName) {
+        for (CloudProfile cloud : cloudsOf(host)) {
+            Optional<HostedSite> site = sites.hostedSite(cloud, siteName);
+            if (site.isPresent()) {
+                return Optional.of(new Located(cloud, site.get()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static List<CloudProfile> cloudsOf(String host) {
         String lower = host == null ? "" : host.toLowerCase(Locale.ROOT);
         return CloudCatalog.all().stream()
             .filter(cloud -> cloud.suffix(CloudSuffix.WEB).filter(suffix -> lower.endsWith("." + suffix)).isPresent())
             .findFirst()
-            .orElseGet(() -> CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD));
+            .map(List::of)
+            .orElseGet(CloudCatalog::all);
+    }
+
+    /** A site with {@code httpsOnly} answers a plain HTTP request with a 301 to the same URL over HTTPS, as in Azure. */
+    private static Response redirectToHttps(AzureRequest request) {
+        String authority = request.authority() == null ? request.host() : request.authority();
+        String path = request.rawPath() == null ? "" : request.rawPath();
+        String query = request.rawQuery() == null || request.rawQuery().isEmpty() ? "" : "?" + request.rawQuery();
+        return Response.status(301).header("Location", "https://" + authority + "/" + path + query).build();
     }
 
     private static Response siteNotFound() {
@@ -141,5 +191,17 @@ public class WebSiteHostHandler implements AzureServiceHandler {
 
     private static String escape(String text) {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    /** A site found on a host, and the cloud it was found in. */
+    private record Located(CloudProfile cloud, HostedSite site) {
+    }
+
+    /** What a request to a site does: answer {@code refusal}, or reach the container {@code launch} describes. */
+    private record Plan(Response refusal, Launch launch) {
+
+        static Plan refused(Response refusal) {
+            return new Plan(refusal, null);
+        }
     }
 }

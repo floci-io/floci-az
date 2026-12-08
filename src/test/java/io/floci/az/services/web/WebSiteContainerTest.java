@@ -22,7 +22,7 @@ class WebSiteContainerTest {
 
     private static HostedSite site(String linuxFxVersion, String appCommandLine, Map<String, String> appSettings,
                                    Map<String, ConnectionString> connectionStrings) {
-        return new HostedSite(ID, "shop", "eastus", true, linuxFxVersion, appCommandLine, appSettings,
+        return new HostedSite(ID, "shop", "eastus", true, false, linuxFxVersion, appCommandLine, appSettings,
             connectionStrings);
     }
 
@@ -102,6 +102,15 @@ class WebSiteContainerTest {
         assertEquals(List.of("sh", "-c", "echo \"$HOME\" && run"),
             WebSiteContainer.command("sh -c 'echo \"$HOME\" && run'"));
         assertEquals(List.of("a b", "", "c\"d"), WebSiteContainer.command("a\\ b '' c\\\"d"));
+    }
+
+    /** Inside double quotes a shell keeps a backslash unless it escapes $, `, ", \ or a newline. */
+    @Test
+    void aBackslashInDoubleQuotesIsKeptBeforeAnOrdinaryCharacter() {
+        assertEquals(List.of("grep", "^a\\.b\\d$"), WebSiteContainer.command("grep \"^a\\.b\\d$\""));
+        assertEquals(List.of("$HOME \"x\" \\"), WebSiteContainer.command("\"\\$HOME \\\"x\\\" \\\\\""));
+        assertEquals(List.of("ab"), WebSiteContainer.command("\"a\\\nb\""));
+        assertEquals(List.of("ab", "c"), WebSiteContainer.command("a\\\nb c"));
     }
 
     @Test
