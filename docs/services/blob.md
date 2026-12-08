@@ -386,6 +386,8 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   A service SAS that names a stored access policy (`si`) takes its start, expiry and permissions from
   the container's policy ([Container ACL](#features)). It is refused when the container no longer holds
   that policy, so removing a policy revokes the SAS, and when the SAS repeats a field the policy sets.
+  A user delegation SAS that names one gets `403 AuthorizationFailure`: Learn says stored access policies are not
+  supported for a user delegation SAS, and the code is Azurite's.
   A blob version SAS (`sr=bv`) is refused with `403 AuthenticationFailed`, since blob versions are not
   served. The signed protocol (`spr`) is checked only with `strict-storage-access`, the signed IP range
   (`sip`) never.

@@ -169,6 +169,11 @@ public class StorageSasAuthorization {
             StorageSasToken token,
             StorageSasToken effective
     ) {
+        if (token.isUserDelegation() && token.identifier() != null) {
+            // Learn (Create a user delegation SAS): stored access policies aren't supported for a user delegation
+            // SAS. Learn names no error code; AuthorizationFailure is what Azurite answers.
+            return Optional.of(StorageAccessRefusal.authorizationFailure().toXml());
+        }
         if (effective.resource() == null) {
             return Optional.of(authenticationFailed());
         }

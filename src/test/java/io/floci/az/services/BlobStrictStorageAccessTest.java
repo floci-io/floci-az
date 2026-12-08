@@ -714,6 +714,22 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void aUserDelegationSasCannotNameAStoredPolicy() {
+        createContainer("ud-si", null);
+        putBlob("ud-si", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/ud-si/a.txt";
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        setContainerPolicy("ud-si", "p1", "", later, "r");
+        Map<String, String> sas = userDelegationSas("ud-si", "a.txt", keyMaterial.signingKeyForAccount(ACCOUNT));
+        Map<String, String> withPolicy = new HashMap<>(sas);
+        withPolicy.put("si", "p1");
+
+        given().queryParams(withPolicy).get(blob)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).get(blob).then().statusCode(200).body(equalTo("secret"));
+    }
+
+    @Test
     void aSasCannotRepeatTheExpiryItsStoredPolicySets() {
         createContainer("si-both", null);
         putBlob("si-both", "a.txt", "secret");
