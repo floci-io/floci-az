@@ -240,6 +240,21 @@ class WebSiteKuduTest {
     }
 
     @Test
+    void aSiteThatRunsFromAPackageUrlRefusesADeploymentAsKuduDoes() throws Exception {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"kind\":\"app,linux\",\"properties\":{\"siteConfig\":{"
+                + "\"linuxFxVersion\":\"NODE|20-lts\",\"appSettings\":[{\"name\":\"WEBSITE_RUN_FROM_PACKAGE\","
+                + "\"value\":\"https://acct.blob.core.windows.net/pkgs/app.zip\"}]}}}")
+            .when().put(SITE + API)
+            .then().statusCode(200);
+
+        kudu().body(zip("a.js", "1")).when().post("/api/zipdeploy").then().statusCode(409)
+            .body(containsString("Run-From-Zip is set to a remote URL"));
+        kudu().body(zip("a.js", "1")).when().post("/api/publish?type=zip").then().statusCode(409);
+        kudu().when().get("/api/deployments").then().statusCode(200).body("$", hasSize(0));
+    }
+
+    @Test
     void anUnknownKuduPathAnswersNotFound() {
         putSite("app,linux", "NODE|20-lts");
 

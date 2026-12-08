@@ -26,11 +26,12 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * App Service in real mode: a Node web app's package, zip deployed through its Kudu host, runs in the stack's image
- * and its host reaches it. Skipped when Docker is unavailable. Tests are ordered and share the site; the state reset
+ * App Service in real mode: a Node web app's package, zip deployed through its Kudu host or named by
+ * {@code WEBSITE_RUN_FROM_PACKAGE}, runs in the stack's image and its host reaches it. Skipped when Docker is unavailable. Tests are ordered and share the site; the state reset
  * is in the first test, as the application is not yet serving in {@code @BeforeAll}.
  */
 @QuarkusTest
@@ -131,5 +132,66 @@ class WebSiteCodeDeployDockerTest {
 
         given().header("Host", HOST).when().get("/").then().statusCode(404);
         given().header("Host", SCM_HOST).when().get("/api/deployments").then().statusCode(404);
+    }
+
+    private static final String PACKAGE_SITE =
+        "/subscriptions/sub-code-docker/resourceGroups/rg/providers/Microsoft.Web/sites/pkgsite";
+    private static final String PACKAGE_HOST = "pkgsite.azurewebsites.net";
+
+    private static void uploadPackage(String revision) throws IOException {
+        given().header("x-ms-blob-type", "BlockBlob").contentType("application/zip")
+            .body(zip(Map.of("server.js", SERVER.formatted(revision))))
+            .when().put("/devstoreaccount1/packages/pkgsite.zip")
+            .then().statusCode(201);
+    }
+
+    /** The blob's production URL with a SAS, as azurerm writes it: read in-process, so it needs no DNS entry. */
+    @Test
+    @Order(5)
+    void aSiteRunsTheZipItsRunFromPackageUrlNames() throws Exception {
+        given().when().put("/devstoreaccount1/packages?restype=container").then().statusCode(201);
+        uploadPackage("blob-v1");
+        given().contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"siteConfig":{"linuxFxVersion":"NODE|20-lts",
+                  "appSettings":[{"name":"GREETING","value":"hello"},{"name":"WEBSITE_RUN_FROM_PACKAGE",
+                  "value":"https://devstoreaccount1.blob.core.windows.net/packages/pkgsite.zip?sv=2024-11-04&sig=x"}]}}}""")
+            .when().put(PACKAGE_SITE + API)
+            .then().statusCode(200);
+
+        given().header("Host", PACKAGE_HOST).when().get("/")
+            .then().statusCode(200).body(equalTo("blob-v1 hello on 8080"));
+    }
+
+    @Test
+    @Order(6)
+    void aRestartFetchesThePackageAgain() throws Exception {
+        uploadPackage("blob-v2");
+        given().header("Host", PACKAGE_HOST).when().get("/")
+            .then().statusCode(200).body(equalTo("blob-v1 hello on 8080"));
+
+        given().when().post(PACKAGE_SITE + "/restart" + API).then().statusCode(200);
+
+        given().header("Host", PACKAGE_HOST).when().get("/")
+            .then().statusCode(200).body(equalTo("blob-v2 hello on 8080"));
+    }
+
+    @Test
+    @Order(7)
+    void aPackageUrlThatNamesNoBlobFailsTheStart() {
+        given().contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"siteConfig":{"linuxFxVersion":"NODE|20-lts",
+                  "appSettings":[{"name":"WEBSITE_RUN_FROM_PACKAGE",
+                  "value":"https://devstoreaccount1.blob.core.windows.net/packages/nosuch.zip?sig=secret"}]}}}""")
+            .when().put(PACKAGE_SITE + API)
+            .then().statusCode(200);
+
+        given().header("Host", PACKAGE_HOST).when().get("/")
+            .then().statusCode(503)
+            .body(containsString("does not exist"))
+            .body(not(containsString("secret")));
+
+        given().when().delete(PACKAGE_SITE + API).then().statusCode(200);
     }
 }

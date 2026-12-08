@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -50,6 +51,7 @@ public class WebSiteRuntimeManager {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final WebSitePackageStore packages;
+    private final WebSitePackageSource packageSource;
     private final HttpClient warmup = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(Duration.ofMillis(500))
@@ -63,11 +65,13 @@ public class WebSiteRuntimeManager {
 
     @Inject
     public WebSiteRuntimeManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                 EmulatorConfig config, WebSitePackageStore packages) {
+                                 EmulatorConfig config, WebSitePackageStore packages,
+                                 WebSitePackageSource packageSource) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.packages = packages;
+        this.packageSource = packageSource;
     }
 
     /**
@@ -158,6 +162,8 @@ public class WebSiteRuntimeManager {
         try {
             if (container.deploymentId() != null) {
                 copyPackage(site, container.deploymentId(), containerId);
+            } else if (container.packageUrl() != null) {
+                copyPackageFrom(site, container.packageUrl(), containerId);
             }
             endpoint = lifecycleManager.startCreated(containerId, spec).getEndpoint(container.port());
             waitUntilReady(site, endpoint);
@@ -168,6 +174,33 @@ public class WebSiteRuntimeManager {
         LOG.infof("Started App Service site %s from %s on port %d", site.name(), container.image(),
             container.port());
         return new SiteRuntime(containerId, container, endpoint);
+    }
+
+    /**
+     * Fetches the zip {@code WEBSITE_RUN_FROM_PACKAGE} names and streams it into {@code /home/site/wwwroot} of the
+     * created container, as App Service fetches it each time the site starts. The fetched package is kept only while
+     * it is copied. A message names the URL without its query, which holds a SAS token when there is one.
+     */
+    private void copyPackageFrom(HostedSite site, String url, String containerId) {
+        String fetchId = "url-" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            try (InputStream zip = packageSource.open(url)) {
+                packages.save(site.id(), fetchId, zip);
+            } catch (WebSitePackageStore.InvalidPackageException e) {
+                throw new IllegalStateException("The package WEBSITE_RUN_FROM_PACKAGE names is not usable: "
+                    + e.getMessage(), e);
+            } catch (IOException e) {
+                throw new IllegalStateException("Could not fetch the package WEBSITE_RUN_FROM_PACKAGE names: "
+                    + e.getMessage(), e);
+            }
+            try (InputStream tar = packages.open(site.id(), fetchId)) {
+                lifecycleManager.copyArchiveToContainer(containerId, tar);
+            } catch (IOException e) {
+                throw new IllegalStateException("Could not read the fetched package: " + e.getMessage(), e);
+            }
+        } finally {
+            packages.remove(site.id(), fetchId);
+        }
     }
 
     /** Streams the deployment's package into {@code /home/site/wwwroot} of the created, not yet started, container. */

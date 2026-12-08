@@ -27,22 +27,30 @@ import java.util.regex.Pattern;
  * {@code SCM_DO_BUILD_DURING_DEPLOYMENT} true, a Node or Python site installs its dependencies first, as App Service's
  * build would.
  *
+ * <p>The app setting {@code WEBSITE_RUN_FROM_PACKAGE} chooses the package: {@code 1} runs the active deployment as it
+ * was deployed, with no build, and a URL runs the zip fetched from it each time the container starts, which needs no
+ * deployment at all. A custom container site ignores it, as in Azure.
+ *
  * <p>Both kinds get the site's app settings and connection strings as environment variables. Two containers are equal
  * when they would start the same way, so a site whose settings or deployment changed since its container started is
  * restarted on its next request.
  *
  * @param environment  {@code NAME=value} entries, in a stable order
  * @param command      the container's command, empty to keep the image's own
- * @param deploymentId the deployment whose package is copied into {@value #WWWROOT}; null for a container site
+ * @param deploymentId the deployment whose package is copied into {@value #WWWROOT}; null for a container site, or
+ *                     for a code site that runs from a package URL
+ * @param packageUrl   the URL whose zip is copied into {@value #WWWROOT} instead; null unless
+ *                     {@code WEBSITE_RUN_FROM_PACKAGE} names one
  */
 record WebSiteContainer(String image, int port, List<String> environment, List<String> command,
-                        String deploymentId) {
+                        String deploymentId, String packageUrl) {
 
     static final String DOCKER_PREFIX = "DOCKER|";
     static final int DEFAULT_PORT = 80;
     static final int CODE_DEFAULT_PORT = 8080;
     static final String PORT_SETTING = "WEBSITES_PORT";
     static final String BUILD_SETTING = "SCM_DO_BUILD_DURING_DEPLOYMENT";
+    static final String RUN_FROM_PACKAGE_SETTING = "WEBSITE_RUN_FROM_PACKAGE";
     static final String WWWROOT = "/home/site/wwwroot";
     /** Variables App Service documents as read-only for a code stack: an app setting does not replace them. */
     private static final Set<String> READ_ONLY_PORTS = Set.of("PORT", "SERVER_PORT");
@@ -179,7 +187,23 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
 
     /** A custom container site's container, which runs no deployed package. */
     WebSiteContainer(String image, int port, List<String> environment, List<String> command) {
-        this(image, port, environment, command, null);
+        this(image, port, environment, command, null, null);
+    }
+
+    /**
+     * The URL {@code WEBSITE_RUN_FROM_PACKAGE} names, null when it names none: unset, {@code 1} (the active
+     * deployment) or another value. Kudu reads a value that starts with {@code http://} or {@code https://} as a URL.
+     */
+    static String runFromPackageUrl(Map<String, String> appSettings) {
+        String value = appSettings.getOrDefault(RUN_FROM_PACKAGE_SETTING, "").trim();
+        String lower = value.toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://") ? value : null;
+    }
+
+    /** Whether {@code WEBSITE_RUN_FROM_PACKAGE} is set, to {@code 1} or a URL: the package runs as it is, unbuilt. */
+    static boolean runsFromPackage(Map<String, String> appSettings) {
+        return "1".equals(appSettings.getOrDefault(RUN_FROM_PACKAGE_SETTING, "").trim())
+            || runFromPackageUrl(appSettings) != null;
     }
 
     /** Whether {@code linuxFxVersion} names a container image rather than a code stack. */
@@ -192,8 +216,9 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
      * The container {@code site} runs, served under {@code hostName}.
      *
      * @throws IllegalArgumentException when the site cannot run: it names no image and no code stack floci-az runs,
-     *                                  is a code site with no deployment, or its {@code WEBSITES_PORT} is not a port
-     *                                  number. The message says why, for the page its host answers
+     *                                  is a code site with no deployment and no package URL, or its
+     *                                  {@code WEBSITES_PORT} is not a port number. The message says why, for the page
+     *                                  its host answers
      */
     static WebSiteContainer of(HostedSite site, String hostName) {
         if (isContainerSite(site.linuxFxVersion())) {
@@ -212,7 +237,8 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
                 + "container image (DOCKER|<image>) or a NODE, PYTHON, DOTNETCORE or JAVA stack; this site's is '"
                 + site.linuxFxVersion() + "'.");
         }
-        if (site.activeDeployment() == null) {
+        String packageUrl = runFromPackageUrl(site.appSettings());
+        if (packageUrl == null && site.activeDeployment() == null) {
             throw new NoContentException();
         }
         int port = port(site.appSettings(), CODE_DEFAULT_PORT);
@@ -221,7 +247,7 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         stackEnvironment.addAll(stack.environment(port));
         return new WebSiteContainer(stack.image(matcher.group(2)), port,
             environment(site, hostName, stackEnvironment), List.of("sh", "-c", script(site, stack)),
-            site.activeDeployment());
+            packageUrl == null ? site.activeDeployment() : null, packageUrl);
     }
 
     /** A code site that nothing was deployed to yet, whose host answers App Service's placeholder page. */
@@ -241,11 +267,15 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         return null;
     }
 
-    /** The code site's start: in {@value #WWWROOT}, its build when asked for, then its startup command or the stack's. */
+    /**
+     * The code site's start: in {@value #WWWROOT}, its build when asked for, then its startup command or the stack's.
+     * A site that runs from a package is not built: App Service mounts that package as it is.
+     */
     private static String script(HostedSite site, Stack stack) {
         StringBuilder script = new StringBuilder("cd " + WWWROOT + " || exit 1\n");
         String build = site.appSettings().getOrDefault(BUILD_SETTING, "").trim();
-        if (("true".equalsIgnoreCase(build) || "1".equals(build)) && !stack.build().isEmpty()) {
+        if (("true".equalsIgnoreCase(build) || "1".equals(build)) && !stack.build().isEmpty()
+            && !runsFromPackage(site.appSettings())) {
             script.append(stack.build()).append('\n');
         }
         String appCommandLine = site.appCommandLine();

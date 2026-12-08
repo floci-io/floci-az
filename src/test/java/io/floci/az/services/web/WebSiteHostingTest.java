@@ -63,6 +63,17 @@ class WebSiteHostingTest {
     }
 
     @Test
+    void restartingTheSiteStopsItsContainerForItsNextRequest() {
+        putContainerSite();
+
+        given().when().post(SITE + "/restart" + API).then().statusCode(200);
+
+        verify(runtime).stop(ArmResourceId.parse(SITE).orElseThrow());
+        given().when().post(SITE.replace("hostedsite", "nosuchsite") + "/restart" + API).then().statusCode(404);
+        given().when().get(SITE + "/restart" + API).then().statusCode(405);
+    }
+
+    @Test
     void aHostNamingNoSiteAnswersNotFound() {
         given().header("Host", "nosuchsite.azurewebsites.net")
             .when().get("/")

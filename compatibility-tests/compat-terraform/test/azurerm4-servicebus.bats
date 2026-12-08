@@ -173,3 +173,14 @@ setup() {
     assert_success
     assert_output "hello-from-floci-test-node4 from-zip-deploy"
 }
+
+# The site's WEBSITE_RUN_FROM_PACKAGE is the blob's URL with a SAS: the first request fetches it and starts node:20-slim.
+@test "azurerm 4.x: the Node web app that runs from a package URL serves the blob's package" {
+    run terraform -chdir="$TF_DIR/azurerm4" output -raw pkg4_default_hostname
+    assert_success
+    assert_output "floci-test-pkg4.azurewebsites.net"
+
+    run curl -sf --max-time 300 -H "Host: floci-test-pkg4.azurewebsites.net" "${FLOCI_AZ_ENDPOINT}/"
+    assert_success
+    assert_output "hello-from-floci-test-pkg4"
+}
