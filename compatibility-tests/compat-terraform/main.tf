@@ -818,6 +818,27 @@ resource "azurerm_application_insights" "appi" {
   daily_data_cap_in_gb = 5
 }
 
+resource "azurerm_monitor_action_group" "ops" {
+  name                = "floci-test-ops"
+  resource_group_name = azurerm_resource_group.rg.name
+  short_name          = "flociops"
+
+  email_receiver {
+    name                    = "oncall"
+    email_address           = "oncall@example.com"
+    use_common_alert_schema = true
+  }
+
+  webhook_receiver {
+    name        = "hook"
+    service_uri = "https://example.com/hook"
+  }
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
 resource "azurerm_monitor_metric_alert" "sa_transactions" {
   name                = "floci-test-sa-transactions"
   resource_group_name = azurerm_resource_group.rg.name
@@ -839,6 +860,10 @@ resource "azurerm_monitor_metric_alert" "sa_transactions" {
       operator = "Include"
       values   = ["*"]
     }
+  }
+
+  action {
+    action_group_id = azurerm_monitor_action_group.ops.id
   }
 
   tags = {

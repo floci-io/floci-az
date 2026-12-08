@@ -12,7 +12,7 @@ import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
 @TestProfile(StrictNamesProfile.class)
-@DisplayName("Monitor: parity-overrides.strict-names refuses a workspace or metric alert name outside Azure's rule")
+@DisplayName("Monitor: parity-overrides.strict-names refuses a workspace, metric alert or action group name outside Azure's rule")
 class MonitorStrictNamesTest {
 
     private static final String BASE =
@@ -27,6 +27,11 @@ class MonitorStrictNamesTest {
         + "\"scopes\":[\"/subscriptions/sub-names/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st\"],"
         + "\"criteria\":{\"odata.type\":\"Microsoft.Azure.Monitor.MultipleResourceMultipleMetricCriteria\","
         + "\"allOf\":[]}}}";
+    private static final String GROUPS =
+        "/subscriptions/sub-names/resourceGroups/rg/providers/Microsoft.Insights/actionGroups/";
+    private static final String GROUP_API = "?api-version=2023-01-01";
+    private static final String GROUP_BODY =
+        "{\"location\":\"global\",\"properties\":{\"groupShortName\":\"ops\",\"enabled\":true}}";
 
     @Test
     void aNameOutsideTheRuleIsRefusedBeforeTheHandler() {
@@ -47,5 +52,16 @@ class MonitorStrictNamesTest {
         }
         given().contentType("application/json").body(ALERT_BODY).when().put(ALERTS + "High CPU (prod)_1" + ALERT_API)
             .then().statusCode(200).body("name", equalTo("High CPU (prod)_1"));
+    }
+
+    @Test
+    void anActionGroupNameOutsideTheRuleIsRefusedBeforeTheHandler() {
+        for (String bad : new String[] {"ops:team", "ops+team", "ops&team", "ops%team", "ops<team>", "group.",
+            "group ", "x".repeat(261)}) {
+            given().contentType("application/json").body(GROUP_BODY).when().put(GROUPS + bad + GROUP_API)
+                .then().statusCode(400).body("error.code", equalTo("InvalidResourceName"));
+        }
+        given().contentType("application/json").body(GROUP_BODY).when().put(GROUPS + "ops@team*1 (prod)" + GROUP_API)
+            .then().statusCode(201).body("name", equalTo("ops@team*1 (prod)"));
     }
 }

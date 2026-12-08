@@ -728,6 +728,31 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: metric alert notifies the action group" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Insights/metricAlerts/floci-test-sa-transactions?api-version=2018-03-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.actions[0].actionGroupId | ascii_downcase | endswith("/actiongroups/floci-test-ops")')" "true"
+}
+
+@test "OpenTofu: action group created global with its email and webhook receivers" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Insights/actionGroups/floci-test-ops?api-version=2023-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.location')" "global"
+    assert_equal "$(echo "$output" | jq -r '.properties.groupShortName')" "flociops"
+    assert_equal "$(echo "$output" | jq -r '.properties.enabled')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.emailReceivers[0].emailAddress')" "oncall@example.com"
+    assert_equal "$(echo "$output" | jq -r '.properties.emailReceivers[0].status')" "Enabled"
+    assert_equal "$(echo "$output" | jq -r '.properties.webhookReceivers[0].serviceUri')" "https://example.com/hook"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+@test "OpenTofu: a plan after apply leaves the action group unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_monitor_action_group.ops
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: event grid system topic created for the storage account with a system-assigned identity" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic?api-version=2025-02-15"
     assert_success

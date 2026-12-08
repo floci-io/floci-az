@@ -40,6 +40,15 @@ public class MonitorArmSurface implements ArmSurfaceProvider {
         "The resource name '%s' is invalid: a metric alert name is 1 to 260 characters without *#&+:<>?@%%{}\\/| or "
             + "control characters, and does not end with a space or a period.");
 
+    /**
+     * {@code resource-name-rules.md}: 1 to 260 characters without {@code :<>+/&%\?|} or control characters, not ending
+     * with a space or a period.
+     */
+    static final NameRule ACTION_GROUP_NAME = new NameRule(1, 260,
+        Pattern.compile("[^:<>+/&%\\\\?|\\p{Cntrl}]*[^:<>+/&%\\\\?|\\p{Cntrl}. ]"), "InvalidResourceName",
+        "The resource name '%s' is invalid: an action group name is 1 to 260 characters without :<>+/&%%\\?| or "
+            + "control characters, and does not end with a space or a period.");
+
     private static final List<ArmSurface> SURFACES = List.of(
         new ArmSurface(INSIGHTS, ArmLane.PROVIDER_SERVICE, List.of(
             ArmResourceType.resourceGroup(INSIGHTS, "dataCollectionEndpoints", LocationPolicy.REQUIRED),
@@ -47,6 +56,8 @@ public class MonitorArmSurface implements ArmSurfaceProvider {
             ArmResourceType.resourceGroup(INSIGHTS, "components", LocationPolicy.REQUIRED),
             ArmResourceType.resourceGroup(INSIGHTS, "metricAlerts", LocationPolicy.GLOBAL)
                 .withName(METRIC_ALERT_NAME),
+            ArmResourceType.resourceGroup(INSIGHTS, "actionGroups", LocationPolicy.REQUIRED)
+                .withName(ACTION_GROUP_NAME),
             new ArmResourceType(INSIGHTS, "diagnosticSettings", ArmScopeKind.EXTENSION, LocationPolicy.OPTIONAL))),
         new ArmSurface(OPERATIONAL_INSIGHTS, ArmLane.PROVIDER_SERVICE, List.of(
             ArmResourceType.resourceGroup(OPERATIONAL_INSIGHTS, "workspaces", LocationPolicy.REQUIRED)
