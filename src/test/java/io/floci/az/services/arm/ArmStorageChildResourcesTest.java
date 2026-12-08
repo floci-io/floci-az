@@ -82,6 +82,23 @@ class ArmStorageChildResourcesTest {
     }
 
     @Test
+    void anArmDeleteOfAContainerWhoseLeaseIsBreakingIsRefusedToo() {
+        // The lease stays breaking for a minute, so each run takes a fresh container.
+        String name = "breaking-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String container = ACCOUNT + "/blobServices/default/containers/" + name + API;
+        given().when().put("/childacct/" + name + "?restype=container").then().statusCode(201);
+        acquireContainerLease(name, "-1");
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "60")
+            .when().put("/childacct/" + name + "?restype=container&comp=lease").then().statusCode(202);
+
+        given().when().delete(container).then().statusCode(409)
+            .body("error.code", equalTo("LeaseIdMissing"));
+
+        given().when().get("/childacct/" + name + "?restype=container").then().statusCode(200)
+            .header("x-ms-lease-state", "breaking");
+    }
+
+    @Test
     void anArmDeleteGoesAheadOnceTheContainerLeaseIsBrokenAndDropsIt() {
         String container = ACCOUNT + "/blobServices/default/containers/broken" + API;
         given().when().put("/childacct/broken?restype=container").then().statusCode(201);
