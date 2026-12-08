@@ -253,6 +253,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             Map<String, String> tags = parseTags(body.path("tags"));
             Map<String, Object> properties = objectToMap(body.path("properties"));
+            dropEmptyAdditionalCapabilities(properties);
 
             ArmResourceId id = vmId(sub, rg, vmName);
             synchronized (lockFor(id)) {
@@ -739,6 +740,17 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
+    }
+
+    /**
+     * Compute returns {@code additionalCapabilities} with only the members that were set, and no
+     * object at all when none were. azurerm sends {@code {}} when its block is absent and turns any
+     * returned object into a block of {@code false} flags, so echoing {@code {}} plans drift forever.
+     */
+    private static void dropEmptyAdditionalCapabilities(Map<String, Object> properties) {
+        if (properties.get("additionalCapabilities") instanceof Map<?, ?> m && m.isEmpty()) {
+            properties.remove("additionalCapabilities");
+        }
     }
 
     @SuppressWarnings("unchecked")

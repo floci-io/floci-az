@@ -94,6 +94,36 @@ class VmHandlerTest {
     }
 
     @Test
+    @DisplayName("PUT with an empty additionalCapabilities object: neither PUT nor GET returns it")
+    void emptyAdditionalCapabilitiesIsNotEchoed() {
+        // azurerm sends {} when the additional_capabilities block is absent; Azure returns no object,
+        // and echoing {} makes the provider plan a block of false flags after every apply.
+        String body = CREATE_BODY.replace("\"hardwareProfile\"", "\"additionalCapabilities\": {}, \"hardwareProfile\"");
+        given().contentType("application/json").body(body)
+                .when().put(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(201)
+                .body("properties", not(hasKey("additionalCapabilities")));
+        given().when().get(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(200)
+                .body("properties", not(hasKey("additionalCapabilities")))
+                .body("properties.hardwareProfile.vmSize", equalTo("Standard_D2s_v3"));
+    }
+
+    @Test
+    @DisplayName("PUT with additionalCapabilities members set: GET returns exactly those members")
+    void setAdditionalCapabilitiesIsEchoed() {
+        String body = CREATE_BODY.replace("\"hardwareProfile\"",
+                "\"additionalCapabilities\": {\"hibernationEnabled\": true}, \"hardwareProfile\"");
+        given().contentType("application/json").body(body)
+                .when().put(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(201);
+        given().when().get(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(200)
+                .body("properties.additionalCapabilities.hibernationEnabled", equalTo(true))
+                .body("properties.additionalCapabilities", not(hasKey("ultraSSDEnabled")));
+    }
+
+    @Test
     @DisplayName("GET VM with $expand=instanceView includes power state running")
     void getWithInstanceViewExpand() {
         createVm("vm1");
