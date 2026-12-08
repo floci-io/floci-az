@@ -13,6 +13,8 @@ import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.BlobServiceClient;
 import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.blob.models.AccessTier;
+import com.azure.storage.blob.models.BlobContainerItem;
+import com.azure.storage.blob.models.BlobContainerListDetails;
 import com.azure.storage.blob.models.BlobCopyInfo;
 import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobHttpHeaders;
@@ -27,6 +29,7 @@ import com.azure.storage.blob.models.CopyStatusType;
 import com.azure.storage.blob.models.CustomerProvidedKey;
 import com.azure.storage.blob.models.LeaseStateType;
 import com.azure.storage.blob.models.LeaseStatusType;
+import com.azure.storage.blob.models.ListBlobContainersOptions;
 import com.azure.storage.blob.models.ListBlobsOptions;
 import com.azure.storage.blob.models.TaggedBlobItem;
 import com.azure.storage.blob.options.BlobInputStreamOptions;
@@ -872,6 +875,33 @@ class BlobCompatibilityTest {
         assertEquals("metadata.txt", listed.get(0).getName());
 
         client.deleteBlobContainer(name);
+    }
+
+    @Test
+    @DisplayName("container metadata: create with metadata, set, get properties, and list with metadata")
+    void containerMetadataRoundTrip() {
+        String name = containerName();
+        BlobContainerClient container = client.createBlobContainerWithResponse(
+            name, Map.of("owner", "compat"), null, Context.NONE).getValue();
+        try {
+            assertEquals(Map.of("owner", "compat"), container.getProperties().getMetadata());
+
+            container.setMetadata(Map.of("owner", "updated", "purpose", "container-parity"));
+            assertEquals(Map.of("owner", "updated", "purpose", "container-parity"),
+                container.getProperties().getMetadata());
+
+            ListBlobContainersOptions options = new ListBlobContainersOptions()
+                .setPrefix(name)
+                .setDetails(new BlobContainerListDetails().setRetrieveMetadata(true));
+            List<BlobContainerItem> listed = client.listBlobContainers(options, null).stream().toList();
+            assertEquals(1, listed.size());
+            assertEquals(Map.of("owner", "updated", "purpose", "container-parity"), listed.get(0).getMetadata());
+
+            container.setMetadata(Map.of());
+            assertEquals(Map.of(), container.getProperties().getMetadata());
+        } finally {
+            client.deleteBlobContainer(name);
+        }
     }
 
     @Test
