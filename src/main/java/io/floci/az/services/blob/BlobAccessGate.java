@@ -7,6 +7,7 @@ import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
@@ -87,6 +88,10 @@ public class BlobAccessGate {
         Optional<StorageSasToken> token = auth.storageSas();
         if (token.isEmpty()) {
             return Optional.of(AuthenticationFailed.xml(Optional.empty()));
+        }
+        Optional<StorageAccessRefusal> wrongProtocol = StorageAccessRefusal.protocolRefusal(request, token.get());
+        if (wrongProtocol.isPresent()) {
+            return wrongProtocol.map(StorageAccessRefusal::toXml);
         }
         if (!token.get().isAccountSas() && container.isEmpty()) {
             // A service SAS names a container or blob; nothing at the service level is reachable with one.

@@ -146,6 +146,10 @@ public class QueueAccessGate {
         if (token.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
+        Optional<StorageAccessRefusal> wrongProtocol = StorageAccessRefusal.protocolRefusal(request, token.get());
+        if (wrongProtocol.isPresent()) {
+            return wrongProtocol;
+        }
         String[] parts = pathParts(request);
         Operation operation = operation(request.method(), parts, request.queryParams());
         if (token.get().isAccountSas()) {

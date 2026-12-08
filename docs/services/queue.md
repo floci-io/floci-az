@@ -141,6 +141,11 @@ any other. Last, the operation needs its permission, else `403 AuthorizationPerm
 | Update Message | `u` |
 | Get Messages, Delete Message | `p` |
 
+A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
+`403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with
+`X-Forwarded-Proto: https` counts as HTTPS. The signed IP range (`sip`) is not checked: Docker's port
+forwarding hides the client's address.
+
 The 403 codes follow Azurite. Without the switch, Queue refusals stay with `strict-storage-keys`
 ([Account keys](blob.md#account-keys)).
 

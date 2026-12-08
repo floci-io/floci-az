@@ -117,6 +117,10 @@ as any failed operation does, with nothing applied. The keys checked are the one
 keys of a delete, the body keys of an insert, and for an update or merge the body keys when the body names both,
 else the path keys.
 
+A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
+`403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with `X-Forwarded-Proto: https`
+counts as HTTPS. The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
+
 ## Intentional deviations
 
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are

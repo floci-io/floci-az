@@ -335,6 +335,10 @@ with the request's own SAS when the source carries none. A SAS that is short of 
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
 
+A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`; a
+request that a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` counts as HTTPS. The signed IP range
+(`sip`) is not checked: Docker's port forwarding hides the client's address.
+
 The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-keys`
 ([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch
 ([Queue](queue.md#access-checks), [Table](table.md#access-checks)).

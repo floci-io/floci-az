@@ -153,6 +153,14 @@ public record StorageSasToken(
         return started && unexpired;
     }
 
+    /**
+     * Whether the SAS's signed protocol ({@code spr}) lets a request over {@code scheme} through: {@code https}
+     * admits HTTPS only, and {@code https,http} or no value admits both.
+     */
+    public boolean allowsScheme(String scheme) {
+        return !"https".equals(protocol) || "https".equalsIgnoreCase(scheme);
+    }
+
     public Optional<OffsetDateTime> parsedSignedKeyStart() {
         return parseDate(signedKeyStart);
     }

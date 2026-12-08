@@ -1,6 +1,8 @@
 package io.floci.az.core.auth;
 
 import io.floci.az.core.AzureErrorResponse;
+import io.floci.az.core.AzureRequest;
+import io.floci.az.core.RequestUrls;
 import jakarta.ws.rs.core.Response;
 
 import java.util.Optional;
@@ -40,6 +42,18 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
     /** The SAS does not grant the operation's permission. */
     public static StorageAccessRefusal permissionMismatch() {
         return mismatch("AuthorizationPermissionMismatch", "permission");
+    }
+
+    /**
+     * A SAS presented over a protocol its {@code spr} does not admit: one signed for HTTPS only, over plain HTTP.
+     * The scheme is the one {@link RequestUrls#resolveScheme} reads, so a request a TLS-terminating proxy forwards
+     * with {@code X-Forwarded-Proto: https} counts as HTTPS.
+     */
+    public static Optional<StorageAccessRefusal> protocolRefusal(AzureRequest request, StorageSasToken token) {
+        if (token.allowsScheme(RequestUrls.resolveScheme(request))) {
+            return Optional.empty();
+        }
+        return Optional.of(mismatch("AuthorizationProtocolMismatch", "protocol"));
     }
 
     /** A Bearer token this emulator's Entra did not issue for storage, or one out of its lifetime. */

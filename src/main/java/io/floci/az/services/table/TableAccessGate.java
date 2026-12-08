@@ -185,6 +185,10 @@ public class TableAccessGate {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
         StorageSasToken token = auth.storageSas().get();
+        Optional<StorageAccessRefusal> wrongProtocol = StorageAccessRefusal.protocolRefusal(request, token);
+        if (wrongProtocol.isPresent()) {
+            return wrongProtocol;
+        }
         Target target = target(request);
         if (token.isAccountSas()) {
             return accountSasRefusal(request, auth, token, target);
