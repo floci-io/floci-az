@@ -134,6 +134,7 @@ floci-az:
   #   strict-tokens: true            # default: on from strict or entra.validate-tokens
   #   strict-search-keys: true       # default: on from strict
   #   strict-storage-keys: true      # default: on from strict
+  #   strict-diagnostic-settings: true # default: on from strict
   cloud:
     default: AzureCloud
   services:
@@ -159,6 +160,7 @@ floci-az:
 | `parity-overrides.strict-tokens` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS` | on from `strict` or `entra.validate-tokens` | An ARM request with a missing or invalid Bearer token is `401`; see [Token verification](#token-verification) |
 | `parity-overrides.strict-search-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_SEARCH_KEYS` | on from `strict` | The Azure AI Search data plane serves declared services only, and an `api-key` must be one of the service's admin keys; see [Azure AI Search](search.md#authentication) |
 | `parity-overrides.strict-storage-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | on from `strict` | Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS request none of the account's current keys signed, and a Shared Key request dated more than 15 minutes ago, and Queue and Table a SAS outside its start and expiry time, with `403 AuthenticationFailed`; see [Account keys](blob.md#account-keys) |
+| `parity-overrides.strict-diagnostic-settings` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_DIAGNOSTIC_SETTINGS` | on from `strict` | A diagnostic setting is refused as Azure refuses it: a category the scope does not offer, retention, or a data sink reused for the same category; see [Diagnostic settings](monitor.md#diagnostic-settings) |
 | `cloud.default` | `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | The cloud of the default tenant and of a tenant that names none: `AzureCloud`, `AzureUSGovernment` or `AzureChinaCloud`. An unknown name fails startup. Today it changes which cloud tenants and request scopes resolve to and the default location of a new group; endpoints, token issuers, DNS suffixes and TLS names stay the public cloud's, and a startup warning says so |
 | `cloud.<name>.default-location` | `FLOCI_AZ_CLOUD_<NAME>_DEFAULT_LOCATION` | the cloud's first catalog location | The location a resource or group of that cloud gets when its request names none; see [Resource locations](#resource-locations) |
 | `tenants[n].*` | `FLOCI_AZ_TENANTS_<n>__ID`, `..._DISPLAY_NAME`, `..._DEFAULT_DOMAIN`, `..._CLOUD` | none | Extra tenants; see below |
@@ -263,7 +265,7 @@ can also be set alone to opt in piecemeal:
 |---|---|
 | `compat` (default) | Nothing a client could rely on: unknown subscriptions are registered internally on first use but not listed, ids are echoed as sent, and resource groups answer as they always have (every PUT `201`, `DELETE` `200` without cascade) |
 | `azure` | Azure's answers for the requests Azure accepts. Every parity override on: `subscription-listing`, `resource-group-semantics`, `resource-group-delete`, `location-normalize`, `tenant-scoping` |
-| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys` |
+| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings` |
 
 `auth.mode` plays no part in any of this. The startup banner prints `parity: <level>` followed by every
 override set to a value its level would not give it. At the default level the line also names the
@@ -492,8 +494,10 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.DBforPostgreSQL/flexibleServers` | 3 to 63 letters, digits and hyphens, starting and ending with a letter or digit, no consecutive hyphens |
 | `Microsoft.Devices/IotHubs` | 3 to 50 letters, digits and hyphens, not all digits, not starting or ending with a hyphen |
 | `Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerGroups` | 1 to 50 letters, digits, hyphens, periods and underscores, or `$Default`; checked with or without `strict-names` |
+| `Microsoft.DocumentDB/databaseAccounts` | 3 to 50 lowercase letters, digits and hyphens |
 | `Microsoft.EventGrid/eventSubscriptions` | 3 to 64 letters, digits and hyphens |
 | `Microsoft.EventGrid/systemTopics` | 3 to 128 letters, digits and hyphens |
+| `Microsoft.EventGrid/systemTopics/eventSubscriptions` | 3 to 64 letters, digits and hyphens |
 | `Microsoft.EventGrid/topics` | 3 to 50 letters, digits and hyphens |
 | `Microsoft.Insights/metricAlerts` | 1 to 260 characters without `*#&+:<>?@%{}\/`, a vertical bar or control characters, not ending with a space or a period |
 | `Microsoft.KeyVault/managedHSMs` | 3 to 24 letters, digits and hyphens, starting with a letter, ending with a letter or digit, no consecutive hyphens |
@@ -545,6 +549,7 @@ Concurrent creates of one name from several subscriptions leave exactly one owne
 | `Microsoft.Communication/communicationServices` | `409 Conflict` (see below) |
 | `Microsoft.Search/searchServices` | `409 Conflict` (see below) |
 | `Microsoft.Devices/IotHubs` | `409 Conflict` (see below) |
+| `Microsoft.DocumentDB/databaseAccounts` | `409 Conflict` (see below) |
 | `Microsoft.ServiceBus/namespaces`, `Microsoft.EventHub/namespaces` | `409 Conflict` (see below); the two share `servicebus.windows.net`, so a name either one holds is taken for both |
 
 `POST /subscriptions/{sub}/providers/Microsoft.Storage/checkNameAvailability`, the
@@ -556,7 +561,7 @@ that creates a storage account with such a name is refused with `400 AccountName
 
 The codes come from Microsoft's troubleshooting pages and real error payloads, because the REST specs
 do not model create conflicts. No public source gives the code for Managed HSM, Communication Services,
-Azure AI Search, Azure IoT Hub, Service Bus or Event Hubs, so those six answer with ARM's generic `Conflict`. The status for the PostgreSQL, MySQL and MariaDB
+Azure AI Search, Azure IoT Hub, Service Bus, Event Hubs or Cosmos DB, so those seven answer with ARM's generic `Conflict`. The status for the PostgreSQL, MySQL and MariaDB
 servers is not publicly documented either; `409` is the likeliest.
 
 ## Intentional deviations

@@ -4,11 +4,14 @@ import io.floci.az.services.search.SearchDocuments.Refused;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.VectorField;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
 
@@ -35,6 +38,8 @@ final class SearchVectors {
     static final String PRE_FILTER = "preFilter";
     static final String POST_FILTER = "postFilter";
     static final String STRICT_POST_FILTER = "strictPostFilter";
+    /** The first preview api-version whose spec lists {@code strictPostFilter}. */
+    private static final LocalDate STRICT_POST_FILTER_SINCE = LocalDate.of(2025, 8, 1);
 
     private static final List<String> KINDS = List.of("vector", SearchVectorizer.TEXT, SearchVectorizer.IMAGE_URL,
             SearchVectorizer.IMAGE_BINARY);
@@ -267,6 +272,25 @@ final class SearchVectors {
         }
     }
 
+    /**
+     * Whether an api-version serves {@code strictPostFilter}: a {@code yyyy-MM-dd-preview} version, the suffix in any
+     * case, whose date is real and no earlier than {@code 2025-08-01}.
+     */
+    static boolean servesStrictPostFilter(String apiVersion) {
+        if (apiVersion == null) {
+            return false;
+        }
+        String version = apiVersion.toLowerCase(Locale.ROOT);
+        if (!version.matches("\\d{4}-\\d{2}-\\d{2}-preview")) {
+            return false;
+        }
+        try {
+            return !LocalDate.parse(version.substring(0, 10)).isBefore(STRICT_POST_FILTER_SINCE);
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
     private static Threshold threshold(Object sent) {
         if (sent == null) {
             return null;
@@ -281,14 +305,21 @@ final class SearchVectors {
     }
 
     /**
-     * Refuses a {@code vectorFilterMode} this api-version does not serve: {@code strictPostFilter}, which the stable
-     * spec lists but Azure refuses, as recorded (Java {@code vectorSearchWithStrictPostFilterMode}).
+     * The {@code vectorFilterMode} of a request, {@code preFilter} by default. {@code strictPostFilter} is a preview
+     * mode: the preview specs list it from {@code 2025-08-01-preview}, and Learn ("Filters in vector queries") says to
+     * use it "with the latest preview version". A stable api-version refuses it: {@code 2026-04-01}, whose spec lists
+     * it, as recorded (Java {@code vectorSearchWithStrictPostFilterMode}), and {@code 2026-10-01}, whose spec does
+     * not. It filters the global top {@code k}; an index here is one Solr collection, a single shard, so that is what
+     * {@code postFilter} does too, and the two are served alike.
      */
-    static String filterMode(Object sent) {
+    static String filterMode(Object sent, String apiVersion) {
         if (sent == null) {
             return PRE_FILTER;
         }
         String mode = (String) sent;
+        if (STRICT_POST_FILTER.equalsIgnoreCase(mode) && servesStrictPostFilter(apiVersion)) {
+            return POST_FILTER;
+        }
         if (STRICT_POST_FILTER.equalsIgnoreCase(mode)) {
             String message = "The selected filter mode 'StrictPostFilter' is not supported in this API version.";
             throw new Refused(SearchErrors.error(400, "InvalidRequestParameter", message

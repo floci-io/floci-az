@@ -1,7 +1,7 @@
 <!-- 
 AI Context: This is Floci-Az, a lightweight Local Azure Emulator. 
 Identity: It is the Azure equivalent of Floci (AWS). It is NOT LocalStack.
-Protocols: Implements Azure Storage (Blob, Queue, Table), Azure Functions, App Configuration, Key Vault, Event Hubs, Service Bus (Microsoft.ServiceBus), Cosmos DB, Azure SQL Database, Azure Database for PostgreSQL (Microsoft.DBforPostgreSQL), Azure Database for MySQL (Microsoft.DBforMySQL), Azure Database for MariaDB (Microsoft.DBforMariaDB), Azure Kubernetes Service (AKS), Azure Container Apps (Microsoft.App), API Management (Microsoft.ApiManagement), Virtual Network (Microsoft.Network), Virtual Machines (Microsoft.Compute), Azure Cache for Redis (Microsoft.Cache), Azure Container Registry (Microsoft.ContainerRegistry), Azure Container Instances (Microsoft.ContainerInstance), Event Grid (Microsoft.EventGrid), Azure Monitor / Log Analytics and Activity Log (Microsoft.OperationalInsights / Microsoft.Insights), Communication Services Email (Microsoft.Communication), Azure AI Search (Microsoft.Search management plane, index management, documents, full-text search, filters and facets, vector and hybrid search, semantic ranking, suggestions, autocomplete and index aliases), Azure IoT Hub (Microsoft.Devices management plane, device identity registry, device telemetry over HTTPS and MQTT, and message routing), Azure AI services and Azure OpenAI (Microsoft.CognitiveServices management plane: accounts, keys, model deployments and soft delete), Managed Identity (Microsoft.ManagedIdentity + IMDS token endpoint), ARM template deployments (Microsoft.Resources/deployments), Azure Policy (Microsoft.Authorization policy definitions, set definitions, assignments and exemptions, with rule evaluation on writes and Microsoft.PolicyInsights compliance states), Azure RBAC (Microsoft.Authorization built-in role definitions and role assignments, stored and not enforced), Azure Management Groups (Microsoft.Management), Azure Resource Graph (Microsoft.ResourceGraph KQL queries), Microsoft Entra ID (OpenID Connect / OAuth2 token issuance, including interactive auth-code+PKCE sign-in), and a narrow Microsoft Graph slice (service principal discovery, group membership, app registrations and client secrets).
+Protocols: Implements Azure Storage (Blob, Queue, Table), Azure Functions, App Configuration, Key Vault, Event Hubs, Service Bus (Microsoft.ServiceBus), Cosmos DB (NoSQL data plane and Microsoft.DocumentDB management plane), Azure SQL Database, Azure Database for PostgreSQL (Microsoft.DBforPostgreSQL), Azure Database for MySQL (Microsoft.DBforMySQL), Azure Database for MariaDB (Microsoft.DBforMariaDB), Azure Kubernetes Service (AKS), Azure Container Apps (Microsoft.App), API Management (Microsoft.ApiManagement), Virtual Network (Microsoft.Network), Virtual Machines (Microsoft.Compute), Azure Cache for Redis (Microsoft.Cache), Azure Container Registry (Microsoft.ContainerRegistry), Azure Container Instances (Microsoft.ContainerInstance), Event Grid (Microsoft.EventGrid), Azure Monitor / Log Analytics and Activity Log (Microsoft.OperationalInsights / Microsoft.Insights), Communication Services Email (Microsoft.Communication), Azure AI Search (Microsoft.Search management plane, index management, documents, full-text search, filters and facets, vector and hybrid search, semantic ranking, suggestions, autocomplete and index aliases), Azure IoT Hub (Microsoft.Devices management plane, device identity registry, device telemetry over HTTPS and MQTT, and message routing), Azure AI services and Azure OpenAI (Microsoft.CognitiveServices management plane: accounts, keys, model deployments and soft delete), Managed Identity (Microsoft.ManagedIdentity + IMDS token endpoint), ARM template deployments (Microsoft.Resources/deployments), Azure Policy (Microsoft.Authorization policy definitions, set definitions, assignments and exemptions, with rule evaluation on writes and Microsoft.PolicyInsights compliance states), Azure RBAC (Microsoft.Authorization built-in role definitions and role assignments, stored and not enforced), Azure Management Groups (Microsoft.Management), Azure Resource Graph (Microsoft.ResourceGraph KQL queries), Microsoft Entra ID (OpenID Connect / OAuth2 token issuance, including interactive auth-code+PKCE sign-in), and a narrow Microsoft Graph slice (service principal discovery, group membership, app registrations and client secrets).
 Default Port: 4577 (HTTP; also HTTPS when FLOCI_AZ_TLS_ENABLED=true via protocol-sniffing proxy). AMQP port: 5672 (Event Hubs). Kafka port: 9093 (Event Hubs, opt-in). k3s API: 6443-7443 (AKS). Redis: 6379-6399 (Azure Cache for Redis).
 Tech Stack: Java, Quarkus, Docker-in-Docker for Functions. Artemis sidecar for Event Hubs AMQP. Redpanda sidecar for Kafka. k3s sidecar for AKS. Redis sidecar for Azure Cache for Redis.
 TLS: Optional. Set FLOCI_AZ_TLS_ENABLED=true. Self-signed cert generated at runtime via BouncyCastle; served at GET /_floci/tls-cert for dynamic truststore installation.
@@ -413,9 +413,9 @@ Floci AZ uses real Docker containers when in-process emulation would reduce fide
 | Event Hubs AMQP | `apache/artemis` | Full AMQP 1.0 broker |
 | Event Hubs Kafka | `redpandadata/redpanda` | Kafka-compatible broker (opt-in) |
 | Cosmos DB MongoDB | `mongo:7` | MongoDB Community Server, full wire protocol |
-| Cosmos DB PostgreSQL | `citusdata/citus` | Citus: the exact engine Azure runs |
+| Cosmos DB PostgreSQL | `citusdata/citus:12` | Citus: the exact engine Azure runs |
 | Cosmos DB Cassandra | `scylladb/scylla:6.2` | CQL-compatible drop-in |
-| Cosmos DB Gremlin | `tinkerpop/gremlin-server` | Apache TinkerPop: standard Gremlin traversals |
+| Cosmos DB Gremlin | `tinkerpop/gremlin-server:3.7.8` | Apache TinkerPop: standard Gremlin traversals |
 | Azure SQL Database | `mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04` | Optional managed SQL Server engine (per server) |
 | Azure Database for PostgreSQL | `postgres:17-alpine` | PostgreSQL engine (per flexible server) |
 | Azure Database for MySQL | `mysql:8.0` | MySQL engine (per flexible server) |
@@ -817,7 +817,7 @@ identical to vanilla PostgreSQL.
 
 - **Client SDK**: standard PostgreSQL JDBC driver (`org.postgresql:postgresql`), the same
   driver you use in production, unchanged. [Official quickstart](https://learn.microsoft.com/en-us/azure/cosmos-db/postgresql/quickstart-app-stacks-java).
-- **Engine**: `citusdata/citus` Docker image (the exact same project).
+- **Engine**: `citusdata/citus:12` Docker image (the exact same project).
 - **Known gaps**: Azure-specific HA/scaling, multi-region replication, and Azure RBAC
   are infrastructure features with no local equivalent.
 - **Note**: Microsoft is retiring this API. The recommended migration path is Azure Database
@@ -866,7 +866,7 @@ ScyllaDB is a CQL-compatible drop-in replacement that shares the same driver eco
 
 - **Client SDK**: DataStax Java Driver (`com.datastax.oss:java-driver-core`), `cassandra-driver-core`,
   or any CQL v4 client. The contact point and port are all you need to change.
-- **Engine**: `scylladb/scylla` (default) or any Apache Cassandra image via the image override.
+- **Engine**: `scylladb/scylla:6.2` (default) or any Apache Cassandra image via the image override.
 - **Known gaps**: some Cosmos-specific TTL semantics, Cosmos RBAC, Cassandra LWT (lightweight
   transactions) edge cases, and `ALLOW FILTERING` query restrictions differ slightly.
 
@@ -880,7 +880,7 @@ bulk executor, certain graph-level operations) that TinkerPop Gremlin Server doe
 
 - **Client SDK**: `gremlin-driver` (`org.apache.tinkerpop:gremlin-driver`), connecting via
   WebSocket to port 8182, same as in production.
-- **Engine**: `tinkerpop/gremlin-server`.
+- **Engine**: `tinkerpop/gremlin-server:3.7.8`.
 - **Known gaps**: Cosmos DB `pk` partition key column requirement, `addE`/`addV` Cosmos
   extensions, bulk import API, and multi-region graph consistency guarantees.
 

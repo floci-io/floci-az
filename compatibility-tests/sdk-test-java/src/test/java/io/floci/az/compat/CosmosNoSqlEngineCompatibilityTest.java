@@ -40,8 +40,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>Tests are skipped automatically when the NoSQL engine is not enabled.
  * Set {@code FLOCI_AZ_SERVICES_COSMOS_ENGINES_NOSQL_ENABLED=true} to run them.
  *
- * <p>The Java Cosmos SDK (gateway mode) enforces TLS — connect to
- * {@code https://localhost:4578} using the bundled self-signed certificate.
+ * <p>The Java Cosmos SDK (gateway mode) only speaks HTTPS, so the emulator must run with
+ * {@code floci-az.tls.enabled=true} ({@code make test-cosmos-nosql} sets it). The client connects to
+ * the same port over HTTPS and trusts the certificate served at {@code /_floci/tls-cert}.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("Cosmos NoSQL Embedded Engine Compatibility")

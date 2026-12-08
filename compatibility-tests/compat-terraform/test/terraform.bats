@@ -383,6 +383,46 @@ setup() {
     assert_failure
 }
 
+@test "Terraform: Cosmos DB account created Succeeded, with its data-plane endpoint" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DocumentDB/databaseAccounts/${COSMOS_NAME}?api-version=2024-05-15"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.DocumentDB/databaseAccounts"
+    assert_equal "$(echo "$output" | jq -r '.kind')" "GlobalDocumentDB"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    endpoint="$(echo "$output" | jq -r '.properties.documentEndpoint')"
+    assert_equal "${endpoint##*/${COSMOS_NAME}}" "-cosmos/"
+
+    run terraform -chdir="$TF_DIR" output -raw cosmos_endpoint
+    assert_success
+    # azurerm reaches floci-az over https and the curl above over http: the endpoint follows the caller's scheme.
+    assert_equal "${output#*://}" "${endpoint#*://}"
+}
+
+@test "Terraform: a Cosmos DB database and container created through ARM are the ones the data plane serves" {
+    run curl -sf "${FLOCI_AZ_ENDPOINT}/${COSMOS_NAME}-cosmos/dbs/floci-db/colls/floci-items"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.partitionKey.paths[0]')" "/category"
+    assert_equal "$(echo "$output" | jq -r '.defaultTtl')" "3600"
+}
+
+@test "Terraform: the Cosmos DB primary key is the one the account lists" {
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DocumentDB/databaseAccounts/${COSMOS_NAME}/listKeys?api-version=2024-05-15"
+    assert_success
+    listed="$(echo "$output" | jq -r '.primaryMasterKey')"
+    run terraform -chdir="$TF_DIR" output -raw cosmos_primary_key
+    assert_success
+    assert_equal "$output" "$listed"
+}
+
+@test "Terraform: a plan after apply leaves the Cosmos DB resources unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_cosmosdb_account.cosmos \
+        -target=azurerm_cosmosdb_sql_database.cosmos -target=azurerm_cosmosdb_sql_container.cosmos
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "Terraform: Service Bus namespace created Succeeded, with its endpoint and the root rule" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.ServiceBus/namespaces/${SB_NAMESPACE_NAME}?api-version=2024-01-01"
     assert_success
@@ -680,6 +720,22 @@ setup() {
 @test "Terraform: a plan after apply leaves the event hubs namespace unchanged" {
     cd "$TF_DIR"
     run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventhub_namespace.eh
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "Terraform: event subscription on the system topic stored with its storage queue destination" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic/eventSubscriptions/floci-test-systopic-sub?api-version=2025-02-15"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.destination.endpointType')" "StorageQueue"
+    assert_equal "$(echo "$output" | jq -r '.properties.destination.properties.queueName')" "floci-test-queue"
+    assert_equal "$(echo "$output" | jq -r '.properties.filter.includedEventTypes[0]')" "Microsoft.Storage.BlobCreated"
+}
+
+@test "Terraform: a plan after apply leaves the system topic event subscription unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventgrid_system_topic_event_subscription.sts
     assert_success
     assert_output --partial "No changes"
 }

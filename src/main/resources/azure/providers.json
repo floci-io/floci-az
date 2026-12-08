@@ -1910,6 +1910,327 @@
       ]
     },
     {
+      "namespace": "Microsoft.DocumentDB",
+      "resourceTypes": [
+        {
+          "resourceType": "cassandraClusters",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-04-01-preview", "2021-03-01-preview"]
+        },
+        {
+          "resourceType": "cassandraClusters/backups",
+          "apiVersions": ["2023-03-15-preview", "2023-03-01-preview", "2022-11-15-preview", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview", "2021-07-01-preview", "2021-04-01-preview", "2021-03-01-preview"]
+        },
+        {
+          "resourceType": "cassandraClusters/dataCenters",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-04-01-preview", "2021-03-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01", "2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/collections",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/collections/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/containers",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/containers/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/graphs",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/graphs/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/databases/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/keyspaces",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/keyspaces/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/keyspaces/tables",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/keyspaces/tables/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/tables",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/apis/tables/settings",
+          "apiVersions": ["2016-03-31", "2016-03-19", "2015-11-06", "2015-04-08", "2015-04-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraKeyspaces",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraKeyspaces/tables",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraKeyspaces/tables/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraKeyspaces/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraKeyspaces/views",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15-preview", "2023-09-15-preview", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15-preview", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview", "2021-07-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraKeyspaces/views/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15-preview", "2023-09-15-preview", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15-preview", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview", "2021-07-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraRoleAssignments",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/cassandraRoleDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/chaosFaults",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/copyJobs",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/dataTransferJobs",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15-preview", "2023-09-15-preview", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15-preview", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/graphs",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15-preview", "2023-09-15-preview", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15-preview", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview", "2021-07-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/gremlinDatabases",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/gremlinDatabases/graphs",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/gremlinDatabases/graphs/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/gremlinDatabases/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/gremlinRoleAssignments",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/gremlinRoleDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongodbDatabases",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongodbDatabases/collections",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongodbDatabases/collections/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongodbDatabases/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongodbRoleDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongodbUserDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongoMIRoleAssignments",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/mongoMIRoleDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/networkSecurityPerimeterConfigurations",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/notebookWorkspaces",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/privateEndpointConnections",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2019-08-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/privateLinkResources",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2019-08-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/services",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview", "2021-07-01-preview", "2021-04-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/clientEncryptionKeys",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15-preview", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/containers",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/containers/storedProcedures",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/containers/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/containers/triggers",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/containers/userDefinedFunctions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlDatabases/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlRoleAssignments",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-01-preview", "2020-06-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/sqlRoleDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-01-preview", "2020-06-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/tableRoleAssignments",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/tableRoleDefinitions",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview"]
+        },
+        {
+          "resourceType": "databaseAccounts/tables",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "databaseAccounts/tables/throughputSettings",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-06-15", "2021-05-15", "2021-04-15", "2021-04-01-preview", "2021-03-15", "2021-03-01-preview", "2021-01-15", "2020-09-01", "2020-06-01-preview", "2020-04-01", "2020-03-01", "2019-12-12", "2019-08-01"]
+        },
+        {
+          "resourceType": "fleets",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "fleets/fleetAnalytics",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "fleets/fleetspaces",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "fleets/fleetspaces/fleetspaceAccounts",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview"]
+        },
+        {
+          "resourceType": "garnetClusters",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview"]
+        },
+        {
+          "resourceType": "locations",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview", "2025-10-15", "2025-05-01-preview", "2025-04-15", "2024-12-01-preview", "2024-11-15", "2024-09-01-preview", "2024-08-15", "2024-05-15", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15", "2023-11-15-preview", "2023-09-15", "2023-09-15-preview", "2023-04-15", "2023-03-15", "2023-03-15-preview", "2023-03-01-preview", "2022-11-15", "2022-11-15-preview", "2022-08-15", "2022-08-15-preview", "2022-05-15", "2022-05-15-preview", "2022-02-15-preview", "2021-11-15-preview", "2021-10-15", "2021-10-15-preview", "2021-07-01-preview", "2021-04-01-preview", "2021-03-01-preview"]
+        },
+        {
+          "resourceType": "locations/restorableDatabaseAccounts",
+          "apiVersions": ["2026-04-01-preview", "2026-03-15", "2025-11-01-preview"]
+        },
+        {
+          "resourceType": "locations/softDeletedDatabaseAccounts",
+          "apiVersions": ["2026-04-01-preview"]
+        },
+        {
+          "resourceType": "locations/softDeletedDatabaseAccounts/softDeletedSqlDatabases",
+          "apiVersions": ["2026-04-01-preview"]
+        },
+        {
+          "resourceType": "locations/softDeletedDatabaseAccounts/softDeletedSqlDatabases/softDeletedSqlContainers",
+          "apiVersions": ["2026-04-01-preview"]
+        },
+        {
+          "resourceType": "mongoClusters",
+          "apiVersions": ["2026-06-01", "2026-02-01-preview", "2025-09-01", "2025-08-01-preview", "2025-07-01-preview", "2025-04-01-preview", "2024-10-01-preview", "2024-07-01", "2024-06-01-preview", "2024-03-01-preview", "2024-02-15-preview", "2023-11-15-preview", "2023-09-15-preview", "2023-03-15-preview", "2023-03-01-preview"]
+        },
+        {
+          "resourceType": "mongoClusters/firewallRules",
+          "apiVersions": ["2026-06-01", "2026-02-01-preview", "2025-09-01", "2025-08-01-preview", "2025-07-01-preview", "2025-04-01-preview", "2024-10-01-preview", "2024-07-01", "2024-06-01-preview", "2024-03-01-preview", "2024-02-15-preview", "2023-11-15-preview", "2023-09-15-preview", "2023-03-15-preview", "2023-03-01-preview"]
+        },
+        {
+          "resourceType": "mongoClusters/privateEndpointConnections",
+          "apiVersions": ["2026-06-01", "2026-02-01-preview", "2025-09-01", "2025-08-01-preview", "2025-07-01-preview", "2025-04-01-preview", "2024-10-01-preview", "2024-07-01", "2024-06-01-preview", "2024-03-01-preview"]
+        },
+        {
+          "resourceType": "mongoClusters/users",
+          "apiVersions": ["2026-06-01", "2026-02-01-preview", "2025-09-01", "2025-08-01-preview", "2025-07-01-preview", "2025-04-01-preview"]
+        },
+        {
+          "resourceType": "throughputPools",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15-preview"]
+        },
+        {
+          "resourceType": "throughputPools/throughputPoolAccounts",
+          "apiVersions": ["2026-04-01-preview", "2025-11-01-preview", "2025-05-01-preview", "2024-12-01-preview", "2024-09-01-preview", "2024-05-15-preview", "2024-02-15-preview", "2023-11-15-preview"]
+        }
+      ]
+    },
+    {
       "namespace": "Microsoft.EventGrid",
       "resourceTypes": [
         {

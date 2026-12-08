@@ -68,8 +68,14 @@ class ArmSurfaceGoldenTest {
         Microsoft.DBforPostgreSQL/flexibleServers/firewallRules                        RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Devices/IotHubs                                                      RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerGroups                     RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DocumentDB/databaseAccounts                                          RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.DocumentDB/databaseAccounts/sqlDatabases                             RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers                  RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/throughputSettings  RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DocumentDB/databaseAccounts/sqlDatabases/throughputSettings          RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.EventGrid/eventSubscriptions                                         EXTENSION       OPTIONAL  PROVIDER_SERVICE
         Microsoft.EventGrid/systemTopics                                               RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.EventGrid/systemTopics/eventSubscriptions                            RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.EventGrid/topics                                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.EventHub/namespaces                                                  RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.EventHub/namespaces/authorizationRules                               RESOURCE_GROUP  OPTIONAL  FILTER
@@ -184,8 +190,10 @@ class ArmSurfaceGoldenTest {
         Microsoft.DBforPostgreSQL/flexibleServers    3-63    POSTGRES    409    ServerNameAlreadyExists
         Microsoft.Devices/IotHubs    3-50    IOTHUB    409    Conflict
         Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerGroups    1-50    null    0    null
+        Microsoft.DocumentDB/databaseAccounts    3-50    COSMOS    409    Conflict
         Microsoft.EventGrid/eventSubscriptions    3-64    null    0    null
         Microsoft.EventGrid/systemTopics    3-128    null    0    null
+        Microsoft.EventGrid/systemTopics/eventSubscriptions    3-64    null    0    null
         Microsoft.EventGrid/topics    3-50    null    0    null
         Microsoft.EventHub/namespaces    6-50    SERVICEBUS    409    Conflict
         Microsoft.Insights/metricAlerts    1-260    null    0    null

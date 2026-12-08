@@ -1,5 +1,10 @@
 package io.floci.az.config;
 
+import io.floci.az.services.cosmos.engine.CosmosEngineProvider;
+import io.floci.az.services.cosmos.engine.impl.CassandraCosmosEngine;
+import io.floci.az.services.cosmos.engine.impl.GremlinCosmosEngine;
+import io.floci.az.services.cosmos.engine.impl.MongoDbCosmosEngine;
+import io.floci.az.services.cosmos.engine.impl.PostgreSqlCosmosEngine;
 import io.floci.az.services.vm.VmImageResolver;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
@@ -65,6 +70,20 @@ class ImageDefaultsPinnedTest {
         collect(EmulatorConfig.class, images, moving);
         assertFalse(images.isEmpty(), "no @WithDefault image found in EmulatorConfig; is the scan stale?");
         assertEquals(List.of(), moving, "@WithDefault image defaults must name an exact tag");
+    }
+
+    @Test
+    void dockerBackedCosmosEngineDefaultsAreTagged() {
+        List<CosmosEngineProvider> engines = List.of(new MongoDbCosmosEngine(), new PostgreSqlCosmosEngine(),
+                new CassandraCosmosEngine(), new GremlinCosmosEngine());
+        List<String> moving = new ArrayList<>();
+        for (CosmosEngineProvider engine : engines) {
+            String image = engine.engine().defaultImage();
+            if (isMovingTag(image)) {
+                moving.add(engine.supportedApi() + " = " + image);
+            }
+        }
+        assertEquals(List.of(), moving, "Cosmos engine default images must name an exact tag");
     }
 
     @Test

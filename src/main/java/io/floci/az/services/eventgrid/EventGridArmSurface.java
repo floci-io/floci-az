@@ -48,6 +48,8 @@ public class EventGridArmSurface implements ArmSurfaceProvider {
                 .withName(TOPIC_NAME),
             ArmResourceType.resourceGroup(NAMESPACE, "systemTopics", LocationPolicy.REQUIRED)
                 .withName(SYSTEM_TOPIC_NAME),
+            ArmResourceType.child(NAMESPACE, "systemTopics/eventSubscriptions")
+                .withName(EVENT_SUBSCRIPTION_NAME),
             new ArmResourceType(NAMESPACE, "eventSubscriptions", ArmScopeKind.EXTENSION, LocationPolicy.OPTIONAL)
                 .withName(EVENT_SUBSCRIPTION_NAME))));
 

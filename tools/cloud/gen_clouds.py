@@ -106,7 +106,7 @@ API_VERSIONS = ["2018-01-01", "2019-05-01", "2022-09-01"]
 SUFFIX_KEYS = ["BLOB", "DFS", "QUEUE", "TABLE", "KEYVAULT", "MHSM", "ACR", "SERVICEBUS", "SIGNALR", "APPCONFIG",
                "SQL", "POSTGRES", "MYSQL", "MARIADB", "REDIS", "EVENTGRID", "CONTAINERAPPS", "COMMUNICATION", "AKS",
                "ACI", "APIM", "WEB", "SEARCH", "IOTHUB", "OPENAI", "COGNITIVE",
-               "COGNITIVE_REGIONAL"]
+               "COGNITIVE_REGIONAL", "COSMOS"]
 STORAGE_SERVICES = {"BLOB": "blob", "DFS": "dfs", "QUEUE": "queue", "TABLE": "table"}
 # CloudSuffix -> (cloud.py CloudSuffixes attribute, go-azure-sdk environment field). Either may be None.
 SDK_SUFFIXES = {
@@ -121,12 +121,14 @@ SDK_SUFFIXES = {
     "MARIADB": ("mariadb_server_endpoint", "MariaDB"),
     "APIM": (None, "ApiManagement"),
     "SEARCH": (None, "Search"),
+    "COSMOS": (None, "CosmosDB"),
 }
 # CloudSuffix -> compare-azure-government-global-azure.md endpoint row that must agree with the SDK value
 # in the public and US Gov clouds (the doc has no China column).
 GOV_CROSSCHECK_SUFFIXES = {
     "APIM": "API Management Gateway",
     "SEARCH": "Azure AI Search",
+    "COSMOS": "Azure Cosmos DB",
 }
 # Suffixes no SDK table carries, read from compare-azure-government-global-azure.md: CloudSuffix -> endpoint row.
 # The doc has no China column, so AzureChinaCloud stays unsettled for each.

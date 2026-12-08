@@ -1263,6 +1263,12 @@ class SearchSolrDockerTest {
             .body("error.message", equalTo("The selected filter mode 'StrictPostFilter' is not supported in this API"
                     + " version.\r\nParameter name: vectorFilterMode"))
             .body("error.details[0].code", equalTo("InvalidVectorQuery"));
+        // A preview api-version serves it: the global top k, then the filter, as postFilter on one shard.
+        vectors();
+        given().contentType("application/json").body("{\"vectorQueries\": [" + query + "], \"filter\":"
+                + " \"category eq 'veg'\", \"vectorFilterMode\": \"strictPostFilter\", \"select\": \"id\"}")
+            .when().post(BASE + "/indexes('vectors')/docs/search.post.search?api-version=2025-11-01-preview")
+            .then().statusCode(200).body("value", empty());
         // A query's filterOverride stands in for the request's filter.
         // Sorting and faceting take the fused documents as each query admitted them.
         vectorSearch("{\"vectorQueries\": [{\"kind\": \"vector\", \"fields\": \"cos\", \"vector\": [1, 0], \"k\": 1,"

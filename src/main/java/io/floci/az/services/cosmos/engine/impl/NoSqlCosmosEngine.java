@@ -1,6 +1,7 @@
 package io.floci.az.services.cosmos.engine.impl;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.services.cosmos.CosmosArmService;
 import io.floci.az.services.cosmos.engine.CosmosApi;
 import io.floci.az.services.cosmos.engine.CosmosCompatibilityMetadata;
 import io.floci.az.services.cosmos.engine.CosmosConnectionInfo;
@@ -60,8 +61,7 @@ public class NoSqlCosmosEngine implements CosmosEngineProvider {
                 int publicPort = config.port();
                 String httpsBase = "https://" + host + ":" + publicPort;
                 String httpBase  = "http://"  + host + ":" + publicPort;
-                String cs = "AccountEndpoint=" + httpsBase + "/;AccountKey="
-                    + "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==;";
+                String cs = "AccountEndpoint=" + httpsBase + "/;AccountKey=" + CosmosArmService.EMULATOR_KEY + ";";
                 return new CosmosConnectionInfo(host, publicPort, cs,
                     "Embedded engine — no Docker needed. Java SDK: " + httpsBase
                     + " (requires FLOCI_AZ_TLS_ENABLED=true). "

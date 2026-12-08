@@ -9,6 +9,7 @@ import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
+import io.floci.az.core.arm.ArmPaths;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -67,6 +68,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private static final Logger LOG = Logger.getLogger(CosmosHandler.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    /** The storage backend of the data plane. */
+    private static final String STORE = "cosmos";
+
     // Storage key separators — '|' is not a valid Cosmos DB resource-ID character
     private static final String K_DB   = "|db|";
     private static final String K_COLL = "|coll|";
@@ -105,12 +109,18 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private final CosmosQueryEngine queryEngine = new CosmosQueryEngine();
 
     private final EmulatorConfig config;
-
+    /** The {@code Microsoft.DocumentDB} management plane; null in unit tests that build the handler by hand. */
+    private final CosmosArmService arm;
 
     @Inject
-    public CosmosHandler(StorageFactory factory, EmulatorConfig config) {
+    public CosmosHandler(StorageFactory factory, EmulatorConfig config, CosmosArmService arm) {
         this.config = config;
-        this.store = factory.create("cosmos");
+        this.store = factory.create(STORE);
+        this.arm = arm;
+    }
+
+    CosmosHandler(StorageFactory factory, EmulatorConfig config) {
+        this(factory, config, null);
     }
 
     @Override public String getServiceType()              { return "cosmos"; }
@@ -124,6 +134,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     public ServiceRoutes routes() {
         return ServiceRoutes.builder()
                 .account("-cosmos", "cosmos")
+                .provider(CosmosArmSurface.NAMESPACE)
                 .build();
     }
 
@@ -131,6 +142,14 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     public Response handle(AzureRequest req) {
         String path = req.resourcePath();
         LOG.debugf("Cosmos %s /%s", req.method(), path);
+
+        // Only a request that passed the ARM request gate reaches the management plane: the data plane's account
+        // route and root stage never set an ARM call, whatever their path. A tenant-rooted ARM path
+        // (providers/Microsoft.DocumentDB/databaseAccountNames/...) arrives without its leading slash.
+        if (arm != null && req.armCall() != null
+                && ArmPaths.hasProvider("/" + path, CosmosArmSurface.NAMESPACE)) {
+            return arm.handle(req);
+        }
 
         String[] segs = path.isEmpty() ? new String[0] : path.split("/");
         if (segs.length == 0) {
@@ -223,19 +242,29 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     // Account info  (GET /)
     // -----------------------------------------------------------------------
 
-    private Response getAccountInfo(AzureRequest req) {
-        String account = req.accountName();
-
+    /**
+     * The data-plane endpoint of {@code account} as the caller of {@code req} reaches floci-az:
+     * {@code {scheme}://{host}/{account}-cosmos/}. The account info and the management plane's
+     * {@code documentEndpoint} both answer it, so an SDK pointed at either lands on the same account.
+     */
+    public static String accountEndpoint(AzureRequest req, String account) {
         // Derive the scheme+host from the request authority and whether the connection is TLS.
         // The Java Cosmos SDK validates that the endpoint in writableLocations uses the
         // same transport it connected with.
         String host   = RequestUrls.resolveAuthority(req);
-        if (host == null || host.isBlank()) host = "localhost:4577";
-        String scheme = req.headers().getHeaderString("X-Forwarded-Proto");
+        if (host == null || host.isBlank()) {
+            host = "localhost:4577";
+        }
+        String scheme = req.headers() == null ? null : req.headers().getHeaderString("X-Forwarded-Proto");
         if (scheme == null || scheme.isBlank()) {
             scheme = req.secure() ? "https" : "http";
         }
-        String endpoint = scheme + "://" + host + "/" + account + "-cosmos/";
+        return scheme + "://" + host + "/" + account + "-cosmos/";
+    }
+
+    private Response getAccountInfo(AzureRequest req) {
+        String account = req.accountName();
+        String endpoint = accountEndpoint(req, account);
 
         Map<String, Object> consistency = new LinkedHashMap<>();
         consistency.put("defaultConsistencyLevel", "Session");
@@ -289,20 +318,22 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     // -----------------------------------------------------------------------
 
     private Response listDatabases(AzureRequest req) {
-        String prefix = req.accountName() + K_DB;
-        List<Map<String, Object>> items = store.scan(k -> k.startsWith(prefix) && !k.substring(prefix.length()).contains("|"))
-                .stream().map(this::parseData).collect(Collectors.toList());
-        return listResponse("Databases", items, "");
+        return listResponse("Databases", databases(req.accountName()), "");
     }
 
-    private Response createDatabase(AzureRequest req) {
+    private synchronized Response createDatabase(AzureRequest req) {
         Map<String, Object> body = parseBody(req);
         String id = (String) body.get("id");
         if (id == null || id.isBlank()) return errorResponse(400, "BadRequest", "'id' is required.");
 
-        String key = dbKey(req.accountName(), id);
-        if (store.get(key).isPresent()) return errorResponse(409, "Conflict", "Database '" + id + "' already exists.");
+        if (store.get(dbKey(req.accountName(), id)).isPresent()) {
+            return errorResponse(409, "Conflict", "Database '" + id + "' already exists.");
+        }
+        StoredObject created = insertDatabase(req.accountName(), id);
+        return cosmosResponse(parseData(created), Response.Status.CREATED, created.etag());
+    }
 
+    private StoredObject insertDatabase(String account, String id) {
         Instant now  = Instant.now();
         String  rid  = newRid(4);
         String  etag = newEtag();
@@ -316,8 +347,10 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         db.put("_colls", "colls/");
         db.put("_users", "users/");
 
-        store.put(key, stored(key, db, now, etag));
-        return cosmosResponse(db, Response.Status.CREATED, etag);
+        String key = dbKey(account, id);
+        StoredObject stored = stored(key, db, now, etag);
+        store.put(key, stored);
+        return stored;
     }
 
     private Response getDatabase(AzureRequest req, String dbId) {
@@ -326,18 +359,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return cosmosResponse(parseData(found.get()), Response.Status.OK, found.get().etag());
     }
 
-    private synchronized Response deleteDatabase(AzureRequest req, String dbId) {
-        String key = dbKey(req.accountName(), dbId);
-        if (store.get(key).isEmpty()) return notFound(dbId);
-
-        // Cascade: remove all containers and documents under this database
-        store.scan(k -> k.startsWith(req.accountName() + K_COLL + dbId + "|")).forEach(o -> store.delete(o.key()));
-        store.scan(k -> k.startsWith(req.accountName() + K_DOC  + dbId + "|")).forEach(o -> store.delete(o.key()));
-        store.scan(k -> k.startsWith(req.accountName() + K_LSN  + dbId + "|")).forEach(o -> store.delete(o.key()));
-        String scriptPrefix = scriptPrefix(req.accountName(), dbId);
-        store.scan(k -> k.startsWith(scriptPrefix)).forEach(o -> store.delete(o.key()));
-        store.delete(key);
-        return Response.noContent().build();
+    private Response deleteDatabase(AzureRequest req, String dbId) {
+        return dropDatabase(req.accountName(), dbId) ? Response.noContent().build() : notFound(dbId);
     }
 
     // -----------------------------------------------------------------------
@@ -352,27 +375,38 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return listResponse("DocumentCollections", items, dbRid(req.accountName(), dbId));
     }
 
-    private Response createContainer(AzureRequest req, String dbId) {
+    private synchronized Response createContainer(AzureRequest req, String dbId) {
         if (store.get(dbKey(req.accountName(), dbId)).isEmpty()) return notFound(dbId);
 
         Map<String, Object> body = parseBody(req);
         String id = (String) body.get("id");
         if (id == null || id.isBlank()) return errorResponse(400, "BadRequest", "'id' is required.");
 
-        String key = collKey(req.accountName(), dbId, id);
-        if (store.get(key).isPresent()) return errorResponse(409, "Conflict", "Container '" + id + "' already exists.");
+        if (store.get(collKey(req.accountName(), dbId, id)).isPresent()) {
+            return errorResponse(409, "Conflict", "Container '" + id + "' already exists.");
+        }
+        try {
+            StoredObject created = insertContainer(req.accountName(), dbId, id, body);
+            // x-ms-alt-content-path = parent database path (required by the Java SDK's SessionContainer)
+            return cosmosResponse(parseData(created), Response.Status.CREATED, created.etag(), "dbs/" + dbId);
+        } catch (Refusal refusal) {
+            return errorResponse(refusal.status(), refusal.code(), refusal.getMessage());
+        }
+    }
 
+    /** Writes a new container from a create body; the database is known to exist and the id to be free. */
+    private StoredObject insertContainer(String account, String dbId, String id, Map<String, Object> body) {
         Map<String, Object> indexingPolicy;
         Integer defaultTtl;
         try {
             indexingPolicy = CosmosIndexingPolicy.normalize(body.get("indexingPolicy"));
             defaultTtl     = CosmosTtl.normalizeDefaultTtl(body.get("defaultTtl"));
         } catch (IllegalArgumentException e) {
-            return errorResponse(400, "BadRequest", e.getMessage());
+            throw new Refusal(400, "BadRequest", e.getMessage());
         }
 
         Instant now  = Instant.now();
-        String  rid  = newRid(8, dbRid(req.accountName(), dbId));
+        String  rid  = newRid(8, dbRid(account, dbId));
         String  etag = newEtag();
 
         @SuppressWarnings("unchecked")
@@ -390,15 +424,23 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         coll.put("partitionKey",   pk);
         coll.put("indexingPolicy", indexingPolicy);
         if (defaultTtl != null) coll.put("defaultTtl", defaultTtl);
+        // Both are fixed at creation; kept as sent so a read answers what the create asked for.
+        if (body.get("uniqueKeyPolicy") instanceof Map<?, ?> uniqueKeys) {
+            coll.put("uniqueKeyPolicy", uniqueKeys);
+        }
+        if (body.get("conflictResolutionPolicy") instanceof Map<?, ?> conflicts) {
+            coll.put("conflictResolutionPolicy", conflicts);
+        }
         coll.put("_docs",          "docs/");
         coll.put("_sprocs",        "sprocs/");
         coll.put("_triggers",      "triggers/");
         coll.put("_udfs",          "udfs/");
         coll.put("_conflicts",     "conflicts/");
 
-        store.put(key, stored(key, coll, now, etag));
-        // x-ms-alt-content-path = parent database path (required by the Java SDK's SessionContainer)
-        return cosmosResponse(coll, Response.Status.CREATED, etag, "dbs/" + dbId);
+        String key = collKey(account, dbId, id);
+        StoredObject stored = stored(key, coll, now, etag);
+        store.put(key, stored);
+        return stored;
     }
 
     /**
@@ -425,9 +467,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * change {@code defaultTtl} — enable TTL, adjust it, or (by omitting the
      * property) switch it off.</p>
      */
-    private Response replaceContainer(AzureRequest req, String dbId, String collId) {
-        String key = collKey(req.accountName(), dbId, collId);
-        Optional<StoredObject> found = store.get(key);
+    private synchronized Response replaceContainer(AzureRequest req, String dbId, String collId) {
+        Optional<StoredObject> found = store.get(collKey(req.accountName(), dbId, collId));
         if (found.isEmpty()) return notFound(collId);
 
         Map<String, Object> body = parseBody(req);
@@ -436,14 +477,22 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return errorResponse(400, "BadRequest",
                     "The 'id' in the request body does not match the container being replaced.");
         }
+        try {
+            StoredObject replaced = updateContainer(found.get(), body);
+            return cosmosResponse(parseData(replaced), Response.Status.OK, replaced.etag(), "dbs/" + dbId);
+        } catch (Refusal refusal) {
+            return errorResponse(refusal.status(), refusal.code(), refusal.getMessage());
+        }
+    }
 
-        Map<String, Object> coll = parseData(found.get());
+    /** Applies a replace body to the stored container {@code found}: the id and partition key are immutable. */
+    private StoredObject updateContainer(StoredObject found, Map<String, Object> body) {
+        Map<String, Object> coll = parseData(found);
         if (body.get("partitionKey") instanceof Map<?, ?> newPk
                 && coll.get("partitionKey") instanceof Map<?, ?> oldPk
                 && newPk.get("paths") != null
                 && !Objects.equals(newPk.get("paths"), oldPk.get("paths"))) {
-            return errorResponse(400, "BadRequest",
-                    "Changing the partition key of a container is not allowed.");
+            throw new Refusal(400, "BadRequest", "Changing the partition key of a container is not allowed.");
         }
 
         Map<String, Object> indexingPolicy;
@@ -452,7 +501,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             indexingPolicy = CosmosIndexingPolicy.normalize(body.get("indexingPolicy"));
             defaultTtl     = CosmosTtl.normalizeDefaultTtl(body.get("defaultTtl"));
         } catch (IllegalArgumentException e) {
-            return errorResponse(400, "BadRequest", e.getMessage());
+            throw new Refusal(400, "BadRequest", e.getMessage());
         }
 
         Instant now  = Instant.now();
@@ -463,8 +512,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         coll.put("_etag", quoted(etag));
         coll.put("_ts",   now.getEpochSecond());
 
-        store.put(key, stored(key, coll, now, etag));
-        return cosmosResponse(coll, Response.Status.OK, etag, "dbs/" + dbId);
+        StoredObject stored = stored(found.key(), coll, now, etag);
+        store.put(found.key(), stored);
+        return stored;
     }
 
     /**
@@ -622,17 +672,125 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    private synchronized Response deleteContainer(AzureRequest req, String dbId, String collId) {
-        String key = collKey(req.accountName(), dbId, collId);
-        if (store.get(key).isEmpty()) return notFound(collId);
+    private Response deleteContainer(AzureRequest req, String dbId, String collId) {
+        return dropContainer(req.accountName(), dbId, collId) ? Response.noContent().build() : notFound(collId);
+    }
 
-        store.scan(k -> k.startsWith(req.accountName() + K_DOC + dbId + "|" + collId + "|"))
-                .forEach(o -> store.delete(o.key()));
-        String scriptPrefix = scriptPrefix(req.accountName(), dbId, collId);
+    // -----------------------------------------------------------------------
+    // Account-keyed operations, shared with the Microsoft.DocumentDB management plane
+    // -----------------------------------------------------------------------
+
+    /**
+     * A write Cosmos DB refuses, thrown by the account-keyed operations. The data plane and the management plane
+     * each answer it in their own error envelope.
+     */
+    public static final class Refusal extends RuntimeException {
+        private final int status;
+        private final String code;
+
+        Refusal(int status, String code, String message) {
+            super(message, null, false, false);
+            this.status = status;
+            this.code = code;
+        }
+
+        public int status() {
+            return status;
+        }
+
+        public String code() {
+            return code;
+        }
+    }
+
+    /** What {@link #putContainer} wrote, and whether the container was new. */
+    public record ContainerWrite(Map<String, Object> container, boolean created) {
+    }
+
+    /** The database {@code dbId} of {@code account}, as the data plane answers it. */
+    public Optional<Map<String, Object>> database(String account, String dbId) {
+        return store.get(dbKey(account, dbId)).map(this::parseData);
+    }
+
+    /** The databases of {@code account}. */
+    public List<Map<String, Object>> databases(String account) {
+        String prefix = account + K_DB;
+        return store.scan(k -> k.startsWith(prefix) && !k.substring(prefix.length()).contains("|"))
+                .stream().map(this::parseData).collect(Collectors.toList());
+    }
+
+    /** The database {@code dbId} of {@code account}, created first when it does not exist. */
+    public synchronized Map<String, Object> ensureDatabase(String account, String dbId) {
+        return database(account, dbId).orElseGet(() -> parseData(insertDatabase(account, dbId)));
+    }
+
+    /** Deletes a database with its containers, documents and scripts; false when there was none. */
+    public synchronized boolean dropDatabase(String account, String dbId) {
+        String key = dbKey(account, dbId);
+        if (store.get(key).isEmpty()) {
+            return false;
+        }
+
+        store.scan(k -> k.startsWith(account + K_COLL + dbId + "|")).forEach(o -> store.delete(o.key()));
+        store.scan(k -> k.startsWith(account + K_DOC  + dbId + "|")).forEach(o -> store.delete(o.key()));
+        store.scan(k -> k.startsWith(account + K_LSN  + dbId + "|")).forEach(o -> store.delete(o.key()));
+        String scriptPrefix = scriptPrefix(account, dbId);
         store.scan(k -> k.startsWith(scriptPrefix)).forEach(o -> store.delete(o.key()));
-        store.delete(lsnKey(req.accountName(), dbId, collId));
         store.delete(key);
-        return Response.noContent().build();
+        return true;
+    }
+
+    /** The container {@code collId} of database {@code dbId}, as the data plane answers it. */
+    public Optional<Map<String, Object>> container(String account, String dbId, String collId) {
+        return store.get(collKey(account, dbId, collId)).map(this::parseData);
+    }
+
+    /** The containers of database {@code dbId}. */
+    public List<Map<String, Object>> containers(String account, String dbId) {
+        String prefix = account + K_COLL + dbId + "|";
+        return store.scan(k -> k.startsWith(prefix)).stream().map(this::parseData).collect(Collectors.toList());
+    }
+
+    /**
+     * Creates the container {@code definition} describes, or replaces the one of that id as the data plane's replace
+     * does. Refused with {@code 404} when the database does not exist and {@code 400} for an invalid definition or a
+     * changed partition key.
+     */
+    public synchronized ContainerWrite putContainer(String account, String dbId, Map<String, Object> definition) {
+        if (store.get(dbKey(account, dbId)).isEmpty()) {
+            throw new Refusal(404, "NotFound", "Database '" + dbId + "' was not found.");
+        }
+        String id = definition.get("id") instanceof String text ? text : null;
+        if (id == null || id.isBlank()) {
+            throw new Refusal(400, "BadRequest", "'id' is required.");
+        }
+        Optional<StoredObject> existing = store.get(collKey(account, dbId, id));
+        StoredObject written = existing.isPresent()
+                ? updateContainer(existing.get(), definition)
+                : insertContainer(account, dbId, id, definition);
+        return new ContainerWrite(parseData(written), existing.isEmpty());
+    }
+
+    /** Deletes a container with its documents and scripts; false when there was none. */
+    public synchronized boolean dropContainer(String account, String dbId, String collId) {
+        String key = collKey(account, dbId, collId);
+        if (store.get(key).isEmpty()) {
+            return false;
+        }
+
+        store.scan(k -> k.startsWith(account + K_DOC + dbId + "|" + collId + "|"))
+                .forEach(o -> store.delete(o.key()));
+        String scriptPrefix = scriptPrefix(account, dbId, collId);
+        store.scan(k -> k.startsWith(scriptPrefix)).forEach(o -> store.delete(o.key()));
+        store.delete(lsnKey(account, dbId, collId));
+        store.delete(key);
+        return true;
+    }
+
+    /** Deletes everything the data plane holds for {@code account}. */
+    public synchronized void dropAccount(String account) {
+        String prefix = account + "|";
+        store.scan(k -> k.startsWith(prefix)).forEach(o -> store.delete(o.key()));
     }
 
     // -----------------------------------------------------------------------

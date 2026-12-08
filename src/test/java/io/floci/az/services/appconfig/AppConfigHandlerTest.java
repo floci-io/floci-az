@@ -12,6 +12,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.nullValue;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -79,6 +80,50 @@ public class AppConfigHandlerTest {
                 .then().statusCode(200)
                 .body("items", hasSize(1))
                 .body("items[0].key", is("prod1"));
+    }
+
+    @Test
+    void keyAndLabelFiltersSupportListsAndWildcards() {
+        putKv("svc:url", null, "{\"value\":\"base\"}");
+        putKv("svc:url", "dev", "{\"value\":\"d\"}");
+        putKv("svc:url", "prod", "{\"value\":\"p\"}");
+        putKv("svc:url", "prod-eu", "{\"value\":\"pe\"}");
+        putKv("svc:timeout", null, "{\"value\":\"30\"}");
+
+        // Label prefix → prod and prod-eu
+        given().queryParam("key", "svc:*").queryParam("label", "prod*")
+                .when().get(BASE + "/kv" + API)
+                .then().statusCode(200)
+                .body("items.label", containsInAnyOrder("prod", "prod-eu"));
+
+        // Label list with "no label" (\0, sent as %00) → prod plus the two unlabeled settings
+        given().queryParam("key", "svc:*").queryParam("label", "prod,\0")
+                .when().get(BASE + "/kv" + API)
+                .then().statusCode(200)
+                .body("items", hasSize(3));
+
+        // Key list → both keys
+        given().queryParam("key", "svc:url,svc:timeout").queryParam("label", "\0")
+                .when().get(BASE + "/kv" + API)
+                .then().statusCode(200)
+                .body("items.key", containsInAnyOrder("svc:url", "svc:timeout"));
+    }
+
+    @Test
+    void keyFilterUnescapesReservedCharacters() {
+        putKv("a,b", null, "{\"value\":\"comma\"}");
+        putKv("star*", null, "{\"value\":\"star\"}");
+        putKv("starry", null, "{\"value\":\"other\"}");
+
+        given().queryParam("key", "a\\,b")
+                .when().get(BASE + "/kv" + API)
+                .then().statusCode(200)
+                .body("items.key", containsInAnyOrder("a,b"));
+
+        given().queryParam("key", "star\\*")
+                .when().get(BASE + "/kv" + API)
+                .then().statusCode(200)
+                .body("items.key", containsInAnyOrder("star*"));
     }
 
     @Test

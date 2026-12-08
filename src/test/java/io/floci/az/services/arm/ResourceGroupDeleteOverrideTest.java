@@ -164,6 +164,28 @@ class ResourceGroupDeleteOverrideTest {
             .then().statusCode(201);
     }
 
+    /** A Cosmos DB account is listed with its group and deleted with it, its data-plane databases too. */
+    @Test
+    void theCascadeDeletesACosmosAccountWithItsDataPlaneDatabases() {
+        String cosmosApi = "?api-version=2024-05-15";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-cosmos") + API).then().statusCode(201);
+        String account = group("rg-cosmos") + "/providers/Microsoft.DocumentDB/databaseAccounts/cascade-cosmos";
+        json("{\"location\":\"eastus\",\"properties\":{\"databaseAccountOfferType\":\"Standard\"}}")
+            .when().put(account + cosmosApi).then().statusCode(200);
+        json("{\"properties\":{\"resource\":{\"id\":\"shop\"}}}")
+            .when().put(account + "/sqlDatabases/shop" + cosmosApi).then().statusCode(200);
+        given().when().get("/cascade-cosmos-cosmos/dbs/shop").then().statusCode(200);
+
+        given().when().get(group("rg-cosmos") + "/resources" + API)
+            .then().statusCode(200)
+            .body("value.id", hasItem(account));
+
+        given().when().delete(group("rg-cosmos") + API).then().statusCode(202);
+
+        given().when().get(account + cosmosApi).then().statusCode(404);
+        given().when().get("/cascade-cosmos-cosmos/dbs/shop").then().statusCode(404);
+    }
+
     /**
      * An IoT hub is listed with its group and deleted with it, its devices too, and its global name is free again: a
      * hub created again under the name has an empty registry.

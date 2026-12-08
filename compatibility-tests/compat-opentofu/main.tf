@@ -747,6 +747,51 @@ output "iothub_owner_primary_key" {
   sensitive = true
 }
 
+# The account's data plane is served at {endpoint}, i.e. /floci-test-cosmos-cosmos/ on floci-az; its database and
+# container are the data plane's own. azurerm waits 30 s after the account PUT before it polls, whatever the answer.
+resource "azurerm_cosmosdb_account" "cosmos" {
+  name                = "floci-test-cosmos"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  offer_type          = "Standard"
+  kind                = "GlobalDocumentDB"
+  tags                = { env = "floci-test" }
+
+  consistency_policy {
+    consistency_level = "Session"
+  }
+
+  geo_location {
+    location          = azurerm_resource_group.rg.location
+    failover_priority = 0
+  }
+}
+
+resource "azurerm_cosmosdb_sql_database" "cosmos" {
+  name                = "floci-db"
+  resource_group_name = azurerm_resource_group.rg.name
+  account_name        = azurerm_cosmosdb_account.cosmos.name
+}
+
+resource "azurerm_cosmosdb_sql_container" "cosmos" {
+  name                = "floci-items"
+  resource_group_name = azurerm_resource_group.rg.name
+  account_name        = azurerm_cosmosdb_account.cosmos.name
+  database_name       = azurerm_cosmosdb_sql_database.cosmos.name
+  partition_key_path  = "/category"
+  throughput          = 400
+  default_ttl         = 3600
+}
+
+output "cosmos_endpoint" {
+  value = azurerm_cosmosdb_account.cosmos.endpoint
+}
+
+output "cosmos_primary_key" {
+  value     = azurerm_cosmosdb_account.cosmos.primary_key
+  sensitive = true
+}
+
 resource "azurerm_servicebus_namespace" "sb" {
   name                = "floci-test-sbns"
   location            = azurerm_resource_group.rg.location
@@ -923,4 +968,25 @@ resource "azurerm_eventhub_namespace" "eh" {
 output "eventhub_namespace_connection_string" {
   value     = azurerm_eventhub_namespace.eh.default_primary_connection_string
   sensitive = true
+}
+
+# An event subscription on the system topic, delivering blob-created events to the storage queue. floci-az raises
+# no events, so nothing is delivered; azurerm still writes it, reads it back (with getFullUrl, which answers 400 for
+# a destination other than a WebHook) and a plan after apply checks it. The destination is the storage queue rather
+# than the Service Bus topic because the Service Bus namespace is destroyed by an earlier test, which would take the
+# subscription with it.
+resource "azurerm_eventgrid_system_topic_event_subscription" "sts" {
+  name                 = "floci-test-systopic-sub"
+  system_topic         = azurerm_eventgrid_system_topic.st.name
+  resource_group_name  = azurerm_resource_group.rg.name
+  included_event_types = ["Microsoft.Storage.BlobCreated"]
+
+  storage_queue_endpoint {
+    storage_account_id = azurerm_storage_account.sa.id
+    queue_name         = azurerm_storage_queue.sq.name
+  }
+
+  subject_filter {
+    subject_begins_with = "/blobServices/default/containers/uploads/"
+  }
 }

@@ -86,6 +86,12 @@ class SubscriptionWideListTest {
     }
 
     @Test
+    void cosmosAccountsAreListedAcrossTheSubscription() {
+        assertListedAcrossGroups("Microsoft.DocumentDB/databaseAccounts", "2024-05-15",
+            "{\"location\":\"eastus\",\"properties\":{\"databaseAccountOfferType\":\"Standard\"}}", "wide-cosmos");
+    }
+
+    @Test
     void logAnalyticsWorkspacesAreListedAcrossTheSubscription() {
         assertListedAcrossGroups("Microsoft.OperationalInsights/workspaces", "2022-10-01",
             "{\"location\":\"eastus\"}", "wide-ws");

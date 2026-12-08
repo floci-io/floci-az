@@ -146,6 +146,10 @@ floci-az:
     #                               # Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS
     #                               # request no current account key signed (403 AuthenticationFailed);
     #                               # Queue and Table also refuse a SAS outside its start and expiry time
+    # strict-diagnostic-settings: true # FLOCI_AZ_PARITY_OVERRIDES_STRICT_DIAGNOSTIC_SETTINGS; default on from strict.
+    #                               # A diagnostic setting with a category its scope does not offer, retention,
+    #                               # or a data sink another setting of the resource uses for the same category
+    #                               # is refused as Azure refuses it
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound
@@ -250,7 +254,7 @@ floci-az:
           # image: scylladb/scylla:6.2
         gremlin:
           enabled: false
-          # image: tinkerpop/gremlin-server
+          # image: tinkerpop/gremlin-server:3.7.8
         table:
           enabled: false
           # Embedded
