@@ -29,6 +29,137 @@ class NetworkHandlerTest {
     }
 
     @Test
+    @DisplayName("A public IP with a domainNameLabel returns dnsSettings.fqdn in its location's cloudapp zone")
+    void publicIpDomainNameLabelGetsFqdn() {
+        String body = """
+                {
+                  "location": "East US",
+                  "sku": {"name": "Standard"},
+                  "properties": {
+                    "publicIPAllocationMethod": "Static",
+                    "dnsSettings": {"domainNameLabel": "mylabel123", "fqdn": "sent.by.client"}
+                  }
+                }
+                """;
+        given().contentType("application/json").body(body)
+                .when().put(BASE + "/publicIPAddresses/pip1" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.domainNameLabel", equalTo("mylabel123"))
+                .body("properties.dnsSettings.fqdn", equalTo("mylabel123.eastus.cloudapp.azure.com"));
+
+        given().when().get(BASE + "/publicIPAddresses/pip1" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.fqdn", equalTo("mylabel123.eastus.cloudapp.azure.com"));
+
+        // Dropping the label drops the name: no stale fqdn survives the update.
+        given().contentType("application/json")
+                .body("""
+                        {"location": "eastus", "properties": {"publicIPAllocationMethod": "Static",
+                          "dnsSettings": {"fqdn": "mylabel123.eastus.cloudapp.azure.com"}}}
+                        """)
+                .when().put(BASE + "/publicIPAddresses/pip1" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.fqdn", Matchers.nullValue());
+    }
+
+    @Test
+    @DisplayName("A public IP with a blank location gets no fqdn")
+    void publicIpWithBlankLocationHasNoFqdn() {
+        given().contentType("application/json")
+                .body("""
+                        {"location": "   ", "properties": {"publicIPAllocationMethod": "Static",
+                          "dnsSettings": {"domainNameLabel": "blankloc"}}}
+                        """)
+                .when().put(BASE + "/publicIPAddresses/pip-blank" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.domainNameLabel", equalTo("blankloc"))
+                .body("properties.dnsSettings.fqdn", Matchers.nullValue());
+    }
+
+    @Test
+    @DisplayName("A scoped domainNameLabel gets a hash, shared within its tenant, subscription or resource group")
+    void scopedDomainNameLabelGetsAHashPerScope() {
+        String tenant1 = scopedFqdn(RG, "t1", "TenantReuse");
+        String tenant2 = scopedFqdn("other-rg-net", "t2", "TenantReuse");
+        String sub1 = scopedFqdn(RG, "s1", "SubscriptionReuse");
+        String sub2 = scopedFqdn("other-rg-net", "s2", "SubscriptionReuse");
+        String rg1 = scopedFqdn(RG, "r1", "ResourceGroupReuse");
+        String rg2 = scopedFqdn(RG, "r2", "ResourceGroupReuse");
+        String rgOther = scopedFqdn("other-rg-net", "r3", "ResourceGroupReuse");
+
+        org.junit.jupiter.api.Assertions.assertTrue(
+                tenant1.matches("scoped\\.[a-z]{16}\\.eastus\\.sysgen\\.cloudapp\\.azure\\.com"), tenant1);
+        org.junit.jupiter.api.Assertions.assertEquals(tenant1, tenant2);
+        org.junit.jupiter.api.Assertions.assertEquals(sub1, sub2);
+        org.junit.jupiter.api.Assertions.assertEquals(rg1, rg2);
+        org.junit.jupiter.api.Assertions.assertNotEquals(rg1, rgOther);
+        org.junit.jupiter.api.Assertions.assertNotEquals(tenant1, sub1);
+        org.junit.jupiter.api.Assertions.assertNotEquals(sub1, rg1);
+
+        // Another subscription of the same tenant: the tenant's hash, a subscription hash of its own.
+        org.junit.jupiter.api.Assertions.assertEquals(tenant1, scopedFqdnIn("other-sub-net", RG, "t3", "TenantReuse"));
+        org.junit.jupiter.api.Assertions.assertNotEquals(sub1,
+                scopedFqdnIn("other-sub-net", RG, "s3", "SubscriptionReuse"));
+    }
+
+    @Test
+    @DisplayName("A NoReuse label gets its own hash, kept across updates and new after the IP is recreated")
+    void noReuseDomainNameLabelHashIsPerPublicIp() {
+        String first = scopedFqdn(RG, "n1", "NoReuse");
+        String other = scopedFqdn(RG, "n2", "NoReuse");
+        org.junit.jupiter.api.Assertions.assertTrue(
+                first.matches("scoped\\.[a-z]{16}\\.eastus\\.sysgen\\.cloudapp\\.azure\\.com"), first);
+        org.junit.jupiter.api.Assertions.assertNotEquals(first, other);
+
+        org.junit.jupiter.api.Assertions.assertEquals(first, scopedFqdn(RG, "n1", "NoReuse"));
+
+        given().when().delete(BASE + "/publicIPAddresses/n1" + API).then().statusCode(Matchers.oneOf(200, 202, 204));
+        org.junit.jupiter.api.Assertions.assertNotEquals(first, scopedFqdn(RG, "n1", "NoReuse"));
+    }
+
+    @Test
+    @DisplayName("A domainNameLabelScope outside Azure's four gets no fqdn")
+    void unknownDomainNameLabelScopeHasNoFqdn() {
+        given().contentType("application/json")
+                .body(scopedBody("SomethingElse"))
+                .when().put(BASE + "/publicIPAddresses/pip-odd" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.domainNameLabelScope", equalTo("SomethingElse"))
+                .body("properties.dnsSettings.fqdn", Matchers.nullValue());
+    }
+
+    private static String scopedBody(String scope) {
+        return """
+                {"location": "eastus", "properties": {"publicIPAllocationMethod": "Static",
+                  "dnsSettings": {"domainNameLabel": "scoped", "domainNameLabelScope": "%s"}}}
+                """.formatted(scope);
+    }
+
+    private static String scopedFqdn(String rg, String name, String scope) {
+        return scopedFqdnIn(SUB, rg, name, scope);
+    }
+
+    private static String scopedFqdnIn(String sub, String rg, String name, String scope) {
+        String base = "/subscriptions/" + sub + "/resourceGroups/" + rg + "/providers/Microsoft.Network";
+        return given().contentType("application/json").body(scopedBody(scope))
+                .when().put(base + "/publicIPAddresses/" + name + API)
+                .then().statusCode(200)
+                .extract().path("properties.dnsSettings.fqdn");
+    }
+
+    @Test
+    @DisplayName("A public IP without dnsSettings gets none")
+    void publicIpWithoutDnsSettingsHasNoFqdn() {
+        given().contentType("application/json")
+                .body("""
+                        {"location": "westus", "properties": {"publicIPAllocationMethod": "Static"}}
+                        """)
+                .when().put(BASE + "/publicIPAddresses/pip2" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings", Matchers.nullValue());
+    }
+
+    @Test
     void virtualNetworkLifecycleAndSubnetListing() {
         String vnetBody = """
                 {
