@@ -269,7 +269,8 @@ public class BlobAccessGate {
     /**
      * Azure lets an anonymous caller read a blob in a container whose level is {@code blob} or {@code container},
      * and read the container's properties or list its blobs only at {@code container}. Everything else, including
-     * any write and any sub-resource ({@code comp}) of a blob, is refused.
+     * any write and a blob's sub-resources ({@code comp}) other than its metadata and committed block list, is
+     * refused.
      */
     private static Optional<Response> anonymousRefusal(AzureRequest request, String container, String blob,
                                                        Function<String, Optional<String>> publicLevel) {
@@ -285,13 +286,33 @@ public class BlobAccessGate {
         }
         Map<String, String> query = request.queryParams();
         if (blob != null) {
-            return query.get("comp") == null ? Optional.empty() : Optional.of(authorizationFailure());
+            return anonymousBlobReadRefusal(query);
         }
         if (!"container".equals(level.get()) || !"container".equals(query.get("restype"))) {
             return Optional.of(authorizationFailure());
         }
         String comp = query.get("comp");
         if (comp == null || "list".equals(comp)) {
+            return Optional.empty();
+        }
+        return Optional.of(authorizationFailure());
+    }
+
+    /**
+     * The blob reads an anonymous caller may make in a public container: Get Blob and Get Blob Properties (no
+     * {@code comp}), Get Blob Metadata, and Get Block List for the committed list only, which is all Learn's Get Block
+     * List page lets an anonymous request return. Tags and every other sub-resource stay refused.
+     */
+    private static Optional<Response> anonymousBlobReadRefusal(Map<String, String> query) {
+        String comp = query.get("comp");
+        if (comp == null || "metadata".equals(comp)) {
+            return Optional.empty();
+        }
+        if (!"blocklist".equals(comp)) {
+            return Optional.of(authorizationFailure());
+        }
+        String listType = query.get("blocklisttype");
+        if (listType == null || "committed".equalsIgnoreCase(listType)) {
             return Optional.empty();
         }
         return Optional.of(authorizationFailure());

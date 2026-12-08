@@ -301,7 +301,7 @@ back what either plane set, whether or not the switch is on; only the refusals d
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
 | none (private) | nothing |
-| `blob` | a blob's content and properties (no `comp`) |
+| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only) |
 | `container` | as `blob`, plus the container's properties and List Blobs |
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
