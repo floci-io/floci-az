@@ -340,6 +340,11 @@ floci-az:
       mocked: true          # true = ARM state only. false = run revision replicas in Docker
       dns-suffix: azurecontainerapps.io
       ingress-timeout-seconds: 60
+    app-service:
+      enabled: true
+      mocked: true          # true = ARM state only. false = run DOCKER|<image> sites in Docker, on their defaultHostName
+      start-timeout-seconds: 60
+      request-timeout-seconds: 230
     vm:
       enabled: true
       mocked: true          # true = no Docker; VMs are pure ARM state. false = back VMs with containers (phase 2)

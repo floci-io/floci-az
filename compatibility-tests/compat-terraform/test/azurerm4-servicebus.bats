@@ -111,3 +111,32 @@ setup() {
     run arm_get "subscriptions/${SUB_ID}/providers/Microsoft.CognitiveServices/locations/eastus/resourceGroups/floci-test-aoai4-rg/deletedAccounts/floci-test-aoai4?api-version=2026-03-01"
     assert_failure
 }
+
+@test "azurerm 4.x: the container web app reads back its image, command, settings and connection string" {
+    local site="subscriptions/${SUB_ID}/resourceGroups/floci-test-web4-rg/providers/Microsoft.Web/sites/floci-test-web4"
+    run arm_get "${site}/config/web?api-version=2023-12-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.linuxFxVersion')" "DOCKER|index.docker.io/hashicorp/http-echo:latest"
+    assert_equal "$(echo "$output" | jq -r '.properties.appCommandLine')" "-listen=:5678 -text=hello-from-floci-test-web4"
+
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/${site}/config/appsettings/list?api-version=2023-12-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.WEBSITES_PORT')" "5678"
+
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/${site}/config/connectionstrings/list?api-version=2023-12-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.orders.type')" "SQLAzure"
+}
+
+# The emulator runs with app-service.mocked=false, so the first request pulls and starts the site's image.
+@test "azurerm 4.x: the container web app answers on its default hostname" {
+    run terraform -chdir="$TF_DIR/azurerm4" output -raw web4_default_hostname
+    assert_success
+    assert_output "floci-test-web4.azurewebsites.net"
+
+    run curl -sf --max-time 300 -H "Host: floci-test-web4.azurewebsites.net" "${FLOCI_AZ_ENDPOINT}/"
+    assert_success
+    assert_output --partial "hello-from-floci-test-web4"
+}

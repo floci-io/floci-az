@@ -38,12 +38,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Microsoft.Web's management plane: sites and their {@code config/web}, ARM shells that provision a Function App in
- * {@link FunctionsServiceHandler} when the site carries a {@code linuxFxVersion}, the site's other
- * {@code config/{name}} documents (app settings, storage mounts, logs and the rest), and App Service plans
- * ({@code serverFarms}), the last two stored ARM documents with no runtime behind them. Reached through
- * {@code ArmHandler}'s provider lane, inside the ARM request gate, which owns each site name ({@link WebArmSurface})
- * before a PUT gets here.
+ * Microsoft.Web's management plane: sites and their {@code config/web}, which provision a Function App in
+ * {@link FunctionsServiceHandler} when the site's {@code linuxFxVersion} names a code stack, or are run by
+ * {@link WebSiteHostHandler} on their hostname when it names a container image, the site's other
+ * {@code config/{name}} documents (app settings and connection strings, which a container site runs with, storage
+ * mounts, logs and the rest), and App Service plans ({@code serverFarms}), which have no runtime behind them. Reached
+ * through {@code ArmHandler}'s provider lane, inside the ARM request gate, which owns each site name
+ * ({@link WebArmSurface}) before a PUT gets here.
  *
  * <p>Sites are one {@link ArmResourceStore} of the ARM documents responses return, over the {@value #STORE} backend,
  * keyed by canonical id, so a path that differs only in case addresses the one site and the casing of its first PUT
@@ -143,12 +144,14 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     private final Object siteWrites = new Object();
     private final GlobalNameRegistry names;
     private final FunctionsServiceHandler functionsHandler;
+    private final WebSiteRuntimeManager runtime;
 
     private final CloudDefaults defaults;
 
     @Inject
     public WebArmService(StorageFactory storageFactory, GlobalNameRegistry names,
                          FunctionsServiceHandler functionsHandler,
+                         WebSiteRuntimeManager runtime,
                          CloudDefaults defaults) {
         this.defaults = defaults;
         this.sites = ArmResourceStore.create(storageFactory, STORE, SITE_TYPE, documentType(), WebArmService::idOf,
@@ -161,6 +164,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             documentType(), WebArmService::idOf, key -> false);
         this.names = names;
         this.functionsHandler = functionsHandler;
+        this.runtime = runtime;
     }
 
     @SuppressWarnings("unchecked")
@@ -271,6 +275,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
                     siteConfigs.under(id).forEach(config -> siteConfigs.delete(config.id()));
                     publishingPolicies.under(id).forEach(policy -> publishingPolicies.delete(policy.id()));
                 }
+                runtime.stop(id);
                 yield Response.ok().build();
             }
             default       -> Response.status(405).build();
@@ -659,8 +664,12 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             "code", "InvalidLinuxFxVersion", "message", e.getMessage()))).build();
     }
 
+    /**
+     * Provisions the site's Function App for a code stack ({@code Python|3.12} and the like). A container site
+     * ({@code DOCKER|<image>}) has none: {@link WebSiteHostHandler} runs its image instead.
+     */
     private void syncFunctionApp(String siteName, String linuxFxVersion) {
-        if (linuxFxVersion == null || linuxFxVersion.isBlank()) {
+        if (linuxFxVersion == null || linuxFxVersion.isBlank() || WebSiteContainer.isContainerSite(linuxFxVersion)) {
             return;
         }
         String runtime = FunctionRuntime.runtimeFromLinuxFxVersion(linuxFxVersion);
@@ -883,8 +892,47 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             && sites.get(owner).filter(stored -> name.equalsIgnoreCase(nameOf(stored.value()))).isPresent();
     }
 
+    // ── Hosting ─────────────────────────────────────────────────────────────
+
+    /**
+     * The site that owns {@code siteName} in {@code cloud}, as {@link WebSiteHostHandler} hosts it; empty when no site
+     * does. A site's {@code enabled: false} stops it, as in Azure.
+     */
+    Optional<HostedSite> hostedSite(CloudProfile cloud, String siteName) {
+        return names.owner(cloud, CloudSuffix.WEB, siteName)
+            .flatMap(sites::get)
+            .map(stored -> hostedSite(ArmResourceId.parse(idOf(stored.value())).orElseThrow(), stored.value()));
+    }
+
+    private HostedSite hostedSite(ArmResourceId id, Map<String, Object> site) {
+        Map<String, Object> properties = ArmJson.cast(site.get("properties"));
+        Map<String, Object> siteConfig = ArmJson.cast(properties.get("siteConfig"));
+        Map<String, String> appSettings = new LinkedHashMap<>();
+        storedProperties(id, "appsettings").forEach((name, value) ->
+            appSettings.put(name, value == null ? "" : String.valueOf(value)));
+        Map<String, HostedSite.ConnectionString> connectionStrings = new LinkedHashMap<>();
+        storedProperties(id, "connectionstrings").forEach((name, value) -> {
+            Map<String, Object> connection = value instanceof Map<?, ?> entry ? ArmJson.cast(entry) : Map.of();
+            connectionStrings.put(name, new HostedSite.ConnectionString(
+                ArmJson.string(connection, "value", ""), ArmJson.string(connection, "type", "Custom")));
+        });
+        return new HostedSite(id, nameOf(site), String.valueOf(site.get("location")),
+            !Boolean.FALSE.equals(properties.get("enabled")),
+            ArmJson.string(siteConfig, "linuxFxVersion", null), ArmJson.string(siteConfig, "appCommandLine", null),
+            appSettings, connectionStrings);
+    }
+
+    private Map<String, Object> storedProperties(ArmResourceId siteId, String configName) {
+        return siteConfigs.get(siteConfigId(siteId, configName))
+            .map(stored -> stored.value().get("properties"))
+            .filter(Map.class::isInstance)
+            .map(ArmJson::cast)
+            .orElseGet(Map::of);
+    }
+
     @Override
     public void clear() {
+        runtime.stopAll();
         sites.clear();
         serverFarms.clear();
         siteConfigs.clear();

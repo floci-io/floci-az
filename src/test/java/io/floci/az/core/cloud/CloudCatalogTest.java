@@ -39,7 +39,7 @@ class CloudCatalogTest {
             ".vault.azure.net", ".managedhsm.azure.net", ".communication.azure.com", ".blob.core.windows.net",
             ".dfs.core.windows.net", ".queue.core.windows.net", ".table.core.windows.net", ".servicebus.windows.net",
             ".service.signalr.net", ".azurecontainerapps.io", ".azurecr.io", ".search.windows.net",
-            ".azure-devices.net");
+            ".azure-devices.net", ".azurewebsites.net");
 
     @Test
     void theThreeCloudsLoadPublicFirst() {

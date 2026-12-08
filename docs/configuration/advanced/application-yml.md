@@ -119,6 +119,11 @@ floci-az:
       mocked: true
       dns-suffix: azurecontainerapps.io
       ingress-timeout-seconds: 60
+    app-service:
+      enabled: true
+      mocked: true
+      start-timeout-seconds: 60
+      request-timeout-seconds: 230
     search:
       enabled: true
       engine:
@@ -165,6 +170,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_BLOB_HIERARCHICAL_NAMESPACE_ACCOUNTS` | `devstoreaccount1` | Comma-separated accounts with hierarchical namespace enabled by default |
 | `FLOCI_AZ_SERVICES_APP_CONFIG_ENABLED` | `true` | Enable/disable App Configuration |
 | `FLOCI_AZ_SERVICES_CONTAINER_APPS_MOCKED` | `true` | Keep Container Apps ARM state without Docker runtimes |
+| `FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED` | `true` | Keep App Service sites as ARM state without running their containers |
 | `FLOCI_AZ_SERVICES_FUNCTIONS_CODE_PATH` | `~/.floci-az/functions` | Function code directory |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_ENABLED` | `true` | Run Azure AI Search queries in the Solr sidecar; `false` never pulls or starts it, and searches answer `503` |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_IMAGE` | `solr:10.1.0-slim` | Solr image of the AI Search sidecar |
