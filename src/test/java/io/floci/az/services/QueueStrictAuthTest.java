@@ -217,6 +217,51 @@ class QueueStrictAuthTest {
     }
 
     @Test
+    void aServiceSasOutsideItsTimeWindowIsRefused() {
+        createQueue("svc-window-q");
+        putMessage("svc-window-q", DEV_KEY).then().statusCode(201);
+        String queue = "/" + ENDPOINT + "/svc-window-q/messages";
+        String soon = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(queueSas("svc-window-q", "p", "", past)).get(queue)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("svc-window-q", "p", soon, later)).get(queue)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("svc-window-q", "p", past, later)).get(queue)
+                .then().statusCode(200).body(containsString("hello"));
+    }
+
+    @Test
+    void aStoredPolicyThatHasNotStartedIsRefused() {
+        createQueue("start-q");
+        putMessage("start-q", DEV_KEY).then().statusCode(201);
+        String queue = "/" + ENDPOINT + "/start-q/messages";
+        String soon = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        setAcl("start-q", "p1", soon);
+        given().queryParams(storedPolicySas("start-q", "p1")).get(queue)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        setAcl("start-q", "p1", past);
+        given().queryParams(storedPolicySas("start-q", "p1")).get(queue).then().statusCode(200);
+    }
+
+    @Test
+    void aSasCannotRepeatAFieldItsStoredPolicySets() {
+        createQueue("both-q");
+        putMessage("both-q", DEV_KEY).then().statusCode(201);
+        setAcl("both-q", "p1");
+        String queue = "/" + ENDPOINT + "/both-q/messages";
+        String later = Instant.now().plusSeconds(1800).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(storedPolicySas("both-q", "p1", "", later)).get(queue)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(storedPolicySas("both-q", "p1")).get(queue).then().statusCode(200);
+    }
+
+    @Test
     void anAccountSasOutsideItsTimeWindowIsRefused() {
         createQueue("window-q");
         String queue = "/" + ENDPOINT + "/window-q/messages";
@@ -243,10 +288,16 @@ class QueueStrictAuthTest {
 
     /** Sets the queue's ACL to one policy {@code id}: read and process, valid for an hour. */
     private static void setAcl(String queue, String id) {
+        setAcl(queue, id, "");
+    }
+
+    /** Sets the queue's ACL to one policy {@code id}: read and process, starting at {@code start} unless empty. */
+    private static void setAcl(String queue, String id, String start) {
         String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String startElement = start.isEmpty() ? "" : "<Start>" + start + "</Start>";
         String xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers><SignedIdentifier><Id>" + id
-                + "</Id><AccessPolicy><Expiry>" + expiry + "</Expiry><Permission>rp</Permission></AccessPolicy>"
-                + "</SignedIdentifier></SignedIdentifiers>";
+                + "</Id><AccessPolicy>" + startElement + "<Expiry>" + expiry
+                + "</Expiry><Permission>rp</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>";
         signed("PUT", "/" + queue, Map.of("comp", "acl"), xml.getBytes(StandardCharsets.UTF_8), DEV_KEY)
                 .put("/" + ENDPOINT + "/" + queue + "?comp=acl").then().statusCode(204);
     }
@@ -298,8 +349,27 @@ class QueueStrictAuthTest {
 
     /** A queue service SAS that takes its permissions and expiry from stored policy {@code id}. */
     private static Map<String, String> storedPolicySas(String queue, String id) {
-        String stringToSign = String.join("\n", "", "", "", "/queue/" + ACCOUNT + "/" + queue, id, "", "", VERSION);
-        return Map.of("sv", VERSION, "si", id, "sig", hmac(DEV_KEY, stringToSign));
+        return storedPolicySas(queue, id, "", "");
+    }
+
+    /** A queue service SAS naming stored policy {@code id} that also sets a start or expiry unless empty. */
+    private static Map<String, String> storedPolicySas(String queue, String id, String start, String expiry) {
+        String stringToSign = String.join("\n", "", start, expiry, "/queue/" + ACCOUNT + "/" + queue, id, "", "",
+                VERSION);
+        Map<String, String> query = new HashMap<>(Map.of("sv", VERSION, "si", id, "st", start, "se", expiry,
+                "sig", hmac(DEV_KEY, stringToSign)));
+        query.values().removeIf(String::isEmpty);
+        return query;
+    }
+
+    /** A queue service SAS with {@code permissions}; an empty {@code start} leaves it out. */
+    private static Map<String, String> queueSas(String queue, String permissions, String start, String expiry) {
+        String stringToSign = String.join("\n", permissions, start, expiry, "/queue/" + ACCOUNT + "/" + queue, "",
+                "", "", VERSION);
+        Map<String, String> query = new HashMap<>(Map.of("sv", VERSION, "sp", permissions, "st", start,
+                "se", expiry, "sig", hmac(DEV_KEY, stringToSign)));
+        query.values().removeIf(String::isEmpty);
+        return query;
     }
 
     @Test

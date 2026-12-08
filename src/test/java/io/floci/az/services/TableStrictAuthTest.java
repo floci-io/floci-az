@@ -236,6 +236,43 @@ class TableStrictAuthTest {
     }
 
     @Test
+    void aServiceSasOutsideItsTimeWindowIsRefused() {
+        createTable("svcwindow");
+        String soon = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(serviceSas("svcwindow", "r", "", past)).get(BASE + "/svcwindow")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(serviceSas("svcwindow", "r", soon, hourFromNow())).get(BASE + "/svcwindow")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(serviceSas("svcwindow", "r", past, hourFromNow())).get(BASE + "/svcwindow")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void aStoredPolicyThatHasNotStartedIsRefused() {
+        createTable("policystart");
+        String soon = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        setPolicy("policystart", "p1", soon);
+        given().queryParams(storedPolicySas("policystart", "p1")).get(BASE + "/policystart")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        setPolicy("policystart", "p1", past);
+        given().queryParams(storedPolicySas("policystart", "p1")).get(BASE + "/policystart").then().statusCode(200);
+    }
+
+    @Test
+    void aSasCannotRepeatTheExpiryItsStoredPolicySets() {
+        createTable("policyboth");
+        setPolicy("policyboth", "p1", "");
+
+        given().queryParams(storedPolicySas("policyboth", "p1", hourFromNow())).get(BASE + "/policyboth")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(storedPolicySas("policyboth", "p1")).get(BASE + "/policyboth").then().statusCode(200);
+    }
+
+    @Test
     void aBatchDeleteIsCheckedAgainstThePathKeysItDeletes() {
         createTable("rangedel");
         insert("rangedel", "z", "r");
@@ -476,9 +513,35 @@ class TableStrictAuthTest {
 
     /** A table service SAS that takes its permissions and expiry from stored access policy {@code id}. */
     private static Map<String, String> storedPolicySas(String table, String id) {
-        String stringToSign = String.join("\n", "", "", "", "/table/" + ACCOUNT + "/" + table, id, "", "",
+        return storedPolicySas(table, id, "");
+    }
+
+    /** A table service SAS naming stored policy {@code id} that also sets its own expiry unless empty. */
+    private static Map<String, String> storedPolicySas(String table, String id, String expiry) {
+        String stringToSign = String.join("\n", "", "", expiry, "/table/" + ACCOUNT + "/" + table, id, "", "",
                 VERSION, "", "", "", "");
-        return Map.of("sv", VERSION, "tn", table, "si", id, "sig", hmac(DEV_KEY, stringToSign));
+        Map<String, String> query = new HashMap<>(Map.of("sv", VERSION, "tn", table, "si", id, "se", expiry,
+                "sig", hmac(DEV_KEY, stringToSign)));
+        query.values().removeIf(String::isEmpty);
+        return query;
+    }
+
+    /** A table service SAS with {@code permissions} and no key range; an empty {@code start} leaves it out. */
+    private static Map<String, String> serviceSas(String table, String permissions, String start, String expiry) {
+        String stringToSign = String.join("\n", permissions, start, expiry, "/table/" + ACCOUNT + "/" + table, "",
+                "", "", VERSION, "", "", "", "");
+        Map<String, String> query = new HashMap<>(Map.of("sv", VERSION, "tn", table, "sp", permissions,
+                "st", start, "se", expiry, "sig", hmac(DEV_KEY, stringToSign)));
+        query.values().removeIf(String::isEmpty);
+        return query;
+    }
+
+    /** Sets the table's ACL to one query policy {@code id}, starting at {@code start} unless empty. */
+    private static void setPolicy(String table, String id, String start) {
+        String startElement = start.isEmpty() ? "" : "<Start>" + start + "</Start>";
+        setAcl(table, "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers><SignedIdentifier><Id>" + id
+                + "</Id><AccessPolicy>" + startElement + "<Expiry>" + hourFromNow()
+                + "</Expiry><Permission>r</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>");
     }
 
     private static Map<String, String> accountSas(String services, String resourceTypes, String expiry, String key) {

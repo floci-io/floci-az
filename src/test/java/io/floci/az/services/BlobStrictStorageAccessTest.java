@@ -52,8 +52,9 @@ class BlobStrictStorageAccessTest {
             "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
     private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2025-01-05";
-    private static final String ARM_CONTAINERS = "/subscriptions/sub-strict/resourceGroups/rg-strict"
-            + "/providers/Microsoft.Storage/storageAccounts/" + ACCOUNT + "/blobServices/default/containers/";
+    private static final String ARM_ACCOUNT = "/subscriptions/sub-strict/resourceGroups/rg-strict"
+            + "/providers/Microsoft.Storage/storageAccounts/" + ACCOUNT;
+    private static final String ARM_CONTAINERS = ARM_ACCOUNT + "/blobServices/default/containers/";
     private static final String ARM_API = "?api-version=2023-01-01";
 
     @Inject
@@ -613,6 +614,108 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(201);
     }
 
+    @Test
+    void aServiceSasOutsideItsTimeWindowIsRefused() {
+        createContainer("svc-time", null);
+        putBlob("svc-time", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/svc-time/a.txt";
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+        String soon = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        given().queryParams(containerSas("svc-time", "r", "", past)).get(blob)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(containerSas("svc-time", "r", soon, later)).get(blob)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(containerSas("svc-time", "r", past, later)).get(blob)
+                .then().statusCode(200).body(equalTo("secret"));
+    }
+
+    @Test
+    void aStoredPolicyThatHasNotStartedIsRefused() {
+        createContainer("si-start", null);
+        putBlob("si-start", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/si-start/a.txt";
+        String past = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString();
+        String soon = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        setContainerPolicy("si-start", "p1", soon, later, "r");
+        given().queryParams(storedPolicySas("si-start", "p1")).get(blob)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+
+        setContainerPolicy("si-start", "p1", past, later, "r");
+        given().queryParams(storedPolicySas("si-start", "p1")).get(blob).then().statusCode(200);
+    }
+
+    @Test
+    void aSasCannotRepeatTheExpiryItsStoredPolicySets() {
+        createContainer("si-both", null);
+        putBlob("si-both", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/si-both/a.txt";
+        String later = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+
+        setContainerPolicy("si-both", "p1", "", later, "r");
+        given().queryParams(storedPolicySasWithExpiry("si-both", "p1", later)).get(blob)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(storedPolicySas("si-both", "p1")).get(blob).then().statusCode(200);
+    }
+
+    @Test
+    void aRenameNeedsAServiceSasVersionThatKnowsMove() {
+        createContainer("old-sv", null);
+        putBlob("old-sv", "old.txt", "moved");
+
+        given().queryParams(legacyContainerSas("old-sv", "m", "2019-12-12"))
+                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/old-sv/old.txt").put("/old-sv/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(legacyContainerSas("old-sv", "m", "2020-02-10"))
+                .header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/old-sv/old.txt").put("/old-sv/new.txt")
+                .then().statusCode(201);
+    }
+
+    @Test
+    void aRenameSourceWithoutASasIsCheckedWithTheRequestsSas() {
+        createContainer("nosig-ren", null);
+        putBlob("nosig-ren", "old.txt", "moved");
+        putBlob("nosig-ren", "other.txt", "kept");
+
+        given().queryParams(blobSas("nosig-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/nosig-ren/other.txt?foo=bar").put("/nosig-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(containerSas("nosig-ren", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/nosig-ren/old.txt?foo=bar").put("/nosig-ren/new.txt")
+                .then().statusCode(201);
+    }
+
+    @Test
+    void aMalformedRenameSourceIsTheHandlersBadRequest() {
+        createContainer("bad-ren", null);
+
+        given().queryParams(containerSas("bad-ren", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/bad-ren").put("/bad-ren/new.txt")
+                .then().statusCode(400).body(containsString("InvalidSourceUri"));
+    }
+
+    @Test
+    void anAccountThatDisallowsPublicAccessRefusesAnonymousReads() {
+        createContainer("no-pub", "container");
+        putBlob("no-pub", "a.txt", "hello");
+        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+        given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
+        signed("GET", "/no-pub/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/no-pub/a.txt")
+                .then().statusCode(200);
+    }
+
     /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */
     private static Map<String, String> accountSas(String resourceTypes, String permissions) {
         return accountSas(resourceTypes, permissions, "",
@@ -779,6 +882,48 @@ class BlobStrictStorageAccessTest {
         String stringToSign = String.join("\n", permissions, "", expiry, "/blob/" + ACCOUNT + "/" + container, "",
                 "", "", version, "c", "", "", "", "", "", "", "");
         return Map.of("sv", version, "sr", "c", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** A container service SAS (2020-12-06 layout) with {@code permissions}; an empty {@code start} leaves it out. */
+    private static Map<String, String> containerSas(String container, String permissions, String start,
+                                                    String expiry) {
+        String version = "2020-12-06";
+        String stringToSign = String.join("\n", permissions, start, expiry, "/blob/" + ACCOUNT + "/" + container,
+                "", "", "", version, "c", "", "", "", "", "", "", "");
+        Map<String, String> query = new HashMap<>(Map.of("sv", version, "sr", "c", "sp", permissions, "st", start,
+                "se", expiry, "sig", hmac(DEV_KEY, stringToSign)));
+        query.values().removeIf(String::isEmpty);
+        return query;
+    }
+
+    /**
+     * A container service SAS at a version before 2020-12-06, whose string to sign has no encryption scope field,
+     * valid for an hour.
+     */
+    private static Map<String, String> legacyContainerSas(String container, String permissions, String version) {
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", permissions, "", expiry, "/blob/" + ACCOUNT + "/" + container, "",
+                "", "", version, "c", "", "", "", "", "", "");
+        return Map.of("sv", version, "sr", "c", "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** A container service SAS naming stored policy {@code id} that also sets its own expiry. */
+    private static Map<String, String> storedPolicySasWithExpiry(String container, String id, String expiry) {
+        String version = "2020-12-06";
+        String stringToSign = String.join("\n", "", "", expiry, "/blob/" + ACCOUNT + "/" + container, id, "", "",
+                version, "c", "", "", "", "", "", "", "");
+        return Map.of("sv", version, "sr", "c", "si", id, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /** Set Container ACL with one policy {@code id}; an empty {@code start} leaves the Start element out. */
+    private static void setContainerPolicy(String container, String id, String start, String expiry,
+                                           String permission) {
+        String startElement = start.isEmpty() ? "" : "<Start>" + start + "</Start>";
+        byte[] acl = ("<SignedIdentifiers><SignedIdentifier><Id>" + id + "</Id><AccessPolicy>" + startElement
+                + "<Expiry>" + expiry + "</Expiry><Permission>" + permission
+                + "</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>").getBytes(StandardCharsets.UTF_8);
+        signed("PUT", "/" + container, Map.of("restype", "container", "comp", "acl"), acl, DEV_KEY)
+                .put("/" + ACCOUNT + "/" + container + "?restype=container&comp=acl").then().statusCode(200);
     }
 
     /** A directory service SAS ({@code sr=d}, depth 1, 2020-12-06 layout) with {@code permissions}, valid an hour. */
