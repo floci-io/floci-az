@@ -31,7 +31,12 @@ final class SearchSemantic {
     static final int RERANKED = 50;
     /** The highest reranker score. */
     static final double MAX_RERANKER_SCORE = 4;
-    /** The least {@code semanticMaxWaitInMilliseconds} Azure takes. */
+    /**
+     * The least {@code semanticMaxWaitInMilliseconds} Azure takes. The specs (2026-04-01 and 2026-10-01) give a
+     * {@code minimum} of 700, but Azure refuses 700 with "needs to be larger than 750", as recorded in .NET
+     * {@code SemanticSearchTests.SemanticMaxWaitOutOfRangeThrows} (api-version 2026-10-01):
+     * https://github.com/Azure/azure-sdk-assets/blob/net/search/Azure.Search.Documents_8d072f6f7c/net/sdk/search/Azure.Search.Documents/tests/SessionRecords/SemanticSearchTests/SemanticMaxWaitOutOfRangeThrows.json
+     */
     static final int MIN_MAX_WAIT = 750;
     /** The most answers a request may ask for. */
     static final int MAX_ANSWERS = 10;

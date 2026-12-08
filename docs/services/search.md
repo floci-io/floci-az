@@ -692,8 +692,11 @@ the integer types), in queries, in uploaded documents and in a vectorizer's answ
   The sort and the facets take the fused documents as each query admitted them, by the request's
   `filter` or its own `filterOverride`
 - **Filters.** `vectorFilterMode: preFilter` (the default) filters before the nearest neighbours are
-  found, `postFilter` after, so it may answer fewer than `k`. `strictPostFilter` is refused as Azure
-  refuses it in this api-version, with its recorded message. Azure's `postFilter` filters each shard's
+  found, `postFilter` after, so it may answer fewer than `k`. `strictPostFilter`, a preview mode, is
+  served from api-version `2025-08-01-preview`, the first preview whose spec lists it; a stable
+  api-version refuses it with Azure's recorded message (`2026-04-01`; `2026-10-01` no longer lists it).
+  It filters the global top `k`, which on one shard is what `postFilter` does, so the two answer alike
+  here. Azure's `postFilter` filters each shard's
   nearest neighbours before merging them; floci-az holds an index in one Solr collection, so it filters
   as a single-shard service does, and a selective filter with a small `k` can answer fewer documents
   than a multi-shard Azure service would
@@ -769,7 +772,8 @@ its most common words) the title, content and keyword fields hold, weighted 1, 2
 holds the words of the question ranks first; one that answers it in other words does not.
 
 Refused as recorded: a service whose `semanticSearch` is `disabled` (`400 FeatureNotSupportedInService`,
-`Semantic search is not enabled for this service.`), and a `semanticMaxWaitInMilliseconds` under 750
+`Semantic search is not enabled for this service.`), and a `semanticMaxWaitInMilliseconds` under 750 (the
+spec's minimum is 700, but Azure refuses 700 as recorded)
 (`400 InvalidRequestParameter`). An `$orderby`, which Learn says Azure answers with a 400 under
 semantic ranking, a missing or unknown configuration and an `answers` or `captions`
 value outside the syntax are refused in floci-az's words. `semanticErrorHandling` is taken; the ranker
