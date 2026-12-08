@@ -254,6 +254,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     pool.setVmSize(p.path("vmSize").asString("Standard_DS2_v2"));
                     pool.setOsType(p.path("osType").asString("Linux"));
                     pool.setMode(p.path("mode").asString("System"));
+                    pool.setType(p.path("type").asString(AgentPoolProfile.DEFAULT_TYPE));
                     pool.setProvisioningState("Succeeded");
                     pools.add(pool);
                 }
@@ -292,6 +293,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             cluster.setFqdn(dnsPrefix + ".hcp." + location + ".azmk8s.io");
             cluster.setAgentPoolProfiles(pools);
             cluster.setTags(tags);
+            // A PUT without a networkProfile keeps the cluster's: most of it can't change after creation.
+            if (props.has("networkProfile") || cluster.getNetworkProfile() == null) {
+                cluster.setNetworkProfile(networkProfile(props.path("networkProfile")));
+            }
 
             if (config.services().aks().mocked()) {
                 cluster.setProvisioningState("Succeeded");
@@ -507,6 +512,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                         pool.getOsType() != null ? pool.getOsType() : "Linux"));
                 pool.setMode(props.path("mode").asString(
                         pool.getMode() != null ? pool.getMode() : "System"));
+                pool.setType(props.path("type").asString(pool.getType()));
                 pool.setProvisioningState("Succeeded");
                 store.put(cluster);
                 return Response.ok(toAgentPoolArmResponse(sub, rg, clusterName, pool))
@@ -595,11 +601,16 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 pm.put("vmSize", p.getVmSize());
                 pm.put("osType", p.getOsType());
                 pm.put("mode", p.getMode());
+                pm.put("type", p.getType());
                 pm.put("provisioningState", p.getProvisioningState());
                 poolsOut.add(pm);
             }
             props.put("agentPoolProfiles", poolsOut);
         }
+        // A cluster stored before networkProfile was kept gets Azure's defaults.
+        props.put("networkProfile", cluster.getNetworkProfile() != null
+                ? cluster.getNetworkProfile()
+                : networkProfile(MAPPER.createObjectNode()));
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", cluster.armId());
@@ -624,6 +635,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         props.put("vmSize", pool.getVmSize());
         props.put("osType", pool.getOsType());
         props.put("mode", pool.getMode());
+        props.put("type", pool.getType());
         props.put("provisioningState", pool.getProvisioningState());
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -632,6 +644,34 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         out.put("type", "Microsoft.ContainerService/managedClusters/agentPools");
         out.put("properties", props);
         return out;
+    }
+
+    /**
+     * The {@code networkProfile} Azure returns for the one a request sent: the request's settings, with the defaults
+     * the ManagedClusters spec declares ({@code podCidr}, {@code serviceCidr}, {@code dnsServiceIP},
+     * {@code outboundType}) and those its examples show for a request that leaves them out ({@code kubenet}, a
+     * {@code standard} load balancer, IPv4). Pods take addresses from {@code podCidr} only with kubenet or Azure CNI
+     * Overlay; plain Azure CNI gives them VNet addresses, so it gets no pod CIDR.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> networkProfile(JsonNode requested) {
+        Map<String, Object> profile = requested != null && requested.isObject()
+                ? new LinkedHashMap<>(MAPPER.convertValue(requested, Map.class))
+                : new LinkedHashMap<>();
+        String plugin = profile.get("networkPlugin") instanceof String s && !s.isBlank() ? s : "kubenet";
+        profile.put("networkPlugin", plugin);
+        boolean overlay = "overlay".equalsIgnoreCase(String.valueOf(profile.get("networkPluginMode")));
+        if ("kubenet".equalsIgnoreCase(plugin) || overlay) {
+            profile.putIfAbsent("podCidr", "10.244.0.0/16");
+            profile.putIfAbsent("podCidrs", List.of(profile.get("podCidr")));
+        }
+        profile.putIfAbsent("serviceCidr", "10.0.0.0/16");
+        profile.putIfAbsent("serviceCidrs", List.of(profile.get("serviceCidr")));
+        profile.putIfAbsent("dnsServiceIP", "10.0.0.10");
+        profile.putIfAbsent("outboundType", "loadBalancer");
+        profile.putIfAbsent("loadBalancerSku", "standard");
+        profile.putIfAbsent("ipFamilies", List.of("IPv4"));
+        return profile;
     }
 
     // ── Mock kubeconfig ────────────────────────────────────────────────────────

@@ -319,6 +319,124 @@ class AksHandlerTest {
 
     // ── Agent pool list ────────────────────────────────────────────────────────
 
+    // ── Agent pool type and networkProfile round-trip (azurerm diffs on both) ──
+
+    @Test
+    @DisplayName("Agent pools report their type, VirtualMachineScaleSets by default, on the cluster and the pool")
+    void agentPoolTypeRoundTrips() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                  "location": "eastus",
+                  "properties": {
+                    "dnsPrefix": "typed",
+                    "agentPoolProfiles": [
+                      {"name": "system", "count": 1, "vmSize": "Standard_D2as_v4", "mode": "System"},
+                      {"name": "user", "count": 1, "vmSize": "Standard_D2as_v4", "mode": "User",
+                       "type": "VirtualMachines"}
+                    ]
+                  }
+                }
+                """)
+            .when().put(BASE + "/managedClusters/typed?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.agentPoolProfiles[0].type", equalTo("VirtualMachineScaleSets"))
+            .body("properties.agentPoolProfiles[1].type", equalTo("VirtualMachines"));
+
+        given().when().get(BASE + "/managedClusters/typed?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles.type", contains("VirtualMachineScaleSets", "VirtualMachines"));
+
+        given().when().get(BASE + "/managedClusters/typed/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.type", equalTo("VirtualMachineScaleSets"));
+
+        // A pool added on its own keeps the type it was created with.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"properties": {"count": 1, "vmSize": "Standard_D2as_v4", "mode": "User"}}
+                """)
+            .when().put(BASE + "/managedClusters/typed/agentPools/extra?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.type", equalTo("VirtualMachineScaleSets"));
+    }
+
+    @Test
+    @DisplayName("networkProfile echoes the request with Azure's defaults filled in")
+    void networkProfileRoundTripsWithDefaults() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                  "location": "eastus",
+                  "properties": {
+                    "dnsPrefix": "overlay",
+                    "agentPoolProfiles": [{"name": "system", "count": 1, "vmSize": "Standard_D2as_v4", "mode": "System"}],
+                    "networkProfile": {"networkPlugin": "azure", "networkPluginMode": "overlay", "loadBalancerSku": "standard"}
+                  }
+                }
+                """)
+            .when().put(BASE + "/managedClusters/overlay?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile.networkPluginMode", equalTo("overlay"))
+            .body("properties.networkProfile.loadBalancerSku", equalTo("standard"));
+
+        given().when().get(BASE + "/managedClusters/overlay?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile.networkPluginMode", equalTo("overlay"))
+            .body("properties.networkProfile.loadBalancerSku", equalTo("standard"))
+            .body("properties.networkProfile.outboundType", equalTo("loadBalancer"))
+            .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"))
+            .body("properties.networkProfile.serviceCidr", equalTo("10.0.0.0/16"))
+            .body("properties.networkProfile.dnsServiceIP", equalTo("10.0.0.10"))
+            .body("properties.networkProfile.ipFamilies", contains("IPv4"));
+
+        // An update without networkProfile keeps the stored one.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "overlay",
+                  "agentPoolProfiles": [{"name": "system", "count": 2, "vmSize": "Standard_D2as_v4", "mode": "System"}]}}
+                """)
+            .when().put(BASE + "/managedClusters/overlay?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.networkProfile.networkPluginMode", equalTo("overlay"));
+    }
+
+    @Test
+    @DisplayName("A cluster created without networkProfile gets Azure's kubenet defaults; plain Azure CNI gets no pod CIDR")
+    void networkProfileDefaults() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "plain"}}
+                """)
+            .when().put(BASE + "/managedClusters/plain?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPlugin", equalTo("kubenet"))
+            .body("properties.networkProfile.podCidr", equalTo("10.244.0.0/16"))
+            .body("properties.networkProfile.outboundType", equalTo("loadBalancer"))
+            .body("properties.networkProfile.loadBalancerSku", equalTo("standard"));
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "cni",
+                  "networkProfile": {"networkPlugin": "azure", "serviceCidr": "10.1.0.0/16", "dnsServiceIP": "10.1.0.10"}}}
+                """)
+            .when().put(BASE + "/managedClusters/cni?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.networkProfile.networkPlugin", equalTo("azure"))
+            .body("properties.networkProfile.podCidr", nullValue())
+            .body("properties.networkProfile.serviceCidr", equalTo("10.1.0.0/16"))
+            .body("properties.networkProfile.serviceCidrs", contains("10.1.0.0/16"))
+            .body("properties.networkProfile.dnsServiceIP", equalTo("10.1.0.10"));
+    }
+
     @Test
     @DisplayName("LIST agentPools returns value array")
     void listAgentPools() {
