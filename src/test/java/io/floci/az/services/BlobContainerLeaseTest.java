@@ -257,6 +257,17 @@ class BlobContainerLeaseTest {
     }
 
     @Test
+    void aSecondBreakWithoutAPeriodKeepsTheBreakOfAnInfiniteLease() {
+        acquire(CONTAINER, "-1");
+        lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202);
+
+        lease(CONTAINER, "break").then().statusCode(202)
+                .header("x-ms-lease-time", matchesPattern("2[0-9]|30"));
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "breaking");
+        given().delete(PROPS).then().statusCode(412).header("x-ms-error-code", "LeaseIdMissing");
+    }
+
+    @Test
     void deletingALeasedContainerNeedsItsLeaseId() {
         String id = acquire(CONTAINER, "-1");
 

@@ -197,6 +197,11 @@ public class BlobLeaseService {
      * Break Lease. A leased lease starts breaking; a breaking one breaks sooner when the request gives a shorter
      * {@code x-ms-lease-break-period} and keeps its break when it gives none; a broken one stays broken and answers
      * 202 with a lease time of 0. With no lease, or an expired one, there is nothing to break.
+     * <p>A break with no period on a breaking lease keeps the running break, for an infinite lease as for a fixed one.
+     * Learn (Lease Blob, Lease Container) says only that without the header "a fixed-duration lease breaks after the
+     * remaining lease period elapses, and an infinite lease breaks immediately", and its outcome table has no
+     * no-period row for a breaking lease. Azurite's {@code LeaseBreakingState.break} returns the state unchanged when
+     * no period is given, so the current break stands.
      */
     private Response breakLease(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake) {
         BlobLease.State state = lease == null ? null : lease.stateAt(now);

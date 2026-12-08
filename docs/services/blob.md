@@ -26,7 +26,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite; without it `400 MissingRequiredHeader`), renew,
   change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses acquire and change
   (`409 LeaseIsBreakingAndCannotBeAcquired`, `409 LeaseIsBreakingAndCannotBeChanged`); a second break with a
-  shorter `x-ms-lease-break-period` brings the break forward, and a break on a broken lease answers `202`
+  shorter `x-ms-lease-break-period` brings the break forward, one with no period keeps the running break (as
+  Azurite does; Learn has no row for it), and a break on a broken lease answers `202`
   with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container; a
   service or user delegation SAS gets `403 AuthorizationFailure`. While the lease is active (leased or breaking), Delete
   Container needs the lease ID: none gives `412 LeaseIdMissing`, another gives
