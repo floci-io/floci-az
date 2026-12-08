@@ -84,11 +84,15 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             + "(/currentbillingfeatures)?/?(?:\\?.*)?",
         Pattern.CASE_INSENSITIVE);
 
-    /** The workspaces, data collection endpoints and rules and components a resource group or subscription lists. */
+    /**
+     * The workspaces, data collection endpoints and rules, components and metric alerts a resource group or
+     * subscription lists.
+     */
     private static final Pattern COLLECTION_PATTERN = Pattern.compile(
         "subscriptions/([^/]+)(?:/resourceGroups/([^/]+))?/providers/"
             + "(Microsoft\\.OperationalInsights/workspaces|Microsoft\\.Insights/dataCollectionEndpoints"
-            + "|Microsoft\\.Insights/dataCollectionRules|Microsoft\\.Insights/components)/?(?:\\?.*)?",
+            + "|Microsoft\\.Insights/dataCollectionRules|Microsoft\\.Insights/components"
+            + "|Microsoft\\.Insights/metricAlerts)/?(?:\\?.*)?",
         Pattern.CASE_INSENSITIVE);
 
     /** {@code DeletedWorkspaces_List} and {@code DeletedWorkspaces_ListByResourceGroup}. */
@@ -134,6 +138,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     private final ArmResourceStore<MonitorResource> diagnosticSettings;
     private final ArmResourceStore<Map<String, Object>> components;
     private final ArmResourceStore<BillingFeatures> billingFeatures;
+    private final MonitorMetricAlerts metricAlerts;
 
     /**
      * Held by a component PUT and DELETE and by a billing features PUT. A billing PUT checks that its component
@@ -176,6 +181,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             document -> String.valueOf(document.get("id")), key -> false);
         this.billingFeatures = ArmResourceStore.create(factory, "monitor", BILLING_FEATURES_TYPE,
             BillingFeatures.class, BillingFeatures::id, key -> false);
+        this.metricAlerts = new MonitorMetricAlerts(factory);
         this.config = config;
         this.maxDecodedBodyBytes = maxBodySize.asLongValue();
     }
@@ -261,17 +267,27 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             return handleDcrArm(req, path, method);
         } else if (ArmPaths.hasProviderType(path, "Microsoft.Insights", "components")) {
             return handleComponentArm(req, path, method);
+        } else if (ArmPaths.hasProviderType(path, "Microsoft.Insights", "metricAlerts")) {
+            return metricAlerts.handle(req, path, method);
         } else if (isDiagnosticSettingsPath(path)) {
             return handleDiagnosticSettingsArm(req, path, method.toUpperCase());
         }
         return ArmErrors.notFound("Resource not found: " + path);
     }
 
-    /** The workspaces, data collection endpoints, rules or components in a resource group, or a whole subscription. */
+    /**
+     * The workspaces, data collection endpoints, rules, components or metric alerts in a resource group, or a whole
+     * subscription.
+     */
     private Response listCollection(String type, ArmScope scope) {
-        List<?> value = COMPONENT_TYPE.equalsIgnoreCase(type)
-            ? components.list(scope).stream().map(ArmResourceStore.Stored::value).toList()
-            : storeOf(type).list(scope).stream().map(ArmResourceStore.Stored::value).toList();
+        List<?> value;
+        if (COMPONENT_TYPE.equalsIgnoreCase(type)) {
+            value = components.list(scope).stream().map(ArmResourceStore.Stored::value).toList();
+        } else if (MonitorMetricAlerts.TYPE.equalsIgnoreCase(type)) {
+            value = metricAlerts.list(scope);
+        } else {
+            value = storeOf(type).list(scope).stream().map(ArmResourceStore.Stored::value).toList();
+        }
         return Response.ok(Map.of("value", value)).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -306,8 +322,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     }
 
     /**
-     * Workspaces, data collection endpoints and rules and components in a subscription, or in one of its resource
-     * groups. Diagnostic settings are extension resources and are not listed.
+     * Workspaces, data collection endpoints and rules, components and metric alerts in a subscription, or in one of
+     * its resource groups. Diagnostic settings are extension resources and are not listed.
      */
     @Override
     public List<Map<String, Object>> indexEntries(ArmScope scope) {
@@ -319,7 +335,9 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         Stream<Map<String, Object>> componentEntries = components.list(scope).stream()
                 .map(ArmResourceStore.Stored::value)
                 .map(ArmResources::indexEntry);
-        return Stream.concat(monitorResources, componentEntries).toList();
+        return Stream.of(monitorResources, componentEntries, metricAlerts.indexEntries(scope).stream())
+            .flatMap(entries -> entries)
+            .toList();
     }
 
     /**
@@ -1081,6 +1099,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         diagnosticSettings.clear();
         components.clear();
         billingFeatures.clear();
+        metricAlerts.clear();
         store.clear();
         rulesByImmutableId = null;
         workspacesByCustomerId = null;

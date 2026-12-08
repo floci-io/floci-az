@@ -12,13 +12,21 @@ import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
 @TestProfile(StrictNamesProfile.class)
-@DisplayName("Monitor: parity-overrides.strict-names refuses a workspace name outside Azure's rule")
+@DisplayName("Monitor: parity-overrides.strict-names refuses a workspace or metric alert name outside Azure's rule")
 class MonitorStrictNamesTest {
 
     private static final String BASE =
         "/subscriptions/sub-names/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/";
     private static final String API = "?api-version=2025-07-01";
     private static final String BODY = "{\"location\":\"eastus\"}";
+    private static final String ALERTS =
+        "/subscriptions/sub-names/resourceGroups/rg/providers/Microsoft.Insights/metricAlerts/";
+    private static final String ALERT_API = "?api-version=2018-03-01";
+    private static final String ALERT_BODY = "{\"location\":\"global\",\"properties\":{\"enabled\":true,"
+        + "\"severity\":2,\"evaluationFrequency\":\"PT5M\",\"windowSize\":\"PT15M\","
+        + "\"scopes\":[\"/subscriptions/sub-names/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st\"],"
+        + "\"criteria\":{\"odata.type\":\"Microsoft.Azure.Monitor.MultipleResourceMultipleMetricCriteria\","
+        + "\"allOf\":[]}}}";
 
     @Test
     void aNameOutsideTheRuleIsRefusedBeforeTheHandler() {
@@ -28,5 +36,16 @@ class MonitorStrictNamesTest {
         }
         given().contentType("application/json").body(BODY).when().put(BASE + "Logs-1" + API)
             .then().statusCode(201).body("error.code", not(equalTo("InvalidResourceName")));
+    }
+
+    @Test
+    void aMetricAlertNameOutsideTheRuleIsRefusedBeforeTheHandler() {
+        for (String bad : new String[] {"high*cpu", "high+cpu", "high:cpu", "high@cpu", "high%cpu", "alert.",
+            "alert ", "x".repeat(261)}) {
+            given().contentType("application/json").body(ALERT_BODY).when().put(ALERTS + bad + ALERT_API)
+                .then().statusCode(400).body("error.code", equalTo("InvalidResourceName"));
+        }
+        given().contentType("application/json").body(ALERT_BODY).when().put(ALERTS + "High CPU (prod)_1" + ALERT_API)
+            .then().statusCode(200).body("name", equalTo("High CPU (prod)_1"));
     }
 }

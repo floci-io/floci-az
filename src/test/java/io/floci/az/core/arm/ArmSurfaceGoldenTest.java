@@ -84,6 +84,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Insights/dataCollectionEndpoints                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/dataCollectionRules                                         RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/diagnosticSettings                                          EXTENSION       OPTIONAL  PROVIDER_SERVICE
+        Microsoft.Insights/metricAlerts                                                RESOURCE_GROUP  GLOBAL    PROVIDER_SERVICE
         Microsoft.KeyVault/managedHSMs                                                 RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.KeyVault/vaults                                                      RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.ManagedIdentity/identities                                           EXTENSION       OPTIONAL  FILTER
@@ -195,6 +196,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.EventGrid/systemTopics/eventSubscriptions    3-64    null    0    null
         Microsoft.EventGrid/topics    3-50    null    0    null
         Microsoft.EventHub/namespaces    6-50    SERVICEBUS    409    Conflict
+        Microsoft.Insights/metricAlerts    1-260    null    0    null
         Microsoft.KeyVault/managedHSMs    3-24    MHSM    409    Conflict
         Microsoft.KeyVault/vaults    3-24    KEYVAULT    409    VaultAlreadyExists
         Microsoft.ManagedIdentity/userAssignedIdentities    3-128    null    0    null
