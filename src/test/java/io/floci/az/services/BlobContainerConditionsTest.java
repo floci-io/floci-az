@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -22,6 +23,10 @@ class BlobContainerConditionsTest {
     private static final String PROPS = CONTAINER + "?restype=container";
     private static final String LEASE = CONTAINER + "?restype=container&comp=lease";
 
+    /** IMF-fixdate, as HTTP sends it: RFC_1123_DATE_TIME would write a one-digit day, which is not an HTTP date. */
+    private static final DateTimeFormatter HTTP_DATE =
+            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+
     private String lastModified;
     private String hourBefore;
 
@@ -30,7 +35,7 @@ class BlobContainerConditionsTest {
         given().post("/_admin/reset").then().statusCode(204);
         lastModified = given().put(PROPS).then().statusCode(201).extract().header("Last-Modified");
         Instant modified = DateTimeFormatter.RFC_1123_DATE_TIME.parse(lastModified, Instant::from);
-        hourBefore = DateTimeFormatter.RFC_1123_DATE_TIME.format(modified.minusSeconds(3600).atOffset(ZoneOffset.UTC));
+        hourBefore = HTTP_DATE.format(modified.minusSeconds(3600).atOffset(ZoneOffset.UTC));
     }
 
     @Test
