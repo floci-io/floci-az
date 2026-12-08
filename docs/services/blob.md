@@ -24,7 +24,11 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   Key, Bearer, account SAS) may call them; a service SAS gets `403 AuthorizationFailure`
 - **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
   acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite), renew, change, release and break, with the
-  same status codes and errors as Lease Blob. While the lease is active (leased or breaking), Delete
+  same status codes and errors as Lease Blob. A breaking lease refuses acquire and change
+  (`409 LeaseIsBreakingAndCannotBeAcquired`, `409 LeaseIsBreakingAndCannotBeChanged`); a second break with a
+  shorter `x-ms-lease-break-period` brings the break forward, and a break on a broken lease answers `202`
+  with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container; a
+  service or user delegation SAS gets `403 AuthorizationFailure`. While the lease is active (leased or breaking), Delete
   Container needs the lease ID: none gives `412 LeaseIdMissing`, another gives
   `412 LeaseIdMismatchWithContainerOperation`. Get Container Properties and Get/Set Container ACL go
   ahead without a lease ID; when one is sent it must match the active lease
@@ -283,7 +287,7 @@ runs:
 | Credential | With `parity-overrides.strict-storage-access` |
 |---|---|
 | Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed`. An account SAS must also grant the Blob service (`ss`), the level (`srt`) and the operation's permission (`sp`) as Azure's account SAS table lists it, else `403 AuthorizationServiceMismatch`, `AuthorizationResourceTypeMismatch` or `AuthorizationPermissionMismatch` |
-| Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container) is `403 AuthorizationFailure` |
+| Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container), or on a container's creation, deletion, lease, properties or metadata, is `403 AuthorizationFailure` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.{suffix}` or `https://{account}.dfs.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
 
@@ -315,9 +319,15 @@ account, or anonymously when the source container's public access level allows i
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
-Set Blob Service Properties `w`, Lease Blob `w` (a break also takes `d`, as in Azurite's account SAS table), and a
-Data Lake rename `c` or `w` together with `d`. A
-service or user delegation SAS is checked for the same two blob operations, following Azure's service SAS
+Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d`, as in Azurite's
+account SAS table), and a Data Lake rename `c` or `w` together with `d`.
+
+A service or user delegation SAS never reaches a container's own operations. Learn's Create a service SAS page says
+a service SAS cannot create, delete or lease a container, or read or write its properties and metadata, so Create,
+Delete and Get Container Properties, container metadata, Lease Container, and the Data Lake filesystem create,
+delete, get and set properties answer `403 AuthorizationFailure` whatever the SAS grants; a blob SAS (`sr=b`) is
+refused there as well. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
+A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
 permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) on the destination and on the source. The source is checked with the SAS
 in its `x-ms-rename-source` value (`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, or
@@ -366,8 +376,8 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   A service SAS that names a stored access policy (`si`) takes its start, expiry and permissions from
   the container's policy ([Container ACL](#features)). It is refused when the container no longer holds
   that policy, so removing a policy revokes the SAS, and when the SAS repeats a field the policy sets.
-  Account SAS, IP/protocol restrictions, and the full SAS feature matrix
-  are not fully modeled. User delegation keys are protected by a process-local secret, so SAS
+  IP and protocol restrictions (`sip`, `spr`) are signed but not enforced, and a version SAS (`sr=bv`) is not
+  supported. User delegation keys are protected by a process-local secret, so SAS
   tokens issued by a previous emulator process are invalid after restart.
 - **Copies complete at once and stay inside the emulator.** Copy Blob reports `success` in its
   `202`, so there is no pending state to poll and Abort Copy Blob is not served. A source outside

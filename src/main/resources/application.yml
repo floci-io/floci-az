@@ -153,7 +153,7 @@ floci-az:
     # strict-storage-access: true   # FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS; default on from strict.
     #                               # Blob, Queue and Table refuse anonymous requests (Blob serves those its
     #                               # container's public access level allows) with 403 AuthorizationFailure,
-    #                               # unsigned Shared Key and account SAS, a service SAS whose signature does
+    #                               # Queue with 403 AuthenticationFailed; also unsigned Shared Key and account SAS, a service SAS whose signature does
     #                               # not match or that does not grant the operation, and a Bearer token the
     #                               # emulator's Entra did not issue for storage
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
@@ -161,7 +161,8 @@ floci-az:
     #                               # 400 NoRegisteredProviderFound
     # strict-tokens: true           # FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS; default on from strict or entra.validate-tokens.
     #                               # An ARM request with a missing, unsigned, expired or wrong-audience Bearer token
-    #                               # is 401. Data planes still accept any token
+    #                               # is 401. Data planes other than Blob, Queue and Table (see strict-storage-access)
+    #                               # still accept any token
 
   # The cloud a tenant lives in when nothing names one: AzureCloud, AzureUSGovernment or AzureChinaCloud.
   cloud:
