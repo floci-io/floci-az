@@ -29,6 +29,52 @@ class NetworkHandlerTest {
     }
 
     @Test
+    @DisplayName("A public IP with a domainNameLabel returns dnsSettings.fqdn in its location's cloudapp zone")
+    void publicIpDomainNameLabelGetsFqdn() {
+        String body = """
+                {
+                  "location": "East US",
+                  "sku": {"name": "Standard"},
+                  "properties": {
+                    "publicIPAllocationMethod": "Static",
+                    "dnsSettings": {"domainNameLabel": "mylabel123", "fqdn": "sent.by.client"}
+                  }
+                }
+                """;
+        given().contentType("application/json").body(body)
+                .when().put(BASE + "/publicIPAddresses/pip1" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.domainNameLabel", equalTo("mylabel123"))
+                .body("properties.dnsSettings.fqdn", equalTo("mylabel123.eastus.cloudapp.azure.com"));
+
+        given().when().get(BASE + "/publicIPAddresses/pip1" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.fqdn", equalTo("mylabel123.eastus.cloudapp.azure.com"));
+
+        // Dropping the label drops the name: no stale fqdn survives the update.
+        given().contentType("application/json")
+                .body("""
+                        {"location": "eastus", "properties": {"publicIPAllocationMethod": "Static",
+                          "dnsSettings": {"fqdn": "mylabel123.eastus.cloudapp.azure.com"}}}
+                        """)
+                .when().put(BASE + "/publicIPAddresses/pip1" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings.fqdn", Matchers.nullValue());
+    }
+
+    @Test
+    @DisplayName("A public IP without dnsSettings gets none")
+    void publicIpWithoutDnsSettingsHasNoFqdn() {
+        given().contentType("application/json")
+                .body("""
+                        {"location": "westus", "properties": {"publicIPAllocationMethod": "Static"}}
+                        """)
+                .when().put(BASE + "/publicIPAddresses/pip2" + API)
+                .then().statusCode(200)
+                .body("properties.dnsSettings", Matchers.nullValue());
+    }
+
+    @Test
     void virtualNetworkLifecycleAndSubnetListing() {
         String vnetBody = """
                 {

@@ -10,6 +10,9 @@ import io.floci.az.core.arm.ArmResourceStore.Stored;
 import io.floci.az.core.arm.ArmResourceStore.Written;
 import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
+import io.floci.az.core.cloud.CloudCatalog;
+import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -201,13 +204,16 @@ public class NetworkService {
             String resourceType = firstCasing(existing, "type", resourceType(tail));
             Map<String, Object> properties = new LinkedHashMap<>(cast(body.get("properties")));
             synthesizeProperties(resourceType, name, id, properties);
+            String location = bodyString(body, "location", null);
+            if ("Microsoft.Network/publicIPAddresses".equalsIgnoreCase(resourceType)) {
+                publicIpFqdn(properties, cloud(request), location);
+            }
             properties.put("provisioningState", "Succeeded");
 
             Map<String, Object> resource = new LinkedHashMap<>();
             resource.put("id", id);
             resource.put("name", name);
             resource.put("type", resourceType);
-            String location = bodyString(body, "location", null);
             if (location != null) {
                 resource.put("location", location);
             }
@@ -447,6 +453,36 @@ public class NetworkService {
         Map<String, Object> copy = new LinkedHashMap<>(parent);
         copy.put("properties", properties);
         return copy;
+    }
+
+    /**
+     * A public IP's {@code dnsSettings.fqdn}, which Azure derives and returns with a {@code domainNameLabel}:
+     * {@code {label}.{location}.<cloudapp suffix>}. Clients never set it, so a value a request sends is replaced,
+     * and dropped when the label is gone. The catalog leaves the suffix unsettled in a cloud no local source covers;
+     * the public cloud's stands in there.
+     */
+    private static void publicIpFqdn(Map<String, Object> properties, CloudProfile cloud, String location) {
+        if (!(properties.get("dnsSettings") instanceof Map<?, ?> settings)) {
+            return;
+        }
+        Map<String, Object> dns = new LinkedHashMap<>(cast(settings));
+        String label = bodyString(dns, "domainNameLabel", null);
+        if (label == null || label.isBlank() || location == null) {
+            dns.remove("fqdn");
+        } else {
+            String suffix = cloud.suffix(CloudSuffix.CLOUDAPP)
+                    .or(() -> CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD).suffix(CloudSuffix.CLOUDAPP))
+                    .orElseThrow();
+            dns.put("fqdn", label.toLowerCase(Locale.ROOT) + "."
+                    + CloudCatalog.normalizeLocation(cloud, location) + "." + suffix);
+        }
+        properties.put("dnsSettings", dns);
+    }
+
+    private static CloudProfile cloud(AzureRequest request) {
+        return request.scope() == null
+                ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD)
+                : request.scope().cloud();
     }
 
     @SuppressWarnings("unchecked")
