@@ -102,6 +102,26 @@ class TableStrictAuthTest {
     }
 
     @Test
+    void aTunnelledMethodNeedsThePermissionOfTheMethodItCarries() {
+        createTable("tunnel");
+        insert("tunnel", "p", "r");
+        String entity = BASE + "/tunnel(PartitionKey='p',RowKey='r')";
+
+        given().queryParams(serviceSas("tunnel", "a", Map.of())).header("X-HTTP-Method", "MERGE")
+                .header("If-Match", "*").contentType(JSON).body("{\"v\":1}").post(entity)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(serviceSas("tunnel", "u", Map.of())).header("X-HTTP-Method", "MERGE")
+                .header("If-Match", "*").contentType(JSON).body("{\"v\":1}").post(entity)
+                .then().statusCode(204);
+        // As a plain POST this would pass with a and u; the DELETE it carries needs d.
+        given().queryParams(serviceSas("tunnel", "au", Map.of())).header("X-HTTP-Method", "DELETE")
+                .header("If-Match", "*").post(entity)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(serviceSas("tunnel", "d", Map.of())).header("X-HTTP-Method", "DELETE")
+                .header("If-Match", "*").post(entity).then().statusCode(204);
+    }
+
+    @Test
     void aServiceSasForOneTableCannotReadAnother() {
         createTable("tablea");
         createTable("tableb");
