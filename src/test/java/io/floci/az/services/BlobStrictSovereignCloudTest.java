@@ -1,6 +1,5 @@
 package io.floci.az.services;
 
-import io.floci.az.services.entra.EntraStore;
 import io.floci.az.testing.StrictStorageAccessChinaCloudProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -9,6 +8,8 @@ import io.restassured.config.EncoderConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -20,8 +21,6 @@ import static org.hamcrest.Matchers.containsString;
 @QuarkusTest
 @TestProfile(StrictStorageAccessChinaCloudProfile.class)
 class BlobStrictSovereignCloudTest {
-
-    private static final String ACCOUNT = "devstoreaccount1";
 
     @BeforeEach
     void reset() {
@@ -71,14 +70,5 @@ class BlobStrictSovereignCloudTest {
 
         // Without the batch's scope the sub-request fell back to the default (China) cloud and refused the token.
         assertThat(response, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 202"));
-    }
-
-    private static String tokenFor(String resource) {
-        return given().formParam("grant_type", "client_credentials")
-                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
-                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
-                .formParam("scope", resource + "/.default")
-                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
-                .then().statusCode(200).extract().path("access_token");
     }
 }

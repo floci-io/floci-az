@@ -1,12 +1,13 @@
 package io.floci.az.services;
 
-import io.floci.az.services.entra.EntraStore;
 import io.floci.az.testing.StrictStorageAccessChinaCloudProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 
@@ -18,7 +19,6 @@ import static org.hamcrest.Matchers.containsString;
 @TestProfile(StrictStorageAccessChinaCloudProfile.class)
 class TableStrictSovereignCloudTest {
 
-    private static final String ACCOUNT = "devstoreaccount1";
     private static final String ENDPOINT = "/" + ACCOUNT + "-table";
 
     @BeforeEach
@@ -39,14 +39,5 @@ class TableStrictSovereignCloudTest {
         given().auth().oauth2(tokenFor("https://" + ACCOUNT + ".table.core.windows.net"))
                 .get(ENDPOINT + "/Tables").then().statusCode(401)
                 .body(containsString("InvalidAuthenticationInfo"));
-    }
-
-    private static String tokenFor(String resource) {
-        return given().formParam("grant_type", "client_credentials")
-                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
-                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
-                .formParam("scope", resource + "/.default")
-                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
-                .then().statusCode(200).extract().path("access_token");
     }
 }

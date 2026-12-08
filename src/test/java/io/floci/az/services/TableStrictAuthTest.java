@@ -1,6 +1,5 @@
 package io.floci.az.services;
 
-import io.floci.az.services.entra.EntraStore;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -10,18 +9,20 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 
+import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.DEV_KEY;
+import static io.floci.az.testing.StorageSigning.OTHER_KEY;
+import static io.floci.az.testing.StorageSigning.hmac;
+import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
@@ -35,11 +36,7 @@ import static org.hamcrest.Matchers.not;
 @TestProfile(StrictStorageAccessProfile.class)
 class TableStrictAuthTest {
 
-    private static final String ACCOUNT = "devstoreaccount1";
     private static final String BASE = "/" + ACCOUNT + "-table";
-    private static final String DEV_KEY =
-            "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
-    private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2019-02-02";
     private static final String JSON = "application/json";
 
@@ -598,24 +595,5 @@ class TableStrictAuthTest {
                 + method + " http://localhost" + BASE + "/" + path + " HTTP/1.1\r\n"
                 + "Content-Type: application/json\r\n\r\n"
                 + json + "\r\n";
-    }
-
-    private static String tokenFor(String resource) {
-        return given().formParam("grant_type", "client_credentials")
-                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
-                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
-                .formParam("scope", resource + "/.default")
-                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
-                .then().statusCode(200).extract().path("access_token");
-    }
-
-    private static String hmac(String key, String value) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(Base64.getDecoder().decode(key), "HmacSHA256"));
-            return Base64.getEncoder().encodeToString(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
     }
 }

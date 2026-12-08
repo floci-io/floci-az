@@ -1,6 +1,5 @@
 package io.floci.az.services;
 
-import io.floci.az.services.entra.EntraStore;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -10,18 +9,19 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
+import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.DEV_KEY;
+import static io.floci.az.testing.StorageSigning.OTHER_KEY;
+import static io.floci.az.testing.StorageSigning.hmac;
+import static io.floci.az.testing.StorageSigning.now;
+import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 
@@ -33,12 +33,8 @@ import static org.hamcrest.Matchers.containsString;
 @TestProfile(StrictStorageAccessProfile.class)
 class QueueStrictAuthTest {
 
-    private static final String ACCOUNT = "devstoreaccount1";
     /** The path-style queue endpoint the SDKs use against the emulator. */
     private static final String ENDPOINT = ACCOUNT + "-queue";
-    private static final String DEV_KEY =
-            "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
-    private static final String OTHER_KEY = Base64.getEncoder().encodeToString(new byte[64]);
     private static final String VERSION = "2025-01-05";
     private static final String MESSAGE = "<QueueMessage><MessageText>hello</MessageText></QueueMessage>";
 
@@ -387,15 +383,6 @@ class QueueStrictAuthTest {
         return spec;
     }
 
-    private static String tokenFor(String resource) {
-        return given().formParam("grant_type", "client_credentials")
-                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
-                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
-                .formParam("scope", resource + "/.default")
-                .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
-                .then().statusCode(200).extract().path("access_token");
-    }
-
     /** A queue service SAS with {@code permissions}, valid for an hour. */
     private static Map<String, String> queueSas(String queue, String permissions) {
         String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
@@ -473,19 +460,5 @@ class QueueStrictAuthTest {
         query.values().removeIf(String::isEmpty);
         query.put("sig", hmac(DEV_KEY, stringToSign));
         return query;
-    }
-
-    private static String now() {
-        return DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.now().atOffset(ZoneOffset.UTC));
-    }
-
-    private static String hmac(String key, String value) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(Base64.getDecoder().decode(key), "HmacSHA256"));
-            return Base64.getEncoder().encodeToString(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
     }
 }
