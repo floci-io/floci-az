@@ -3,7 +3,6 @@ package io.floci.az.services.blob;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
-import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
@@ -246,8 +245,7 @@ public class BlobAccessGate {
         Set<String> audiences =
                 StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.BLOB, CloudSuffix.DFS);
         return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
-                .map(rejection -> new AzureErrorResponse("InvalidAuthenticationInfo", rejection.message())
-                        .toXmlResponse(Response.Status.UNAUTHORIZED.getStatusCode()));
+                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()).toXml());
     }
 
     /**
@@ -320,7 +318,6 @@ public class BlobAccessGate {
 
     /** What Azure and Azurite answer a request no credential authorizes. */
     static Response authorizationFailure() {
-        return new AzureErrorResponse("AuthorizationFailure", "This request is not authorized to perform this operation.")
-                .toXmlResponse(Response.Status.FORBIDDEN.getStatusCode());
+        return StorageAccessRefusal.authorizationFailure().toXml();
     }
 }
