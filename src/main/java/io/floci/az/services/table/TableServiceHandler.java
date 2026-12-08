@@ -229,8 +229,45 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         };
     }
 
-    private boolean tableExists(String accountName, String tableName) {
+    /** Whether {@code tableName} exists in {@code accountName}. */
+    public boolean tableExists(String accountName, String tableName) {
         return store.get(nsKey(accountName, tableName)).isPresent();
+    }
+
+    /**
+     * The entities of a table that match an OData {@code $filter} (all of them when it is null or blank), by
+     * PartitionKey and RowKey, as Query Entities sees them, for services that read tables in-process. Each is the
+     * stored entity: its properties, {@code PartitionKey}, {@code RowKey}, {@code Timestamp} and the
+     * {@code @odata.type} annotations it was sent with. A filter that does not parse matches every entity, as it
+     * does for Query Entities.
+     */
+    public List<Map<String, Object>> entities(String accountName, String tableName, String filter) {
+        return filteredEntities(accountName, tableName, ODataFilter.compile(filter)).stream()
+                .map(TableModel.EntityWithMeta::entity)
+                .toList();
+    }
+
+    private List<TableModel.EntityWithMeta> filteredEntities(String accountName, String tableName,
+                                                             Predicate<Map<String, Object>> filter) {
+        String keyPrefix = objKey(accountName, tableName, "");
+        return store.scan(k -> k.startsWith(keyPrefix)).stream()
+                .map(so -> {
+                    try {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> entity = objectMapper.readValue(so.data(), Map.class);
+                        return new TableModel.EntityWithMeta(entity, so);
+                    } catch (JacksonException e) {
+                        return null;
+                    }
+                })
+                .filter(Objects::nonNull)
+                .filter(em -> filter.test(em.entity()))
+                .sorted(Comparator
+                        .comparing((TableModel.EntityWithMeta em) ->
+                                (String) em.entity().getOrDefault("PartitionKey", ""))
+                        .thenComparing(em ->
+                                (String) em.entity().getOrDefault("RowKey", "")))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -487,8 +524,6 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * and $top + server-side pagination with continuation tokens.
      */
     private Response queryEntities(AzureRequest request, String tableName) {
-        String keyPrefix = objKey(request.accountName(), tableName, "");
-
         // Feature 1: compile $filter predicate
         String filterParam = request.queryParams().get("$filter");
         Predicate<Map<String, Object>> filterPred = ODataFilter.compile(filterParam);
@@ -521,24 +556,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         // Scan → deserialize keeping EntityWithMeta → filter → sort
         List<TableModel.EntityWithMeta> sorted;
         try {
-            sorted = store.scan(k -> k.startsWith(keyPrefix)).stream()
-                    .map(so -> {
-                        try {
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> entity = objectMapper.readValue(so.data(), Map.class);
-                            return new TableModel.EntityWithMeta(entity, so);
-                        } catch (JacksonException e) {
-                            return null;
-                        }
-                    })
-                    .filter(Objects::nonNull)
-                    .filter(em -> filterPred.test(em.entity()))
-                    .sorted(Comparator
-                            .comparing((TableModel.EntityWithMeta em) ->
-                                    (String) em.entity().getOrDefault("PartitionKey", ""))
-                            .thenComparing(em ->
-                                    (String) em.entity().getOrDefault("RowKey", "")))
-                    .collect(Collectors.toList());
+            sorted = filteredEntities(request.accountName(), tableName, filterPred);
         } catch (Exception e) {
             return Response.serverError().build();
         }

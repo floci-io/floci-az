@@ -2,6 +2,7 @@ package io.floci.az.services.cosmos;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -24,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class CosmosQueryContinuationTest {
     private static final String DB = "/continuationacct-cosmos/dbs/pagination";
     private static final String DOCS = DB + "/colls/items/docs";
+
+    @Inject
+    CosmosHandler cosmos;
 
     @BeforeEach
     void setup() {
@@ -304,5 +309,34 @@ class CosmosQueryContinuationTest {
         return response.jsonPath().getList("Documents").stream()
                 .map(item -> item instanceof Map<?, ?> doc ? (String) doc.get("id") : (String) item)
                 .toList();
+    }
+
+    // ── In-process queries (CosmosHandler.query, run by other services over a whole container) ──
+
+    @Test
+    void anInProcessQueryReadsEveryPartitionWithBoundParameters() {
+        List<Object> ids = cosmos.query("continuationacct", "pagination", "items",
+                "SELECT VALUE c.id FROM c WHERE c.rank >= @min ORDER BY c.id",
+                List.of(Map.of("name", "@min", "value", 2))).orElseThrow();
+        assertEquals(List.of("item-6", "other-6"), ids);
+
+        Map<?, ?> first = (Map<?, ?>) cosmos.query("continuationacct", "pagination", "items",
+                "SELECT * FROM c ORDER BY c.rank, c.id DESC", List.of()).orElseThrow().getFirst();
+        assertInstanceOf(Number.class, first.get("_ts"));
+        assertTrue(cosmos.query("continuationacct", "pagination", "missing", "SELECT * FROM c", List.of()).isEmpty());
+    }
+
+    @Test
+    void anInProcessQueryOrderingByTwoPropertiesWithNoCompositeIndexIsRefused() {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> cosmos.query(
+                "continuationacct", "pagination", "items", "SELECT * FROM c ORDER BY c.tenant, c.id", List.of()));
+        assertThat(refused.getMessage(), containsString("SC2104"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "DELETE FROM c", "c.id"})
+    void anInProcessQueryThatIsNotASelectStatementIsRefused(String sql) {
+        assertThrows(IllegalArgumentException.class,
+                () -> cosmos.query("continuationacct", "pagination", "items", sql, List.of()));
     }
 }
