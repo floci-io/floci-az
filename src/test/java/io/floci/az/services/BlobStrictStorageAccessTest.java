@@ -488,6 +488,31 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void aUserDelegationSasCannotCreateDeleteOrReadAContainerOrFilesystem() {
+        createContainer("ud-cont", null);
+        String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+        Map<String, String> sas = userDelegationSas("ud-cont", null, "racwdlm", key);
+        String container = "/" + ACCOUNT + "/ud-cont?restype=container";
+        String host = ACCOUNT + ".dfs.core.windows.net";
+
+        given().queryParams(sas).get(container).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).header("x-ms-meta-x", "1").put(container + "&comp=metadata")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).delete(container).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(userDelegationSas("ud-new", null, "racwdl", key))
+                .put("/" + ACCOUNT + "/ud-new?restype=container")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+        given().queryParams(sas).header("Host", host).delete("/ud-cont?resource=filesystem")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+
+        given().queryParams(sas).get(container + "&comp=list").then().statusCode(200);
+        given().queryParams(sas).header("Host", host).get("/ud-cont?resource=filesystem&recursive=false")
+                .then().statusCode(200);
+    }
+
+    @Test
     void aServiceSasCannotCreateDeleteOrReadADataLakeFilesystem() {
         createContainer("svc-fs", null);
         Map<String, String> sas = containerSas("svc-fs", "racwdlm");

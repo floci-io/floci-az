@@ -326,8 +326,9 @@ SAS is also checked for the operations that have no check of their own: Get Blob
 Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d`, as in Azurite's
 account SAS table), and a Data Lake rename `c` or `w` together with `d`.
 
-A service or user delegation SAS never reaches a container's own operations. Learn's Create a service SAS page says
-a service SAS cannot create, delete or lease a container, or read or write its properties and metadata, so Create,
+A service or user delegation SAS never reaches a container's own operations. Learn's Create a service SAS and Create a
+user delegation SAS pages give the same list: neither SAS can create, delete or lease a container, or read or write
+its properties and metadata (Lease Container's own page names the account SAS as the only SAS it takes), so Create,
 Delete and Get Container Properties, container metadata, Lease Container, and the Data Lake filesystem create,
 delete, get and set properties answer `403 AuthorizationFailure` whatever the SAS grants; a blob SAS (`sr=b`) is
 refused there as well. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.

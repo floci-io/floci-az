@@ -171,13 +171,12 @@ public class BlobAccessGate {
     }
 
     /**
-     * A service or user delegation SAS for the operations with no permission check of their own. Learn (Create a
-     * service SAS) lists what no service SAS grants: a container is never created, deleted, leased, or has its
-     * properties or metadata read or written with one, so those answer AuthorizationFailure whatever the SAS's
-     * permissions. Lease Blob needs Write ({@code w}), or for a break Write or Delete ({@code d}). A Data Lake rename
-     * needs Move ({@code m}) on the destination and on the source; the source is checked with the SAS its
-     * {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's own SAS
-     * when it carries none. Every other operation checks its permission where it runs.
+     * A service or user delegation SAS for the operations with no permission check of their own. Learn's Create a
+     * service SAS and Create a user delegation SAS pages give the same list of what neither grants: a container is
+     * never created, deleted, leased, or has its properties or metadata read or written with one, so those answer
+     * AuthorizationFailure whatever the SAS's permissions. Lease Blob needs Write ({@code w}), or for a break Write or
+     * Delete ({@code d}). A Data Lake rename needs Move ({@code m}) on the destination and on the source
+     * ({@link #renameSourceRefusal}). Every other operation checks its permission where it runs.
      */
     private Optional<Response> serviceSasRefusal(AzureRequest request, String container, String blob,
                                                  StorageSasToken token) {
