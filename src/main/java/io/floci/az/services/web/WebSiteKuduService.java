@@ -71,13 +71,14 @@ public class WebSiteKuduService {
         }
         String path = path(request);
         String method = request.method();
+        String baseUrl = baseUrl(request, site, webSuffix);
         boolean deployPath = "api/zipdeploy".equals(path) || "api/publish".equals(path);
         if ("POST".equals(method) && deployPath && site.functionApp()) {
             return kuduError(400, "floci-az deploys a Function App's package through the Functions data plane, not "
                 + "its Kudu host.");
         }
         if ("POST".equals(method) && "api/zipdeploy".equals(path)) {
-            return deploy(request, site, "ZipDeploy", flag(request, "isAsync"));
+            return deploy(request, site, baseUrl, "ZipDeploy", flag(request, "isAsync"));
         }
         if ("POST".equals(method) && "api/publish".equals(path)) {
             String type = request.queryParams() == null ? null : request.queryParams().get("type");
@@ -85,7 +86,7 @@ public class WebSiteKuduService {
                 return kuduError(400, "floci-az deploys only zip packages through OneDeploy, not type '" + type
                     + "'.");
             }
-            return deploy(request, site, "OneDeploy", flag(request, "async"));
+            return deploy(request, site, baseUrl, "OneDeploy", flag(request, "async"));
         }
         if (!"GET".equals(method)) {
             return deployPath ? Response.status(405).build() : notFound(path);
@@ -95,13 +96,13 @@ public class WebSiteKuduService {
             case "api/deployments", "deployments" -> {
                 List<Map<String, Object>> records = sites.deploymentRecords(site.id());
                 String active = activeId(records);
-                yield json(200, records.stream().map(record -> view(request, site, record, active)).toList());
+                yield json(200, records.stream().map(record -> view(baseUrl, record, active)).toList());
             }
-            default -> getDeployment(request, site, path);
+            default -> getDeployment(site, baseUrl, path);
         };
     }
 
-    private Response getDeployment(AzureRequest request, HostedSite site, String path) {
+    private Response getDeployment(HostedSite site, String baseUrl, String path) {
         String[] segments = path.split("/");
         if (segments.length < 3 || segments.length > 4 || !"api".equals(segments[0])
             || !"deployments".equals(segments[1]) || (segments.length == 4 && !"log".equals(segments[3]))) {
@@ -118,14 +119,15 @@ public class WebSiteKuduService {
         if (segments.length == 4) {
             return json(200, logEntries(record.get()));
         }
-        return json(200, view(request, site, record.get(), activeId(records)));
+        return json(200, view(baseUrl, record.get(), activeId(records)));
     }
 
     /**
      * Stores the request's zip as a new deployment of the site and records how it went. A body that is not a zip,
      * or names a path outside {@code wwwroot}, leaves a failed record and answers 400, as Kudu fails such a deploy.
      */
-    private Response deploy(AzureRequest request, HostedSite site, String deployer, boolean async) {
+    private Response deploy(AzureRequest request, HostedSite site, String baseUrl, String deployer,
+                            boolean async) {
         ReentrantLock lock = deploying.computeIfAbsent(site.id().id().toLowerCase(Locale.ROOT),
             ignored -> new ReentrantLock());
         if (!lock.tryLock()) {
@@ -163,7 +165,7 @@ public class WebSiteKuduService {
             }
             if (async) {
                 return Response.status(202)
-                    .header(HttpHeaders.LOCATION, baseUrl(request, site) + "/api/deployments/latest")
+                    .header(HttpHeaders.LOCATION, baseUrl + "/api/deployments/latest")
                     .build();
             }
             return Response.ok().build();
@@ -193,11 +195,10 @@ public class WebSiteKuduService {
     }
 
     /** A record as Kudu returns it: with whether it is the active deployment, and its URLs on this host. */
-    private static Map<String, Object> view(AzureRequest request, HostedSite site, Map<String, Object> record,
-                                            String activeId) {
+    private static Map<String, Object> view(String baseUrl, Map<String, Object> record, String activeId) {
         Map<String, Object> view = new LinkedHashMap<>(record);
         String id = String.valueOf(record.get("id"));
-        String url = baseUrl(request, site) + "/api/deployments/" + id;
+        String url = baseUrl + "/api/deployments/" + id;
         view.put("active", id.equals(activeId));
         view.put("is_temp", false);
         view.put("is_readonly", false);
@@ -287,10 +288,10 @@ public class WebSiteKuduService {
     }
 
     /** This Kudu host's URL, as the client addressed it, which deployment records link from. */
-    private static String baseUrl(AzureRequest request, HostedSite site) {
+    private static String baseUrl(AzureRequest request, HostedSite site, String webSuffix) {
         String authority = request.authority() != null ? request.authority() : request.host();
         if (authority == null || authority.isBlank()) {
-            authority = site.name().toLowerCase(Locale.ROOT) + ".scm.azurewebsites.net";
+            authority = site.name().toLowerCase(Locale.ROOT) + ".scm." + webSuffix;
         }
         return (request.secure() ? "https://" : "http://") + authority;
     }
