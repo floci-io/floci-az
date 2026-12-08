@@ -613,6 +613,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (container.isEmpty()) {
                 return containerNotFound();
             }
+            Response conditionFailure = validateContainerDateConditions(request, container.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
             return leaseService.handleLeaseOp(request, BlobLeaseService.containerKey(request.accountName(), containerName),
                     effectiveEtag(container.get(), key),
                     RFC1123_DATE_TIME.format(effectiveLastModified(container.get())));
@@ -774,8 +778,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         // The lease check and the sweep are one step under the lease monitor (re-entrant), so no acquire lands
         // between them.
         return leaseService.exclusively(() -> {
-            if (!containerExists(request.accountName(), containerName)) {
+            Optional<StoredObject> container = readContainer(nsKey(request.accountName(), containerName));
+            if (container.isEmpty()) {
                 return containerNotFound();
+            }
+            Response conditionFailure = validateContainerDateConditions(request, container.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
             }
             Response leaseFailure = leaseService.validateContainerDelete(request,
                     BlobLeaseService.containerKey(request.accountName(), containerName));
@@ -830,6 +839,31 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private List<StoredObject> scanBlobs(String accountName, String containerName, String prefix) {
         String keyPrefix = objKey(accountName, containerName, prefix);
         return store.scan(k -> k.startsWith(keyPrefix));
+    }
+
+    /**
+     * {@code If-Modified-Since} and {@code If-Unmodified-Since} on Lease Container and Delete Container, checked
+     * against the container's Last-Modified to the second: {@code 412 ConditionNotMet} when one fails. A date that
+     * does not parse is no condition.
+     */
+    private static Response validateContainerDateConditions(AzureRequest request, StoredObject container) {
+        Instant lastModified = effectiveLastModified(container).truncatedTo(ChronoUnit.SECONDS);
+        Optional<Instant> modifiedSince = httpDate(request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE));
+        if (modifiedSince.isPresent() && !lastModified.isAfter(modifiedSince.get())) {
+            return containerConditionNotMet();
+        }
+        Optional<Instant> unmodifiedSince =
+                httpDate(request.headers().getHeaderString(HttpHeaders.IF_UNMODIFIED_SINCE));
+        if (unmodifiedSince.isPresent() && lastModified.isAfter(unmodifiedSince.get())) {
+            return containerConditionNotMet();
+        }
+        return null;
+    }
+
+    private static Response containerConditionNotMet() {
+        return new AzureErrorResponse("ConditionNotMet",
+                "The condition specified using HTTP conditional header(s) is not met.")
+                .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
     }
 
     /** Whether {@code containerName} exists in {@code accountName}, for the ARM container resource. */
