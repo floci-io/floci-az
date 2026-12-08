@@ -455,7 +455,8 @@ def test_apim_suffix_is_cross_checked_against_the_government_comparison():
                    "App Service": ("azurewebsites.net", "azurewebsites.us"),
                    "Azure IoT Hub": ("azure-devices.net", "azure-devices.us"),
                    "Azure OpenAI Service": ("openai.azure.com", "openai.azure.us"),
-                   "Computer Vision": ("cognitiveservices.azure.com", "cognitiveservices.azure.us")}
+                   "Computer Vision": ("cognitiveservices.azure.com", "cognitiveservices.azure.us"),
+                   "Azure Cosmos DB": ("documents.azure.com", "documents.azure.us")}
     with_sdk = g.parse_go_environment(GO_GOV.replace(
         "    return &env", '    env.ApiManagement = ApiManagementAPI("azure-api.us")\n\n    return &env', 1))
     apim = g.build_suffixes("AzureUSGovernment", cli, with_sdk, gov_compare)["APIM"]
@@ -479,7 +480,8 @@ def test_doc_only_suffixes_read_the_government_comparison_rows():
                    "App Service": ("azurewebsites.net", "azurewebsites.us"),
                    "Azure IoT Hub": ("azure-devices.net", "azure-devices.us"),
                    "Azure OpenAI Service": ("openai.azure.com", "openai.azure.us"),
-                   "Computer Vision": ("cognitiveservices.azure.com", "cognitiveservices.azure.us")}
+                   "Computer Vision": ("cognitiveservices.azure.com", "cognitiveservices.azure.us"),
+                   "Azure Cosmos DB": ("documents.azure.com", "documents.azure.us")}
     suffixes = g.build_suffixes("AzureUSGovernment", cli, go_env, gov_compare)
     assert suffixes["WEB"] == {"source": f"{g.GOV_COMPARE} (App Service, Azure Government)",
                                "value": "azurewebsites.us"}

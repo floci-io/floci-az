@@ -106,6 +106,8 @@ class CloudCatalogTest {
         assertEquals(Optional.empty(), china.suffix(CloudSuffix.OPENAI));
         assertEquals(Optional.of("cognitiveservices.azure.us"), gov.suffix(CloudSuffix.COGNITIVE));
         assertEquals(Optional.empty(), gov.suffix(CloudSuffix.COGNITIVE_REGIONAL));
+        assertEquals(Optional.of("documents.azure.us"), gov.suffix(CloudSuffix.COSMOS));
+        assertEquals(Optional.of("documents.azure.cn"), china.suffix(CloudSuffix.COSMOS));
     }
 
     @Test

@@ -45,6 +45,7 @@ public class StorageLadderOverrideTest {
                 "floci-az.storage.services.email.mode", "persistent",
                 "floci-az.storage.services.search.mode", "persistent",
                 "floci-az.storage.services.iothub.mode", "persistent",
+                "floci-az.storage.services.cosmos.mode", "persistent",
                 "floci-az.storage.persistent-path", Path.of("target", "storage-ladder-test").toString());
         }
     }
@@ -72,6 +73,13 @@ public class StorageLadderOverrideTest {
     @DisplayName("iothub follows its own mode, not the global one")
     void iotHubOverrideTakesEffect() {
         assertEquals(PersistentStorage.class, storageFactory.create("iothub").getClass());
+    }
+
+    @Test
+    @DisplayName("the Cosmos DB management plane follows the cosmos mode, not the global one")
+    void cosmosOverrideCoversItsManagementPlane() {
+        assertEquals(PersistentStorage.class, storageFactory.create("cosmos").getClass());
+        assertEquals(PersistentStorage.class, storageFactory.create("cosmos-arm").getClass());
     }
 
     @Test
