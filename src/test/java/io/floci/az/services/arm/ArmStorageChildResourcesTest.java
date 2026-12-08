@@ -75,6 +75,10 @@ class ArmStorageChildResourcesTest {
         given().when().get(container).then().statusCode(200);
         given().when().get("/childacct/leased?restype=container").then().statusCode(200)
             .header("x-ms-lease-state", "leased");
+
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "0")
+            .when().put("/childacct/leased?restype=container&comp=lease").then().statusCode(202);
+        given().when().delete(container).then().statusCode(200);
     }
 
     @Test
