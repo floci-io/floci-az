@@ -84,7 +84,7 @@ public class TableAccessGate {
             String ifMatch, Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
         boolean insert = TableServiceHandler.isBatchInsert(method, pkRkPart);
         Optional<StorageSasToken> account = requestSas(request).filter(StorageSasToken::isAccountSas);
-        if (account.isPresent() && !grants(account.get(), requiredPermissions(method, insert, ifMatch))) {
+        if (account.isPresent() && !account.get().grantsAll(requiredPermissions(method, insert, ifMatch))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         Optional<StorageSasToken> token = serviceSas(request);
@@ -99,7 +99,7 @@ public class TableAccessGate {
         if (effective.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
-        if (!grants(effective.get(), requiredPermissions(method, insert, ifMatch))) {
+        if (!effective.get().grantsAll(requiredPermissions(method, insert, ifMatch))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         TableServiceHandler.BatchKeys keys = TableServiceHandler.batchOperationKeys(method, pkRkPart, body);
@@ -308,7 +308,7 @@ public class TableAccessGate {
             return unauthenticated;
         }
         String pkRkPart = entityKeys(path);
-        if (!grants(effective.get(), entityPermissions(request, pkRkPart))) {
+        if (!effective.get().grantsAll(entityPermissions(request, pkRkPart))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         if (pkRkPart.isEmpty()) {
@@ -368,15 +368,6 @@ public class TableAccessGate {
             return Optional.empty();
         }
         return auth.storageSas();
-    }
-
-    private static boolean grants(StorageSasToken token, String required) {
-        for (char permission : required.toCharArray()) {
-            if (!token.hasPermission(permission)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static boolean atOrAfter(String pk, String rk, String startPk, String startRk) {
