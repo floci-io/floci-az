@@ -5,6 +5,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,25 @@ final class CosmosQueryPartition {
             }
         }
         return true;
+    }
+
+    /**
+     * The {@code x-ms-documentdb-partitionkey} value an SDK sends for {@code document}: the value at each of the
+     * container's partition key paths, with {@code {}} (undefined) for a path the document does not have.
+     * {@code null} when the container declares no path.
+     */
+    static String headerFor(Map<String, Object> document, Map<String, Object> container) {
+        JsonNode paths = MAPPER.valueToTree(container).path("partitionKey").path("paths");
+        if (!paths.isArray() || paths.isEmpty()) {
+            return null;
+        }
+        JsonNode item = MAPPER.valueToTree(document);
+        ArrayNode values = MAPPER.createArrayNode();
+        for (JsonNode path : paths) {
+            JsonNode value = item.at(path.asString());
+            values.add(value.isMissingNode() ? MAPPER.createObjectNode() : value);
+        }
+        return values.toString();
     }
 
     static Predicate<Map<String, Object>> parse(String header, Map<String, Object> container) {
