@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -100,6 +101,20 @@ class BlobContainerLeaseTest {
         lease(CONTAINER, "renew", "x-ms-lease-id", otherId()).then().statusCode(409)
                 .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
         given().get(PROPS).then().header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void leaseErrorsNameTheContainer() {
+        lease(CONTAINER, "renew", "x-ms-lease-id", otherId()).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseNotPresentWithLeaseOperation")
+                .body(containsString("There is currently no lease on the container."));
+        lease(CONTAINER, "break").then().statusCode(409)
+                .body(containsString("There is currently no lease on the container."));
+
+        acquire(CONTAINER, "-1");
+        lease(CONTAINER, "release", "x-ms-lease-id", otherId()).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation")
+                .body(containsString("The lease ID specified did not match the lease ID for the container."));
     }
 
     @Test

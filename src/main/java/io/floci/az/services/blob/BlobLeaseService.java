@@ -126,12 +126,10 @@ public class BlobLeaseService {
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
         if (lease == null) {
-            return error("LeaseNotPresentWithLeaseOperation",
-                    "There is currently no lease on the blob.", 409, dataLake);
+            return noLease(blobKey, dataLake);
         }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
-            return error("LeaseIdMismatchWithLeaseOperation",
-                    "The lease ID specified did not match the lease ID for the blob.", 409, dataLake);
+            return leaseIdMismatch(blobKey, dataLake);
         }
         BlobLease.State state = lease.stateAt(now);
         if (state == BlobLease.State.BREAKING || state == BlobLease.State.BROKEN) {
@@ -154,12 +152,10 @@ public class BlobLeaseService {
                     "The value for one of the HTTP headers is not in the correct format.", 400, dataLake);
         }
         if (lease == null || !lease.activeAt(now)) {
-            return error("LeaseNotPresentWithLeaseOperation",
-                    "There is currently no lease on the blob.", 409, dataLake);
+            return noLease(blobKey, dataLake);
         }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
-            return error("LeaseIdMismatchWithLeaseOperation",
-                    "The lease ID specified did not match the lease ID for the blob.", 409, dataLake);
+            return leaseIdMismatch(blobKey, dataLake);
         }
         if (lease.stateAt(now) == BlobLease.State.BREAKING) {
             return error("LeaseIsBreakingAndCannotBeChanged",
@@ -178,12 +174,10 @@ public class BlobLeaseService {
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
         if (lease == null) {
-            return error("LeaseNotPresentWithLeaseOperation",
-                    "There is currently no lease on the blob.", 409, dataLake);
+            return noLease(blobKey, dataLake);
         }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
-            return error("LeaseIdMismatchWithLeaseOperation",
-                    "The lease ID specified did not match the lease ID for the blob.", 409, dataLake);
+            return leaseIdMismatch(blobKey, dataLake);
         }
         leases.remove(blobKey);
         return Response.ok().build();
@@ -197,8 +191,7 @@ public class BlobLeaseService {
     private Response breakLease(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake) {
         BlobLease.State state = lease == null ? null : lease.stateAt(now);
         if (state == null || state == BlobLease.State.EXPIRED) {
-            return error("LeaseNotPresentWithLeaseOperation",
-                    "There is currently no lease on the blob.", 409, dataLake);
+            return noLease(blobKey, dataLake);
         }
         String breakPeriodHeader = header(request, "x-ms-lease-break-period");
         int breakPeriod = breakPeriodHeader == null
@@ -239,6 +232,27 @@ public class BlobLeaseService {
         } catch (NumberFormatException e) {
             return -1;
         }
+    }
+
+    /** {@code LeaseNotPresentWithLeaseOperation}, naming the container or the blob the lease is on. */
+    private static Response noLease(String key, boolean dataLake) {
+        return error("LeaseNotPresentWithLeaseOperation",
+                "There is currently no lease on the " + leasedResource(key) + ".", 409, dataLake);
+    }
+
+    /** {@code LeaseIdMismatchWithLeaseOperation}, naming the container or the blob the lease is on. */
+    private static Response leaseIdMismatch(String key, boolean dataLake) {
+        return error("LeaseIdMismatchWithLeaseOperation",
+                "The lease ID specified did not match the lease ID for the " + leasedResource(key) + ".",
+                409, dataLake);
+    }
+
+    /** What Azure's lease messages call the resource: a Lease Container key is a container, any other a blob. */
+    private static String leasedResource(String key) {
+        if (key.startsWith(CONTAINER_LEASE_PREFIX)) {
+            return "container";
+        }
+        return "blob";
     }
 
     private static Response error(String code, String message, int status, boolean dataLake) {
