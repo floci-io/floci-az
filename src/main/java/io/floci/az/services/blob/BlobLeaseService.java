@@ -41,10 +41,7 @@ public class BlobLeaseService {
      */
     public synchronized Response handleLeaseOp(AzureRequest request, String blobKey,
                                                String etag, String lastModifiedRfc1123) {
-        String action = header(request, "x-ms-lease-action");
-        Instant now = Instant.now();
-        BlobLease lease = leases.get(blobKey);
-        Response response = dispatchLeaseOperation(request, blobKey, lease, now, false);
+        Response response = dispatchLeaseOperation(request, blobKey, leases.get(blobKey), Instant.now(), false);
         if (response.getStatus() >= 400) {
             return response;
         }
