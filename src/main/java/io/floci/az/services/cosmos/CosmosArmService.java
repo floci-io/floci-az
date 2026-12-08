@@ -827,15 +827,22 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
 
     /**
      * The options as sent, with the throughput they set as the integers {@link #throughputOf} read, since the spec
-     * types {@code OptionsResource.throughput} as an integer and a string sent would otherwise read back as one.
+     * types {@code OptionsResource.throughput} as an integer and a string sent would otherwise read back as one. Only
+     * those numbers change: anything else, in the options or beside {@code maxThroughput}, is kept as sent.
      */
     private static Map<String, Object> normalizedOptions(Map<String, Object> options,
                                                          Optional<Map<String, Object>> throughput) {
         Map<String, Object> normalized = new LinkedHashMap<>(options);
         throughput.ifPresent(sent -> {
-            normalized.remove("throughput");
-            normalized.remove("autoscaleSettings");
-            normalized.putAll(sent);
+            if (sent.containsKey("throughput")) {
+                normalized.put("throughput", sent.get("throughput"));
+            }
+            Map<String, Object> autoscale = ArmJson.cast(sent.get("autoscaleSettings"));
+            if (autoscale.containsKey("maxThroughput")) {
+                Map<String, Object> settings = new LinkedHashMap<>(ArmJson.cast(options.get("autoscaleSettings")));
+                settings.put("maxThroughput", autoscale.get("maxThroughput"));
+                normalized.put("autoscaleSettings", settings);
+            }
         });
         return normalized;
     }

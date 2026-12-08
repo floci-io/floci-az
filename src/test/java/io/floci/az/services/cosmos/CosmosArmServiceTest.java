@@ -476,10 +476,12 @@ class CosmosArmServiceTest {
                 .statusCode(200)
                 .body("properties.resource.throughput", equalTo(400));
         put(database("cosmos-cli", "auto"), "{\"properties\": {\"options\": {\"autoscaleSettings\":"
-                + " {\"maxThroughput\": \"4000\"}}, \"resource\": {\"id\": \"auto\"}}}").then().statusCode(200);
+                + " {\"maxThroughput\": \"4000\", \"note\": \"kept\"}}, \"resource\": {\"id\": \"auto\"}}}")
+                .then().statusCode(200);
         given().get(database("cosmos-cli", "auto") + API).then()
                 .statusCode(200)
-                .body("properties.options.autoscaleSettings.maxThroughput", equalTo(4000));
+                .body("properties.options.autoscaleSettings.maxThroughput", equalTo(4000))
+                .body("properties.options.autoscaleSettings.note", equalTo("kept"));
         put(container("cosmos-cli", "shop", "orders"), "{\"properties\": {\"options\": {\"throughput\": \"many\"},"
                 + " \"resource\": {\"id\": \"orders\", \"partitionKey\": {\"paths\": [\"/category\"]}}}}")
                 .then().statusCode(400);
