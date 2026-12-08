@@ -5,6 +5,7 @@ import io.floci.az.core.SignedIdentifiers;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -96,6 +97,17 @@ public record StorageSasToken(
                 contentDisposition, contentEncoding, contentLanguage, contentType, encryptionScope, snapshotTime,
                 delegatedUserTenantId, delegatedUserObjectId, signedRequestHeaders, signedRequestQueryParameters,
                 services, resourceTypes);
+    }
+
+    /**
+     * This SAS with the policy its {@code si} names, looked up in {@code policies} (a queue's or table's stored
+     * access policies), applied as {@link #withStoredPolicy} does; this SAS unchanged when it names none.
+     */
+    public Optional<StorageSasToken> withStoredPolicyFrom(List<SignedIdentifiers.SignedIdentifier> policies) {
+        if (identifier == null) {
+            return Optional.of(this);
+        }
+        return withStoredPolicy(policies.stream().filter(policy -> identifier.equals(policy.id())).findFirst());
     }
 
     /**

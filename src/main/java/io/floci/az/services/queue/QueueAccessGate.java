@@ -187,7 +187,8 @@ public class QueueAccessGate {
         if (queue.isEmpty() || !operation.reachableByServiceSas()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
-        Optional<StorageSasToken> effective = withStoredPolicy(presented, queue, storedPolicies);
+        Optional<StorageSasToken> effective =
+                presented.withStoredPolicyFrom(storedPolicies.apply(queue).orElse(List.of()));
         if (effective.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
@@ -207,18 +208,6 @@ public class QueueAccessGate {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         return Optional.empty();
-    }
-
-    private static Optional<StorageSasToken> withStoredPolicy(
-            StorageSasToken presented, String queue,
-            Function<String, Optional<List<SignedIdentifiers.SignedIdentifier>>> storedPolicies) {
-        if (presented.identifier() == null) {
-            return Optional.of(presented);
-        }
-        Optional<SignedIdentifiers.SignedIdentifier> policy = storedPolicies.apply(queue).orElse(List.of()).stream()
-                .filter(identifier -> presented.identifier().equals(identifier.id()))
-                .findFirst();
-        return presented.withStoredPolicy(policy);
     }
 
     /** The queue and what follows it ({@code messages}, a message id), or one empty part at the service. */

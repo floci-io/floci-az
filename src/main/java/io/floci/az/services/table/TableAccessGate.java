@@ -94,7 +94,7 @@ public class TableAccessGate {
         if (tableName == null || !tableName.equalsIgnoreCase(table)) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
-        Optional<StorageSasToken> effective = effectiveToken(token.get(), acl.apply(tableName));
+        Optional<StorageSasToken> effective = token.get().withStoredPolicyFrom(acl.apply(tableName));
         if (effective.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
@@ -291,7 +291,7 @@ public class TableAccessGate {
         if (target == Target.ENTITY && !tableName.equalsIgnoreCase(table)) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
-        Optional<StorageSasToken> effective = effectiveToken(token, acl.apply(tableName));
+        Optional<StorageSasToken> effective = token.withStoredPolicyFrom(acl.apply(tableName));
         if (effective.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
@@ -330,17 +330,6 @@ public class TableAccessGate {
                     Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));
         }
         return Optional.empty();
-    }
-
-    /** The SAS with the table's stored access policy applied when it names one ({@code si}); empty when refused. */
-    private static Optional<StorageSasToken> effectiveToken(StorageSasToken token,
-                                                            List<SignedIdentifiers.SignedIdentifier> policies) {
-        if (token.identifier() == null) {
-            return Optional.of(token);
-        }
-        return token.withStoredPolicy(policies.stream()
-                .filter(policy -> token.identifier().equals(policy.id()))
-                .findFirst());
     }
 
     /** The request's table service SAS, when the switch is on and that is its credential. */
