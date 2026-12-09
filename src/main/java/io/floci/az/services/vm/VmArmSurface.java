@@ -11,7 +11,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** The ARM resource types {@link VmHandler} serves. */
+/**
+ * The ARM resource types {@link VmHandler} serves. {@code resource-name-rules.md} gives no rule for VM extensions, and
+ * the spec declares no pattern, so they declare none.
+ */
 @ApplicationScoped
 public class VmArmSurface implements ArmSurfaceProvider {
 
@@ -30,7 +33,8 @@ public class VmArmSurface implements ArmSurfaceProvider {
     private static final List<ArmSurface> SURFACES = List.of(
         new ArmSurface(NAMESPACE, ArmLane.FILTER, List.of(
             ArmResourceType.resourceGroup(NAMESPACE, "virtualMachines", LocationPolicy.REQUIRED)
-                .withName(VM_NAME))));
+                .withName(VM_NAME),
+            ArmResourceType.child(NAMESPACE, "virtualMachines/extensions"))));
 
     @Override
     public List<ArmSurface> armSurfaces() {
