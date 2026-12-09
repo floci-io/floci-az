@@ -1,6 +1,5 @@
 package io.floci.az.compat;
 
-import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenRequestContext;
 import com.azure.core.http.rest.PagedResponse;
 import com.azure.identity.ClientSecretCredentialBuilder;
@@ -47,7 +46,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -218,7 +216,14 @@ class BlobCompatibilityTest {
             BlobServiceClient tokenClient = new BlobServiceClientBuilder()
                 .endpoint(EmulatorConfig.httpBase().replaceFirst("^http://", "https://")
                     + "/" + EmulatorConfig.ACCOUNT)
-                .credential(request -> Mono.just(new AccessToken("fake-token", OffsetDateTime.now().plusHours(1))))
+                .credential(new ClientSecretCredentialBuilder()
+                    .tenantId(ENTRA_TENANT)
+                    .clientId(ENTRA_CLIENT_ID)
+                    .clientSecret(ENTRA_CLIENT_SECRET)
+                    .authorityHost(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
+                    .disableInstanceDiscovery()
+                    .addPolicy(new EmulatorConfig.ForceHttpPolicy())
+                    .build())
                 .buildClient();
             assertEquals(AccessTier.COOL, tokenClient.getBlobContainerClient(name).listBlobs().iterator()
                 .next().getProperties().getAccessTier());
