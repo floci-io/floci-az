@@ -81,6 +81,59 @@ class AksHandlerTest {
             .body("id", containsString("/managedClusters/my-cluster"));
     }
 
+    @Test
+    @DisplayName("Cluster and agent-pool responses keep osDiskSizeGB and upgradeSettings")
+    void agentPoolResponsesKeepDiskAndUpgradeSettings() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"pool-settings",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4",
+                   "mode":"System","osDiskSizeGB":64,"upgradeSettings":{"maxSurge":"10%"}}]}}
+                """)
+            .when().put(BASE + "/managedClusters/pool-settings?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", equalTo(64))
+            .body("properties.agentPoolProfiles[0].upgradeSettings.maxSurge", equalTo("10%"));
+
+        given()
+            .when().get(BASE + "/managedClusters/pool-settings/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.osDiskSizeGB", equalTo(64))
+            .body("properties.upgradeSettings.maxSurge", equalTo("10%"));
+
+        given()
+            .contentType("application/json")
+            .body("{\"properties\":{\"count\":2,\"osDiskSizeGB\":128,\"upgradeSettings\":{\"maxUnavailable\":\"0\"}}}")
+            .when().put(BASE + "/managedClusters/pool-settings/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.count", equalTo(2))
+            .body("properties.osDiskSizeGB", equalTo(128))
+            .body("properties.upgradeSettings.maxUnavailable", equalTo("0"));
+
+        // A cluster PUT that leaves both fields out keeps what the pool already has.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"pool-settings",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4","mode":"System"}]}}
+                """)
+            .when().put(BASE + "/managedClusters/pool-settings?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", equalTo(128))
+            .body("properties.agentPoolProfiles[0].upgradeSettings.maxUnavailable", equalTo("0"));
+
+        // The agent-pool PUT keeps them too when its properties omit them.
+        given()
+            .contentType("application/json")
+            .body("{\"properties\":{\"count\":3}}")
+            .when().put(BASE + "/managedClusters/pool-settings/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.count", equalTo(3))
+            .body("properties.osDiskSizeGB", equalTo(128))
+            .body("properties.upgradeSettings.maxUnavailable", equalTo("0"));
+    }
+
     // ── GET cluster after create ───────────────────────────────────────────────
 
     @Test
