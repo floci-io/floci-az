@@ -309,6 +309,19 @@ runs:
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.{suffix}` or `https://{account}.dfs.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
 
+A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;
+a request a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https`
+or `https,http` (the default), the only values Learn permits, and any other value, `http` included, is refused
+the same way. The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
+request's scheme) and a copy source's SAS (`403 CannotVerifyCopySource`; the scheme of the source URL, or of the
+copy request when the source is a path). A Blob Batch sub-request has the batch's scheme, and an
+`X-Forwarded-Proto` inside a sub-request is not read.
+
+A Blob Batch parent request with a SAS needs Write (`w`), as Learn's Blob Batch page lists it: a service or user
+delegation SAS on the batch's container, or an account SAS for objects (`srt=o`) at either scope, else `403
+AuthorizationPermissionMismatch` or `AuthorizationResourceTypeMismatch`. Each sub-request is still checked with
+its own credential.
+
 A container's public access level is the `x-ms-blob-public-access` header of Create Container or of the
 latest Set Container ACL (`blob` or `container`; any other value or none makes it private), or the
 `properties.publicAccess` (`None`, `Blob`, `Container`) of the ARM container resource
@@ -332,7 +345,9 @@ PUT and PATCH answer `allowBlobPublicAccess: false`. The stored account keeps th
 switch off (or on) changes both planes at the next request or start, persisted accounts included, and a re-PUT
 that leaves the property out makes it unset again. Without the switch an unset property allows public levels and
 the ARM resource leaves it out. An account with no ARM resource (data plane only, such as `devstoreaccount1`)
-allows public levels either way.
+allows public levels either way. Deleting the ARM account leaves its containers in the data plane and allows
+public levels again, so with the switch, deleting an account that disallowed public access first makes each of
+its containers private; their former levels are not kept.
 
 With the switch, each sub-request of a Blob Batch is checked with its own credential: its own `Authorization`
 header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the
@@ -414,8 +429,8 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   A user delegation SAS that names one gets `403 AuthorizationFailure`: Learn says stored access policies are not
   supported for a user delegation SAS, and the code is Azurite's.
   A blob version SAS (`sr=bv`) is refused with `403 AuthenticationFailed`, since blob versions are not
-  served. The signed protocol (`spr`) is checked only with `strict-storage-access`, the signed IP range
-  (`sip`) never.
+  served. The signed protocol (`spr`) is checked only with `strict-storage-access` ([Access checks](#access-checks)),
+  the signed IP range (`sip`) never.
   User delegation keys are protected by a process-local secret, so SAS
   tokens issued by a previous emulator process are invalid after restart.
 - **Copies complete at once and stay inside the emulator.** Copy Blob reports `success` in its

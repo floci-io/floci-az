@@ -701,12 +701,31 @@ public class StorageAccountArmService
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
+            closePublicContainers(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
         });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();
+    }
+
+    /**
+     * Before a deleted account's public access goes back on, the default for an account with no ARM resource: under
+     * strict storage access, a container that kept a public level while the account disallowed it becomes private.
+     * The data plane keeps a deleted account's containers, and an anonymous caller must not read through a level the
+     * account never let it use. The level is stored, so this holds after a restart too.
+     */
+    private void closePublicContainers(String account) {
+        if (!config.strictStorageAccess()) {
+            return;
+        }
+        if (blobHandler.publicAccessAllowed(account)) {
+            return;
+        }
+        for (String container : blobHandler.containerNames(account)) {
+            blobHandler.updateContainer(account, container, "", null);
+        }
     }
 
     /**

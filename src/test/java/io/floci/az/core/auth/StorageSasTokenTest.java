@@ -200,6 +200,36 @@ class StorageSasTokenTest {
         return StorageSasToken.from(query).orElseThrow();
     }
 
+    @Test
+    void signedProtocolAdmitsOnlyTheSchemesLearnPermits() {
+        assertTrue(withProtocol(null).allowsScheme("http"));
+        assertTrue(withProtocol("https,http").allowsScheme("http"));
+        assertTrue(withProtocol("https,http").allowsScheme("https"));
+        assertTrue(withProtocol("https").allowsScheme("https"));
+        assertFalse(withProtocol("https").allowsScheme("http"));
+    }
+
+    @Test
+    void signedProtocolHttpsIsReadInAnyCase() {
+        assertTrue(withProtocol("HTTPS").allowsScheme("https"));
+        assertFalse(withProtocol("HTTPS").allowsScheme("http"));
+    }
+
+    @Test
+    void aSignedProtocolLearnDoesNotPermitAdmitsNeitherScheme() {
+        assertFalse(withProtocol("http").allowsScheme("http"));
+        assertFalse(withProtocol("http").allowsScheme("https"));
+        assertFalse(withProtocol("ftp").allowsScheme("https"));
+    }
+
+    private static StorageSasToken withProtocol(String protocol) {
+        Map<String, String> query = new HashMap<>(Map.of("sv", "2020-12-06", "sig", "abc", "sp", "r"));
+        if (protocol != null) {
+            query.put("spr", protocol);
+        }
+        return StorageSasToken.from(query).orElseThrow();
+    }
+
     private static Optional<SignedIdentifiers.SignedIdentifier> policy(String start, String expiry, String permission) {
         return Optional.of(new SignedIdentifiers.SignedIdentifier("p1",
                 new SignedIdentifiers.AccessPolicy(start, expiry, permission)));

@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -167,10 +168,21 @@ public record StorageSasToken(
 
     /**
      * Whether the SAS's signed protocol ({@code spr}) lets a request over {@code scheme} through: {@code https}
-     * admits HTTPS only, and {@code https,http} or no value admits both.
+     * admits HTTPS only, and {@code https,http} or no value admits both. Those are the only values Learn's SAS pages
+     * permit ("HTTP only isn't a permitted value"), so any other, {@code http} included, admits neither.
      */
     public boolean allowsScheme(String scheme) {
-        return !"https".equals(protocol) || "https".equalsIgnoreCase(scheme);
+        if (protocol == null) {
+            return true;
+        }
+        String signed = protocol.trim().toLowerCase(Locale.ROOT);
+        if ("https,http".equals(signed)) {
+            return true;
+        }
+        if (!"https".equals(signed)) {
+            return false;
+        }
+        return "https".equalsIgnoreCase(scheme);
     }
 
     public Optional<OffsetDateTime> parsedSignedKeyStart() {

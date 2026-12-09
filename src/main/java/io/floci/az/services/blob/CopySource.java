@@ -19,9 +19,10 @@ import java.util.Optional;
  * The path is percent-decoded as a URI path, so a literal {@code +} stays a {@code +}, and the {@code snapshot}
  * query parameter is kept, so a snapshot is copied rather than the live blob.
  *
- * @param query the source URL's query parameters, decoded: a {@code snapshot}, and the source's SAS when it has one
+ * @param query  the source URL's query parameters, decoded: a {@code snapshot}, and the source's SAS when it has one
+ * @param scheme the source URL's scheme, lower case, or null for a source given as a path
  */
-record CopySource(String account, String container, String blob, Map<String, List<String>> query) {
+record CopySource(String account, String container, String blob, Map<String, List<String>> query, String scheme) {
 
     private static final String BLOB_SERVICE_MARKER = "blob";
 
@@ -58,7 +59,8 @@ record CopySource(String account, String container, String blob, Map<String, Lis
         if (parts.length < 2 || account.isEmpty() || parts[0].isEmpty() || parts[1].isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new CopySource(account, parts[0], parts[1], queryParameters(uri.getRawQuery())));
+        String scheme = uri.getScheme() == null ? null : uri.getScheme().toLowerCase(Locale.ROOT);
+        return Optional.of(new CopySource(account, parts[0], parts[1], queryParameters(uri.getRawQuery()), scheme));
     }
 
     /** The source snapshot's timestamp, or null for the base blob. */

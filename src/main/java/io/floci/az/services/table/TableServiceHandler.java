@@ -288,6 +288,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * either key is left for the operation to answer, after the table lookup, as before.
      */
     private Optional<StorageAccessRefusal> bodyKeyRangeRefusal(AzureRequest request, byte[] body) {
+        // Only a service SAS with a key range can refuse here, so no other write pays for parsing the body twice.
+        if (!accessGate.limitsKeyRange(request)) {
+            return Optional.empty();
+        }
         Map<?, ?> entity;
         try {
             entity = objectMapper.readValue(body, Map.class);

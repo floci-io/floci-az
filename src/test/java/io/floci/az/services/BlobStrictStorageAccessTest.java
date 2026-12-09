@@ -1,6 +1,7 @@
 package io.floci.az.services;
 
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
+import io.floci.az.testing.StorageSigning;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -991,6 +992,183 @@ class BlobStrictStorageAccessTest {
                 .put(ARM_CONTAINERS + "unset-arm" + ARM_API).then().statusCode(201);
 
         given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+    }
+
+    /**
+     * Deleting the ARM account turns public access back on, as for any account with no ARM resource, but the data
+     * plane keeps its containers. A container that kept a public level while the account disallowed it is private
+     * after the delete, so anonymous callers still cannot read it.
+     */
+    @Test
+    void deletingAnArmAccountKeepsItsBlockedContainersPrivate() {
+        createContainer("del-pub", "blob");
+        putBlob("del-pub", "a.txt", "hello");
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(403);
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+        signed("GET", "/del-pub", Map.of("restype", "container"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/del-pub?restype=container").then().statusCode(200)
+                .header("x-ms-blob-public-access", nullValue());
+    }
+
+    /** An account that allowed public access leaves its containers' levels as they are when it is deleted. */
+    @Test
+    void deletingAnArmAccountThatAllowedPublicAccessKeepsTheLevels() {
+        createContainer("del-open", "blob");
+        putBlob("del-open", "a.txt", "hello");
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":true}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        given().get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(200).body(equalTo("hello"));
+    }
+
+    /** Learn's Blob Batch page: a service or user delegation SAS on a container batch needs Write. */
+    @Test
+    void aContainerBatchWithAServiceSasNeedsWrite() {
+        createContainer("bw-c", null);
+        putBlob("bw-c", "a.txt", "a");
+        String boundary = "batch_bw";
+        String containerBatch = "/" + ACCOUNT + "/bw-c?restype=container&comp=batch";
+
+        batch(containerSas("bw-c", "d"), boundary, deletePart(boundary, 1, "bw-c", "a.txt", null))
+                .post(containerBatch)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        signed("GET", "/bw-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/bw-c/a.txt")
+                .then().statusCode(200);
+
+        String response = batch(containerSas("bw-c", "dw"), boundary,
+                deletePart(boundary, 1, "bw-c", "a.txt", null)).post(containerBatch)
+                .then().statusCode(202).extract().asString();
+        assertThat(response, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 202"));
+    }
+
+    /** Learn's Blob Batch page: an account SAS on a batch needs Write. */
+    @Test
+    void aBatchWithAnAccountSasNeedsWrite() {
+        createContainer("bwa-c", null);
+        putBlob("bwa-c", "a.txt", "a");
+        String boundary = "batch_bwa";
+        String serviceBatch = "/" + ACCOUNT + "?restype=service&comp=batch";
+
+        batch(accountSas("o", "d"), boundary, deletePart(boundary, 1, "bwa-c", "a.txt", null)).post(serviceBatch)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        signed("GET", "/bwa-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/bwa-c/a.txt")
+                .then().statusCode(200);
+
+        String response = batch(accountSas("o", "dw"), boundary,
+                deletePart(boundary, 1, "bwa-c", "a.txt", null)).post(serviceBatch)
+                .then().statusCode(202).extract().asString();
+        assertThat(response, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 202"));
+    }
+
+    /** Learn's Blob Batch page: an account SAS on a batch must grant the object resource type ({@code srt=o}). */
+    @Test
+    void aBatchWithAnAccountSasNeedsTheObjectResourceType() {
+        createContainer("bwo-c", null);
+        putBlob("bwo-c", "a.txt", "a");
+        String boundary = "batch_bwo";
+
+        batch(accountSas("sc", "dw"), boundary, deletePart(boundary, 1, "bwo-c", "a.txt", null))
+                .post("/" + ACCOUNT + "?restype=service&comp=batch")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationResourceTypeMismatch");
+    }
+
+    /**
+     * A sub-request arrives over the batch's transport, so a SAS it runs with is checked against the batch's scheme,
+     * the batch's own {@code X-Forwarded-Proto} included.
+     */
+    @Test
+    void aBatchSubRequestTakesTheBatchsForwardedScheme() {
+        createContainer("bs-c", null);
+        putBlob("bs-c", "a.txt", "a");
+        String boundary = "batch_bs";
+        Map<String, String> httpsOnly = StorageSigning.accountSas("b", "o", "dw").protocol("https").query();
+
+        String forwarded = batch(httpsOnly, boundary, deletePart(boundary, 1, "bs-c", "a.txt", null))
+                .header("X-Forwarded-Proto", "https").post("/" + ACCOUNT + "?restype=service&comp=batch")
+                .then().statusCode(202).extract().asString();
+        assertThat(forwarded, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 202"));
+    }
+
+    /** An {@code X-Forwarded-Proto} inside a sub-request is not read: only the batch's own request may carry one. */
+    @Test
+    void aSubRequestsOwnForwardedProtoIsNotRead() {
+        createContainer("bsp-c", null);
+        putBlob("bsp-c", "b.txt", "b");
+        String boundary = "batch_bsp";
+        Map<String, String> httpsOnly = StorageSigning.accountSas("b", "o", "dw").protocol("https").query();
+
+        String body = sasDeletePart(boundary, 1, "bsp-c", "b.txt", httpsOnly) + "--" + boundary + "--\r\n";
+        String spoofed = signedWith(new TreeMap<>(), "POST", "/bsp-c",
+                Map.of("restype", "container", "comp", "batch"), body.getBytes(StandardCharsets.UTF_8),
+                "multipart/mixed; boundary=" + boundary, DEV_KEY)
+                .post("/" + ACCOUNT + "/bsp-c?restype=container&comp=batch")
+                .then().statusCode(202).extract().asString();
+        assertThat(spoofed, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 403"));
+        assertThat(spoofed, containsString("AuthorizationProtocolMismatch"));
+        signed("GET", "/bsp-c/b.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/bsp-c/b.txt")
+                .then().statusCode(200);
+    }
+
+    /** A rename source's own SAS came with the rename request, so it is checked against that request's scheme. */
+    @Test
+    void aRenameSourceSasForHttpsOnlyIsRefusedOverHttp() {
+        createContainer("proto-ren", null);
+        putBlob("proto-ren", "old.txt", "moved");
+        String host = ACCOUNT + ".dfs.core.windows.net";
+        String source = "/proto-ren/old.txt?"
+                + queryString(StorageSigning.accountSas("b", "o", "cwd").protocol("https").query());
+
+        given().queryParams(accountSas("o", "cwd")).header("Host", host).header("x-ms-rename-source", source)
+                .put("/proto-ren/new.txt")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationProtocolMismatch");
+        given().queryParams(accountSas("o", "cwd")).header("Host", host).header("x-ms-rename-source", source)
+                .header("X-Forwarded-Proto", "https").put("/proto-ren/new.txt").then().statusCode(201);
+    }
+
+    /** A rename source whose query does not percent-decode is the handler's 400, not a server error. */
+    @Test
+    void aRenameSourceWithAMalformedQueryIsABadRequest() {
+        createContainer("bad-ren", null);
+        putBlob("bad-ren", "old.txt", "kept");
+
+        given().queryParams(accountSas("o", "cwd")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/bad-ren/old.txt?sig=%zz").put("/bad-ren/new.txt")
+                .then().statusCode(400).body(containsString("InvalidSourceUri"));
+        signed("GET", "/bad-ren/old.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/bad-ren/old.txt")
+                .then().statusCode(200).body(equalTo("kept"));
+    }
+
+    /** A batch of the one {@code part}, with {@code sas} on the parent request. */
+    private static RequestSpecification batch(Map<String, String> sas, String boundary, String part) {
+        return given().config(RestAssured.config().encoderConfig(
+                        EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .queryParams(sas).contentType("multipart/mixed; boundary=" + boundary)
+                .body((part + "--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * One Blob Delete part that carries {@code sas} in its own URL and claims HTTPS with its own
+     * {@code X-Forwarded-Proto}.
+     */
+    private static String sasDeletePart(String boundary, int contentId, String container, String blob,
+                                        Map<String, String> sas) {
+        return "--" + boundary + "\r\n"
+                + "Content-Type: application/http\r\n"
+                + "Content-Transfer-Encoding: binary\r\n"
+                + "Content-ID: " + contentId + "\r\n\r\n"
+                + "DELETE /" + ACCOUNT + "/" + container + "/" + blob + "?" + queryString(sas) + " HTTP/1.1\r\n"
+                + "x-ms-date: " + now() + "\r\n"
+                + "x-ms-version: " + VERSION + "\r\n"
+                + "X-Forwarded-Proto: https\r\n\r\n";
     }
 
     /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */

@@ -31,7 +31,8 @@ import java.util.function.Function;
  * anonymously when the container's public access level allows the read. Permission checks of a SAS stay with each
  * operation; this gate also checks the few operations that have none of their own: service properties, Lease
  * Container, Lease Blob and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a service or
- * user delegation SAS. A service or user delegation SAS never reaches a container's creation, deletion, lease,
+ * user delegation SAS, and a Blob Batch parent request for any SAS. A SAS's signed protocol ({@code spr}) is checked
+ * here too, the rename source's own SAS included. A service or user delegation SAS never reaches a container's creation, deletion, lease,
  * properties or metadata.
  * Without the switch every request passes, as before.
  */
@@ -101,6 +102,9 @@ public class BlobAccessGate {
         if (unauthenticated.isPresent()) {
             return unauthenticated;
         }
+        if (isBatch(request, blob)) {
+            return batchRefusal(request, container, token.get());
+        }
         if (!token.get().isAccountSas()) {
             return serviceSasRefusal(request, container, blob, token.get());
         }
@@ -114,6 +118,30 @@ public class BlobAccessGate {
             return refused;
         }
         return renameSourceRefusal(request, token.get(), request.headers().getHeaderString("x-ms-rename-source"));
+    }
+
+    /** Blob Batch: {@code POST ?comp=batch} at the service or on a container, never on a blob. */
+    private static boolean isBatch(AzureRequest request, String blob) {
+        if (blob != null) {
+            return false;
+        }
+        if (!"POST".equalsIgnoreCase(request.method())) {
+            return false;
+        }
+        return "batch".equals(request.queryParams().get("comp"));
+    }
+
+    /**
+     * The parent request of a Blob Batch with a SAS, which Learn's Blob Batch page says needs Write ({@code w}): an
+     * account SAS for the Blob service ({@code ss=b}) and objects ({@code srt=o}), at either scope; a service or user
+     * delegation SAS on the batch's container. Each sub-request is still checked with its own credential.
+     */
+    private Optional<Response> batchRefusal(AzureRequest request, String container, StorageSasToken token) {
+        if (token.isAccountSas()) {
+            return StorageAccessRefusal.accountScopeRefusal(token, 'b', 'o', sas -> sas.hasPermission('w'))
+                    .map(StorageAccessRefusal::toXml);
+        }
+        return sasAuthorization.authorizeWrite(request, container, null, token);
     }
 
     /** A Data Lake rename: Path - Create with {@code x-ms-rename-source}. */
@@ -206,8 +234,8 @@ public class BlobAccessGate {
      * A container request no service SAS reaches: Create, Delete and Get Container Properties
      * ({@code ?restype=container}), Container Metadata and Lease Container ({@code comp=metadata}, {@code comp=lease}),
      * and every Data Lake filesystem operation but List Paths ({@code GET ?resource=filesystem}). List Blobs, Find
-     * Blobs by Tags, Blob Batch, the container ACL (refused where it runs) and the Data Lake root path operations
-     * ({@code action=...}) are left to their own checks.
+     * Blobs by Tags, Blob Batch ({@link #batchRefusal}), the container ACL (refused where it runs) and the Data Lake
+     * root path operations ({@code action=...}) are left to their own checks.
      */
     static boolean isContainerManagement(AzureRequest request) {
         Map<String, String> query = request.queryParams();
@@ -255,6 +283,11 @@ public class BlobAccessGate {
         Optional<StorageSasToken> sourceToken = StorageSasToken.from(single);
         if (sourceToken.isEmpty()) {
             return sourceRefusalWith(request, source, token);
+        }
+        // The source's SAS travels in the rename request itself, so the rename's own scheme is the one it came over.
+        Optional<StorageAccessRefusal> wrongProtocol = StorageAccessRefusal.protocolRefusal(request, sourceToken.get());
+        if (wrongProtocol.isPresent()) {
+            return wrongProtocol.map(StorageAccessRefusal::toXml);
         }
         String path = source.filesystem() + "/" + source.path();
         AzureRequest sourceRequest = new AzureRequest("PUT", request.accountName(), request.serviceType(), path,

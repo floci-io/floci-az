@@ -6,6 +6,7 @@ import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
@@ -1555,6 +1556,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (!token.get().isValidAt(Instant.now())) {
             return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
         }
+        if (copySourceProtocolRefused(request, source, token.get())) {
+            return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+        }
         String path = source.container() + "/" + source.blob();
         AzureRequest sourceRead = new AzureRequest("GET", source.account(), request.serviceType(), path,
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), query, source.query(), null,
@@ -1563,6 +1567,28 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get())
                 .map(denied -> cannotVerifyCopySourceSas(denied.getStatus()))
                 .orElse(null);
+    }
+
+    /**
+     * With {@code strict-storage-access}, whether the source's SAS was signed for a protocol ({@code spr}) the source
+     * is not read over: Azure reads the source itself, so an HTTPS-only SAS on an {@code http://} source fails.
+     */
+    private boolean copySourceProtocolRefused(AzureRequest request, CopySource source, StorageSasToken token) {
+        if (!config.strictStorageAccess()) {
+            return false;
+        }
+        return !token.allowsScheme(copySourceScheme(request, source));
+    }
+
+    /**
+     * The scheme the service reads a copy source over, which its SAS's {@code spr} must admit: the source URL's own,
+     * or, for a source given as a path, the scheme of the request that names it.
+     */
+    private static String copySourceScheme(AzureRequest request, CopySource source) {
+        if (source.scheme() != null) {
+            return source.scheme();
+        }
+        return RequestUrls.resolveScheme(request);
     }
 
     /**
@@ -2570,12 +2596,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return null;
     }
 
+    /**
+     * The filesystem and path an {@code x-ms-rename-source} names, or null when it is malformed: no filesystem or
+     * path, or a path or query (the source's SAS) that does not percent-decode.
+     */
     static RenameSource parseDataLakeRenameSource(String header) {
         if (header == null || header.isBlank()) {
             return null;
         }
         try {
             int queryStart = header.indexOf('?');
+            if (queryStart >= 0) {
+                CopySource.queryParameters(header.substring(queryStart + 1));
+            }
             String encodedPath = queryStart >= 0 ? header.substring(0, queryStart) : header;
             String decoded = URLDecoder.decode(encodedPath, StandardCharsets.UTF_8);
             while (decoded.startsWith("/")) {
@@ -3451,13 +3484,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * Runs one sub-request's Blob Delete as the standalone operation, in the batch's account and with the
      * batch's authorization: the sub-request's own headers and query carry its conditions, its
-     * {@code x-ms-delete-snapshots} and its snapshot, exactly as they would on a plain delete.
+     * {@code x-ms-delete-snapshots} and its snapshot, exactly as they would on a plain delete. A sub-request has no
+     * transport of its own: it arrived over the batch's, so its scheme is the batch's, and an
+     * {@code X-Forwarded-Proto} in its own headers is not read.
      */
     private Response batchDelete(AzureRequest request, BlobBatch.SubRequest subRequest) {
         String path = subRequest.container() + "/" + subRequest.blob();
+        boolean secure = "https".equals(RequestUrls.resolveScheme(request));
         AzureRequest unauthenticated = new AzureRequest("DELETE", request.accountName(), request.serviceType(), path,
-                new SyntheticHttpHeaders(subRequest.headers()), InputStream.nullInputStream(),
-                subRequest.singleQuery(), subRequest.query(), null, request.secure(),
+                new SyntheticHttpHeaders(withoutForwardedProto(subRequest.headers())), InputStream.nullInputStream(),
+                subRequest.singleQuery(), subRequest.query(), null, secure,
                 request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority())
                 .withScope(request.scope());
         AzureRequest subRequestScope = unauthenticated.withAuthContext(subRequestAuth(request, unauthenticated));
@@ -3477,6 +3513,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             subResponse.header("x-ms-version", version);
         }
         return subResponse.build();
+    }
+
+    /** A sub-request's headers without {@code X-Forwarded-Proto}, which only the batch's own request may carry. */
+    private static Map<String, String> withoutForwardedProto(Map<String, String> headers) {
+        Map<String, String> kept = new LinkedHashMap<>();
+        headers.forEach((name, value) -> {
+            if (!"X-Forwarded-Proto".equalsIgnoreCase(name)) {
+                kept.put(name, value);
+            }
+        });
+        return kept;
     }
 
     /**

@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * {@code parity-overrides.strict-storage-access} for the Table service: the credential check Azure makes before any
@@ -106,6 +107,18 @@ public class TableAccessGate {
         TableServiceHandler.BatchKeys keys = TableServiceHandler.batchOperationKeys(method, pkRkPart, body);
         return keyRangeRefusal(request, Objects.requireNonNullElse(keys.partitionKey(), ""),
                 Objects.requireNonNullElse(keys.rowKey(), ""));
+    }
+
+    /**
+     * Whether the request's credential is a service SAS that limits the keys it reaches ({@code spk}, {@code srk},
+     * {@code epk} or {@code erk}), so that {@link #keyRangeRefusal} can refuse some entity. False without the switch.
+     */
+    public boolean limitsKeyRange(AzureRequest request) {
+        if (serviceSas(request).isEmpty()) {
+            return false;
+        }
+        Map<String, String> query = request.queryParams();
+        return Stream.of("spk", "srk", "epk", "erk").anyMatch(query::containsKey);
     }
 
     /**

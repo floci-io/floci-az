@@ -6,6 +6,8 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.floci.az.testing.StorageSigning.ACCOUNT;
@@ -65,5 +67,46 @@ class BlobStrictCopySourceTest {
                 .header("x-ms-copy-source-authorization", token)
                 .put("/" + ACCOUNT + "/cs-dst/async.txt").then().statusCode(403)
                 .body(containsString("CannotVerifyCopySource"));
+    }
+
+    /**
+     * Azure reads a copy source itself, over the scheme of the source URL, so a source SAS signed for HTTPS only fails
+     * on an {@code http://} source URL.
+     */
+    @Test
+    void aCopySourceSasForHttpsOnlyNeedsAnHttpsSourceUrl() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String httpsOnly = queryString(accountSas("b", "o", "r").protocol("https").query());
+        String path = "/" + ACCOUNT + "/cs-src/a.txt";
+
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", "http://localhost" + path + "?" + httpsOnly)
+                .put("/" + ACCOUNT + "/cs-dst/over-http.txt").then().statusCode(403)
+                .body(containsString("CannotVerifyCopySource"));
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", "https://localhost" + path + "?" + httpsOnly)
+                .put("/" + ACCOUNT + "/cs-dst/over-https.txt").then().statusCode(201);
+    }
+
+    /** A copy source given as a path is read over the copy request's own scheme. */
+    @Test
+    void aPathCopySourceSasForHttpsOnlyTakesTheCopyRequestsScheme() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String source = "/" + ACCOUNT + "/cs-src/a.txt?"
+                + queryString(accountSas("b", "o", "r").protocol("https").query());
+
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .put("/" + ACCOUNT + "/cs-dst/relative-http.txt").then().statusCode(403)
+                .body(containsString("CannotVerifyCopySource"));
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("X-Forwarded-Proto", "https")
+                .header("x-ms-copy-source", source)
+                .put("/" + ACCOUNT + "/cs-dst/relative-https.txt").then().statusCode(201);
+    }
+
+    private static String queryString(Map<String, String> query) {
+        StringBuilder result = new StringBuilder();
+        query.forEach((name, value) -> result.append(result.isEmpty() ? "" : "&").append(name).append('=')
+                .append(URLEncoder.encode(value, StandardCharsets.UTF_8)));
+        return result.toString();
     }
 }

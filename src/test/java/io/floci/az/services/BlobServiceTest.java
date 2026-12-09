@@ -2054,6 +2054,28 @@ public class BlobServiceTest {
             .body(equalTo("parquet-bytes"));
     }
 
+    /** A rename source whose query (its SAS) does not percent-decode is a malformed source, not a server error. */
+    @Test
+    void dataLakeRenameWithAMalformedSourceQueryIsInvalidSourceUri() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        createAndFlushDataLakeFile("source.txt", "source-data");
+
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .header("x-ms-rename-source", "/" + CONTAINER + "/source.txt?sig=%zz")
+            .when().put("/{container}/destination.txt", CONTAINER)
+            .then()
+            .statusCode(400)
+            .body(containsString("InvalidSourceUri"));
+
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .when().get("/{container}/source.txt", CONTAINER)
+            .then()
+            .statusCode(200)
+            .body(equalTo("source-data"));
+    }
+
     @Test
     void dataLakeRenameMovesFileAndPreservesContent() {
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
