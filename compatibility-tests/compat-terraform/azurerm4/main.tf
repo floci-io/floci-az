@@ -2,9 +2,10 @@
 # Optional with defaults it sends and compares, where 3.x (the provider the rest of this suite runs)
 # has them Optional+Computed. Kept apart from ../main.tf so the main suite stays on 3.x.
 #
-# App Service plans (Microsoft.Web/serverFarms), a container web app, a Node web app zip deployed through its Kudu
-# host and one that runs from a package URL also run here, so the plan-after-apply check covers azurerm_service_plan
-# and azurerm_linux_web_app under the provider version most new configurations use. MySQL flexible server runs here for the same reason.
+# App Service plans (Microsoft.Web/serverFarms), a container web app and its deployment slots, a Node web app zip
+# deployed through its Kudu host and one that runs from a package URL also run here, so the plan-after-apply check
+# covers azurerm_service_plan, azurerm_linux_web_app, azurerm_linux_web_app_slot and azurerm_web_app_active_slot under
+# the provider version most new configurations use. MySQL flexible server runs here for the same reason.
 
 terraform {
   required_providers {
@@ -157,6 +158,86 @@ resource "azurerm_linux_web_app" "web4" {
 
 output "web4_default_hostname" {
   value = azurerm_linux_web_app.web4.default_hostname
+}
+
+# A deployment slot of the container web app (Microsoft.Web/sites/slots), which runs on its own host,
+# floci-test-web4-staging.azurewebsites.net, with its own settings.
+resource "azurerm_linux_web_app_slot" "web4_staging" {
+  name           = "staging"
+  app_service_id = azurerm_linux_web_app.web4.id
+
+  site_config {
+    always_on        = false
+    app_command_line = "-listen=:5678 -text=hello-from-floci-test-web4-staging"
+
+    application_stack {
+      docker_image_name   = "hashicorp/http-echo:latest"
+      docker_registry_url = "https://index.docker.io"
+    }
+  }
+
+  app_settings = {
+    WEBSITES_PORT = "5678"
+  }
+}
+
+output "web4_staging_default_hostname" {
+  value = azurerm_linux_web_app_slot.web4_staging.default_hostname
+}
+
+# A site whose blue slot azurerm_web_app_active_slot swaps into production (sites/slotsswap): azurerm polls the site
+# until its slotSwapStatus names the slot. A swap moves each side's siteConfig to the other, as in Azure, so both sides
+# ignore it, as azurerm's docs advise for an active slot.
+resource "azurerm_linux_web_app" "swap4" {
+  name                = "floci-test-swap4"
+  resource_group_name = azurerm_resource_group.web4.name
+  location            = azurerm_resource_group.web4.location
+  service_plan_id     = azurerm_service_plan.web4.id
+
+  site_config {
+    always_on        = false
+    app_command_line = "-listen=:5678 -text=hello-from-floci-test-swap4-production"
+
+    application_stack {
+      docker_image_name   = "hashicorp/http-echo:latest"
+      docker_registry_url = "https://index.docker.io"
+    }
+  }
+
+  app_settings = {
+    WEBSITES_PORT = "5678"
+  }
+
+  lifecycle {
+    ignore_changes = [site_config]
+  }
+}
+
+resource "azurerm_linux_web_app_slot" "swap4_blue" {
+  name           = "blue"
+  app_service_id = azurerm_linux_web_app.swap4.id
+
+  site_config {
+    always_on        = false
+    app_command_line = "-listen=:5678 -text=hello-from-floci-test-swap4-blue"
+
+    application_stack {
+      docker_image_name   = "hashicorp/http-echo:latest"
+      docker_registry_url = "https://index.docker.io"
+    }
+  }
+
+  app_settings = {
+    WEBSITES_PORT = "5678"
+  }
+
+  lifecycle {
+    ignore_changes = [site_config]
+  }
+}
+
+resource "azurerm_web_app_active_slot" "swap4" {
+  slot_id = azurerm_linux_web_app_slot.swap4_blue.id
 }
 
 # A Node web app whose package azurerm deploys through the site's Kudu host (zip_deploy_file): it finds the host in

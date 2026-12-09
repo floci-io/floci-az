@@ -10,7 +10,7 @@ Floci-AZ provides emulation for several core Azure services.
 | **Azure SignalR Service** | `/server/`, `/client/`, `*.service.signalr.net` | ✅ Default mode over WebSockets; ASP.NET Core hubs, JSON/MessagePack, groups, users, and broadcasts. Per-account isolation through `{account}.service.signalr.net` hostnames |
 | **Table Storage** | `/{account}-table/` | ✅ Full CRUD |
 | **Azure Functions** | `/{account}-functions/` | ✅ HTTP Triggers, Docker runtimes |
-| **Azure App Service** | ARM path (`Microsoft.Web`) + `{site}.azurewebsites.net` | ✅ Sites, plans, app settings and connection strings; container sites (`DOCKER\|<image>`) and Node, Python, .NET and Java code sites zip deployed through Kudu (`{site}.scm.azurewebsites.net`) or run from a package URL (`WEBSITE_RUN_FROM_PACKAGE`) run in Docker and serve their hostname, or mocked |
+| **Azure App Service** | ARM path (`Microsoft.Web`) + `{site}.azurewebsites.net` | ✅ Sites, plans, app settings and connection strings; container sites (`DOCKER\|<image>`) and Node, Python, .NET and Java code sites zip deployed through Kudu (`{site}.scm.azurewebsites.net`) or run from a package URL (`WEBSITE_RUN_FROM_PACKAGE`) run in Docker and serve their hostname, or mocked; deployment slots on `{site}-{slot}.azurewebsites.net`, and slot swaps |
 | **App Configuration** | `/{account}-appconfig/` | ✅ Key-values, labels, feature flags, snapshots, revisions, locks, pagination, `$select`, tags filtering, `Accept-Datetime`, `Sync-Token` |
 | **Cosmos DB (SQL API)** | `/{account}-cosmos/` | ✅ Databases, containers, documents CRUD, SQL queries, partition keys |
 | **Cosmos DB multi-API** | _(engine sidecars)_ | ✅ MongoDB, PostgreSQL, Cassandra, Gremlin, Table, NoSQL (opt-in Docker engines) |

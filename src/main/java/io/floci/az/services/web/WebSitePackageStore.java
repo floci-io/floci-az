@@ -29,7 +29,10 @@ import java.util.Enumeration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -55,6 +58,11 @@ public class WebSitePackageStore {
     private static final Pattern SITE_DIR = Pattern.compile("[a-z0-9_-]+-[0-9a-f]{16}");
 
     private final EmulatorConfig config;
+    /**
+     * One deployment at a time per site or slot, as in Kudu, which answers a second one 409. A slot swap holds the
+     * lock of both sides, so a deployment cannot store its package on one side and its record on the other.
+     */
+    private final Map<String, ReentrantLock> deploying = new ConcurrentHashMap<>();
 
     @Inject
     public WebSitePackageStore(EmulatorConfig config) {
@@ -172,6 +180,48 @@ public class WebSitePackageStore {
         } catch (IOException e) {
             LOG.warnv("Could not delete App Service package {0} of {1}: {2}", deploymentId, siteId.name(),
                 e.getMessage());
+        }
+    }
+
+    /** The lock a deployment to {@code siteId}, or a swap that moves its packages, holds. */
+    public ReentrantLock deploymentLock(ArmResourceId siteId) {
+        return deploying.computeIfAbsent(siteId.canonicalKey(), ignored -> new ReentrantLock());
+    }
+
+    /**
+     * Exchanges the packages of two sites, or of a site and one of its slots, as a slot swap moves deployed content:
+     * the deployment ids stay the same, so each side's records move with them. The caller holds both sides'
+     * {@link #deploymentLock}.
+     *
+     * @throws IOException when a directory cannot be moved; the packages are then put back where they were
+     */
+    public void swap(ArmResourceId first, ArmResourceId second) throws IOException {
+        Path one = siteDir(first);
+        Path two = siteDir(second);
+        Path parked = one.resolveSibling(one.getFileName() + ".swap");
+        deleteTree(parked);
+        boolean oneMoved = false;
+        boolean twoMoved = false;
+        try {
+            if (Files.exists(one)) {
+                Files.move(one, parked);
+                oneMoved = true;
+            }
+            if (Files.exists(two)) {
+                Files.move(two, one);
+                twoMoved = true;
+            }
+            if (oneMoved) {
+                Files.move(parked, two);
+            }
+        } catch (IOException e) {
+            if (twoMoved && !Files.exists(two)) {
+                Files.move(one, two);
+            }
+            if (oneMoved && Files.exists(parked)) {
+                Files.move(parked, one);
+            }
+            throw e;
         }
     }
 

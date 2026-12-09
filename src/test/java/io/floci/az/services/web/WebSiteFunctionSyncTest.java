@@ -208,4 +208,20 @@ class WebSiteFunctionSyncTest {
 
         verify(functions).restartApp("devstoreaccount1", "syncsite");
     }
+
+    @Test
+    @DisplayName("restarting a Function App's slot stops the slot's warm Functions containers")
+    void restartingAFunctionAppSlotRestartsItsFunctions() {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"kind\":\"functionapp,linux\",\"properties\":{\"siteConfig\":"
+                + "{\"linuxFxVersion\":\"" + PYTHON + "\"}}}")
+            .when().put(SITE + API).then().statusCode(org.hamcrest.Matchers.lessThan(300));
+        given().contentType("application/json")
+            .body("{\"properties\":{\"siteConfig\":{\"linuxFxVersion\":\"" + PYTHON + "\"}}}")
+            .when().put(SITE + "/slots/blue" + API).then().statusCode(org.hamcrest.Matchers.lessThan(300));
+
+        given().when().post(SITE + "/slots/blue/restart" + API).then().statusCode(200);
+
+        verify(functions).restartApp("devstoreaccount1", "syncsite-blue");
+    }
 }

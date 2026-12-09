@@ -228,6 +228,40 @@ class WebSitePackageStoreTest {
     }
 
     @Test
+    void swapExchangesTwoSitesPackages() throws Exception {
+        byte[] body = zip(Map.of("a.txt", "a"));
+        store.save(SHOP, "d1", new ByteArrayInputStream(body));
+        store.save(OTHER, "d2", new ByteArrayInputStream(body));
+
+        store.swap(SHOP, OTHER);
+
+        assertTrue(store.exists(SHOP, "d2"));
+        assertTrue(store.exists(OTHER, "d1"));
+        assertFalse(store.exists(SHOP, "d1"));
+        assertFalse(store.exists(OTHER, "d2"));
+        store.swap(OTHER, SHOP);
+        assertTrue(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(OTHER, "d2"));
+    }
+
+    /** A slot nothing was deployed to has no directory: a swap moves the other side's packages and leaves none. */
+    @Test
+    void swapWithASiteThatHasNoPackagesMovesThemAcross() throws Exception {
+        store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+
+        store.swap(SHOP, OTHER);
+        assertFalse(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(OTHER, "d1"));
+
+        store.swap(SHOP, OTHER);
+        assertTrue(store.exists(SHOP, "d1"));
+        assertFalse(store.exists(OTHER, "d1"));
+        try (Stream<Path> leftovers = Files.list(codePath)) {
+            assertEquals(1, leftovers.count());
+        }
+    }
+
+    @Test
     void clearLeavesFilesTheStoreDidNotMake() throws Exception {
         store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
         Path foreignFile = Files.writeString(codePath.resolve("notes.txt"), "keep");
