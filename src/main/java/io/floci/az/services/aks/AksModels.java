@@ -117,6 +117,10 @@ public class AksModels {
         /** {@code VirtualMachineScaleSets}, {@code AvailabilitySet} or {@code VirtualMachines}. */
         private String type;
         private String provisioningState;
+        /** Null when the request did not set it; Azure omits the field for an unset disk size. */
+        private Integer osDiskSizeGB;
+        /** The pool's rolling-upgrade settings as Azure echoes them, or null when unset. */
+        private Map<String, Object> upgradeSettings;
 
         public String getName() { return name; }
         public void setName(String name) { this.name = name; }
@@ -139,6 +143,12 @@ public class AksModels {
 
         public String getProvisioningState() { return provisioningState; }
         public void setProvisioningState(String provisioningState) { this.provisioningState = provisioningState; }
+
+        public Integer getOsDiskSizeGB() { return osDiskSizeGB; }
+        public void setOsDiskSizeGB(Integer osDiskSizeGB) { this.osDiskSizeGB = osDiskSizeGB; }
+
+        public Map<String, Object> getUpgradeSettings() { return upgradeSettings; }
+        public void setUpgradeSettings(Map<String, Object> upgradeSettings) { this.upgradeSettings = upgradeSettings; }
 
         /** The type Azure gives a pool whose request names none. */
         public static final String DEFAULT_TYPE = "VirtualMachineScaleSets";
