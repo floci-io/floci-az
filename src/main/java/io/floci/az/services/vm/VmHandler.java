@@ -483,6 +483,8 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         Map<String, Object> props = vm.getProperties() != null
                 ? new LinkedHashMap<>(vm.getProperties())
                 : new LinkedHashMap<>();
+        // A VM stored before PUT dropped the empty object still carries it.
+        dropEmptyAdditionalCapabilities(props);
         props.put("vmId", vm.getVmId());
         props.put("provisioningState", vm.getProvisioningState());
         if (vm.getTimeCreated() != null) {
