@@ -1,7 +1,9 @@
 package io.floci.az.compat;
 
 import com.azure.core.credential.AccessToken;
+import com.azure.core.credential.TokenRequestContext;
 import com.azure.core.http.rest.PagedResponse;
+import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.core.util.BinaryData;
 import com.azure.core.util.Context;
 import com.azure.core.util.polling.SyncPoller;
@@ -66,6 +68,11 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("Blob Storage Compatibility")
 class BlobCompatibilityTest {
+
+    // floci Entra's built-in dev tenant and app, as in EntraCompatibilityTest.
+    private static final String ENTRA_TENANT = "00000000-0000-0000-0000-000000000002";
+    private static final String ENTRA_CLIENT_ID = "11111111-1111-1111-1111-111111111111";
+    private static final String ENTRA_CLIENT_SECRET = "floci-az-dev-secret";
 
     private BlobServiceClient client;
 
@@ -683,12 +690,25 @@ class BlobCompatibilityTest {
     @DisplayName("ARM account: returned key signs a valid service SAS")
     void armAccountKeySignsServiceSas() throws Exception {
         String account = "sas" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        String armUrl = EmulatorConfig.httpBase()
-                + "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/sas-compat"
-                + "/providers/Microsoft.Storage/storageAccounts/" + account;
+        String subscription = EmulatorConfig.httpBase() + "/subscriptions/00000000-0000-0000-0000-000000000001";
+        String groupUrl = subscription + "/resourceGroups/sas-compat";
+        String armUrl = groupUrl + "/providers/Microsoft.Storage/storageAccounts/" + account;
         String api = "?api-version=2023-01-01";
+        String bearer = "Bearer " + armToken();
         try (HttpClient http = HttpClient.newHttpClient()) {
+            HttpResponse<String> registered = http.send(HttpRequest.newBuilder(
+                    URI.create(subscription + "/providers/Microsoft.Storage/register?api-version=2021-04-01"))
+                    .header("Authorization", bearer)
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, registered.statusCode(), registered.body());
+            HttpResponse<String> group = http.send(HttpRequest.newBuilder(URI.create(groupUrl + "?api-version=2021-04-01"))
+                    .header("Authorization", bearer)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString("{\"location\":\"eastus\"}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(group.statusCode() == 200 || group.statusCode() == 201, group.body());
             HttpResponse<String> created = http.send(HttpRequest.newBuilder(URI.create(armUrl + api))
+                    .header("Authorization", bearer)
                     .header("Content-Type", "application/json")
                     .PUT(HttpRequest.BodyPublishers.ofString("""
                             {"location":"eastus","sku":{"name":"Standard_LRS"},"kind":"StorageV2"}
@@ -697,6 +717,7 @@ class BlobCompatibilityTest {
             assertEquals(200, created.statusCode(), created.body());
             try {
                 HttpResponse<String> keys = http.send(HttpRequest.newBuilder(URI.create(armUrl + "/listKeys" + api))
+                        .header("Authorization", bearer)
                         .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, keys.statusCode(), keys.body());
                 String key = new ObjectMapper().readTree(keys.body()).path("keys").get(0).path("value").asText();
@@ -730,10 +751,25 @@ class BlobCompatibilityTest {
                 }
             } finally {
                 HttpResponse<String> deleted = http.send(HttpRequest.newBuilder(URI.create(armUrl + api))
+                        .header("Authorization", bearer)
                         .DELETE().build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, deleted.statusCode(), deleted.body());
             }
         }
+    }
+
+    /** An ARM token from floci Entra's dev app, which strict-tokens checks on every management call. */
+    private static String armToken() {
+        return new ClientSecretCredentialBuilder()
+                .tenantId(ENTRA_TENANT)
+                .clientId(ENTRA_CLIENT_ID)
+                .clientSecret(ENTRA_CLIENT_SECRET)
+                .authorityHost(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
+                .disableInstanceDiscovery()
+                .addPolicy(new EmulatorConfig.ForceHttpPolicy())
+                .build()
+                .getTokenSync(new TokenRequestContext().addScopes("https://management.azure.com/.default"))
+                .getToken();
     }
 
     @Test
