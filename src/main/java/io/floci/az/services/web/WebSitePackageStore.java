@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
 
 /**
  * The packages deployed to sites through their Kudu host, one per deployment under {@code code-path}, in a directory
@@ -104,6 +105,7 @@ public class WebSitePackageStore {
      */
     private static void writeTar(Path zipPath, OutputStream out) throws IOException {
         try (ZipFile zip = ZipFile.builder().setPath(zipPath).get();
+             java.util.zip.ZipFile data = new java.util.zip.ZipFile(zipPath.toFile());
              TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
             tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
             tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_STAR);
@@ -119,7 +121,7 @@ public class WebSitePackageStore {
                 int mode = entry.getUnixMode() & 07777;
                 if (entry.isUnixSymlink()) {
                     target = new TarArchiveEntry(WWWROOT + name, TarConstants.LF_SYMLINK);
-                    target.setLinkName(zip.getUnixSymlink(entry));
+                    target.setLinkName(symlinkOf(data, entry));
                     target.setMode(0120777);
                     tar.putArchiveEntry(target);
                 } else if (entry.isDirectory()) {
@@ -129,7 +131,7 @@ public class WebSitePackageStore {
                     target.setMode(0100000 | (mode == 0 ? 0755 : mode));
                     target.setSize(entry.getSize());
                     tar.putArchiveEntry(target);
-                    try (InputStream in = zip.getInputStream(entry)) {
+                    try (InputStream in = dataOf(data, entry)) {
                         in.transferTo(tar);
                     }
                 }
@@ -195,12 +197,19 @@ public class WebSitePackageStore {
      */
     private static void validate(Path zipPath) throws IOException {
         ZipFile zip;
+        java.util.zip.ZipFile data;
         try {
             zip = ZipFile.builder().setPath(zipPath).get();
         } catch (IOException e) {
             throw new InvalidPackageException("The deployed package is not a zip file: " + e.getMessage());
         }
-        try (zip) {
+        try {
+            data = new java.util.zip.ZipFile(zipPath.toFile());
+        } catch (IOException e) {
+            zip.close();
+            throw new InvalidPackageException("The deployed package is not a zip file: " + e.getMessage());
+        }
+        try (zip; data) {
             Enumeration<ZipArchiveEntry> entries = zip.getEntries();
             while (entries.hasMoreElements()) {
                 ZipArchiveEntry entry = entries.nextElement();
@@ -208,12 +217,8 @@ public class WebSitePackageStore {
                 if (entry.isDirectory()) {
                     continue;
                 }
-                if (!zip.canReadEntryData(entry)) {
-                    throw new InvalidPackageException("The deployed package's entry " + name
-                        + " uses a zip feature floci-az cannot read, such as encryption or its compression method.");
-                }
                 long size;
-                try (InputStream in = zip.getInputStream(entry)) {
+                try (InputStream in = dataOf(data, entry)) {
                     size = in.transferTo(OutputStream.nullOutputStream());
                 } catch (IOException e) {
                     throw new InvalidPackageException("The deployed package's entry " + name + " cannot be read: "
@@ -224,9 +229,29 @@ public class WebSitePackageStore {
                         + " bytes, not the " + entry.getSize() + " its zip records.");
                 }
                 if (entry.isUnixSymlink()) {
-                    symlinkTarget(name, zip.getUnixSymlink(entry));
+                    symlinkTarget(name, symlinkOf(data, entry));
                 }
             }
+        }
+    }
+
+    /**
+     * An entry's data, read through the JDK's zip reader, which reads the stored and deflated entries App Service
+     * packages use and refuses the rest. commons-compress's own reader is kept to the entries' unix modes: reading
+     * data through it reaches its xz and zstd codecs, whose optional libraries the native image does not have.
+     */
+    private static InputStream dataOf(java.util.zip.ZipFile data, ZipArchiveEntry entry) throws IOException {
+        ZipEntry jdkEntry = data.getEntry(entry.getName());
+        if (jdkEntry == null) {
+            throw new IOException("the entry is missing from the zip's central directory");
+        }
+        return data.getInputStream(jdkEntry);
+    }
+
+    /** A symlink entry's target: its data, as App Service's zip tools write it. */
+    private static String symlinkOf(java.util.zip.ZipFile data, ZipArchiveEntry entry) throws IOException {
+        try (InputStream in = dataOf(data, entry)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 
