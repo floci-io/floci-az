@@ -525,9 +525,33 @@ public class StorageAccountArmService
                 "table", scheme + account + ".table.core.windows.net/");
     }
 
-    /** {@code resource} as served now: its {@code primaryEndpoints} follow the current TLS setting. */
+    /**
+     * {@code resource} as served now: its {@code primaryEndpoints} follow the current TLS setting, and under strict
+     * storage access an unset {@code allowBlobPublicAccess} reads {@code false}, as the data plane enforces it.
+     */
     private Map<String, Object> served(Map<String, Object> resource) {
-        return withPrimaryEndpoints(resource, config.tls().enabled());
+        return withPublicAccessDefault(withPrimaryEndpoints(resource, config.tls().enabled()),
+                config.strictStorageAccess());
+    }
+
+    /**
+     * A copy of {@code resource} whose unset {@code allowBlobPublicAccess} is {@code false} when {@code strict}, as
+     * Azure has defaulted it for new accounts since late 2023. The stored account keeps it unset, so the switch can
+     * be turned off again.
+     */
+    static Map<String, Object> withPublicAccessDefault(Map<String, Object> resource, boolean strict) {
+        if (!strict) {
+            return resource;
+        }
+        Map<String, Object> properties = ArmJson.cast(resource.get("properties"));
+        if (properties.get("allowBlobPublicAccess") instanceof Boolean) {
+            return resource;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(resource);
+        Map<String, Object> servedProperties = new LinkedHashMap<>(properties);
+        servedProperties.put("allowBlobPublicAccess", false);
+        copy.put("properties", servedProperties);
+        return copy;
     }
 
     /**
@@ -620,8 +644,18 @@ public class StorageAccountArmService
     /** Hands the account settings the Blob data plane enforces to it: the access tier and public access. */
     private void syncAccountSettings(String account, Map<String, Object> properties) {
         syncAccessTier(account, properties);
-        // Only an explicit false turns public access off; unset keeps it on, as it has always been here.
-        blobHandler.setAllowBlobPublicAccess(account, !Boolean.FALSE.equals(properties.get("allowBlobPublicAccess")));
+        blobHandler.setAllowBlobPublicAccess(account, publicAccessAllowed(properties));
+    }
+
+    /**
+     * The account's {@code allowBlobPublicAccess} as set, else its default: off under strict storage access, as Azure
+     * has defaulted it for new accounts since late 2023, and on otherwise, as it has always been here.
+     */
+    private boolean publicAccessAllowed(Map<String, Object> properties) {
+        if (properties.get("allowBlobPublicAccess") instanceof Boolean allowed) {
+            return allowed;
+        }
+        return !config.strictStorageAccess();
     }
 
     private void syncAccessTier(String account, Map<String, Object> properties) {

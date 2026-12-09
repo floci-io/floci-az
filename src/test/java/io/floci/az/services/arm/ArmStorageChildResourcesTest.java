@@ -309,6 +309,25 @@ class ArmStorageChildResourcesTest {
         given().when().delete(account + API).then().statusCode(200);
     }
 
+    /** Outside strict storage access an account that leaves {@code allowBlobPublicAccess} unset allows public levels. */
+    @Test
+    void anAccountThatLeavesPublicAccessUnsetAllowsPublicLevelsWithoutStrictAccess() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/unsetpublicacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200)
+            .body("properties.allowBlobPublicAccess", nullValue());
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+            .when().put(account + "/blobServices/default/containers/armpublic" + API).then().statusCode(201);
+        given().header("x-ms-blob-public-access", "container")
+            .when().put("/unsetpublicacct/dataplane?restype=container").then().statusCode(201);
+        given().get(account + API).then().statusCode(200)
+            .body("properties.allowBlobPublicAccess", nullValue());
+
+        given().when().delete(account + API).then().statusCode(200);
+    }
+
     @Test
     void anAccountThatDisallowsPublicAccessRefusesEveryPublicLevel() {
         String account = "/subscriptions/sub-children/resourceGroups/rg-children"

@@ -5139,8 +5139,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The account's ARM {@code allowBlobPublicAccess}. Only {@code false} turns public access off; an account with no
-     * ARM resource, or one that leaves the property unset, keeps it on.
+     * The account's ARM {@code allowBlobPublicAccess}, its default applied by the caller: {@code false} turns public
+     * access off. An account with no ARM resource keeps it on.
      */
     public void setAllowBlobPublicAccess(String accountName, boolean allowed) {
         String account = accountName.toLowerCase(Locale.ROOT);

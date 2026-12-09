@@ -326,7 +326,13 @@ An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allow
 Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or
 `Container`, get `409 PublicAccessNotPermitted`, and with the switch an anonymous request to any of its
 containers is refused as for a private one. Containers keep their stored level and serve it again once the
-property is `true`. An account with no ARM resource, or one that leaves the property unset, allows public levels.
+property is `true`. With `parity-overrides.strict-storage-access` an ARM account that leaves the property unset
+counts as `false`, as Azure has defaulted it to `false` for new accounts since late 2023, and its ARM GET, list,
+PUT and PATCH answer `allowBlobPublicAccess: false`. The stored account keeps the property unset, so turning the
+switch off (or on) changes both planes at the next request or start, persisted accounts included, and a re-PUT
+that leaves the property out makes it unset again. Without the switch an unset property allows public levels and
+the ARM resource leaves it out. An account with no ARM resource (data plane only, such as `devstoreaccount1`)
+allows public levels either way.
 
 With the switch, each sub-request of a Blob Batch is checked with its own credential: its own `Authorization`
 header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the
@@ -379,8 +385,8 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
 - **Anonymous requests are served by default**, private container or not. `parity-overrides.strict-storage-access`
   turns the [access checks](#access-checks) on. Under an account whose `allowBlobPublicAccess` is `false`, an
   anonymous request gets the private container's `403 AuthorizationFailure`, where Azure answers `401`, `409` or
-  `404` depending on the request's version. Azure's default for a new account (public access off) is not
-  applied: unset means allowed.
+  `404` depending on the request's version. Azure's default for a new account (public access off) applies only
+  with that switch and only to ARM accounts; otherwise unset means allowed.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for

@@ -956,6 +956,43 @@ class BlobStrictStorageAccessTest {
         given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
     }
 
+    /**
+     * Azure has defaulted {@code allowBlobPublicAccess} to false for new accounts since late 2023, so under strict
+     * access an ARM account that leaves it unset allows no public level, and its ARM GET says so.
+     */
+    @Test
+    void anArmAccountThatLeavesPublicAccessUnsetAllowsNoPublicLevel() {
+        createContainer("unset-pub", "blob");
+        putBlob("unset-pub", "a.txt", "hello");
+        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(200);
+
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200)
+                .body("properties.allowBlobPublicAccess", equalTo(false));
+        given().get(ARM_ACCOUNT + ARM_API).then().statusCode(200)
+                .body("properties.allowBlobPublicAccess", equalTo(false));
+
+        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(403)
+                .body(containsString("AuthorizationFailure"));
+        signedWith(new TreeMap<>(Map.of("x-ms-blob-public-access", "blob")), "PUT", "/unset-new",
+                Map.of("restype", "container"), null, DEV_KEY)
+                .put("/" + ACCOUNT + "/unset-new?restype=container").then().statusCode(409)
+                .header("x-ms-error-code", "PublicAccessNotPermitted");
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+                .put(ARM_CONTAINERS + "unset-arm" + ARM_API).then().statusCode(409)
+                .body("error.code", equalTo("PublicAccessNotPermitted"));
+
+        given().contentType("application/json").body("{\"properties\":{\"allowBlobPublicAccess\":true}}")
+                .patch(ARM_ACCOUNT + ARM_API).then().statusCode(200)
+                .body("properties.allowBlobPublicAccess", equalTo(true));
+        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+        createContainer("unset-new", "blob");
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+                .put(ARM_CONTAINERS + "unset-arm" + ARM_API).then().statusCode(201);
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+    }
+
     /** A Blob account SAS for {@code resourceTypes} with {@code permissions}, valid for an hour. */
     private static Map<String, String> accountSas(String resourceTypes, String permissions) {
         return accountSas(resourceTypes, permissions, "",
