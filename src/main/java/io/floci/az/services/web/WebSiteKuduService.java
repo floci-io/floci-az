@@ -150,13 +150,16 @@ public class WebSiteKuduService {
                 return kuduError(500, "The package could not be stored: " + e.getMessage());
             }
             Map<String, Object> record = record(id, site, deployer, status, message, received, Instant.now());
+            String previous = activeId(sites.deploymentRecords(site.id()));
             if (!sites.putDeployment(site.id(), record)) {
-                packages.delete(site.id());
+                // Only this deployment's package: a site created again under the id may have packages of its own.
+                packages.remove(site.id(), id);
                 return kuduError(404, "The site was deleted during the deployment.");
             }
             if (status == STATUS_SUCCESS) {
-                // A container copies its package when it is created, so only the active one is needed from now on.
-                packages.retainOnly(site.id(), id);
+                // A container copies its package when it is created, so older ones are not needed from now on. The
+                // one this deployment replaces stays until the next, as a start that chose it may still copy it.
+                packages.retainOnly(site.id(), previous == null ? List.of(id) : List.of(id, previous));
             }
             LOG.infov("Kudu: {0} deployment {1} of site {2}", status == STATUS_SUCCESS ? "completed" : "failed", id,
                 site.name());

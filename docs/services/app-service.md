@@ -17,6 +17,7 @@ A site whose `siteConfig.linuxFxVersion` names an image runs it, as App Service 
 | `linuxFxVersion: DOCKER\|<image>` | The image to run, pulled on first use (`DOCKER\|nginx:1.27`, `DOCKER\|mcr.microsoft.com/...`) |
 | `appCommandLine` | Appended to the run as the container's command, split on whitespace with shell-style quotes |
 | `WEBSITES_PORT` app setting | The port the container serves HTTP on; `80` when unset |
+| `WEBSITES_CONTAINER_START_TIME_LIMIT` app setting | Seconds the container has to answer HTTP once started, from 10 to 1800; `start-timeout-seconds` when unset |
 | App settings | Environment variables, by name |
 | Connection strings | Environment variables named with App Service's prefix for their type, such as `SQLAZURECONNSTR_{name}`, `MYSQLCONNSTR_{name}` or `CUSTOMCONNSTR_{name}` |
 
@@ -36,10 +37,12 @@ package in `/home/site/wwwroot`. A site is a web app unless its `kind` names a F
 | `JAVA\|17-java17` | `eclipse-temurin:17-jre` | `java -jar app.jar`, else the one jar |
 
 The site serves HTTP on its `WEBSITES_PORT` app setting, `8080` when unset, and is told it in `PORT` (and in
-`ASPNETCORE_URLS` for .NET, `SERVER_PORT` for Java). Its `appCommandLine` is run by a shell in `/home/site/wwwroot`.
-With the app setting `SCM_DO_BUILD_DURING_DEPLOYMENT` set to `true`, a Node site runs `npm install` and a Python site
-`pip install -r requirements.txt` before it starts, as App Service's build would; otherwise the package must carry its
-dependencies. App settings and connection strings become environment variables as for a container site.
+`ASPNETCORE_URLS` for .NET, `SERVER_PORT` for Java). `PORT` and `SERVER_PORT` are read-only, as App Service documents
+them: an app setting of either name does not change them. Its `appCommandLine` is run by a shell in
+`/home/site/wwwroot`. With the app setting `SCM_DO_BUILD_DURING_DEPLOYMENT` set to `true`, a Node site runs
+`npm install` and a Python site `pip install -r requirements.txt` before it starts, as App Service's build would;
+otherwise the package must carry its dependencies. The build runs each time the container starts and counts against
+the start time limit, so a site with a slow install may need `WEBSITES_CONTAINER_START_TIME_LIMIT` raised. App settings and connection strings become environment variables as for a container site.
 
 A code site that nothing was deployed to yet answers `200` with App Service's placeholder page. Other stacks (`PHP|`,
 `TOMCAT|`) answer `503`.
@@ -67,12 +70,14 @@ A request authenticates with Basic auth as the site's publishing user, `$site` a
 sets `allow: false`; any bearer token is also accepted. Anything else answers `401`.
 
 A deployment completes before its response: the zip is checked and stored, so an async deploy's record already reads
-`status: 4`. A body that is not a zip, or names a path outside `wwwroot`, records a failed deployment and answers
-`400`, and the site keeps running its active one. A second deployment while one is being stored answers `409`. A
+`status: 4`. A body that is not a zip, names a path outside `wwwroot`, holds a symlink that leads out of it, or has
+an entry that does not decompress records a failed deployment and answers `400`, and the site keeps running its active
+one. A symlink inside `wwwroot`, such as `node_modules/.bin`'s, stays a symlink. A second deployment while one is being stored answers `409`. A
 Function App's package is refused with `400`: deploy it through the Functions data plane.
 
-Packages are kept under `code-path`, one per site, the active one only. Deleting the site removes them, its
-deployments and its container.
+Packages are kept under `code-path`, in a directory per site: the active one and the one it replaced, which a
+container starting at the moment of the deployment may still be copying. Deleting the site removes them, its
+deployments and its container. A state reset removes those site directories, and nothing else under `code-path`.
 
 ## Restarts
 
@@ -157,9 +162,9 @@ floci-az:
 |---|---|---|
 | `FLOCI_AZ_SERVICES_APP_SERVICE_ENABLED` | `true` | Serves sites on their hostnames. The `Microsoft.Web` ARM API answers either way |
 | `FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED` | `true` | Keeps site state without starting containers |
-| `FLOCI_AZ_SERVICES_APP_SERVICE_START_TIMEOUT_SECONDS` | `60` | How long a started container has to answer HTTP on its port |
+| `FLOCI_AZ_SERVICES_APP_SERVICE_START_TIMEOUT_SECONDS` | `60` | How long a started container has to answer HTTP on its port, unless the site sets `WEBSITES_CONTAINER_START_TIME_LIMIT` |
 | `FLOCI_AZ_SERVICES_APP_SERVICE_REQUEST_TIMEOUT_SECONDS` | `230` | Timeout for one proxied request, App Service's own front-end limit |
-| `FLOCI_AZ_SERVICES_APP_SERVICE_CODE_PATH` | `~/.floci-az/appservice` | Where packages deployed through Kudu are kept |
+| `FLOCI_AZ_SERVICES_APP_SERVICE_CODE_PATH` | `~/.floci-az/appservice` (`/app/data/appservice` in the Docker images) | Where packages deployed through Kudu are kept |
 
 Set `mocked: false` to run sites, which requires access to the Docker daemon. Containers join
 `floci-az.services.docker-network` when it is set, and get floci-az's embedded DNS when it runs, so a site can reach

@@ -344,7 +344,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             return WebArmSurface.siteNameTaken(siteName);
         }
         try {
-            syncFunctionApp(siteName, linuxFxVersion);
+            syncFunctionApp(siteName, ArmJson.string(body, "kind", null), linuxFxVersion);
         } catch (IllegalArgumentException e) {
             names.releasePending(cloud(req), CloudSuffix.WEB, siteName, reservation.token());
             return invalidLinuxFxVersion(e);
@@ -391,7 +391,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             return armNotFound("sites/" + id.name());
         }
         try {
-            syncFunctionApp(nameOf(site.get().value()), linuxFxVersion);
+            syncFunctionApp(nameOf(site.get().value()), ArmJson.string(site.get().value(), "kind", null),
+                linuxFxVersion);
         } catch (IllegalArgumentException e) {
             return invalidLinuxFxVersion(e);
         }
@@ -709,13 +710,18 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     /**
      * Provisions the site's Function App for a code stack ({@code Python|3.12} and the like), whatever the site's
      * {@code kind}: a web app's code stack runs on its hostname too, once a package is deployed through its Kudu host.
-     * A container site ({@code DOCKER|<image>}) has none: {@link WebSiteHostHandler} runs its image instead.
+     * A container site ({@code DOCKER|<image>}) has none: {@link WebSiteHostHandler} runs its image instead, and
+     * neither has a web app whose stack no Function App runs ({@code DOTNETCORE|8.0}, {@code PHP|8.3}). A Function
+     * App's stack is still checked, as is the {@code Stack|version} form of every stack.
      */
-    private void syncFunctionApp(String siteName, String linuxFxVersion) {
+    private void syncFunctionApp(String siteName, String kind, String linuxFxVersion) {
         if (linuxFxVersion == null || linuxFxVersion.isBlank() || WebSiteContainer.isContainerSite(linuxFxVersion)) {
             return;
         }
         String runtime = FunctionRuntime.runtimeFromLinuxFxVersion(linuxFxVersion);
+        if (!isFunctionApp(kind) && !FunctionRuntime.isSupported(runtime)) {
+            return;
+        }
         functionsHandler.upsertApp(DEFAULT_FUNCTIONS_ACCOUNT, siteName, runtime, linuxFxVersion, null);
     }
 

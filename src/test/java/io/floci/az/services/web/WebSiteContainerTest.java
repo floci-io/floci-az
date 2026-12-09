@@ -107,8 +107,21 @@ class WebSiteContainerTest {
 
     @Test
     void anAppSettingOverridesAStackVariableByComingLater() {
-        List<String> environment = code("NODE|20-lts", null, Map.of("PORT", "1234")).environment();
-        assertTrue(environment.indexOf("PORT=1234") > environment.indexOf("PORT=8080"), environment.toString());
+        List<String> environment = code("DOTNETCORE|8.0", null, Map.of("ASPNETCORE_URLS", "http://+:5000"))
+            .environment();
+        assertTrue(environment.indexOf("ASPNETCORE_URLS=http://+:5000") > environment.indexOf(
+            "ASPNETCORE_URLS=http://+:8080"), environment.toString());
+    }
+
+    @Test
+    void theReadOnlyPortsFollowWebsitesPortWhateverTheAppSettings() {
+        List<String> node = code("NODE|20-lts", null, Map.of("PORT", "1234", "WEBSITES_PORT", "3000")).environment();
+        assertTrue(node.contains("PORT=3000"), node.toString());
+        assertFalse(node.contains("PORT=1234"), node.toString());
+        List<String> java = code("JAVA|17-java17", null, Map.of("SERVER_PORT", "1234", "PORT", "1")).environment();
+        assertTrue(java.contains("SERVER_PORT=8080") && java.contains("PORT=8080"), java.toString());
+        assertFalse(java.contains("SERVER_PORT=1234") || java.contains("PORT=1"), java.toString());
+        assertTrue(container("DOCKER|nginx", null, Map.of("PORT", "1234")).environment().contains("PORT=1234"));
     }
 
     @Test

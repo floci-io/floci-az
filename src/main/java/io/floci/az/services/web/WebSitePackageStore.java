@@ -6,6 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.jboss.logging.Logger;
@@ -15,21 +16,29 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
  * The packages deployed to sites through their Kudu host, one per deployment under {@code code-path}, in a directory
- * per site. An upload is checked to be a zip whose entries all stay inside {@code /home/site/wwwroot}, then kept as a
- * tar of that directory, which is streamed into the site's container each time the container is created.
+ * per site. An upload is checked to be a zip whose entries, and the targets of its symlinks, all stay inside
+ * {@code /home/site/wwwroot} and whose every entry reads, then kept as a tar of that directory, which is streamed into
+ * the site's container each time the container is created.
  */
 @ApplicationScoped
 public class WebSitePackageStore {
@@ -38,6 +47,8 @@ public class WebSitePackageStore {
 
     /** Where App Service on Linux puts a site's deployed content, in the container. */
     static final String WWWROOT = "home/site/wwwroot/";
+    /** The name of a site's directory, as {@link #siteDir} makes it: only these are the store's own. */
+    private static final Pattern SITE_DIR = Pattern.compile("[a-z0-9_-]+-[0-9a-f]{16}");
 
     private final EmulatorConfig config;
 
@@ -50,7 +61,8 @@ public class WebSitePackageStore {
      * Stores {@code body}, a zip, as the package of {@code deploymentId}, streamed through disk rather than held in
      * memory.
      *
-     * @throws InvalidPackageException when the body is not a zip, or names a path outside the site's content
+     * @throws InvalidPackageException when the body is not a zip, names a path outside the site's content, or has an
+     *                                 entry that does not read
      * @throws IOException             when the package cannot be written
      */
     public void save(ArmResourceId siteId, String deploymentId, InputStream body) throws IOException {
@@ -87,7 +99,8 @@ public class WebSitePackageStore {
 
     /**
      * Writes the zip at {@code zipPath} to {@code out} as a tar of {@code /home/site/wwwroot}: each entry under
-     * {@value #WWWROOT}, with the unix mode the zip recorded, else 0755 so scripts stay runnable.
+     * {@value #WWWROOT}, with the unix mode the zip recorded, else 0755 so scripts stay runnable. A symlink stays a
+     * symlink, as {@code node_modules/.bin} needs.
      */
     private static void writeTar(Path zipPath, OutputStream out) throws IOException {
         try (ZipFile zip = ZipFile.builder().setPath(zipPath).get();
@@ -104,7 +117,12 @@ public class WebSitePackageStore {
                 String name = entryName(entry);
                 TarArchiveEntry target = new TarArchiveEntry(WWWROOT + name);
                 int mode = entry.getUnixMode() & 07777;
-                if (entry.isDirectory()) {
+                if (entry.isUnixSymlink()) {
+                    target = new TarArchiveEntry(WWWROOT + name, TarConstants.LF_SYMLINK);
+                    target.setLinkName(zip.getUnixSymlink(entry));
+                    target.setMode(0120777);
+                    tar.putArchiveEntry(target);
+                } else if (entry.isDirectory()) {
                     target.setMode(040000 | (mode == 0 ? 0755 : mode));
                     tar.putArchiveEntry(target);
                 } else {
@@ -120,11 +138,11 @@ public class WebSitePackageStore {
         }
     }
 
-    /** Removes the site's packages other than {@code deploymentId}'s, which a new deployment superseded. */
-    public void retainOnly(ArmResourceId siteId, String deploymentId) {
-        Path keep = packagePath(siteId, deploymentId);
+    /** Removes the site's packages other than those of {@code deploymentIds}, which new deployments superseded. */
+    public void retainOnly(ArmResourceId siteId, Collection<String> deploymentIds) {
+        Set<Path> keep = deploymentIds.stream().map(id -> packagePath(siteId, id)).collect(Collectors.toSet());
         try (Stream<Path> files = Files.list(siteDir(siteId))) {
-            files.filter(path -> !path.equals(keep) && path.getFileName().toString().endsWith(".tar"))
+            files.filter(path -> !keep.contains(path) && path.getFileName().toString().endsWith(".tar"))
                 .forEach(path -> {
                     try {
                         Files.deleteIfExists(path);
@@ -137,26 +155,103 @@ public class WebSitePackageStore {
         }
     }
 
+    /** Removes {@code deploymentId}'s package, if it is on disk. */
+    public void remove(ArmResourceId siteId, String deploymentId) {
+        try {
+            Files.deleteIfExists(packagePath(siteId, deploymentId));
+        } catch (IOException e) {
+            LOG.warnv("Could not delete App Service package {0} of {1}: {2}", deploymentId, siteId.name(),
+                e.getMessage());
+        }
+    }
+
     /** Removes every package of the site: it was deleted. */
     public void delete(ArmResourceId siteId) {
         deleteTree(siteDir(siteId));
     }
 
-    /** Removes every site's packages, on a state reset. */
+    /**
+     * Removes every site's packages, on a state reset: the site directories this store made under {@code code-path},
+     * and nothing else there, as {@code code-path} may be a directory other files share.
+     */
     public void clear() {
-        deleteTree(basePath());
+        Path base = basePath();
+        if (!Files.isDirectory(base)) {
+            return;
+        }
+        try (Stream<Path> children = Files.list(base)) {
+            children.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                    && SITE_DIR.matcher(path.getFileName().toString()).matches())
+                .forEach(WebSitePackageStore::deleteTree);
+        } catch (IOException e) {
+            LOG.warnv("Could not clear App Service packages under {0}: {1}", base, e.getMessage());
+        }
     }
 
+    /**
+     * Reads the whole zip, so a package that would fail while it is converted fails here instead, as an invalid
+     * package: every entry's path and symlink target, and every file's data, which must decompress to the size the
+     * zip records for it.
+     */
     private static void validate(Path zipPath) throws IOException {
-        try (ZipFile zip = ZipFile.builder().setPath(zipPath).get()) {
-            Enumeration<ZipArchiveEntry> entries = zip.getEntries();
-            while (entries.hasMoreElements()) {
-                entryName(entries.nextElement());
-            }
-        } catch (InvalidPackageException e) {
-            throw e;
+        ZipFile zip;
+        try {
+            zip = ZipFile.builder().setPath(zipPath).get();
         } catch (IOException e) {
             throw new InvalidPackageException("The deployed package is not a zip file: " + e.getMessage());
+        }
+        try (zip) {
+            Enumeration<ZipArchiveEntry> entries = zip.getEntries();
+            while (entries.hasMoreElements()) {
+                ZipArchiveEntry entry = entries.nextElement();
+                String name = entryName(entry);
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                if (!zip.canReadEntryData(entry)) {
+                    throw new InvalidPackageException("The deployed package's entry " + name
+                        + " uses a zip feature floci-az cannot read, such as encryption or its compression method.");
+                }
+                long size;
+                try (InputStream in = zip.getInputStream(entry)) {
+                    size = in.transferTo(OutputStream.nullOutputStream());
+                } catch (IOException e) {
+                    throw new InvalidPackageException("The deployed package's entry " + name + " cannot be read: "
+                        + e.getMessage());
+                }
+                if (entry.getSize() >= 0 && size != entry.getSize()) {
+                    throw new InvalidPackageException("The deployed package's entry " + name + " holds " + size
+                        + " bytes, not the " + entry.getSize() + " its zip records.");
+                }
+                if (entry.isUnixSymlink()) {
+                    symlinkTarget(name, zip.getUnixSymlink(entry));
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses a symlink whose target is absolute or leads out of the site's content, resolved from the link's own
+     * directory, as the container would.
+     */
+    private static void symlinkTarget(String name, String target) {
+        String link = target.replace('\\', '/');
+        if (link.isEmpty() || link.startsWith("/") || link.matches("^[A-Za-z]:.*")) {
+            throw new InvalidPackageException("The deployed package's symlink " + name + " points outside the site: "
+                + target);
+        }
+        List<String> path = new ArrayList<>(Arrays.asList(name.split("/")));
+        path.removeLast();
+        for (String segment : link.split("/")) {
+            if ("..".equals(segment)) {
+                if (path.isEmpty()) {
+                    throw new InvalidPackageException("The deployed package's symlink " + name
+                        + " points outside the site: " + target);
+                }
+                path.removeLast();
+            } else if (!segment.isEmpty() && !".".equals(segment)) {
+                path.add(segment);
+            }
         }
     }
 

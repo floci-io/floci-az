@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,6 +44,8 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
     static final String PORT_SETTING = "WEBSITES_PORT";
     static final String BUILD_SETTING = "SCM_DO_BUILD_DURING_DEPLOYMENT";
     static final String WWWROOT = "/home/site/wwwroot";
+    /** Variables App Service documents as read-only for a code stack: an app setting does not replace them. */
+    private static final Set<String> READ_ONLY_PORTS = Set.of("PORT", "SERVER_PORT");
 
     /** A code stack and its version: {@code NODE|20-lts} is NODE 20. Group 1 the stack, group 2 the version. */
     private static final Pattern CODE_STACK = Pattern.compile("([A-Za-z]+)\\|(\\d+(?:\\.\\d+)*)(?:-[A-Za-z0-9.]*)?");
@@ -284,7 +287,9 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
     /**
      * The site's own variables first, then the stack's, then its connection strings under their type's prefix, then
      * its app settings, each group sorted by name so the order does not depend on how the settings were stored. An app
-     * setting of the same name as an earlier variable comes later, so it is the one the container sees.
+     * setting of the same name as an earlier variable comes later, so it is the one the container sees, except for
+     * the ports App Service documents as read-only ({@code PORT}, {@code SERVER_PORT}): the port the site is published
+     * on is {@code WEBSITES_PORT}'s, so a code stack is always told that one.
      */
     private static List<String> environment(HostedSite site, String hostName, List<String> stackEnvironment) {
         List<String> environment = new ArrayList<>();
@@ -294,8 +299,16 @@ record WebSiteContainer(String image, int port, List<String> environment, List<S
         environment.addAll(stackEnvironment);
         new TreeMap<>(site.connectionStrings()).forEach((name, connection) ->
             environment.add(connectionStringPrefix(connection) + name + "=" + connection.value()));
-        new TreeMap<>(site.appSettings()).forEach((name, value) -> environment.add(name + "=" + value));
+        new TreeMap<>(site.appSettings()).forEach((name, value) -> {
+            if (!(READ_ONLY_PORTS.contains(name) && defines(stackEnvironment, name))) {
+                environment.add(name + "=" + value);
+            }
+        });
         return environment;
+    }
+
+    private static boolean defines(List<String> environment, String name) {
+        return environment.stream().anyMatch(variable -> variable.startsWith(name + "="));
     }
 
     private static String connectionStringPrefix(ConnectionString connection) {

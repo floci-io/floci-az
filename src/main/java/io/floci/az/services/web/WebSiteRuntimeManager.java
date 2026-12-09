@@ -41,6 +41,10 @@ public class WebSiteRuntimeManager {
     private static final String SERVICE_TOKEN = "appservice";
     /** The path App Service's warmup requests, so a site's own logs show the same probe there as in Azure. */
     static final String WARMUP_PATH = "/robots933456.txt";
+    /** The app setting App Service reads for how long a container has to start, in seconds. */
+    static final String START_TIME_LIMIT_SETTING = "WEBSITES_CONTAINER_START_TIME_LIMIT";
+    private static final long MIN_START_TIME_LIMIT = 10;
+    private static final long MAX_START_TIME_LIMIT = 1800;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -186,7 +190,7 @@ public class WebSiteRuntimeManager {
      * port publishing accepts connections before the app inside listens.
      */
     private void waitUntilReady(HostedSite site, EndpointInfo endpoint) {
-        Duration timeout = Duration.ofSeconds(config.services().appService().startTimeoutSeconds());
+        Duration timeout = startTimeLimit(site);
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
             if (answersHttp(endpoint)) {
@@ -201,14 +205,41 @@ public class WebSiteRuntimeManager {
         }
         throw new IllegalStateException("App Service site '" + site.name() + "' did not answer HTTP on port "
             + endpoint.port() + " within " + timeout.toSeconds() + " seconds; set WEBSITES_PORT to the port the "
-            + "container listens on");
+            + "container listens on, or " + START_TIME_LIMIT_SETTING + " to give it longer to start");
+    }
+
+    /**
+     * How long the site has to answer its warmup: its {@value #START_TIME_LIMIT_SETTING} app setting, in seconds,
+     * held to App Service's 10 to 1800 on Linux, else {@code start-timeout-seconds}. A build run at start, with
+     * {@code SCM_DO_BUILD_DURING_DEPLOYMENT}, counts against it.
+     */
+    static Duration startTimeLimit(HostedSite site, int defaultSeconds) {
+        String value = site.appSettings().get(START_TIME_LIMIT_SETTING);
+        if (value != null) {
+            try {
+                return Duration.ofSeconds(Math.clamp(Long.parseLong(value.trim()), MIN_START_TIME_LIMIT,
+                    MAX_START_TIME_LIMIT));
+            } catch (NumberFormatException ignored) {
+                LOG.warnv("App Service site {0}: ignoring {1}={2}, which is not a number of seconds", site.name(),
+                    START_TIME_LIMIT_SETTING, value);
+            }
+        }
+        return Duration.ofSeconds(defaultSeconds);
+    }
+
+    private Duration startTimeLimit(HostedSite site) {
+        return startTimeLimit(site, config.services().appService().startTimeoutSeconds());
     }
 
     private boolean answersHttp(EndpointInfo endpoint) {
         try {
             URI uri = new URI("http", null, endpoint.host(), endpoint.port(), WARMUP_PATH, null, null);
-            warmup.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build(),
-                HttpResponse.BodyHandlers.discarding());
+            // Any status passes, so the answer is in as soon as its headers are: the body is not waited for, as a
+            // request's timeout stops at the headers and a body that never ends would hold the site's lock.
+            HttpResponse<InputStream> response = warmup.send(
+                HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+            response.body().close();
             return true;
         } catch (IOException | URISyntaxException e) {
             return false;

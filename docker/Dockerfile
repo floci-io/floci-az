@@ -17,6 +17,7 @@ ARG VERSION=latest
 ENV FLOCI_AZ_VERSION=${VERSION}
 ENV FLOCI_AZ_STORAGE_PERSISTENT_PATH=/app/data
 ENV FLOCI_AZ_SERVICES_FUNCTIONS_CODE_PATH=/app/data/functions
+ENV FLOCI_AZ_SERVICES_APP_SERVICE_CODE_PATH=/app/data/appservice
 
 # Privilege drop happens in the entrypoint through coreutils chroot, so no gosu
 # download. The base image ships GNU coreutils at /usr/sbin/chroot, ahead of

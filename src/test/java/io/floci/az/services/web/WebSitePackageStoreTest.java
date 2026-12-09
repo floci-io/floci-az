@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -66,6 +67,24 @@ class WebSitePackageStoreTest {
         return bytes.toByteArray();
     }
 
+    /** A zip of one file and of symlinks, each link's name to its target. */
+    private static byte[] zipWithLinks(Map<String, String> links) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(bytes)) {
+            zip.putArchiveEntry(new ZipArchiveEntry("node_modules/pkg/cli.js"));
+            zip.write("#!/usr/bin/env node".getBytes(StandardCharsets.UTF_8));
+            zip.closeArchiveEntry();
+            for (Map.Entry<String, String> link : links.entrySet()) {
+                ZipArchiveEntry entry = new ZipArchiveEntry(link.getKey());
+                entry.setUnixMode(0120777);
+                zip.putArchiveEntry(entry);
+                zip.write(link.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeArchiveEntry();
+            }
+        }
+        return bytes.toByteArray();
+    }
+
     /** The tar's entries: name to content, and name to mode under the key {@code mode:<name>}. */
     private Map<String, String> tar(ArmResourceId site, String deploymentId) throws IOException {
         Map<String, String> entries = new LinkedHashMap<>();
@@ -74,6 +93,7 @@ class WebSitePackageStoreTest {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
                 entries.put(entry.getName(), entry.isDirectory() ? "<dir>"
+                    : entry.isSymbolicLink() ? "-> " + entry.getLinkName()
                     : new String(tar.readAllBytes(), StandardCharsets.UTF_8));
                 entries.put("mode:" + entry.getName(), Integer.toOctalString(entry.getMode() & 07777));
             }
@@ -130,17 +150,83 @@ class WebSitePackageStoreTest {
     }
 
     @Test
-    void retainOnlyKeepsTheActivePackageOfThatSiteAlone() throws Exception {
+    void aSymlinkInsideWwwrootStaysASymlink() throws Exception {
+        store.save(SHOP, "d1", new ByteArrayInputStream(zipWithLinks(Map.of(
+            "node_modules/.bin/cli", "../pkg/cli.js", "current", "node_modules/./pkg"))));
+
+        Map<String, String> entries = tar(SHOP, "d1");
+        assertEquals("-> ../pkg/cli.js", entries.get("home/site/wwwroot/node_modules/.bin/cli"));
+        assertEquals("-> node_modules/./pkg", entries.get("home/site/wwwroot/current"));
+        assertEquals("#!/usr/bin/env node", entries.get("home/site/wwwroot/node_modules/pkg/cli.js"));
+    }
+
+    @Test
+    void aSymlinkLeadingOutOfWwwrootIsRefused() throws Exception {
+        for (String target : new String[] {"/etc/passwd", "../../../x", "../../..", "a/../../../../b", "C:/x", ""}) {
+            byte[] body = zipWithLinks(Map.of("node_modules/.bin/cli", target));
+            assertThrows(WebSitePackageStore.InvalidPackageException.class,
+                () -> store.save(SHOP, "d1", new ByteArrayInputStream(body)), target);
+        }
+        assertEquals(0, filesUnder(codePath));
+    }
+
+    @Test
+    void anEntryWhoseDataDoesNotDecompressIsAnInvalidPackage() throws Exception {
+        byte[] body = zip(Map.of("server.js", "console.log('hello, world')".repeat(20)));
+        // The first byte of the entry's deflate stream, after its 30-byte header, name and extra field: 0xFF opens a
+        // block of the reserved type, which no inflater reads.
+        int dataStart = 30 + (body[26] & 0xFF | (body[27] & 0xFF) << 8) + (body[28] & 0xFF | (body[29] & 0xFF) << 8);
+        body[dataStart] = (byte) 0xFF;
+
+        WebSitePackageStore.InvalidPackageException failure = assertThrows(
+            WebSitePackageStore.InvalidPackageException.class,
+            () -> store.save(SHOP, "d1", new ByteArrayInputStream(body)));
+
+        assertTrue(failure.getMessage().contains("server.js"), failure.getMessage());
+        assertEquals(0, filesUnder(codePath));
+    }
+
+    @Test
+    void retainOnlyKeepsTheNamedPackagesOfThatSiteAlone() throws Exception {
         byte[] body = zip(Map.of("a.txt", "a"));
         store.save(SHOP, "d1", new ByteArrayInputStream(body));
         store.save(SHOP, "d2", new ByteArrayInputStream(body));
-        store.save(OTHER, "d3", new ByteArrayInputStream(body));
+        store.save(SHOP, "d3", new ByteArrayInputStream(body));
+        store.save(OTHER, "d4", new ByteArrayInputStream(body));
 
-        store.retainOnly(SHOP, "d2");
+        store.retainOnly(SHOP, List.of("d3", "d2"));
 
         assertFalse(store.exists(SHOP, "d1"));
         assertTrue(store.exists(SHOP, "d2"));
-        assertTrue(store.exists(OTHER, "d3"), "a site of the same name in another group keeps its own packages");
+        assertTrue(store.exists(SHOP, "d3"));
+        assertTrue(store.exists(OTHER, "d4"), "a site of the same name in another group keeps its own packages");
+    }
+
+    @Test
+    void removeDropsOnePackageOnly() throws Exception {
+        byte[] body = zip(Map.of("a.txt", "a"));
+        store.save(SHOP, "d1", new ByteArrayInputStream(body));
+        store.save(SHOP, "d2", new ByteArrayInputStream(body));
+
+        store.remove(SHOP, "d2");
+
+        assertTrue(store.exists(SHOP, "d1"));
+        assertFalse(store.exists(SHOP, "d2"));
+    }
+
+    @Test
+    void clearLeavesFilesTheStoreDidNotMake() throws Exception {
+        store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+        Path foreignFile = Files.writeString(codePath.resolve("notes.txt"), "keep");
+        Path foreignDir = Files.createDirectories(codePath.resolve("functions"));
+        Files.writeString(foreignDir.resolve("app.zip"), "keep");
+
+        store.clear();
+
+        assertFalse(store.exists(SHOP, "d1"));
+        assertTrue(Files.exists(foreignFile));
+        assertTrue(Files.exists(foreignDir.resolve("app.zip")));
+        assertTrue(Files.isDirectory(codePath));
     }
 
     @Test

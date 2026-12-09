@@ -18,6 +18,9 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +28,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -116,6 +120,48 @@ class WebSiteRuntimeManagerTest {
             assertTrue(failure.getMessage().contains("did not answer HTTP"), failure.getMessage());
             verify(lifecycleManager).stopAndRemove(eq("container-1"), isNull());
         }
+    }
+
+    @Test
+    void aWarmupAnswerIsInWithItsHeadersWhateverItsBodyDoes() throws Exception {
+        HttpServer stalling = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        CountDownLatch release = new CountDownLatch(1);
+        stalling.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write('x');
+            exchange.getResponseBody().flush();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        stalling.start();
+        try {
+            when(lifecycleManager.startCreated(eq("container-1"), any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(80, new EndpointInfo("127.0.0.1", stalling.getAddress().getPort()))));
+
+            assertTimeoutPreemptively(Duration.ofSeconds(4),
+                () -> assertTrue(runtime.endpoint(ID, () -> Optional.of(LAUNCH)).isPresent()));
+        } finally {
+            release.countDown();
+            stalling.stop(0);
+        }
+    }
+
+    @Test
+    void theStartTimeLimitSettingReplacesTheDefaultWithinAppServicesRange() {
+        assertEquals(Duration.ofSeconds(60), WebSiteRuntimeManager.startTimeLimit(SITE, 60));
+        assertEquals(Duration.ofSeconds(600), WebSiteRuntimeManager.startTimeLimit(withSetting(" 600 "), 60));
+        assertEquals(Duration.ofSeconds(10), WebSiteRuntimeManager.startTimeLimit(withSetting("1"), 60));
+        assertEquals(Duration.ofSeconds(1800), WebSiteRuntimeManager.startTimeLimit(withSetting("99999"), 60));
+        assertEquals(Duration.ofSeconds(60), WebSiteRuntimeManager.startTimeLimit(withSetting("soon"), 60));
+    }
+
+    private static HostedSite withSetting(String startTimeLimit) {
+        return new HostedSite(ID, "shop", "eastus", true, false, false, "NODE|20-lts", null,
+            Map.of(WebSiteRuntimeManager.START_TIME_LIMIT_SETTING, startTimeLimit), Map.of(), "d1");
     }
 
     @Test

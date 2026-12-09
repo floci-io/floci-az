@@ -1,9 +1,11 @@
 package io.floci.az.services.web;
 
+import io.floci.az.core.arm.ArmResourceId;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -22,7 +26,9 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @DisplayName("App Service: zip deploy through a site's Kudu host")
@@ -34,6 +40,9 @@ class WebSiteKuduTest {
 
     @InjectMock
     WebSiteRuntimeManager runtime;
+
+    @Inject
+    WebSitePackageStore packages;
 
     @BeforeEach
     void reset() {
@@ -153,6 +162,22 @@ class WebSiteKuduTest {
             .body("deployer", equalTo("OneDeploy")).body("active", equalTo(true)).body("id", not(equalTo(first)));
         kudu().when().get("/api/deployments/" + first).then().statusCode(200).body("active", equalTo(false));
         kudu().body(zip("a.js", "3")).when().post("/api/publish?type=war").then().statusCode(400);
+    }
+
+    @Test
+    void aDeploymentKeepsThePackageItReplacedUntilTheNext() throws Exception {
+        putSite("app,linux", "NODE|20-lts");
+        ArmResourceId id = ArmResourceId.parse(SITE).orElseThrow();
+        List<String> ids = new ArrayList<>();
+        for (String content : List.of("1", "2", "3")) {
+            kudu().body(zip("a.js", content)).when().post("/api/zipdeploy").then().statusCode(200);
+            ids.add(kudu().when().get("/api/deployments/latest").then().extract().jsonPath().getString("id"));
+        }
+        kudu().body("not a zip").when().post("/api/zipdeploy").then().statusCode(400);
+
+        assertFalse(packages.exists(id, ids.get(0)), "superseded twice");
+        assertTrue(packages.exists(id, ids.get(1)), "the one the active deployment replaced");
+        assertTrue(packages.exists(id, ids.get(2)), "the active one");
     }
 
     @Test
