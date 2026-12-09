@@ -81,6 +81,51 @@ class QueueStrictAuthTest {
                 .then().statusCode(200).body(containsString("hello"));
     }
 
+    /**
+     * Learn's "Create a service SAS": before 2015-04-05 the string to sign has no signed IP or protocol, and before
+     * 2015-02-21 the canonicalized resource has no {@code /queue} service name.
+     */
+    @Test
+    void aServiceSasIsCheckedAgainstTheStringToSignOfItsVersion() {
+        createQueue("old-q");
+        String messages = "/" + ENDPOINT + "/old-q/messages";
+        String unprefixed = "/" + ACCOUNT + "/old-q";
+        String prefixed = "/queue/" + ACCOUNT + "/old-q";
+
+        given().queryParams(versionedQueueSas("2012-02-12", unprefixed, false, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages).then().statusCode(201);
+        given().queryParams(versionedQueueSas("2013-08-15", unprefixed, false, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages).then().statusCode(201);
+        given().queryParams(versionedQueueSas("2015-02-21", prefixed, false, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages).then().statusCode(201);
+        given().queryParams(versionedQueueSas(VERSION, prefixed, true, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages).then().statusCode(201);
+    }
+
+    @Test
+    void anOldVersionServiceSasWithTheWrongSignatureIsRefused() {
+        createQueue("old-bad-q");
+        String messages = "/" + ENDPOINT + "/old-bad-q/messages";
+        given().queryParams(versionedQueueSas("2013-08-15", "/" + ACCOUNT + "/old-bad-q", false, OTHER_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(versionedQueueSas("2013-08-15", "/queue/" + ACCOUNT + "/old-bad-q", true, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aServiceSasWithAVersionQueueSasNeverHadIsRefused() {
+        createQueue("no-version-q");
+        String messages = "/" + ENDPOINT + "/no-version-q/messages";
+        given().queryParams(versionedQueueSas("2011-08-18", "/" + ACCOUNT + "/no-version-q", false, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(versionedQueueSas("latest", "/queue/" + ACCOUNT + "/no-version-q", true, DEV_KEY))
+                .contentType("application/xml").body(MESSAGE).post(messages)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
     @Test
     void aServiceSasNeedsReadUpdateAndProcessForTheirMessageOperations() {
         createQueue("ops-q");
@@ -388,6 +433,20 @@ class QueueStrictAuthTest {
         String stringToSign = String.join("\n", permissions, "", expiry, "/queue/" + ACCOUNT + "/" + queue, "", "",
                 "", VERSION);
         return Map.of("sv", VERSION, "sp", permissions, "se", expiry, "sig", hmac(DEV_KEY, stringToSign));
+    }
+
+    /**
+     * An add-only queue service SAS at signed version {@code version}, valid for an hour, signed with {@code key}
+     * over {@code resource} and, when {@code ipAndProtocol}, the (empty) signed IP and protocol fields.
+     */
+    private static Map<String, String> versionedQueueSas(String version, String resource, boolean ipAndProtocol,
+                                                         String key) {
+        String expiry = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", "a", "", expiry, resource, "", version);
+        if (ipAndProtocol) {
+            stringToSign = String.join("\n", "a", "", expiry, resource, "", "", "", version);
+        }
+        return Map.of("sv", version, "sp", "a", "se", expiry, "sig", hmac(key, stringToSign));
     }
 
     /** A queue service SAS that takes its permissions and expiry from stored policy {@code id}. */

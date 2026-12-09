@@ -5,6 +5,7 @@ import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.auth.ServiceSasLayout;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.core.auth.StorageAudiences;
@@ -15,6 +16,7 @@ import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -204,10 +206,17 @@ public class QueueAccessGate {
         if (outOfTime.isPresent()) {
             return outOfTime;
         }
-        String stringToSign = String.join("\n", value(presented.permissions()), value(presented.startTime()),
-                value(presented.expiryTime()), "/queue/" + request.accountName() + "/" + queue,
-                value(presented.identifier()), value(presented.ipRange()), value(presented.protocol()),
-                value(presented.version()));
+        Optional<ServiceSasLayout> layout = ServiceSasLayout.forVersion(presented.version());
+        if (layout.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        List<String> fields = new ArrayList<>(List.of(value(presented.permissions()),
+                value(presented.startTime()), value(presented.expiryTime()),
+                layout.get().canonicalResource("queue", request.accountName(), queue),
+                value(presented.identifier())));
+        fields.addAll(layout.get().ipAndProtocol(value(presented.ipRange()), value(presented.protocol())));
+        fields.add(value(presented.version()));
+        String stringToSign = String.join("\n", fields);
         if (keys.signer(request.accountName(), stringToSign, presented.signature()).isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(
                     Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));

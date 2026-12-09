@@ -5,6 +5,7 @@ import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.auth.ServiceSasLayout;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.core.auth.StorageAudiences;
@@ -15,6 +16,7 @@ import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -337,11 +339,18 @@ public class TableAccessGate {
         if (outOfTime.isPresent()) {
             return outOfTime;
         }
+        Optional<ServiceSasLayout> layout = ServiceSasLayout.forVersion(token.version());
+        if (layout.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
         Map<String, String> query = request.queryParams();
-        String canonicalName = "/table/" + request.accountName() + "/" + tableName.toLowerCase(Locale.ROOT);
-        String stringToSign = String.join("\n", raw(query, "sp"), raw(query, "st"), raw(query, "se"),
-                canonicalName, raw(query, "si"), raw(query, "sip"), raw(query, "spr"), raw(query, "sv"),
-                raw(query, "spk"), raw(query, "srk"), raw(query, "epk"), raw(query, "erk"));
+        List<String> fields = new ArrayList<>(List.of(raw(query, "sp"), raw(query, "st"), raw(query, "se"),
+                layout.get().canonicalResource("table", request.accountName(), tableName.toLowerCase(Locale.ROOT)),
+                raw(query, "si")));
+        fields.addAll(layout.get().ipAndProtocol(raw(query, "sip"), raw(query, "spr")));
+        fields.addAll(List.of(raw(query, "sv"), raw(query, "spk"), raw(query, "srk"), raw(query, "epk"),
+                raw(query, "erk")));
+        String stringToSign = String.join("\n", fields);
         if (keys.signer(request.accountName(), stringToSign, token.signature()).isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(
                     Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));

@@ -137,6 +137,49 @@ class TableStrictAuthTest {
         given().queryParams(serviceSas("tablea", "r", Map.of())).get(BASE + "/TableA").then().statusCode(200);
     }
 
+    /**
+     * Learn's "Create a service SAS": before 2015-04-05 the string to sign has no signed IP or protocol, and before
+     * 2015-02-21 the canonicalized resource has no {@code /table} service name. The key range fields are always
+     * there.
+     */
+    @Test
+    void aServiceSasIsCheckedAgainstTheStringToSignOfItsVersion() {
+        createTable("oldtbl");
+        insert("oldtbl", "p", "r");
+        String unprefixed = "/" + ACCOUNT + "/oldtbl";
+        String prefixed = "/table/" + ACCOUNT + "/oldtbl";
+
+        given().queryParams(versionedServiceSas("oldtbl", "2012-02-12", unprefixed, false, DEV_KEY))
+                .get(BASE + "/oldtbl").then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+        given().queryParams(versionedServiceSas("oldtbl", "2013-08-15", unprefixed, false, DEV_KEY))
+                .get(BASE + "/oldtbl").then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+        given().queryParams(versionedServiceSas("oldtbl", "2015-02-21", prefixed, false, DEV_KEY))
+                .get(BASE + "/oldtbl").then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+        given().queryParams(versionedServiceSas("oldtbl", VERSION, prefixed, true, DEV_KEY))
+                .get(BASE + "/oldtbl").then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+    }
+
+    @Test
+    void anOldVersionServiceSasWithTheWrongSignatureIsRefused() {
+        createTable("oldbad");
+        given().queryParams(versionedServiceSas("oldbad", "2013-08-15", "/" + ACCOUNT + "/oldbad", false, OTHER_KEY))
+                .get(BASE + "/oldbad").then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(versionedServiceSas("oldbad", "2013-08-15", "/table/" + ACCOUNT + "/oldbad", true,
+                        DEV_KEY))
+                .get(BASE + "/oldbad").then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void aServiceSasWithAVersionTableSasNeverHadIsRefused() {
+        createTable("noversion");
+        given().queryParams(versionedServiceSas("noversion", "2011-08-18", "/" + ACCOUNT + "/noversion", false,
+                        DEV_KEY))
+                .get(BASE + "/noversion").then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(versionedServiceSas("noversion", "latest", "/table/" + ACCOUNT + "/noversion", true,
+                        DEV_KEY))
+                .get(BASE + "/noversion").then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
     @Test
     void aTamperedServiceSasIsRefused() {
         createTable("tamper");
@@ -537,6 +580,20 @@ class TableStrictAuthTest {
         query.put("se", expiry);
         query.put("sig", hmac(DEV_KEY, stringToSign));
         return query;
+    }
+
+    /**
+     * A query-only table service SAS at signed version {@code version}, an hour long, signed with {@code key} over
+     * {@code resource} and, when {@code ipAndProtocol}, the (empty) signed IP and protocol fields.
+     */
+    private static Map<String, String> versionedServiceSas(String table, String version, String resource,
+                                                           boolean ipAndProtocol, String key) {
+        String expiry = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+        String stringToSign = String.join("\n", "r", "", expiry, resource, "", version, "", "", "", "");
+        if (ipAndProtocol) {
+            stringToSign = String.join("\n", "r", "", expiry, resource, "", "", "", version, "", "", "", "");
+        }
+        return Map.of("sv", version, "tn", table, "sp", "r", "se", expiry, "sig", hmac(key, stringToSign));
     }
 
     /** A table service SAS that takes its permissions and expiry from stored access policy {@code id}. */
