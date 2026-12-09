@@ -98,7 +98,8 @@ public class BlobAccessGate {
             return Optional.of(authorizationFailure());
         }
         String scope = container.isEmpty() ? null : container;
-        Optional<Response> unauthenticated = sasAuthorization.authenticate(request, scope, blob, token.get());
+        Optional<Response> unauthenticated =
+                sasAuthorization.authenticate(request, scope, signedPath(request, blob, token.get()), token.get());
         if (unauthenticated.isPresent()) {
             return unauthenticated;
         }
@@ -118,6 +119,31 @@ public class BlobAccessGate {
             return refused;
         }
         return renameSourceRefusal(request, token.get(), request.headers().getHeaderString("x-ms-rename-source"));
+    }
+
+    /**
+     * The path a SAS signature is checked over. List Paths ({@code GET ?resource=filesystem}) addresses the
+     * filesystem and names the directory it lists in {@code directory}; a directory SAS ({@code sr=d}) is signed
+     * over that directory, and Learn's user delegation SAS page says it grants the list of blobs in the directory.
+     * The handler then checks the list permission and the directory's scope.
+     */
+    private static String signedPath(AzureRequest request, String blob, StorageSasToken token) {
+        if (blob != null) {
+            return blob;
+        }
+        if (!"d".equals(token.resource())) {
+            return null;
+        }
+        if (!BlobServiceHandler.isDataLakeRequest(request)) {
+            return null;
+        }
+        if (!"GET".equalsIgnoreCase(request.method())) {
+            return null;
+        }
+        if (!"filesystem".equals(request.queryParams().get("resource"))) {
+            return null;
+        }
+        return request.queryParams().get("directory");
     }
 
     /** Blob Batch: {@code POST ?comp=batch} at the service or on a container, never on a blob. */

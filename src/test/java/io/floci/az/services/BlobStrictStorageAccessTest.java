@@ -33,6 +33,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -803,6 +804,35 @@ class BlobStrictStorageAccessTest {
                 .header("x-ms-rename-source", "/dot-ren/dir/old.txt")
                 .put("/dot-ren/dir/new.txt?" + sas)
                 .then().statusCode(201);
+    }
+
+    @Test
+    void aDirectorySasListsThePathsUnderItsDirectory() {
+        createContainer("dir-list", null);
+        putBlob("dir-list", "dir/f", "inside");
+        putBlob("dir-list", "dir/sub/g", "deeper");
+        putBlob("dir-list", "other/f", "outside");
+        String host = ACCOUNT + ".dfs.core.windows.net";
+
+        given().queryParams(directorySas("dir-list", "dir", "l")).header("Host", host)
+                .get("/dir-list?resource=filesystem&directory=dir&recursive=true")
+                .then().statusCode(200).body(containsString("dir/f")).body(not(containsString("other/f")));
+        // sdd=1: a subdirectory of the signed directory is still in scope.
+        given().queryParams(directorySas("dir-list", "dir", "l")).header("Host", host)
+                .get("/dir-list?resource=filesystem&directory=dir/sub&recursive=true")
+                .then().statusCode(200).body(containsString("dir/sub/g")).body(not(containsString("other/f")));
+        given().queryParams(directorySas("dir-list", "dir", "l")).header("Host", host)
+                .get("/dir-list?resource=filesystem&recursive=true")
+                .then().statusCode(403);
+        given().queryParams(directorySas("dir-list", "dir", "l")).header("Host", host)
+                .get("/dir-list?resource=filesystem&directory=other&recursive=true")
+                .then().statusCode(403);
+        given().queryParams(directorySas("dir-list", "dir", "l")).header("Host", host)
+                .get("/dir-list?resource=filesystem&directory=dir/../other&recursive=true")
+                .then().statusCode(not(equalTo(200))).body(not(containsString("other/f")));
+        given().queryParams(directorySas("dir-list", "dir", "r")).header("Host", host)
+                .get("/dir-list?resource=filesystem&directory=dir&recursive=true")
+                .then().statusCode(403);
     }
 
     private static io.restassured.response.Response leaseWithRawUrl(String url) {
