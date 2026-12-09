@@ -473,8 +473,11 @@ print(client.get_indexer_status("docs").last_result.status)   # success, once th
 ### Data sources
 
 Every type of api-version `2026-04-01` is stored; floci-az's indexers read these four from its own
-services, in-process. The connection string names the account; keys, SAS tokens and identities are not
-checked. It is never answered (`"credentials": {"connectionString": null}`, as in Azure), and an update
+services, in-process. The connection string names the account. Its credential is not checked, except
+for storage with `parity-overrides.strict-storage-keys` (on from `parity: strict`): then an `AccountKey`
+must be a current key of the account (`UseDevelopmentStorage=true` the development key), and a
+`SharedAccessSignature` must be within its time window and, for an account SAS, signed by a current
+key; a connection string with neither (only a `ResourceId`, an identity) fails the run. It is never answered (`"credentials": {"connectionString": null}`, as in Azure), and an update
 that sends `<unchanged>` keeps it.
 
 | Type | Connection string | `container` | Change detection |
@@ -487,7 +490,9 @@ An endpoint with a path names its account by the first path segment, as floci-az
 on any host (`http://localhost:4577/acct`, `http://host.docker.internal:4577/acct-cosmos`); one without
 a path names it by the host's first label (`https://acct.blob.core.windows.net`). A source that cannot be read (a
 missing container, table or database) fails the run with `transientFailure` and a message. The
-`SoftDeleteColumnDeletionDetectionPolicy` deletes the documents its column marks, for every source. The
+`SoftDeleteColumnDeletionDetectionPolicy` deletes the documents its column marks, for every source; a
+blob read into many documents (`jsonArray`, `jsonLines`, `delimitedText`, `markdown` one-to-many)
+deletes every document keyed from its path, unless a field mapping sets the key. The
 `NativeBlobSoftDeleteDeletionDetectionPolicy` is stored and has no effect: floci-az's Blob Storage has no
 soft delete, so a deleted blob leaves its document in the index (delete it yourself, or use a soft
 delete column).
@@ -496,7 +501,8 @@ delete column).
 `_content_md5` and `_file_extension`, the blob's user metadata, `metadata_content_type`, and the
 content, as `parameters.configuration` says (Learn's names): `parsingMode` `default` or `text` (into
 `content`; HTML is read as its text), `json`, `jsonArray` (with `documentRoot`), `jsonLines`,
-`delimitedText` (`firstLineContainsHeaders`, `delimitedTextHeaders`, `delimitedTextDelimiter`) and
+`delimitedText` (`firstLineContainsHeaders`, `delimitedTextHeaders`, `delimitedTextDelimiter`; a quoted
+value may hold the delimiter, line breaks and doubled quotes, and a quote left open fails the blob) and
 `markdown` (`markdownParsingSubmode` `oneToMany` or `oneToOne`, `markdownHeaderDepth`), and
 `dataToExtract`, `indexedFileNameExtensions`, `excludedFileNameExtensions` and
 `failOnUnsupportedContentType`. The modes that make several documents of one blob give each an
@@ -550,14 +556,16 @@ offline and deterministically:
 | `MergeSkill` | inserts `itemsToInsert` at their `offsets` between `insertPreTag` and `insertPostTag`, or appends them |
 | `ShaperSkill` | builds an object of its inputs, nested inputs and `sourceContext` included |
 | `ConditionalSkill` | `whenTrue` or `whenFalse` by `condition`; expressions take `$(path)`, literals and the arithmetic, comparison and logical operators |
-| `AzureOpenAIEmbeddingSkill` | the [vectorizer](#vector-queries)'s mock embedding, or the proxy endpoint in `proxy` mode, of `dimensions` (else 1536, or 3072 for `text-embedding-3-large`) |
+| `AzureOpenAIEmbeddingSkill` | the [vectorizer](#vector-queries)'s mock embedding, or the proxy endpoint in `proxy` mode, of `dimensions` (else 1536, or 3072 for `text-embedding-3-large`; a skillset with more than its model's, or under 1, is refused) |
 | `WebApiSkill` | calls its `uri` with Learn's `{"values": [{"recordId", "data"}]}`, for each document in batches of `batchSize` of its records (Azure batches records across documents), one call at a time; a record's `errors` fail the document and its `warnings` are kept, and so does a response with no record for it, two for it, or a `data` that is no object |
 
 Any other skill is stored and skipped: its outputs are missing and the run has a warning named
 `Enrichment.{skill}`. `indexProjections` write one document per node of each selector's
 `sourceContext` into its index, with the parent's key in `parentKeyFieldName`; the key of a
 projected document is the parent's key, the context's last named segment and the element numbers
-(`{parent}_pages_0`). `skipIndexingParentDocuments` leaves the parents out. `knowledgeStore` and
+(`{parent}_pages_0`); a later selector into the same index from a context of the same name adds its
+position (`{parent}_pages-2_0`). Each mapping needs a `name` and a `source` or nested `inputs`.
+`skipIndexingParentDocuments` leaves the parents out. `knowledgeStore` and
 `cognitiveServices` are stored, not used.
 
 ---

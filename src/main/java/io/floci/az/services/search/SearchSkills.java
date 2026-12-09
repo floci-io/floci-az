@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -660,11 +661,16 @@ public class SearchSkills {
         if (!(projections.get("selectors") instanceof List<?> selectors)) {
             return projected;
         }
-        for (Object item : selectors) {
-            Map<String, Object> selector = SearchDataSources.map(item);
+        Set<String> labelled = new HashSet<>();
+        for (int at = 0; at < selectors.size(); at++) {
+            Map<String, Object> selector = SearchDataSources.map(selectors.get(at));
             String context = String.valueOf(selector.get("sourceContext"));
             List<String> named = segments(context).stream().filter(segment -> !"*".equals(segment)).toList();
             String label = named.isEmpty() ? "item" : named.getLast();
+            // A second selector into the same index from a context of the same name keys its rows apart.
+            if (!labelled.add(selector.get("targetIndexName") + "\0" + label)) {
+                label = label + "-" + (at + 1);
+            }
             for (Instance instance : instances(rootInstance(root), context)) {
                 Map<String, Object> document = inputValues(selector.get("mappings"), instance);
                 document.put(String.valueOf(selector.get("parentKeyFieldName")), parentKey);

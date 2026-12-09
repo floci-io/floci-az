@@ -225,7 +225,25 @@ public class SearchSkillsets {
         if ("Text.SplitSkill".equals(shortType)) {
             checkSplit(stored);
         }
+        if ("Text.AzureOpenAIEmbeddingSkill".equals(shortType)) {
+            checkEmbedding(stored);
+        }
         return stored;
+    }
+
+    /**
+     * An embedding skill's {@code dimensions}, as Learn gives them: from 1 to the model's own size (1536, or 3072
+     * for text-embedding-3-large), as the embedding is made that long.
+     */
+    private static void checkEmbedding(Map<String, Object> skill) {
+        if (skill.get("dimensions") == null) {
+            return;
+        }
+        int most = SearchSkills.modelDimensions(skill.get("modelName"));
+        int dimensions = whole(skill, "dimensions");
+        if (dimensions < 1 || dimensions > most) {
+            throw refuse("The embedding skill's 'dimensions' must be between 1 and " + most + " for its model.");
+        }
     }
 
     /**
@@ -322,6 +340,25 @@ public class SearchSkillsets {
         return outputs;
     }
 
+    /**
+     * A projection's mappings: each an object with a {@code name}, and a {@code source} or nested {@code inputs}
+     * checked the same way, so no mapping is saved that would leave its field out without a word.
+     */
+    private static void checkMappings(List<?> mappings, String target) {
+        for (Object item : mappings) {
+            if (!(item instanceof Map<?, ?> mapping) || !(mapping.get("name") instanceof String name)
+                    || name.isBlank()) {
+                throw refuse("Each mapping of the index projection selector for '" + target + "' needs a 'name'.");
+            }
+            if (mapping.get("inputs") instanceof List<?> inputs && !inputs.isEmpty()) {
+                checkMappings(inputs, target);
+            } else if (!(mapping.get("source") instanceof String source) || source.isBlank()) {
+                throw refuse("The mapping '" + name + "' of the index projection selector for '" + target
+                        + "' needs a 'source' or 'inputs'.");
+            }
+        }
+    }
+
     /** The {@code indexProjections}, each selector checked for what the spec requires. */
     private static Map<String, Object> projections(Map<String, Object> sent) {
         if (sent == null) {
@@ -337,9 +374,10 @@ public class SearchSkillsets {
                     throw refuse("Each index projection selector needs a '" + property + "'.");
                 }
             }
-            if (!(selector.get("mappings") instanceof List<?>)) {
+            if (!(selector.get("mappings") instanceof List<?> mappings)) {
                 throw refuse("Each index projection selector needs 'mappings'.");
             }
+            checkMappings(mappings, (String) selector.get("targetIndexName"));
         }
         Map<String, Object> projections = new LinkedHashMap<>();
         projections.put("selectors", sent.get("selectors"));

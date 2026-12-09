@@ -406,8 +406,9 @@ public class SearchDocuments {
         try {
             return switch (type) {
                 case "Edm.Int32" -> Integer.parseInt(trimmed);
-                case "Edm.Int64" -> Long.parseLong(trimmed);
-                case "Edm.Double", "Edm.Single" -> Double.parseDouble(trimmed);
+                // The narrow types are read wide, so the field's own check refuses a value out of its range.
+                case "Edm.Int64", "Edm.Int16", "Edm.SByte", "Edm.Byte" -> Long.parseLong(trimmed);
+                case "Edm.Double", "Edm.Single", "Edm.Half" -> Double.parseDouble(trimmed);
                 case "Edm.Boolean" -> "true".equalsIgnoreCase(trimmed) || "false".equalsIgnoreCase(trimmed)
                         ? Boolean.parseBoolean(trimmed) : value;
                 default -> value;
@@ -585,6 +586,13 @@ public class SearchDocuments {
     }
 
     /** The key prefix of every document of {@code index}; index names are case-insensitive, document keys not. */
+    /** The keys of an index's documents that start with {@code keyPrefix}, in key order. */
+    List<String> keysStartingWith(String cloud, String service, String index, String keyPrefix) {
+        String prefix = indexPrefix(cloud, service, index);
+        return storage.keys().stream().filter(key -> key.startsWith(prefix + keyPrefix))
+                .map(key -> key.substring(prefix.length())).sorted().toList();
+    }
+
     static String indexPrefix(String cloud, String service, String index) {
         return servicePrefix(cloud, service) + index.toLowerCase(Locale.ROOT) + SEP;
     }

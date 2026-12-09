@@ -26,6 +26,22 @@ class SearchIndexerPartsTest {
     // ── Connection strings ───────────────────────────────────────────────────
 
     @Test
+    void twoSelectorsIntoOneIndexFromContextsOfOneNameKeyTheirRowsApart() {
+        Map<String, Object> skillset = Map.of("indexProjections", Map.of("selectors", List.of(
+                selector("/document/left/pages/*"), selector("/document/right/pages/*"))));
+        Node root = SearchSkills.tree(Map.of("left", Map.of("pages", List.of("a", "b")),
+                "right", Map.of("pages", List.of("c"))));
+        List<String> keys = SearchSkills.project(skillset, root, "p").stream()
+                .map(SearchSkills.Projected::keySuffix).toList();
+        assertThat(keys, contains("pages_0", "pages_1", "pages-2_0"));
+    }
+
+    private static Map<String, Object> selector(String context) {
+        return Map.of("targetIndexName", "chunks", "parentKeyFieldName", "parent", "sourceContext", context,
+                "mappings", List.of(Map.of("name", "text", "source", context)));
+    }
+
+    @Test
     void aStorageConnectionStringNamesItsAccountInEachForm() {
         assertThat(SearchConnectionStrings.storageAccount("DefaultEndpointsProtocol=https;AccountName=acct;"
                 + "AccountKey=a2V5;EndpointSuffix=core.windows.net"), equalTo(Optional.of("acct")));

@@ -1,6 +1,9 @@
 package io.floci.az.services.search;
 
+import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.auth.StorageAccountKeys;
+import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.blob.BlobServiceHandler;
@@ -13,6 +16,7 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -57,6 +61,11 @@ public class SearchIndexerSources {
     static final String STORAGE_PATH = "metadata_storage_path";
     /** The key of one of several documents a blob gives, as Learn names it. */
     static final String DOCUMENT_KEY = "AzureSearch_DocumentKey";
+    /**
+     * On a soft-deleted blob read one-to-many: the start its documents' keys share ({@code base64(path)_}), as the
+     * blob gives no document of its own to delete.
+     */
+    static final String DOCUMENT_KEY_PREFIX = "AzureSearch_DocumentKeyPrefix";
     static final String TABLE_KEY = "Key";
     private static final String TIMESTAMP = "Timestamp";
     private static final String COSMOS_TS = "_ts";
@@ -131,12 +140,17 @@ public class SearchIndexerSources {
     private final BlobServiceHandler blobs;
     private final TableServiceHandler tables;
     private final CosmosHandler cosmos;
+    private final StorageAccountKeys keys;
+    private final EmulatorConfig config;
 
     @Inject
-    public SearchIndexerSources(BlobServiceHandler blobs, TableServiceHandler tables, CosmosHandler cosmos) {
+    public SearchIndexerSources(BlobServiceHandler blobs, TableServiceHandler tables, CosmosHandler cosmos,
+                                StorageAccountKeys keys, EmulatorConfig config) {
         this.blobs = blobs;
         this.tables = tables;
         this.cosmos = cosmos;
+        this.keys = keys;
+        this.config = config;
     }
 
     /**
@@ -156,6 +170,57 @@ public class SearchIndexerSources {
         };
     }
 
+    // ── Storage credentials ─────────────────────────────────────────────────
+
+    /**
+     * With {@code parity-overrides.strict-storage-keys}, the connection string's credential must read the account as
+     * a request with it would: an {@code AccountKey} one of the account's current keys
+     * ({@code UseDevelopmentStorage=true} the development key), a {@code SharedAccessSignature} within its time
+     * window and, for an account SAS, signed by a current key. A connection string with no credential, or only a
+     * {@code ResourceId} (a managed identity, whose roles floci-az does not check), is refused. Without the setting
+     * every credential reads the account it names.
+     */
+    private void checkCredentials(DataSource source, String account) {
+        if (!config.strictStorageKeys()) {
+            return;
+        }
+        Map<String, String> parts = SearchConnectionStrings.parts(source.connectionString());
+        String key = parts.get("accountkey");
+        if (key == null && "true".equalsIgnoreCase(parts.get("usedevelopmentstorage"))) {
+            key = StorageAccountKeys.DEVELOPMENT_KEY;
+        }
+        if (key != null) {
+            String sent = key;
+            if (keys.keys(account).stream().noneMatch(current -> current.value().equals(sent))) {
+                throw new Unavailable("The data source's account key is not a current key of storage account '"
+                        + account + "'.");
+            }
+            return;
+        }
+        String signature = parts.get("sharedaccesssignature");
+        if (signature == null) {
+            throw new Unavailable("The data source's connection string has no account key or shared access"
+                    + " signature for storage account '" + account + "'.");
+        }
+        Map<String, String> query = new LinkedHashMap<>();
+        for (String pair : signature.replaceFirst("^\\?", "").split("&")) {
+            int equals = pair.indexOf('=');
+            if (equals > 0) {
+                query.put(pair.substring(0, equals), URLDecoder.decode(pair.substring(equals + 1),
+                        StandardCharsets.UTF_8));
+            }
+        }
+        StorageSasToken sas = StorageSasToken.from(query).orElseThrow(() -> new Unavailable(
+                "The data source's shared access signature is not valid."));
+        if (!sas.isValidAt(Instant.now())) {
+            throw new Unavailable("The data source's shared access signature is not valid at this time.");
+        }
+        if (sas.isAccountSas() && keys.signer(account, sas.accountStringToSign(account), sas.signature()).isEmpty()) {
+            throw new Unavailable("The data source's shared access signature is not signed by a current key of"
+                    + " storage account '" + account + "'.");
+        }
+    }
+
     // ── Blobs ────────────────────────────────────────────────────────────────
 
     private Read readBlobs(String cloud, DataSource source, Map<String, Object> configuration, String mark) {
@@ -165,6 +230,7 @@ public class SearchIndexerSources {
             throw new Unavailable("The container '" + source.container() + "' does not exist in storage account '"
                     + account + "'.");
         }
+        checkCredentials(source, account);
         String folder = source.query() == null || source.query().isBlank() ? null
                 : source.query().replaceAll("^/+", "").replaceAll("/+$", "") + "/";
         Instant since = instant(mark);
@@ -253,6 +319,9 @@ public class SearchIndexerSources {
             String path = base + "/" + source.container() + "/" + blob.name();
             Map<String, Object> metadata = metadata(blob, path, extension);
             boolean deleted = softDeleted(source, metadata);
+            if (deleted && oneToMany) {
+                metadata.put(DOCUMENT_KEY_PREFIX, SearchIndexerMappings.base64Encode(path, true) + "_");
+            }
             if (deleted || "storageMetadata".equals(dataToExtract)) {
                 return List.of(new Item(path, metadata, deleted));
             }
@@ -404,12 +473,7 @@ public class SearchIndexerSources {
     private static List<Map<String, Object>> delimited(String text, Map<String, Object> configuration) {
         String delimiter = string(configuration, "delimitedTextDelimiter", ",");
         char separator = delimiter.isEmpty() ? ',' : delimiter.charAt(0);
-        List<List<String>> rows = new ArrayList<>();
-        for (String line : text.split("\\r?\\n")) {
-            if (!line.isBlank()) {
-                rows.add(splitRow(line, separator));
-            }
-        }
+        List<List<String>> rows = rows(text, separator);
         List<String> headers;
         if (Boolean.FALSE.equals(configuration.get("firstLineContainsHeaders"))) {
             String named = string(configuration, "delimitedTextHeaders", null);
@@ -435,15 +499,22 @@ public class SearchIndexerSources {
         return documents;
     }
 
-    /** One line of delimited text, with double-quoted values that may hold the separator and doubled quotes. */
-    private static List<String> splitRow(String line, char separator) {
+    /**
+     * The records of delimited text, read in one pass: a double-quoted value may hold the separator, line breaks and
+     * doubled quotes, a record ends at a line break outside quotes, and a blank line is no record.
+     *
+     * @throws Unparsable when the text ends inside a quoted value
+     */
+    private static List<List<String>> rows(String text, char separator) {
+        List<List<String>> rows = new ArrayList<>();
         List<String> values = new ArrayList<>();
         StringBuilder value = new StringBuilder();
         boolean quoted = false;
-        for (int i = 0; i < line.length(); i++) {
-            char c = line.charAt(i);
+        boolean wasQuoted = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
             if (quoted) {
-                if (c == '"' && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                if (c == '"' && i + 1 < text.length() && text.charAt(i + 1) == '"') {
                     value.append('"');
                     i++;
                 } else if (c == '"') {
@@ -453,15 +524,34 @@ public class SearchIndexerSources {
                 }
             } else if (c == '"' && value.isEmpty()) {
                 quoted = true;
+                wasQuoted = true;
             } else if (c == separator) {
                 values.add(value.toString());
                 value.setLength(0);
+            } else if (c == '\r' || c == '\n') {
+                if (c == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                endRow(rows, values, value, wasQuoted);
+                values = new ArrayList<>();
+                wasQuoted = false;
             } else {
                 value.append(c);
             }
         }
+        if (quoted) {
+            throw new Unparsable("The delimited text ends inside a quoted value.");
+        }
+        endRow(rows, values, value, wasQuoted);
+        return rows;
+    }
+
+    private static void endRow(List<List<String>> rows, List<String> values, StringBuilder value, boolean quoted) {
         values.add(value.toString());
-        return values;
+        value.setLength(0);
+        if (quoted || values.size() > 1 || !values.getFirst().isBlank()) {
+            rows.add(values);
+        }
     }
 
     /**
@@ -579,6 +669,7 @@ public class SearchIndexerSources {
             throw new Unavailable("The table '" + source.container() + "' does not exist in storage account '"
                     + account + "'.");
         }
+        checkCredentials(source, account);
         String filter = source.query() == null || source.query().isBlank() ? null : source.query();
         Instant since = instant(mark);
         Instant newest = since;

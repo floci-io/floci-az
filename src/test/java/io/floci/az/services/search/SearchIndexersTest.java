@@ -277,6 +277,43 @@ class SearchIndexersTest {
     }
 
     @Test
+    void aQuotedCsvValueKeepsItsLineBreaksAndASoftDeletedCsvBlobTakesItsRows() {
+        container();
+        blob("rows.csv", "text/csv", "title,rating\r\n\"two\nlines, and a \"\"quote\"\"\",5\r\nsecond,4\r\n");
+        post("datasources", """
+                {"name": "blobs", "type": "azureblob", "credentials": {"connectionString": "%s"},
+                 "container": {"name": "docs"},
+                 "dataDeletionDetectionPolicy": {"@odata.type": "%s", "softDeleteColumnName": "gone",
+                                                 "softDeleteMarkerValue": "yes"}}"""
+                .formatted(STORAGE, SearchDataSources.SOFT_DELETE_POLICY)).then().statusCode(201);
+        post("indexers", """
+                {"name": "ix", "dataSourceName": "blobs", "targetIndexName": "notes",
+                 "parameters": {"configuration": {"parsingMode": "delimitedText", "firstLineContainsHeaders": true}}}
+                """).then().statusCode(201);
+        JsonPath status = finished("ix");
+        assertThat(status.getInt("lastResult.itemsProcessed"), equalTo(2));
+        assertThat(count("notes"), equalTo(2));
+        String rows = SearchIndexerMappings.base64Encode("https://devstoreaccount1.blob.core.windows.net/docs/rows.csv",
+                true);
+        assertThat(document("notes", rows + "_1").getString("title"), equalTo("two\nlines, and a \"quote\""));
+        assertThat(document("notes", rows + "_2").getString("title"), equalTo("second"));
+
+        // Marked deleted, the blob takes every row it gave out of the index.
+        given().header("x-ms-meta-gone", "yes").put(CONTAINER + "/rows.csv?comp=metadata").then().statusCode(200);
+        given().post(BASE + "/indexers('ix')/search.run" + API).then().statusCode(202);
+        JsonPath deleted = finished("ix");
+        assertThat(deleted.getString("lastResult.status"), equalTo("success"));
+        assertThat(deleted.getInt("lastResult.itemsFailed"), equalTo(0));
+        assertThat(count("notes"), equalTo(0));
+
+        // A quote left open is a parsing error, not rows cut short.
+        blob("open.csv", "text/csv", "title,rating\n\"never closed,1\n");
+        given().post(BASE + "/indexers('ix')/search.reset" + API).then().statusCode(204);
+        given().post(BASE + "/indexers('ix')/search.run" + API).then().statusCode(202);
+        assertThat(finished("ix").getString("lastResult.errors[0].errorMessage"), containsString("quoted value"));
+    }
+
+    @Test
     void blobMetadataSkipsBlobsAndAnUnparsableBlobFailsInItsBatch() {
         container();
         blob("a.json", "application/json", "{\"id\": \"a\", \"title\": \"A\"}");
@@ -478,6 +515,27 @@ class SearchIndexersTest {
                     {"name": "splits", "skills": [{"@odata.type": "#Microsoft.Skills.Text.SplitSkill", %s,
                       "inputs": [{"name": "text", "source": "/document/content"}],
                       "outputs": [{"name": "textItems"}]}]}""".formatted(split)).then().statusCode(400);
+        }
+        // An embedding no longer than its model's, and projection mappings that name a field and a source.
+        for (String dimensions : List.of("0", "3073", "1.5")) {
+            post("skillsets", """
+                    {"name": "embeds", "skills": [{"@odata.type": "#Microsoft.Skills.Text.AzureOpenAIEmbeddingSkill",
+                      "modelName": "text-embedding-3-large", "dimensions": %s,
+                      "inputs": [{"name": "text", "source": "/document/content"}],
+                      "outputs": [{"name": "embedding"}]}]}""".formatted(dimensions)).then().statusCode(400);
+        }
+        post("skillsets", """
+                {"name": "embeds", "skills": [{"@odata.type": "#Microsoft.Skills.Text.AzureOpenAIEmbeddingSkill",
+                  "modelName": "text-embedding-ada-002", "dimensions": 1537,
+                  "inputs": [{"name": "text", "source": "/document/content"}], "outputs": [{"name": "embedding"}]}]}""")
+                .then().statusCode(400).body("error.message", containsString("between 1 and 1536"));
+        for (String mapping : List.of("\"chunk\"", "{\"source\": \"/document/pages/*\"}", "{\"name\": \"chunk\"}",
+                "{\"name\": \"shape\", \"inputs\": [{\"name\": \"inner\"}]}")) {
+            post("skillsets", """
+                    {"name": "projects", "skills": [],
+                     "indexProjections": {"selectors": [{"targetIndexName": "notes", "parentKeyFieldName": "title",
+                       "sourceContext": "/document/pages/*", "mappings": [%s]}]}}""".formatted(mapping))
+                    .then().statusCode(400).body("error.message", containsString("index projection selector"));
         }
         given().post(BASE + "/skillsets('split')/search.resetskills" + API).then().statusCode(404);
         given().contentType("application/json").body("{}")

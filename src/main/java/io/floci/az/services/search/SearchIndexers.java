@@ -574,6 +574,8 @@ public class SearchIndexers {
                 Instant next = Instant.now();
                 synchronized (statusLock) {
                     if (running.get(key) != run || !run.again) {
+                        // Removed under the same lock that saw no run asked for, so a later ask starts a new run.
+                        running.remove(key, run);
                         return;
                     }
                     run.again = false;
@@ -791,6 +793,16 @@ public class SearchIndexers {
             }
             try {
                 Map<String, Object> document = mapFields(prepared, read, item, names, keyField);
+                if (item.deleted()
+                        && item.document().get(SearchIndexerSources.DOCUMENT_KEY_PREFIX) instanceof String prefix
+                        && !prepared.mapped().contains(keyField)) {
+                    // A blob read one-to-many: every document it gave goes, under the keys made from its path.
+                    for (String gone : documents.keysStartingWith(cloud, service, targetIndex, prefix)) {
+                        actions.add(new IndexerAction(true, Map.of(keyField, gone)));
+                        written.add(item);
+                    }
+                    continue;
+                }
                 if (item.deleted()) {
                     if (document.get(keyField) == null) {
                         throw new SearchIndexerMappings.MappingFailed("The document has no value for the key field '"

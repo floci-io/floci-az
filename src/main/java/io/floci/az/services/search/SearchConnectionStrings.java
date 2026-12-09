@@ -11,8 +11,8 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * Reads which floci-az account a data source's connection string names. Keys, SAS tokens and managed identities are
- * not checked: any credential reads the account it names.
+ * Reads which floci-az account a data source's connection string names. The credential is not read here: only
+ * {@code parity-overrides.strict-storage-keys} checks it, in {@link SearchIndexerSources}.
  *
  * <ul>
  *   <li>Storage ({@code azureblob}, {@code adlsgen2}, {@code azuretable}): {@code AccountName=}; else the account of

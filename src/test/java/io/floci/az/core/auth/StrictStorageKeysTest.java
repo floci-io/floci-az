@@ -212,6 +212,48 @@ class StrictStorageKeysTest {
         }
     }
 
+    @Test
+    void aSearchIndexerReadsBlobsOnlyWithACurrentKey() throws Exception {
+        String account = "strictsearchacct";
+        JsonPath keys = createAccount(account);
+        assertEquals(201, blob(account, "PUT", "/docs?restype=container", null, key1(keys), false).status());
+        assertEquals(201, blob(account, "PUT", "/docs/one.txt", "one", key1(keys), false).status());
+        String search = "/strictsearch-search";
+        String api = "?api-version=2026-04-01";
+        given().contentType("application/json").body("""
+                {"name": "notes", "fields": [{"name": "id", "type": "Edm.String", "key": true},
+                                            {"name": "content", "type": "Edm.String"}]}""")
+                .post(search + "/indexes" + api).then().statusCode(201);
+        for (String[] run : new String[][] {{"wrong", WRONG_KEY}, {"right", key2(keys)}}) {
+            given().contentType("application/json").body("""
+                    {"name": "%s", "type": "azureblob", "container": {"name": "docs"},
+                     "credentials": {"connectionString": "AccountName=%s;AccountKey=%s"}}"""
+                    .formatted(run[0], account, run[1])).post(search + "/datasources" + api).then().statusCode(201);
+            given().contentType("application/json").body("""
+                    {"name": "%s", "dataSourceName": "%s", "targetIndexName": "notes"}"""
+                    .formatted(run[0], run[0])).post(search + "/indexers" + api).then().statusCode(201);
+        }
+
+        JsonPath refused = finishedRun(search + "/indexers('wrong')/search.status" + api);
+        assertEquals("transientFailure", refused.getString("lastResult.status"));
+        assertTrue(refused.getString("lastResult.errorMessage").contains("not a current key"));
+        JsonPath read = finishedRun(search + "/indexers('right')/search.status" + api);
+        assertEquals("success", read.getString("lastResult.status"));
+        assertEquals(1, read.getInt("lastResult.itemsProcessed"));
+    }
+
+    private static JsonPath finishedRun(String statusPath) throws InterruptedException {
+        for (int i = 0; i < 200; i++) {
+            JsonPath status = given().get(statusPath).then().statusCode(200).extract().jsonPath();
+            String last = status.getString("lastResult.status");
+            if (last != null && !"inProgress".equals(last)) {
+                return status;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("The indexer did not finish a run: " + statusPath);
+    }
+
     private HttpResponse<String> get(String pathAndQuery) throws Exception {
         return http.send(HttpRequest.newBuilder(URI.create(base() + pathAndQuery)).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
