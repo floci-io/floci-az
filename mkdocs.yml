@@ -79,6 +79,7 @@ nav:
     - Queue Storage: services/queue.md
     - Table Storage: services/table.md
     - Azure Functions: services/functions.md
+    - Azure App Service: services/app-service.md
     - App Configuration: services/app-config.md
     - Azure SignalR Service: services/signalr.md
     - Key Vault: services/key-vault.md

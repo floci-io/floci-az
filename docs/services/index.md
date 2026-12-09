@@ -10,6 +10,7 @@ Floci-AZ provides emulation for several core Azure services.
 | **Azure SignalR Service** | `/server/`, `/client/`, `*.service.signalr.net` | ✅ Default mode over WebSockets; ASP.NET Core hubs, JSON/MessagePack, groups, users, and broadcasts. Per-account isolation through `{account}.service.signalr.net` hostnames |
 | **Table Storage** | `/{account}-table/` | ✅ Full CRUD |
 | **Azure Functions** | `/{account}-functions/` | ✅ HTTP Triggers, Docker runtimes |
+| **Azure App Service** | ARM path (`Microsoft.Web`) + `{site}.azurewebsites.net` | ✅ Sites, plans, app settings and connection strings; container sites (`DOCKER\|<image>`) run in Docker and serve their hostname, or mocked |
 | **App Configuration** | `/{account}-appconfig/` | ✅ Key-values, labels, feature flags, snapshots, revisions, locks, pagination, `$select`, tags filtering, `Accept-Datetime`, `Sync-Token` |
 | **Cosmos DB (SQL API)** | `/{account}-cosmos/` | ✅ Databases, containers, documents CRUD, SQL queries, partition keys |
 | **Cosmos DB multi-API** | _(engine sidecars)_ | ✅ MongoDB, PostgreSQL, Cassandra, Gremlin, Table, NoSQL (opt-in Docker engines) |
@@ -61,6 +62,7 @@ The following services spin up Docker containers on demand and require the Docke
 | **Azure Database for MySQL** | `mysql:8.0` | MySQL wire protocol direct to container port |
 | **Azure Database for MariaDB** | `mariadb:10.11` | MySQL wire protocol direct to container port |
 | **Azure Container Apps** | User-provided images | HTTP ingress proxied through port 4577 |
+| **Azure App Service** | The site's `DOCKER\|<image>` | Requests to the site's hostname proxied through port 4577 |
 | **Azure Container Instances** | User-provided images | Shared-netns group, published ports on 7500-7599 (opt in with `mocked: false`) |
 | **Virtual Machines** | `storageProfile.imageReference`, falling back to `ubuntu:22.04` | One keep-alive Linux container per VM (opt in with `mocked: false`) |
 

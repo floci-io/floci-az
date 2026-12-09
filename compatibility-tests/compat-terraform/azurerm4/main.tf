@@ -2,8 +2,8 @@
 # Optional with defaults it sends and compares, where 3.x (the provider the rest of this suite runs)
 # has them Optional+Computed. Kept apart from ../main.tf so the main suite stays on 3.x.
 #
-# App Service plans (Microsoft.Web/serverFarms) also run here, so the plan-after-apply check covers
-# azurerm_service_plan under the provider version most new configurations use. MySQL flexible server runs
+# App Service plans (Microsoft.Web/serverFarms) and a container web app also run here, so the plan-after-apply check
+# covers azurerm_service_plan and azurerm_linux_web_app under the provider version most new configurations use. MySQL flexible server runs
 # here for the same reason.
 
 terraform {
@@ -112,6 +112,47 @@ resource "azurerm_service_plan" "elastic" {
   os_type                      = "Linux"
   sku_name                     = "EP1"
   maximum_elastic_worker_count = 3
+}
+
+# A Linux web app running a container image (Microsoft.Web/sites with linuxFxVersion DOCKER|<image>). With
+# app-service.mocked=false the emulator runs the image on the site's hostname, which the bats suite calls.
+resource "azurerm_service_plan" "web4" {
+  name                = "floci-test-plan-b1"
+  resource_group_name = azurerm_resource_group.web4.name
+  location            = azurerm_resource_group.web4.location
+  os_type             = "Linux"
+  sku_name            = "B1"
+}
+
+resource "azurerm_linux_web_app" "web4" {
+  name                = "floci-test-web4"
+  resource_group_name = azurerm_resource_group.web4.name
+  location            = azurerm_resource_group.web4.location
+  service_plan_id     = azurerm_service_plan.web4.id
+
+  site_config {
+    always_on        = false
+    app_command_line = "-listen=:5678 -text=hello-from-floci-test-web4"
+
+    application_stack {
+      docker_image_name   = "hashicorp/http-echo:latest"
+      docker_registry_url = "https://index.docker.io"
+    }
+  }
+
+  app_settings = {
+    WEBSITES_PORT = "5678"
+  }
+
+  connection_string {
+    name  = "orders"
+    type  = "SQLAzure"
+    value = "Server=floci-test;Database=orders"
+  }
+}
+
+output "web4_default_hostname" {
+  value = azurerm_linux_web_app.web4.default_hostname
 }
 
 # azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without

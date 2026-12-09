@@ -521,6 +521,7 @@ public interface EmulatorConfig {
         ManagedIdentityConfig  managedIdentity();
         DeploymentsConfig      deployments();
         ContainerAppsConfig    containerApps();
+        AppServiceConfig       appService();
         PolicyConfig           policy();
         AuthorizationConfig    authorization();
         ResourceGraphConfig    resourceGraph();
@@ -909,6 +910,25 @@ public interface EmulatorConfig {
         /** Timeout for proxied ingress requests to application containers. */
         @WithDefault("60")
         int ingressTimeoutSeconds();
+    }
+
+    /** Microsoft.Web: hosting of App Service sites that run a container image ({@code DOCKER|<image>}). */
+    interface AppServiceConfig {
+        /** Serves sites on their {@code defaultHostName}; the Microsoft.Web ARM API answers either way. */
+        @WithDefault("true")
+        boolean enabled();
+
+        /** When true, keep site ARM state without starting a site's container; its host answers 503. */
+        @WithDefault("true")
+        boolean mocked();
+
+        /** How long a site's container has to accept TCP connections on its port after it starts. */
+        @WithDefault("60")
+        int startTimeoutSeconds();
+
+        /** Timeout for a request proxied to a site's container; App Service's own front end allows 230 seconds. */
+        @WithDefault("230")
+        int requestTimeoutSeconds();
     }
 
     interface ServiceBusConfig {

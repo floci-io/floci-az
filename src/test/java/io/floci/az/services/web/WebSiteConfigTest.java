@@ -61,12 +61,24 @@ class WebSiteConfigTest {
     void aConfigNeverWrittenReadsBackWithEmptyProperties() {
         String app = site("sub-default", "defaultsite");
         putSite(app);
+        given().when().post(app + "/config/azurestorageaccounts/list" + API)
+            .then().statusCode(200).body("properties", equalTo(Map.of()));
+    }
+
+    /** azurerm reads a logs config as no {@code logs} block only when all four sections are there and off. */
+    @Test
+    void logsNeverWrittenReadBackWithEveryLoggingSwitchOff() {
+        String app = site("sub-logs", "logssite");
+        putSite(app);
         given().when().get(app + "/config/logs" + API)
             .then().statusCode(200)
             .body("name", equalTo("logs"))
-            .body("properties", equalTo(Map.of()));
-        given().when().post(app + "/config/azurestorageaccounts/list" + API)
-            .then().statusCode(200).body("properties", equalTo(Map.of()));
+            .body("properties.applicationLogs.fileSystem.level", equalTo("Off"))
+            .body("properties.applicationLogs.azureBlobStorage.level", equalTo("Off"))
+            .body("properties.httpLogs.fileSystem.enabled", equalTo(false))
+            .body("properties.httpLogs.azureBlobStorage.enabled", equalTo(false))
+            .body("properties.failedRequestsTracing.enabled", equalTo(false))
+            .body("properties.detailedErrorMessages.enabled", equalTo(false));
     }
 
     @Test

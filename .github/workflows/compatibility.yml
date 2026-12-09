@@ -244,6 +244,8 @@ jobs:
             timeout_minutes: 45
           - test: compat-terraform
             min_tests: 7
+            emulator_env: >-
+              -e FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED=false
           - test: compat-opentofu
             min_tests: 7
           - test: compat-azcli

@@ -39,8 +39,9 @@ Managed Identity, and the other `Microsoft.*` providers).
 - **Key vaults and managed HSMs**: ARM shells for `Microsoft.KeyVault/vaults` and `managedHSMs` whose
   `vaultUri` and `hsmUri` point at the live [Key Vault](key-vault.md) handler, kept in the `arm-keyvault` store
   under the global storage mode
-- **Sites**: an ARM shell for `Microsoft.Web/sites` and its `config/web` that provisions a
-  [Functions](functions.md) app from `linuxFxVersion`, kept in the `arm-web` store under the global storage mode
+- **Sites**: `Microsoft.Web/sites` and its `config/web`, kept in the `arm-web` store under the global storage mode.
+  A code stack in `linuxFxVersion` provisions a [Functions](functions.md) app; a container image
+  (`DOCKER|<image>`) runs on the site's hostname (see [App Service](app-service.md))
 - **Site config**: a site's other `config/{name}` documents (`appsettings`, `azurestorageaccounts`, `logs` and the
   rest the API defines), with their `POST .../list` actions, stored in the same `arm-web` store with no runtime behind
   them

@@ -54,6 +54,9 @@ class RoutingTableAssemblyTest {
         Map.entry(".servicebus.windows.net", "servicebus"),
         Map.entry(".service.signalr.net", "signalr"),
         Map.entry(".azurecontainerapps.io", "containerapps"),
+        // A site answers on its own cloud's defaultHostName; China's App Service suffix is unsettled.
+        Map.entry(".azurewebsites.net", "appservice"),
+        Map.entry(".azurewebsites.us", "appservice"),
         Map.entry(".azurecr.io", "acr")
     );
 

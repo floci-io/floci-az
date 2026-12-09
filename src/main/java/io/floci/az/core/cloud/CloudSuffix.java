@@ -31,7 +31,7 @@ public enum CloudSuffix {
     AKS(false),
     ACI(false),
     APIM(false),
-    WEB(false),
+    WEB(true),
     SEARCH(true),
     IOTHUB(true),
     OPENAI(false),

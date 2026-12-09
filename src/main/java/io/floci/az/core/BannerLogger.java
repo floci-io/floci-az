@@ -142,6 +142,11 @@ public class BannerLogger {
             containerAppsInfo += "  storage:" + getStorageMode("containerapps");
             sb.append(serviceStatusDocker("containerapps", true, containerAppsInfo));
         }
+        if (config.services().appService().enabled()) {
+            sb.append(serviceStatusDocker("appservice", true, config.services().appService().mocked()
+                    ? "mocked  (no docker)"
+                    : "DOCKER| sites on their defaultHostName"));
+        }
         if (config.services().vm().enabled()) {
             String vmInfo = config.services().vm().mocked()
                     ? "mocked  (no docker)"
