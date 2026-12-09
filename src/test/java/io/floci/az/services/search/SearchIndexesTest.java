@@ -880,7 +880,7 @@ class SearchIndexesTest {
     void whatIsNotServedYetAnswersNotFound() {
         post(minimal("later")).then().statusCode(201);
 
-        given().when().get(BASE + "/indexers" + API).then().statusCode(404)
+        given().when().get(BASE + "/knowledgebases" + API).then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
         given().when().patch(BASE + "/indexes('later')" + API).then().statusCode(405);
         given().when().get(BASE + "/servicestats/x" + API).then().statusCode(404);

@@ -20,8 +20,8 @@ import java.util.regex.Pattern;
 /**
  * The data plane of a search service, as {@code https://{service}.search.windows.net} serves it: index management,
  * documents (upload, merge, delete, lookup, count), searches, suggestions and autocomplete, analysis, synonym maps,
- * aliases and the service statistics so far. Indexers are not served yet and answer {@code 404}. An alias stands for
- * its index on the document operations.
+ * aliases, data sources, indexers, skillsets and the service statistics. An alias stands for its index on the
+ * document operations.
  */
 @ApplicationScoped
 public class SearchDataPlane {
@@ -34,6 +34,9 @@ public class SearchDataPlane {
     private static final String INDEXES = "indexes";
     private static final String SYNONYM_MAPS = "synonymmaps";
     private static final String ALIASES = "aliases";
+    private static final String DATA_SOURCES = "datasources";
+    private static final String INDEXERS = "indexers";
+    private static final String SKILLSETS = "skillsets";
 
     /** The limits Azure documents for every tier; they are reported, not enforced. */
     private static final int MAX_FIELDS_PER_INDEX = 1000;
@@ -82,6 +85,9 @@ public class SearchDataPlane {
     private final SearchIndexes indexes;
     private final SearchSynonymMaps synonymMaps;
     private final SearchAliases aliases;
+    private final SearchDataSources dataSources;
+    private final SearchIndexers indexers;
+    private final SearchSkillsets skillsets;
     private final SearchDocuments documents;
     private final SearchQueries queries;
     private final SearchSuggest suggest;
@@ -90,7 +96,8 @@ public class SearchDataPlane {
 
     @Inject
     public SearchDataPlane(EmulatorConfig config, SearchArmService arm, SearchAuth auth, SearchIndexes indexes,
-                           SearchSynonymMaps synonymMaps, SearchAliases aliases, SearchDocuments documents,
+                           SearchSynonymMaps synonymMaps, SearchAliases aliases, SearchDataSources dataSources,
+                           SearchIndexers indexers, SearchSkillsets skillsets, SearchDocuments documents,
                            SearchQueries queries,
                            SearchSuggest suggest, SearchAnalyze analyze, SearchSolrManager engine) {
         this.config = config;
@@ -99,6 +106,9 @@ public class SearchDataPlane {
         this.indexes = indexes;
         this.synonymMaps = synonymMaps;
         this.aliases = aliases;
+        this.dataSources = dataSources;
+        this.indexers = indexers;
+        this.skillsets = skillsets;
         this.documents = documents;
         this.queries = queries;
         this.suggest = suggest;
@@ -174,6 +184,16 @@ public class SearchDataPlane {
         } else if (ALIASES.equals(operation)) {
             // An alias needs nothing of Solr: its index is built when it is queried.
             return aliases.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+        } else if (DATA_SOURCES.equals(operation)) {
+            return dataSources.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+        } else if (SKILLSETS.equals(operation)) {
+            return skillsets.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+        } else if (INDEXERS.equals(operation)) {
+            // An indexer writes documents, so its writes prepare Solr as a document write does.
+            Optional<SearchServiceResource> known = declared;
+            response = indexers.handle(req, cloud, service, name, rest, serviceUrl(req, service),
+                    () -> (known.isPresent() ? known : arm.findByName(req, service))
+                            .map(SearchServiceResource::sku).orElse(DEFAULT_SKU));
         } else {
             return SearchErrors.notFound("This Azure AI Search operation is not served yet: " + collection);
         }
@@ -195,11 +215,6 @@ public class SearchDataPlane {
     }
 
     /**
-     * {@code GetServiceStatistics}. The index, alias and document counts are real, the storage sizes approximate (see
-     * {@link SearchDocuments#usage}), and the index quota is the SKU's; the counters of what floci-az does not serve
-     * yet are zero.
-     */
-    /**
      * Whether a service ranks semantically: unless its {@code semanticSearch} is {@code disabled}. A service only
      * the data plane knows has the default, {@code free}.
      */
@@ -208,6 +223,11 @@ public class SearchDataPlane {
                 .get("semanticSearch")))).orElse(true);
     }
 
+    /**
+     * {@code GetServiceStatistics}. The counts are real, the storage sizes approximate (see
+     * {@link SearchDocuments#usage}), and the quotas the SKU's; the knowledge counters, of what floci-az does not
+     * serve, are zero.
+     */
     private Response serviceStatistics(AzureRequest req, String cloud, String service,
                                        Optional<SearchServiceResource> declared) {
         String apiVersion = req.queryParams().get("api-version");
@@ -219,11 +239,11 @@ public class SearchDataPlane {
         SearchDocuments.Usage usage = documents.usage(cloud, service);
         counters.put("documentCount", counter(usage.documents(), null));
         counters.put("indexesCount", counter(indexes.count(cloud, service), quotas.objects()));
-        counters.put("indexersCount", counter(0, quotas.objects()));
-        counters.put("dataSourcesCount", counter(0, quotas.objects()));
+        counters.put("indexersCount", counter(indexers.count(cloud, service), quotas.objects()));
+        counters.put("dataSourcesCount", counter(dataSources.count(cloud, service), quotas.objects()));
         counters.put("storageSize", counter(usage.storageBytes(), quotas.storage()));
         counters.put("synonymMaps", counter(synonymMaps.count(cloud, service), quotas.synonymMaps()));
-        counters.put("skillsetCount", counter(0, quotas.objects()));
+        counters.put("skillsetCount", counter(skillsets.count(cloud, service), quotas.objects()));
         counters.put("vectorIndexSize", counter(usage.vectorBytes(), quotas.vectorStorage()));
         if (hasKnowledgeCounters(apiVersion)) {
             counters.put("knowledgeBasesCount", counter(0, null));
@@ -267,11 +287,21 @@ public class SearchDataPlane {
     }
 
     /** An api-version as its date, {@code yyyy-MM-dd}, and whether it is a preview. */
-    private record ApiVersion(String date, boolean preview) {
+    record ApiVersion(String date, boolean preview) {
         static ApiVersion parse(String apiVersion) {
             String version = apiVersion == null ? "" : apiVersion.trim().toLowerCase(Locale.ROOT);
             return new ApiVersion(version.length() >= 10 ? version.substring(0, 10) : version,
                     version.endsWith("-preview"));
+        }
+
+        /**
+         * Whether {@code apiVersion} is a stable version from {@code stable} or a preview from {@code preview}; a
+         * null date means no version of that kind has it.
+         */
+        static boolean since(String apiVersion, String stable, String preview) {
+            ApiVersion version = parse(apiVersion);
+            String from = version.preview() ? preview : stable;
+            return from != null && version.date().compareTo(from) >= 0;
         }
     }
 

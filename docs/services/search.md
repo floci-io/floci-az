@@ -3,9 +3,10 @@
 Compatible with the `Microsoft.Search` ARM management plane as the `azurerm_search_service` Terraform
 resource, the `azure-mgmt-search` SDKs and the `az search service`, `az search admin-key` and
 `az search query-key` commands use it, and with index management and documents on the data plane as
-`SearchIndexClient` and `SearchClient` of the `azure-search-documents` SDKs use them. Floci AZ serves
-search services with their admin and query API keys, the index definitions of each service, the
-documents of each index, and full-text search over them. The other `az search` command groups are not
+`SearchIndexClient`, `SearchIndexerClient` and `SearchClient` of the `azure-search-documents` SDKs use
+them. Floci AZ serves search services with their admin and query API keys, the index definitions of each
+service, the documents of each index, full-text search over them, and indexers that fill an index from
+floci-az's own Blob, Data Lake, Table and Cosmos DB services. The other `az search` command groups are not
 served yet: see [Notes & limitations](#notes-limitations).
 
 > **Full-text search, filters, sorting and facets.** A search runs the simple or full Lucene syntax
@@ -61,8 +62,12 @@ served yet: see [Notes & limitations](#notes-limitations).
   normalizer. See [Analysis](#analysis)
 - **Documents**: a batch of `upload`, `merge`, `mergeOrUpload` and `delete` actions, a lookup by key
   with `$select`, and `$count`. Values are checked against their fields and answered in Azure's shapes
-- **Statistics**: `search.stats` of an index and `servicestats` of the service, with real document
-  counts
+- **Indexers**: data sources, indexers and skillsets, with runs on create, on demand and on a
+  schedule, reading Blob Storage, Data Lake Gen2, Table Storage and Cosmos DB. Split, merge, shaper,
+  conditional, Azure OpenAI embedding and custom Web API skills run, and index projections write the
+  chunks. See [Indexers](#indexers)
+- **Statistics**: `search.stats` of an index and `servicestats` of the service, with real document,
+  indexer, data source and skillset counts
 
 ---
 
@@ -106,6 +111,30 @@ PUT    /{name}-search/aliases('{alias}')             # If-Match, If-None-Match
 GET    /{name}-search/aliases('{alias}')
 DELETE /{name}-search/aliases('{alias}')             # If-Match, If-None-Match
 
+POST   /{name}-search/datasources
+GET    /{name}-search/datasources                    # $select
+PUT    /{name}-search/datasources('{source}')        # If-Match, If-None-Match
+GET    /{name}-search/datasources('{source}')
+DELETE /{name}-search/datasources('{source}')        # If-Match, If-None-Match
+
+POST   /{name}-search/skillsets
+GET    /{name}-search/skillsets                      # $select
+PUT    /{name}-search/skillsets('{skillset}')        # If-Match, If-None-Match
+GET    /{name}-search/skillsets('{skillset}')
+DELETE /{name}-search/skillsets('{skillset}')        # If-Match, If-None-Match
+POST   /{name}-search/skillsets('{skillset}')/search.resetskills
+
+POST   /{name}-search/indexers
+GET    /{name}-search/indexers                       # $select
+PUT    /{name}-search/indexers('{indexer}')          # If-Match, If-None-Match
+GET    /{name}-search/indexers('{indexer}')
+DELETE /{name}-search/indexers('{indexer}')          # If-Match, If-None-Match
+POST   /{name}-search/indexers('{indexer}')/search.run
+POST   /{name}-search/indexers('{indexer}')/search.reset
+GET    /{name}-search/indexers('{indexer}')/search.status
+POST   /{name}-search/indexers('{indexer}')/search.resetdocs
+POST   /{name}-search/indexers('{indexer}')/search.resync
+
 POST   /{name}-search/indexes('{index}')/search.analyze
 
 POST   /{name}-search/indexes('{index}')/docs/search.index   # allowUnsafeKeys
@@ -121,9 +150,10 @@ POST   /{name}-search/indexes('{index}')/docs/search.post.autocomplete
 GET    /{name}-search/indexes('{index}')/docs/search.autocomplete  # search, suggesterName, ...
 ```
 
-`indexes/{index}` is accepted for `indexes('{index}')`, `synonymmaps/{map}` for `synonymmaps('{map}')`,
-`aliases/{alias}` for `aliases('{alias}')`, and `docs/{key}` for `docs('{key}')`. Every request needs an `api-version`, and every
-api-version is served the same way.
+`indexes/{index}` is accepted for `indexes('{index}')`, and the same plain form for synonym maps,
+aliases, data sources, skillsets and indexers, and `docs/{key}` for `docs('{key}')`. Every request
+needs an `api-version`, and every api-version is served the same way, except where a section below
+says otherwise.
 
 The shapes below follow `2025-09-01`, but the SDKs send newer versions by default: Python
 `azure-search-documents` 12.1.0 and JavaScript `@azure/search-documents` 13.1.0 send `2026-10-01`,
@@ -413,6 +443,122 @@ same way. The answers, codes and messages are Azure's, from the SDK test recordi
   `404` for it. An index and an alias of the same name can both exist; the index is served first
 - `servicestats` counts the aliases in `aliasesCount` where the api-version has it (see
   [Notes & limitations](#notes-limitations)), with no quota
+
+---
+
+## Indexers
+
+An indexer reads a data source, maps each item onto an index's fields, runs a skillset over it, and
+merges or uploads the documents. It runs in the background when it is created or changed (unless
+`disabled`), on `search.run`, and on its `schedule`. `search.status` answers its last result and up
+to 50 earlier ones, newest first, with `itemsProcessed`, `itemsFailed`, `errors`, `warnings` and the
+tracking state. The shapes, the defaults a read fills in, and the texts of a missing indexer, data
+source or skillset, an unknown data source type, and a skill the api-version does not have are
+Azure's, from the SDK test recordings.
+
+```python
+from azure.core.credentials import AzureKeyCredential
+from azure.search.documents.indexes import SearchIndexerClient
+from azure.search.documents.indexes.models import (
+    SearchIndexer, SearchIndexerDataContainer, SearchIndexerDataSourceConnection)
+
+client = SearchIndexerClient("http://localhost:4577/mysearch-search", AzureKeyCredential("key"))
+client.create_data_source_connection(SearchIndexerDataSourceConnection(
+    name="docs", type="azureblob", connection_string="UseDevelopmentStorage=true",
+    container=SearchIndexerDataContainer(name="docs")))
+client.create_indexer(SearchIndexer(name="docs", data_source_name="docs", target_index_name="docs"))
+print(client.get_indexer_status("docs").last_result.status)   # success, once the first run is done
+```
+
+### Data sources
+
+Every type of api-version `2026-04-01` is stored; floci-az's indexers read these four from its own
+services, in-process. The connection string names the account; keys, SAS tokens and identities are not
+checked. It is never answered (`"credentials": {"connectionString": null}`, as in Azure), and an update
+that sends `<unchanged>` keeps it.
+
+| Type | Connection string | `container` | Change detection |
+|---|---|---|---|
+| `azureblob`, `adlsgen2` | `AccountName=`, a `BlobEndpoint`/`DfsEndpoint`, `UseDevelopmentStorage=true`, or `ResourceId=` | the container; `query` is a folder | Last-Modified |
+| `azuretable` | `AccountName=`, a `TableEndpoint`, `UseDevelopmentStorage=true`, or `ResourceId=` | the table; `query` is an OData filter | `Timestamp` |
+| `cosmosdb` | `AccountEndpoint=...;Database=...`, or `ResourceId=...;Database=...` | the container; `query` is the SQL query (`SELECT * FROM c ORDER BY c._ts` by default) | `_ts`, with a high water mark policy on `_ts`; `@HighWaterMark` is bound |
+
+An endpoint with a path names its account by the first path segment, as floci-az's path-style URLs do
+on any host (`http://localhost:4577/acct`, `http://host.docker.internal:4577/acct-cosmos`); one without
+a path names it by the host's first label (`https://acct.blob.core.windows.net`). A source that cannot be read (a
+missing container, table or database) fails the run with `transientFailure` and a message. The
+`SoftDeleteColumnDeletionDetectionPolicy` deletes the documents its column marks, for every source. The
+`NativeBlobSoftDeleteDeletionDetectionPolicy` is stored and has no effect: floci-az's Blob Storage has no
+soft delete, so a deleted blob leaves its document in the index (delete it yourself, or use a soft
+delete column).
+
+**Blobs** give `metadata_storage_name`, `_path`, `_content_type`, `_size`, `_last_modified`,
+`_content_md5` and `_file_extension`, the blob's user metadata, `metadata_content_type`, and the
+content, as `parameters.configuration` says (Learn's names): `parsingMode` `default` or `text` (into
+`content`; HTML is read as its text), `json`, `jsonArray` (with `documentRoot`), `jsonLines`,
+`delimitedText` (`firstLineContainsHeaders`, `delimitedTextHeaders`, `delimitedTextDelimiter`) and
+`markdown` (`markdownParsingSubmode` `oneToMany` or `oneToOne`, `markdownHeaderDepth`), and
+`dataToExtract`, `indexedFileNameExtensions`, `excludedFileNameExtensions` and
+`failOnUnsupportedContentType`. The modes that make several documents of one blob give each an
+`AzureSearch_DocumentKey`. A blob whose metadata has `AzureSearch_Skip=true` is left out, and one with
+`AzureSearch_SkipContent=true` is indexed with its metadata only. A blob whose content cannot be parsed
+(JSON that is not, say) is an item error named `DocumentParsing`; with `failOnUnprocessableDocument`,
+it ends the run with `transientFailure`. A blob's content is read when its batch comes, so a run holds
+one batch of content at a time; a table's entities and a Cosmos DB query's documents are read whole when
+the run starts.
+
+**Tables** give each entity's properties, with `Edm.Int64` values as numbers, and a `Key` of
+PartitionKey and RowKey joined with no separator, as Learn describes it (PartitionKey `1` and RowKey
+`1_123` give `11_123`). So, as in Azure, two entities can share a key (`ab` and `c`, `a` and `bc`); map a
+field of your own onto the index key to avoid it.
+
+**Cosmos DB** gives the query's documents as they are. With a high water mark policy on `_ts`, a later
+run reads the documents changed from the second of the last change on (`_ts` counts whole seconds, so that
+second is read again, as Learn's `_ts >= @HighWaterMark` does): a query that takes `@HighWaterMark` filters
+them itself, any other is filtered by floci-az, and a row without `_ts` (a query that leaves it out) is
+read every time.
+A query ordered by `_ts` (the default one is, and `assumeOrderByHighWaterMarkColumn: true` says so for
+any) keeps the progress of a run that stops: the next run starts after the last `_ts` all of whose
+documents were written.
+
+### Field mappings and keys
+
+A source field fills the index field of the same name, then `fieldMappings` apply, with Learn's
+mapping functions: `base64Encode`, `base64Decode` (both URL-token encoded by default, as .NET's
+`HttpServerUtility` writes it), `urlEncode`, `urlDecode`, `extractTokenAtPosition`,
+`jsonArrayToStringCollection` and `fixedLengthEncode`. A string that reads as its field's number or
+boolean type is converted. When nothing fills the key, it comes from the source: a blob's
+`metadata_storage_path`, base 64 encoded (or `AzureSearch_DocumentKey`), a table's `Key`, base 64
+encoded, or a Cosmos document's `id`. A document the index cannot take fails alone, as an item
+error, and so does an item that cannot be read or enriched; `maxFailedItems` and
+`maxFailedItemsPerBatch` (whole numbers, both 0 by default, `-1` for no limit) end the run with
+`transientFailure` once they are passed. `batchSize` is 10 for blobs and 1000 otherwise. Every error
+and warning is counted in `itemsFailed` and the history, and the first 100 of each are kept in a run's
+`errors` and `warnings` (floci-az's own number).
+
+### Skills
+
+A skillset runs over each item's enrichment tree, as Learn describes it: `/document` holds the
+source fields, a skill runs once per node its `context` names (`/document/pages/*` for each page),
+reads its inputs from paths or `=` expressions, and adds its outputs under that node. Skills run in
+the order their inputs need. `outputFieldMappings` take values from the tree. These skills run,
+offline and deterministically:
+
+| Skill | What floci-az does |
+|---|---|
+| `SplitSkill` | `pages` of at most `maximumPageLength` characters (300 to 50000, 5000 by default), cut at sentence ends, else word ends, with `pageOverlapLength` (less than half a page) and `maximumPagesToTake`; or `sentences`. A `unit` of `azureOpenAITokens` counts words. A skillset outside these limits, which Learn gives, is refused |
+| `MergeSkill` | inserts `itemsToInsert` at their `offsets` between `insertPreTag` and `insertPostTag`, or appends them |
+| `ShaperSkill` | builds an object of its inputs, nested inputs and `sourceContext` included |
+| `ConditionalSkill` | `whenTrue` or `whenFalse` by `condition`; expressions take `$(path)`, literals and the arithmetic, comparison and logical operators |
+| `AzureOpenAIEmbeddingSkill` | the [vectorizer](#vector-queries)'s mock embedding, or the proxy endpoint in `proxy` mode, of `dimensions` (else 1536, or 3072 for `text-embedding-3-large`) |
+| `WebApiSkill` | calls its `uri` with Learn's `{"values": [{"recordId", "data"}]}`, for each document in batches of `batchSize` of its records (Azure batches records across documents), one call at a time; a record's `errors` fail the document and its `warnings` are kept, and so does a response with no record for it, two for it, or a `data` that is no object |
+
+Any other skill is stored and skipped: its outputs are missing and the run has a warning named
+`Enrichment.{skill}`. `indexProjections` write one document per node of each selector's
+`sourceContext` into its index, with the parent's key in `parentKeyFieldName`; the key of a
+projected document is the parent's key, the context's last named segment and the element numbers
+(`{parent}_pages_0`). `skipIndexingParentDocuments` leaves the parents out. `knowledgeStore` and
+`cognitiveServices` are stored, not used.
 
 ---
 
@@ -923,7 +1069,23 @@ its data, but its resource group answers `404`.
 
 ## Notes & limitations
 
-- **Not served yet:** indexers, data sources and skillsets.
+- **Not served yet:** knowledge bases and knowledge sources.
+- **Indexers read floci-az's own services only.** `azuresql`, `mysql`, `onelake` and `sharepoint` data
+  sources are stored, and a run of one fails with `transientFailure`. A blob indexer extracts text only:
+  a PDF, Office document or image is indexed with its metadata and a warning, or fails with
+  `failOnUnsupportedContentType`. Skills other than the six in [Skills](#skills) are skipped.
+- **Indexer runs differ from Azure's in a few ways.** A `search.run` while a run is going answers `202`
+  and runs again after it, not `409`, as floci-az's first run starts at once on create.
+  `search.resetdocs` makes the next run read every item, not only the named ones, and `search.resync`
+  and `search.resetskills` change nothing (there is no enrichment cache). As in the spec,
+  `search.resetdocs` and `search.resetskills` are served on the previews from `2021-04-30-Preview`, and
+  `search.resync` on the previews from `2025-05-01-preview` and from `2026-10-01`; other api-versions
+  answer `404`.
+- **A custom Web API skill is called more simply than Azure calls it.** Its batches go one at a time
+  (`degreeOfParallelism` is stored, not used), a failed call is not retried (Azure retries a `429`,
+  `502` or `503` twice), and `authResourceId` and `authIdentity` are stored, not used: no token is sent. A projected document that a
+  later run no longer makes stays in its index. The `limits` of `search.status` are recorded for
+  `basic` and Learn's for the other tiers, and are not enforced.
 - **The semantic ranker and the vectorizer mock are stand-ins.** Reranker scores, captions and answers
   come from how much of the query a document holds, not from a language model, and the mock's vectors
   carry no meaning (see [Semantic ranking](#semantic-ranking) and [Vector queries](#vector-queries)).

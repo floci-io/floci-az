@@ -9,20 +9,30 @@ import com.azure.core.http.rest.Response;
 import com.azure.search.documents.SearchClient;
 import com.azure.search.documents.indexes.SearchIndexClient;
 import com.azure.search.documents.indexes.SearchIndexClientBuilder;
+import com.azure.search.documents.indexes.SearchIndexerClient;
+import com.azure.search.documents.indexes.SearchIndexerClientBuilder;
 import com.azure.search.documents.indexes.models.AnalyzeResult;
 import com.azure.search.documents.indexes.models.AnalyzeTextOptions;
 import com.azure.search.documents.indexes.models.AzureOpenAIModelName;
 import com.azure.search.documents.indexes.models.AzureOpenAIVectorizer;
 import com.azure.search.documents.indexes.models.AzureOpenAIVectorizerParameters;
 import com.azure.search.documents.indexes.models.CorsOptions;
+import com.azure.search.documents.indexes.models.DataSourceCredentials;
 import com.azure.search.documents.indexes.models.GetIndexStatisticsResult;
 import com.azure.search.documents.indexes.models.HnswAlgorithmConfiguration;
+import com.azure.search.documents.indexes.models.IndexerExecutionStatus;
+import com.azure.search.documents.indexes.models.IndexerStatus;
 import com.azure.search.documents.indexes.models.LexicalAnalyzerName;
 import com.azure.search.documents.indexes.models.LexicalNormalizerName;
 import com.azure.search.documents.indexes.models.SearchAlias;
 import com.azure.search.documents.indexes.models.SearchField;
 import com.azure.search.documents.indexes.models.SearchFieldDataType;
 import com.azure.search.documents.indexes.models.SearchIndex;
+import com.azure.search.documents.indexes.models.SearchIndexer;
+import com.azure.search.documents.indexes.models.SearchIndexerDataContainer;
+import com.azure.search.documents.indexes.models.SearchIndexerDataSourceConnection;
+import com.azure.search.documents.indexes.models.SearchIndexerDataSourceType;
+import com.azure.search.documents.indexes.models.SearchIndexerStatus;
 import com.azure.search.documents.indexes.models.SearchServiceStatistics;
 import com.azure.search.documents.indexes.models.SearchSuggester;
 import com.azure.search.documents.indexes.models.SemanticConfiguration;
@@ -76,12 +86,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Index management, documents, queries, synonym maps and analysis on the Azure AI Search data plane, through {@code SearchIndexClient}
- * and {@code SearchClient}. The service is created through ARM first, and the client signs in with its admin key.
+ * Index management, documents, queries, synonym maps, analysis and indexers on the Azure AI Search data plane, through
+ * {@code SearchIndexClient}, {@code SearchIndexerClient} and {@code SearchClient}. The service is created through ARM first, and the client signs in with its admin key.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("Azure AI Search Compatibility")
@@ -95,6 +106,7 @@ class SearchCompatibilityTest {
 
     private final HttpClient http = HttpClient.newHttpClient();
     private SearchIndexClient client;
+    private SearchIndexerClient indexers;
 
     @BeforeAll
     void setUp() throws Exception {
@@ -112,6 +124,10 @@ class SearchCompatibilityTest {
         String adminKey = new ObjectMapper().readTree(keys.body()).get("primaryKey").asText();
 
         client = new SearchIndexClientBuilder()
+                .endpoint(EmulatorConfig.httpBase().replace("http://", "https://") + "/" + SERVICE + "-search")
+                .credential(new AzureKeyCredential(adminKey))
+                .buildClient();
+        indexers = new SearchIndexerClientBuilder()
                 .endpoint(EmulatorConfig.httpBase().replace("http://", "https://") + "/" + SERVICE + "-search")
                 .credential(new AzureKeyCredential(adminKey))
                 .buildClient();
@@ -507,6 +523,68 @@ class SearchCompatibilityTest {
 
     private static RequestOptions ifMatch(String etag) {
         return new RequestOptions().setHeader(HttpHeaderName.IF_MATCH, etag);
+    }
+
+    @Test
+    @DisplayName("a table indexer runs on create and fills its index with the table's entities")
+    void aTableIndexerRunsOnCreateAndFillsItsIndex() throws Exception {
+        String table = "SearchRows" + Long.toHexString(System.nanoTime());
+        String tables = EmulatorConfig.httpBase() + "/devstoreaccount1-table";
+        assertEquals(201, plain("POST", tables + "/Tables", "{\"TableName\": \"" + table + "\"}").statusCode());
+        for (String row : List.of("a", "b", "c")) {
+            assertEquals(201, plain("POST", tables + "/" + table, "{\"PartitionKey\": \"p\", \"RowKey\": \""
+                    + row + "\", \"title\": \"row " + row + "\"}").statusCode());
+        }
+        client.createOrUpdateIndex(new SearchIndex("rows", List.of(
+                new SearchField("Key", SearchFieldDataType.STRING).setKey(true),
+                new SearchField("title", SearchFieldDataType.STRING).setSearchable(true))));
+
+        SearchIndexerDataSourceConnection source = indexers.createOrUpdateDataSourceConnection(
+                new SearchIndexerDataSourceConnection("rows-ds", SearchIndexerDataSourceType.AZURE_TABLE,
+                        new DataSourceCredentials().setConnectionString("UseDevelopmentStorage=true"),
+                        new SearchIndexerDataContainer(table)));
+        // The connection string is never answered, as Azure's recordings show.
+        assertNull(source.getCredentials().getConnectionString());
+        indexers.createOrUpdateIndexer(new SearchIndexer("rows-indexer", "rows-ds", "rows"));
+        try {
+            SearchIndexerStatus status = finished("rows-indexer");
+            assertEquals(IndexerStatus.RUNNING, status.getStatus());
+            assertEquals(IndexerExecutionStatus.SUCCESS, status.getLastResult().getStatus());
+            assertEquals(3, status.getLastResult().getItemCount());
+            assertEquals(3L, client.getSearchClient("rows").getDocumentCount());
+
+            indexers.resetIndexer("rows-indexer");
+            assertEquals(IndexerExecutionStatus.RESET, indexers.getIndexerStatus("rows-indexer").getLastResult()
+                    .getStatus());
+            indexers.runIndexer("rows-indexer");
+            assertEquals(3, finished("rows-indexer").getLastResult().getItemCount());
+        } finally {
+            indexers.deleteIndexer("rows-indexer");
+            indexers.deleteDataSourceConnection("rows-ds");
+            client.deleteIndex("rows");
+        }
+    }
+
+    /** The indexer's status once its last run has finished. */
+    private SearchIndexerStatus finished(String name) throws InterruptedException {
+        for (int i = 0; i < 100; i++) {
+            SearchIndexerStatus status = indexers.getIndexerStatus(name);
+            if (status.getLastResult() != null
+                    && status.getLastResult().getStatus() != IndexerExecutionStatus.IN_PROGRESS) {
+                return status;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("The indexer " + name + " did not finish a run");
+    }
+
+    private HttpResponse<String> plain(String method, String url, String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json;odata=nometadata")
+                .method(method, HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> arm(String method, String path, String body) throws Exception {

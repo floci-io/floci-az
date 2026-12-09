@@ -64,7 +64,7 @@ public class SearchIndexes {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private static final String STORE = "search";
+    static final String STORE = "search";
     /** A null byte cannot appear in a service or index name, so it separates the parts of a key safely. */
     private static final char SEP = '\0';
     private static final String KEY_PREFIX = "idx" + SEP;
