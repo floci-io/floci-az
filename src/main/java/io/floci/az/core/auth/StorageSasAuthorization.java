@@ -83,8 +83,16 @@ public class StorageSasAuthorization {
     }
 
     /**
-     * Lease Blob with a service or user delegation SAS: Write ({@code w}) leases a blob, and since version
-     * 2017-07-29 Delete ({@code d}) also breaks one (Create a service SAS, permissions for a blob).
+     * Whether Delete ({@code d}) breaks a lease with a SAS of {@code version}: from 2017-07-29 on, for a service,
+     * user delegation and account SAS alike (Create a service SAS and Create an account SAS, footnote 1).
+     */
+    public static boolean deleteBreaksLease(String version) {
+        return version != null && version.compareTo("2017-07-29") >= 0;
+    }
+
+    /**
+     * Lease Blob with a SAS: Write ({@code w}) leases a blob, and since version 2017-07-29 Delete ({@code d}) also
+     * breaks one (Create a service SAS, permissions for a blob). Data Lake Lease Path sends an account SAS here too.
      */
     public Optional<Response> authorizeLease(
             AzureRequest request, String container, String path, StorageSasToken token, boolean breakLease) {
@@ -578,7 +586,7 @@ public class StorageSasAuthorization {
         LEASE_BREAK {
             @Override
             boolean allowedBy(StorageSasToken token) {
-                return token.hasAnyPermission('w', 'd');
+                return token.hasPermission('w') || (token.hasPermission('d') && deleteBreaksLease(token.version()));
             }
         },
         RENAME_DESTINATION {

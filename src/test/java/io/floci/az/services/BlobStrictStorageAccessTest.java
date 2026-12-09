@@ -437,6 +437,31 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void anAccountSasDeleteBreaksALeaseOnlyFromVersion20170729() {
+        createContainer("acct-oldbreak", null);
+        putBlob("acct-oldbreak", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/acct-oldbreak/a.txt?comp=lease";
+        String container = "/" + ACCOUNT + "/acct-oldbreak?restype=container&comp=lease";
+        given().queryParams(accountSas("o", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "-1").put(blob).then().statusCode(201);
+        given().queryParams(accountSas("c", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "-1").put(container).then().statusCode(201);
+
+        given().queryParams(io.floci.az.testing.StorageSigning.accountSas("b", "o", "d").version("2016-05-31").query())
+                .header("x-ms-lease-action", "break").put(blob)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(io.floci.az.testing.StorageSigning.accountSas("b", "c", "d").version("2016-05-31").query())
+                .header("x-ms-lease-action", "break").put(container)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(io.floci.az.testing.StorageSigning.accountSas("b", "o", "w").version("2016-05-31").query())
+                .header("x-ms-lease-action", "break").put(blob).then().statusCode(202);
+        given().queryParams(io.floci.az.testing.StorageSigning.accountSas("b", "o", "d").version("2017-07-29").query())
+                .header("x-ms-lease-action", "break").put(blob).then().statusCode(202);
+        given().queryParams(io.floci.az.testing.StorageSigning.accountSas("b", "c", "d").version("2017-07-29").query())
+                .header("x-ms-lease-action", "break").put(container).then().statusCode(202);
+    }
+
+    @Test
     void anAccountSasRenameNeedsWriteAndDelete() {
         createContainer("acct-ren", null);
         putBlob("acct-ren", "old.txt", "moved");

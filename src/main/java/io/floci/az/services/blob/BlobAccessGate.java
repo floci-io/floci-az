@@ -104,7 +104,7 @@ public class BlobAccessGate {
         if (!token.get().isAccountSas()) {
             return serviceSasRefusal(request, container, blob, token.get());
         }
-        String[] permissions = uncheckedOperationPermissions(request, container, blob);
+        String[] permissions = uncheckedOperationPermissions(request, container, blob, token.get().version());
         if (permissions.length == 0) {
             return Optional.empty();
         }
@@ -125,11 +125,12 @@ public class BlobAccessGate {
     /**
      * The account SAS permissions, any one of which will do, for the operations that have no permission check of
      * their own: Get and Set Blob Service Properties ({@code r}, {@code w}), Lease Container and Lease Blob
-     * ({@code w}; a break also takes {@code d}, as Azurite's account SAS table has it) and a Data Lake rename, which
-     * writes the new path and removes the old one (create or write, and delete). Empty for every other operation,
-     * which checks its permission where it runs.
+     * ({@code w}; a break from version 2017-07-29 also takes {@code d}, as Learn's account SAS table has it) and a
+     * Data Lake rename, which writes the new path and removes the old one (create or write, and delete). Empty for
+     * every other operation, which checks its permission where it runs.
      */
-    static String[] uncheckedOperationPermissions(AzureRequest request, String container, String blob) {
+    static String[] uncheckedOperationPermissions(
+            AzureRequest request, String container, String blob, String version) {
         String method = request.method();
         Map<String, String> query = request.queryParams();
         boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
@@ -141,7 +142,7 @@ public class BlobAccessGate {
             return new String[0];
         }
         if (blob == null) {
-            return isContainerLease(request) ? leasePermissions(request) : new String[0];
+            return isContainerLease(request) ? leasePermissions(request, version) : new String[0];
         }
         if (isDataLakeRename(request)) {
             return new String[] {"cd", "wd"};
@@ -149,15 +150,21 @@ public class BlobAccessGate {
         if (!"lease".equals(query.get("comp"))) {
             return new String[0];
         }
-        return leasePermissions(request);
+        return leasePermissions(request, version);
     }
 
-    /** Lease Container or Lease Blob with an account SAS: Write ({@code w}), or for a break Write or Delete. */
-    private static String[] leasePermissions(AzureRequest request) {
-        if (isBreakLease(request)) {
-            return new String[] {"w", "d"};
+    /**
+     * Lease Container or Lease Blob with an account SAS: Write ({@code w}), or for a break Write or, from version
+     * 2017-07-29, Delete ({@code d}) (Create an account SAS, footnote 1).
+     */
+    private static String[] leasePermissions(AzureRequest request, String version) {
+        if (!isBreakLease(request)) {
+            return new String[] {"w"};
         }
-        return new String[] {"w"};
+        if (!StorageSasAuthorization.deleteBreaksLease(version)) {
+            return new String[] {"w"};
+        }
+        return new String[] {"w", "d"};
     }
 
     private static boolean isBreakLease(AzureRequest request) {

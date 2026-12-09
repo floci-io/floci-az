@@ -47,4 +47,23 @@ class BlobStrictDataLakeLeaseTest {
         given().queryParams(accountSas("b", "o", "d").query()).header("Host", DFS_HOST)
                 .header("x-ms-lease-action", "break").post("/dl-lease/f.txt").then().statusCode(202);
     }
+
+    @Test
+    void aDeleteOnlySasBreaksAPathLeaseOnlyFromVersion20170729() {
+        String token = tokenFor("https://storage.azure.com");
+        given().auth().oauth2(token).put("/" + ACCOUNT + "/dl-oldbreak?restype=container").then().statusCode(201);
+        given().auth().oauth2(token).header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
+                .put("/" + ACCOUNT + "/dl-oldbreak/f.txt").then().statusCode(201);
+        given().queryParams(accountSas("b", "o", "w").query()).header("Host", DFS_HOST)
+                .header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "-1")
+                .post("/dl-oldbreak/f.txt").then().statusCode(201);
+
+        given().queryParams(accountSas("b", "o", "d").version("2016-05-31").query()).header("Host", DFS_HOST)
+                .header("x-ms-lease-action", "break").post("/dl-oldbreak/f.txt").then().statusCode(403)
+                .body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("b", "o", "w").version("2016-05-31").query()).header("Host", DFS_HOST)
+                .header("x-ms-lease-action", "break").post("/dl-oldbreak/f.txt").then().statusCode(202);
+        given().queryParams(accountSas("b", "o", "d").version("2017-07-29").query()).header("Host", DFS_HOST)
+                .header("x-ms-lease-action", "break").post("/dl-oldbreak/f.txt").then().statusCode(202);
+    }
 }
