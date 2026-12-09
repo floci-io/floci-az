@@ -1009,7 +1009,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * <a href="https://learn.microsoft.com/en-us/azure/cosmos-db/concepts-limits">Azure Cosmos DB service quotas</a>,
      * "Per-item limits". Neither that page nor the status code page says whether a megabyte is 10^6 or 2^20 bytes,
      * or whether the system properties count; floci-az counts 2^20 bytes and the item as stored, system properties
-     * included.
+     * included. The error code, and a transactional batch failing as a whole, follow the Python SDK's
+     * {@code test_transactional_batch.py} ("batch too large": status 413, message starting "(RequestEntityTooLarge)").
      */
     static final int MAX_ITEM_BYTES = 2 * 1024 * 1024;
 
@@ -1630,25 +1631,23 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             StoredObject beforeWrite = staged.get(docKey(req.accountName(), dbId, collId, pkEnc, docId));
             boolean partitionMismatch = body != null && Set.of("Create", "Upsert", "Replace").contains(opType)
                     && partitionKeyFailure(req, collMeta, body) != null;
-            Map<String, Object> result;
-            try {
-                result = partitionMismatch ? batchResultError(400) : switch (opType) {
-                    case "Create"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, false,
-                            defaultTtl, ifMatch, ifNoneMatch);
-                    case "Upsert"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, true,
-                            defaultTtl, ifMatch, ifNoneMatch);
-                    case "Read"    -> batchRead(staged, req.accountName(), dbId, collId, pkEnc, docId, defaultTtl);
-                    case "Replace" -> batchReplace(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
-                            defaultTtl, ifMatch, ifNoneMatch);
-                    case "Patch"   -> batchPatch(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
-                            defaultTtl, ifMatch, ifNoneMatch);
-                    case "Delete"  -> batchDelete(staged, req.accountName(), dbId, collId, pkEnc, docId,
-                            defaultTtl, ifMatch, ifNoneMatch);
-                    default        -> batchResultError(400);
-                };
-            } catch (Refusal refusal) {
-                result = batchResultError(refusal.status());
-            }
+            // An item over the size limit throws a Refusal that refuses the whole request (routeDocs answers it):
+            // Azure answers such a batch with 413 RequestEntityTooLarge, not a 207 with a failed operation. Nothing
+            // staged so far is written.
+            Map<String, Object> result = partitionMismatch ? batchResultError(400) : switch (opType) {
+                case "Create"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, false,
+                        defaultTtl, ifMatch, ifNoneMatch);
+                case "Upsert"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, true,
+                        defaultTtl, ifMatch, ifNoneMatch);
+                case "Read"    -> batchRead(staged, req.accountName(), dbId, collId, pkEnc, docId, defaultTtl);
+                case "Replace" -> batchReplace(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
+                        defaultTtl, ifMatch, ifNoneMatch);
+                case "Patch"   -> batchPatch(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
+                        defaultTtl, ifMatch, ifNoneMatch);
+                case "Delete"  -> batchDelete(staged, req.accountName(), dbId, collId, pkEnc, docId,
+                        defaultTtl, ifMatch, ifNoneMatch);
+                default        -> batchResultError(400);
+            };
             // Patches must preserve the partition even when the request omits its partition header.
             if (((Number) result.get("statusCode")).intValue() < 400
                     && "Patch".equals(opType)) {

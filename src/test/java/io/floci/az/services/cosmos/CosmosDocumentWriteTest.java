@@ -247,8 +247,9 @@ class CosmosDocumentWriteTest {
                 .then().statusCode(200).body("value", is(1)).body("$", not(hasKey("blob")));
     }
 
+    /** As Azure does (the Python SDK's "batch too large" test): the request fails as a whole, not with a 207. */
     @Test
-    void aBatchOperationOverTheLimitFailsTheBatch() {
+    void aBatchWithAnItemOverTheLimitIsRefusedWith413AndWritesNothing() {
         given().contentType("application/json")
                 .header("x-ms-documentdb-partitionkey", "[\"p\"]")
                 .header("x-ms-cosmos-is-batch-request", "true")
@@ -256,8 +257,9 @@ class CosmosDocumentWriteTest {
                         + "{\"operationType\":\"Upsert\",\"resourceBody\":{\"id\":\"big\",\"pk\":\"p\",\"blob\":\""
                         + filler() + "\"}}]")
                 .post(DOCS)
-                .then().statusCode(207)
-                .body("statusCode", contains(424, 413));
+                .then().statusCode(413)
+                .body("code", equalTo("RequestEntityTooLarge"))
+                .body("message", containsString("2 MB"));
 
         given().get(DOCS).then().statusCode(200).body("_count", is(0));
     }
