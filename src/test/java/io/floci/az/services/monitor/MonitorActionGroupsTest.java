@@ -11,6 +11,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
@@ -86,7 +87,7 @@ class MonitorActionGroupsTest {
             .then().statusCode(201)
             .body("id", equalTo(GROUP + "/ops"))
             .body("name", equalTo("ops"))
-            .body("type", equalTo("Microsoft.Insights/actionGroups"))
+            .body("type", equalTo("Microsoft.Insights/ActionGroups"))
             .body("location", equalTo("global"))
             .body("tags.env", equalTo("test"))
             .body("properties.groupShortName", equalTo("ops"))
@@ -210,6 +211,7 @@ class MonitorActionGroupsTest {
         given().when().get(GROUP + API)
             .then().statusCode(200)
             .body("value.name", containsInAnyOrder("ops", "min"))
+            .body("value.type", everyItem(equalTo("Microsoft.Insights/ActionGroups")))
             .body("$", not(hasKey("nextLink")));
         given().when().get(SUBSCRIPTION + "/providers/Microsoft.Insights/actionGroups" + API)
             .then().statusCode(200)
