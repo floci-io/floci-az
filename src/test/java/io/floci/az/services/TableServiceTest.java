@@ -773,6 +773,29 @@ public class TableServiceTest {
             .then().statusCode(404).header("x-ms-error-code", "ResourceNotFound");
     }
 
+    @Test
+    void aTableWhoseNameStartsWithTablesIsAnOrdinaryTable() {
+        createTable("TablesArchive");
+        insertEntity("TablesArchive", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        given()
+            .when().get("/{account}/TablesArchive()", ACCOUNT)
+            .then().statusCode(200).body("value.RowKey", hasItem("r"));
+        given()
+            .when().get("/{account}/TablesArchive(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(200).body("v", equalTo(1));
+        given()
+            .header("If-Match", "*")
+            .when().delete("/{account}/TablesArchive(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+        given()
+            .when().get("/{account}/TablesArchive()", ACCOUNT)
+            .then().statusCode(200).body("value", hasSize(0));
+        given()
+            .when().delete("/{account}/Tables('TablesArchive')", ACCOUNT)
+            .then().statusCode(204);
+    }
+
     private static void createTable(String name) {
         given()
             .contentType("application/json")

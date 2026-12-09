@@ -124,6 +124,17 @@ public class TableAccessGate {
         return Optional.empty();
     }
 
+    /**
+     * Whether a resource path names the Tables collection: {@code Tables}, {@code Tables/}, {@code Tables()} or
+     * {@code Tables('name')}. A user table may start with "Tables", such as {@code TablesArchive}, and is not it.
+     */
+    static boolean isTablesCollection(String path) {
+        if ("Tables".equals(path) || "Tables/".equals(path)) {
+            return true;
+        }
+        return path.startsWith("Tables(");
+    }
+
     static Target target(AzureRequest request) {
         String path = request.resourcePath();
         String method = request.method();
@@ -135,7 +146,7 @@ public class TableAccessGate {
         if (root && "service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
             return Target.SERVICE_PROPERTIES;
         }
-        if (path.startsWith("Tables")) {
+        if (isTablesCollection(path)) {
             return "GET".equalsIgnoreCase(method) ? Target.TABLES_READ : Target.TABLES_WRITE;
         }
         if ("acl".equals(query.get("comp")) && !path.contains("(")) {

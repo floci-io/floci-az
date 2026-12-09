@@ -67,6 +67,22 @@ class TableStrictAuthTest {
     }
 
     @Test
+    void aTableWhoseNameStartsWithTablesIsAnOrdinaryTable() {
+        createTable("TablesArchive");
+        insert("TablesArchive", "p", "r");
+
+        signed("GET", "TablesArchive", null, null, DEV_KEY).get(BASE + "/TablesArchive")
+                .then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+        // The SDKs sign the lowercase table name, as the canonical resource has it.
+        given().queryParams(serviceSas("tablesarchive", "r", Map.of())).get(BASE + "/TablesArchive")
+                .then().statusCode(200).body(containsString("\"RowKey\":\"r\""));
+        given().queryParams(serviceSas("tablesarchive", "d", Map.of())).header("If-Match", "*")
+                .delete(BASE + "/TablesArchive(PartitionKey='p',RowKey='r')").then().statusCode(204);
+        signed("DELETE", "Tables%28%27TablesArchive%27%29", null, null, DEV_KEY)
+                .delete(BASE + "/Tables('TablesArchive')").then().statusCode(204);
+    }
+
+    @Test
     void aSharedKeyFromTheWrongKeyIsRefused() {
         signed("POST", "Tables", JSON, "{\"TableName\":\"wrong\"}", OTHER_KEY).post(BASE + "/Tables")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));

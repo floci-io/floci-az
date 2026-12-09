@@ -145,7 +145,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                         "NotImplemented", "The requested operation is not implemented.")
                         .toXmlResponse(501);
             }
-        } else if (path.startsWith("Tables")) {
+        } else if (TableAccessGate.isTablesCollection(path)) {
             if ("GET".equalsIgnoreCase(method)) {
                 String tableName = extractTableNameFromTablesPath(path);
                 response = tableName.isEmpty() ? listTables(request) : getTable(request, tableName);
