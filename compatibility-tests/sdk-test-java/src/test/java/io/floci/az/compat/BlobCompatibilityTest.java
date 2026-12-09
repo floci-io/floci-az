@@ -1,8 +1,6 @@
 package io.floci.az.compat;
 
-import com.azure.core.credential.TokenRequestContext;
 import com.azure.core.http.rest.PagedResponse;
-import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.core.util.BinaryData;
 import com.azure.core.util.Context;
 import com.azure.core.util.polling.SyncPoller;
@@ -69,11 +67,6 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("Blob Storage Compatibility")
 class BlobCompatibilityTest {
-
-    // floci Entra's built-in dev tenant and app, as in EntraCompatibilityTest.
-    private static final String ENTRA_TENANT = "00000000-0000-0000-0000-000000000002";
-    private static final String ENTRA_CLIENT_ID = "11111111-1111-1111-1111-111111111111";
-    private static final String ENTRA_CLIENT_SECRET = "floci-az-dev-secret";
 
     private BlobServiceClient client;
 
@@ -216,14 +209,7 @@ class BlobCompatibilityTest {
             BlobServiceClient tokenClient = new BlobServiceClientBuilder()
                 .endpoint(EmulatorConfig.httpBase().replaceFirst("^http://", "https://")
                     + "/" + EmulatorConfig.ACCOUNT)
-                .credential(new ClientSecretCredentialBuilder()
-                    .tenantId(ENTRA_TENANT)
-                    .clientId(ENTRA_CLIENT_ID)
-                    .clientSecret(ENTRA_CLIENT_SECRET)
-                    .authorityHost(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
-                    .disableInstanceDiscovery()
-                    .addPolicy(new EmulatorConfig.ForceHttpPolicy())
-                    .build())
+                .credential(EntraTokens.credential())
                 .buildClient();
             assertEquals(AccessTier.COOL, tokenClient.getBlobContainerClient(name).listBlobs().iterator()
                 .next().getProperties().getAccessTier());
@@ -704,7 +690,7 @@ class BlobCompatibilityTest {
         String groupUrl = subscription + "/resourceGroups/sas-compat-" + suffix;
         String armUrl = groupUrl + "/providers/Microsoft.Storage/storageAccounts/" + account;
         String api = "?api-version=2023-01-01";
-        String bearer = "Bearer " + armToken();
+        String bearer = EntraTokens.bearer(EntraTokens.ARM_SCOPE);
         try (HttpClient http = HttpClient.newHttpClient()) {
             HttpResponse<String> registered = http.send(HttpRequest.newBuilder(
                     URI.create(subscription + "/providers/Microsoft.Storage/register?api-version=2021-04-01"))
@@ -776,20 +762,6 @@ class BlobCompatibilityTest {
                         groupDeleted.body());
             }
         }
-    }
-
-    /** An ARM token from floci Entra's dev app, which strict-tokens checks on every management call. */
-    private static String armToken() {
-        return new ClientSecretCredentialBuilder()
-                .tenantId(ENTRA_TENANT)
-                .clientId(ENTRA_CLIENT_ID)
-                .clientSecret(ENTRA_CLIENT_SECRET)
-                .authorityHost(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
-                .disableInstanceDiscovery()
-                .addPolicy(new EmulatorConfig.ForceHttpPolicy())
-                .build()
-                .getTokenSync(new TokenRequestContext().addScopes("https://management.azure.com/.default"))
-                .getToken();
     }
 
     @Test
