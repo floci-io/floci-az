@@ -729,7 +729,7 @@ public class StorageAccountArmService
             case "PUT", "PATCH" -> writeBlobContainer(req, path, account, container);
             // BlobContainers_Get: the same ETag, Last-Modified and level the PUT and the data plane answer.
             case "GET" -> blobHandler.containerVersion(account, container)
-                    .map(version -> Response.ok(blobContainer(path, container, version)).build())
+                    .map(version -> Response.ok(blobContainer(path, account, container, version)).build())
                     .orElseGet(StorageAccountArmService::containerNotFound);
             case "DELETE" -> deleteBlobContainer(account, container);
             default -> Response.status(405).build();
@@ -766,13 +766,13 @@ public class StorageAccountArmService
         }
         if ("PATCH".equals(req.method())) {
             return blobHandler.updateContainer(account, container, level, metadata)
-                    .map(version -> Response.ok(blobContainer(path, container, version)).build())
+                    .map(version -> Response.ok(blobContainer(path, account, container, version)).build())
                     .orElseGet(StorageAccountArmService::containerNotFound);
         }
         BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container, level,
                 metadata);
         return Response.status(version.created() ? 201 : 200)
-                .entity(blobContainer(path, container, version)).build();
+                .entity(blobContainer(path, account, container, version)).build();
     }
 
     /** {@code BlobContainers_List}: every container of the account, as a ListContainerItems. */
@@ -783,7 +783,7 @@ public class StorageAccountArmService
         String account = accountName(path);
         List<Map<String, Object>> items = blobHandler.containerNames(account).stream()
                 .flatMap(name -> blobHandler.containerVersion(account, name)
-                        .map(version -> blobContainer(path + "/" + name, name, version)).stream())
+                        .map(version -> blobContainer(path + "/" + name, account, name, version)).stream())
                 .toList();
         return Response.ok(Map.of("value", items)).build();
     }
@@ -838,6 +838,14 @@ public class StorageAccountArmService
         return pairs;
     }
 
+    /**
+     * A data-plane lease value as ARM spells it: {@code locked} is {@code Locked}, {@code breaking} is
+     * {@code Breaking}, {@code infinite} is {@code Infinite} (the LeaseStatus, LeaseState and LeaseDuration enums).
+     */
+    private static String armLeaseValue(String dataPlaneValue) {
+        return Character.toUpperCase(dataPlaneValue.charAt(0)) + dataPlaneValue.substring(1);
+    }
+
     /** The ARM {@code publicAccess} for a stored data-plane level: {@code Blob}, {@code Container} or {@code None}. */
     private static String armPublicAccess(String level) {
         if ("blob".equals(level)) {
@@ -849,15 +857,22 @@ public class StorageAccountArmService
         return "None";
     }
 
-    /** A BlobContainer resource with the container's stored ETag, Last-Modified and public access level. */
-    private static Map<String, Object> blobContainer(String path, String container,
-                                                     BlobServiceHandler.ContainerVersion version) {
-        Map<String, Object> props = Map.of(
-                "publicAccess",      armPublicAccess(version.publicAccess()),
-                "leaseStatus",       "Unlocked",
-                "leaseState",        "Available",
-                "lastModifiedTime",  version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString(),
-                "metadata",          version.metadata());
+    /**
+     * A BlobContainer resource with the container's stored ETag, Last-Modified and public access level, and the
+     * lease the data plane holds on it (Lease Container), so ARM never reports a leased container as available.
+     */
+    private Map<String, Object> blobContainer(String path, String account, String container,
+                                              BlobServiceHandler.ContainerVersion version) {
+        BlobLeaseService.LeaseView lease = blobHandler.containerLease(account, container);
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("publicAccess", armPublicAccess(version.publicAccess()));
+        props.put("leaseStatus", armLeaseValue(lease.status()));
+        props.put("leaseState", armLeaseValue(lease.state()));
+        if (lease.duration() != null) {
+            props.put("leaseDuration", armLeaseValue(lease.duration()));
+        }
+        props.put("lastModifiedTime", version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString());
+        props.put("metadata", version.metadata());
         return Map.of(
                 "id",         path,
                 "name",       container,

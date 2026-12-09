@@ -114,6 +114,49 @@ class ArmStorageChildResourcesTest {
             .header("x-ms-lease-state", "available");
     }
 
+    @Test
+    void anArmContainerReportsTheLeaseTheDataPlaneHolds() {
+        String name = "armlease-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String container = ACCOUNT + "/blobServices/default/containers/" + name + API;
+        given().when().put("/childacct/" + name + "?restype=container").then().statusCode(201);
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Unlocked"))
+            .body("properties.leaseState", equalTo("Available"))
+            .body("properties.leaseDuration", nullValue());
+
+        acquireContainerLease(name, "-1");
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Locked"))
+            .body("properties.leaseState", equalTo("Leased"))
+            .body("properties.leaseDuration", equalTo("Infinite"));
+        given().when().get(ACCOUNT + "/blobServices/default/containers" + API).then().statusCode(200)
+            .body("value.find { it.name == '" + name + "' }.properties.leaseState", equalTo("Leased"));
+
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "60")
+            .when().put("/childacct/" + name + "?restype=container&comp=lease").then().statusCode(202);
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Locked"))
+            .body("properties.leaseState", equalTo("Breaking"))
+            .body("properties.leaseDuration", nullValue());
+
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "0")
+            .when().put("/childacct/" + name + "?restype=container&comp=lease").then().statusCode(202);
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Unlocked"))
+            .body("properties.leaseState", equalTo("Broken"));
+    }
+
+    @Test
+    void anArmContainerReportsAFixedLeaseAsFixed() {
+        String name = "armfixed-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/childacct/" + name + "?restype=container").then().statusCode(201);
+        acquireContainerLease(name, "60");
+
+        given().when().get(ACCOUNT + "/blobServices/default/containers/" + name + API).then().statusCode(200)
+            .body("properties.leaseState", equalTo("Leased"))
+            .body("properties.leaseDuration", equalTo("Fixed"));
+    }
+
     private static void acquireContainerLease(String container, String duration) {
         given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", duration)
             .when().put("/childacct/" + container + "?restype=container&comp=lease").then().statusCode(201);

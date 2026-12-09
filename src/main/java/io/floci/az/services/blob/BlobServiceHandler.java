@@ -5010,6 +5010,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return readContainer(key).map(container -> containerVersion(key, container, false));
     }
 
+    /** The lease of a container (Lease Container) as the data plane reports it, for the ARM container resource. */
+    public BlobLeaseService.LeaseView containerLease(String accountName, String containerName) {
+        return leaseService.leaseView(BlobLeaseService.containerKey(accountName, containerName));
+    }
+
     /** Every container of the account by name, in name order, for the ARM container list. */
     public List<String> containerNames(String accountName) {
         String prefix = NS_PREFIX + accountName + "/";
