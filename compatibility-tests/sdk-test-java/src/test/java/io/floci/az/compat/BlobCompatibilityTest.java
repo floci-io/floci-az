@@ -689,9 +689,11 @@ class BlobCompatibilityTest {
     @Test
     @DisplayName("ARM account: returned key signs a valid service SAS")
     void armAccountKeySignsServiceSas() throws Exception {
-        String account = "sas" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String account = "sas" + suffix;
         String subscription = EmulatorConfig.httpBase() + "/subscriptions/00000000-0000-0000-0000-000000000001";
-        String groupUrl = subscription + "/resourceGroups/sas-compat";
+        // A group of its own, so no other run's group is replaced, and deleted at the end.
+        String groupUrl = subscription + "/resourceGroups/sas-compat-" + suffix;
         String armUrl = groupUrl + "/providers/Microsoft.Storage/storageAccounts/" + account;
         String api = "?api-version=2023-01-01";
         String bearer = "Bearer " + armToken();
@@ -707,53 +709,63 @@ class BlobCompatibilityTest {
                     .PUT(HttpRequest.BodyPublishers.ofString("{\"location\":\"eastus\"}"))
                     .build(), HttpResponse.BodyHandlers.ofString());
             assertTrue(group.statusCode() == 200 || group.statusCode() == 201, group.body());
-            HttpResponse<String> created = http.send(HttpRequest.newBuilder(URI.create(armUrl + api))
-                    .header("Authorization", bearer)
-                    .header("Content-Type", "application/json")
-                    .PUT(HttpRequest.BodyPublishers.ofString("""
-                            {"location":"eastus","sku":{"name":"Standard_LRS"},"kind":"StorageV2"}
-                            """))
-                    .build(), HttpResponse.BodyHandlers.ofString());
-            assertEquals(200, created.statusCode(), created.body());
             try {
-                HttpResponse<String> keys = http.send(HttpRequest.newBuilder(URI.create(armUrl + "/listKeys" + api))
+                HttpResponse<String> created = http.send(HttpRequest.newBuilder(URI.create(armUrl + api))
                         .header("Authorization", bearer)
-                        .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
-                assertEquals(200, keys.statusCode(), keys.body());
-                String key = new ObjectMapper().readTree(keys.body()).path("keys").get(0).path("value").asText();
-                BlobServiceClient accountClient = new BlobServiceClientBuilder()
-                        .endpoint(EmulatorConfig.httpBase() + "/" + account)
-                        .credential(new StorageSharedKeyCredential(account, key))
-                        .buildClient();
-                BlobContainerClient container = accountClient.createBlobContainer(containerName());
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString("""
+                                {"location":"eastus","sku":{"name":"Standard_LRS"},"kind":"StorageV2"}
+                                """))
+                        .build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, created.statusCode(), created.body());
                 try {
-                    BlobClient blob = container.getBlobClient("sas.txt");
-                    byte[] content = "account key sas".getBytes(StandardCharsets.UTF_8);
-                    blob.upload(new ByteArrayInputStream(content), content.length);
-                    BlobServiceSasSignatureValues values = new BlobServiceSasSignatureValues(
-                            OffsetDateTime.now().plusHours(1), new BlobSasPermission().setReadPermission(true));
-                    BlobClient reader = new BlobClientBuilder().endpoint(blob.getBlobUrl())
-                            .sasToken(blob.generateSas(values)).buildClient();
-                    assertArrayEquals(content, reader.downloadContent().toBytes());
-
-                    byte[] wrongKey = Base64.getDecoder().decode(key);
-                    wrongKey[0] ^= 1;
-                    BlobClient signer = new BlobClientBuilder().endpoint(blob.getBlobUrl())
-                            .credential(new StorageSharedKeyCredential(account, Base64.getEncoder().encodeToString(wrongKey)))
+                    HttpResponse<String> keys = http.send(HttpRequest.newBuilder(URI.create(armUrl + "/listKeys" + api))
+                            .header("Authorization", bearer)
+                            .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+                    assertEquals(200, keys.statusCode(), keys.body());
+                    String key = new ObjectMapper().readTree(keys.body()).path("keys").get(0).path("value").asText();
+                    BlobServiceClient accountClient = new BlobServiceClientBuilder()
+                            .endpoint(EmulatorConfig.httpBase() + "/" + account)
+                            .credential(new StorageSharedKeyCredential(account, key))
                             .buildClient();
-                    BlobClient invalid = new BlobClientBuilder().endpoint(blob.getBlobUrl())
-                            .sasToken(signer.generateSas(values)).buildClient();
-                    BlobStorageException failure = assertThrows(BlobStorageException.class, invalid::downloadContent);
-                    assertEquals(403, failure.getStatusCode());
-                    assertEquals(BlobErrorCode.AUTHENTICATION_FAILED, failure.getErrorCode());
+                    BlobContainerClient container = accountClient.createBlobContainer(containerName());
+                    try {
+                        BlobClient blob = container.getBlobClient("sas.txt");
+                        byte[] content = "account key sas".getBytes(StandardCharsets.UTF_8);
+                        blob.upload(new ByteArrayInputStream(content), content.length);
+                        BlobServiceSasSignatureValues values = new BlobServiceSasSignatureValues(
+                                OffsetDateTime.now().plusHours(1), new BlobSasPermission().setReadPermission(true));
+                        BlobClient reader = new BlobClientBuilder().endpoint(blob.getBlobUrl())
+                                .sasToken(blob.generateSas(values)).buildClient();
+                        assertArrayEquals(content, reader.downloadContent().toBytes());
+
+                        byte[] wrongKey = Base64.getDecoder().decode(key);
+                        wrongKey[0] ^= 1;
+                        BlobClient signer = new BlobClientBuilder().endpoint(blob.getBlobUrl())
+                                .credential(new StorageSharedKeyCredential(account, Base64.getEncoder().encodeToString(wrongKey)))
+                                .buildClient();
+                        BlobClient invalid = new BlobClientBuilder().endpoint(blob.getBlobUrl())
+                                .sasToken(signer.generateSas(values)).buildClient();
+                        BlobStorageException failure = assertThrows(BlobStorageException.class, invalid::downloadContent);
+                        assertEquals(403, failure.getStatusCode());
+                        assertEquals(BlobErrorCode.AUTHENTICATION_FAILED, failure.getErrorCode());
+                    } finally {
+                        container.delete();
+                    }
                 } finally {
-                    container.delete();
+                    HttpResponse<String> deleted = http.send(HttpRequest.newBuilder(URI.create(armUrl + api))
+                            .header("Authorization", bearer)
+                            .DELETE().build(), HttpResponse.BodyHandlers.ofString());
+                    assertEquals(200, deleted.statusCode(), deleted.body());
                 }
             } finally {
-                HttpResponse<String> deleted = http.send(HttpRequest.newBuilder(URI.create(armUrl + api))
+                HttpResponse<String> groupDeleted = http.send(HttpRequest.newBuilder(
+                        URI.create(groupUrl + "?api-version=2021-04-01"))
                         .header("Authorization", bearer)
                         .DELETE().build(), HttpResponse.BodyHandlers.ofString());
-                assertEquals(200, deleted.statusCode(), deleted.body());
+                // 200 at the default parity level, 202 from azure on; the group is gone either way.
+                assertTrue(groupDeleted.statusCode() == 200 || groupDeleted.statusCode() == 202,
+                        groupDeleted.body());
             }
         }
     }
