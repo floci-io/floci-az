@@ -457,6 +457,37 @@ class KeyVaultKeysTest {
                         + DEFAULT_TENANT + "\", resource=\"https://managedhsm.azure.net\""));
     }
 
+    @Test
+    @DisplayName("bearer challenge falls back to the default tenant for blank or malformed vault tenants")
+    void challengeFallsBackToDefaultForBlankOrMalformedTenant() {
+        String expected = "Bearer authorization=\"https://login.microsoftonline.com/"
+                + DEFAULT_TENANT + "\", resource=\"https://vault.azure.net\"";
+
+        // A blank tenantId would otherwise produce an authorization URL with no tenant segment.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/blank-tenant-vault" + ARM_API)
+                .then().statusCode(200);
+
+        given().when().get("/blank-tenant-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(expected));
+
+        // A tenantId with header-breaking punctuation must not be interpolated into the quoted URL.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"11111111\\\"x\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/bad-tenant-vault" + ARM_API)
+                .then().statusCode(200);
+
+        given().when().get("/bad-tenant-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(expected));
+    }
+
     // ── Managed HSM / Key Vault isolation ──────────────────────────────────────
 
     @Test
