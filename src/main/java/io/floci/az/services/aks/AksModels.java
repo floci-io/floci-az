@@ -16,6 +16,10 @@ public class AksModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class ManagedCluster {
+        /** Azure's {@code sku.name} and {@code sku.tier} for a cluster created without them. */
+        public static final String DEFAULT_SKU_NAME = "Base";
+        public static final String DEFAULT_SKU_TIER = "Free";
+
         /** Short unique ID used for Docker container naming: floci-az-aks-{instanceId}. */
         private String instanceId;
         private String subscriptionId;
@@ -40,6 +44,9 @@ public class AksModels {
         private List<AgentPoolProfile> agentPoolProfiles;
         /** {@code properties.networkProfile} as the cluster was created with it, Azure's defaults filled in. */
         private Map<String, Object> networkProfile;
+        /** {@code sku.name} and {@code sku.tier}; {@code null} on a cluster stored before they were kept. */
+        private String skuName;
+        private String skuTier;
 
         public String getInstanceId() { return instanceId; }
         public void setInstanceId(String instanceId) { this.instanceId = instanceId; }
@@ -96,6 +103,12 @@ public class AksModels {
 
         public Map<String, Object> getNetworkProfile() { return networkProfile; }
         public void setNetworkProfile(Map<String, Object> networkProfile) { this.networkProfile = networkProfile; }
+
+        public String getSkuName() { return skuName; }
+        public void setSkuName(String skuName) { this.skuName = skuName; }
+
+        public String getSkuTier() { return skuTier; }
+        public void setSkuTier(String skuTier) { this.skuTier = skuTier; }
 
         /** ARM resource ID for this cluster. */
         public String armId() {

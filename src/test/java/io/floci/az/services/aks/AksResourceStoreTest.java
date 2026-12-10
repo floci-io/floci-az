@@ -74,7 +74,10 @@ class AksResourceStoreTest {
             oldKey));
 
         given().when().get(cluster("sub-legacy", "rg-legacy", "legacycluster") + API).then().statusCode(200)
-            .body("name", equalTo("legacycluster"));
+            .body("name", equalTo("legacycluster"))
+            // Stored before the SKU was kept: Azure's defaults.
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Free"));
         given().when().get("/subscriptions/Sub-Legacy/providers/Microsoft.ContainerService/managedClusters" + API)
             .then().statusCode(200).body("value", hasSize(1));
 

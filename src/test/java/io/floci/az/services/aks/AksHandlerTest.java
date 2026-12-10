@@ -654,6 +654,82 @@ class AksHandlerTest {
             .body("properties.networkProfile", not(hasKey("dnsServiceIP")));
     }
 
+    // ── SKU (azurerm's kubernetes cluster data source fails without one) ──────
+
+    @Test
+    @DisplayName("A cluster created without a SKU reports Base / Free on every read")
+    void skuDefaultsToBaseFree() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "nosku"}}
+                """)
+            .when().put(BASE + "/managedClusters/nosku?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Free"));
+
+        given().when().get(BASE + "/managedClusters/nosku?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Free"));
+
+        given().when().get(BASE + "/managedClusters?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("value.find { it.name == 'nosku' }.sku.name", equalTo("Base"))
+            .body("value.find { it.name == 'nosku' }.sku.tier", equalTo("Free"));
+    }
+
+    @Test
+    @DisplayName("The SKU a PUT sends is returned, and an update keeps the name or tier it leaves out")
+    void skuRoundTripsAndUpdatesKeepIt() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "sku": {"name": "Automatic", "tier": "Standard"},
+                 "properties": {"dnsPrefix": "std"}}
+                """)
+            .when().put(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Standard"));
+
+        // An update without a SKU keeps the stored one, not the create-time default.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "std"}}
+                """)
+            .when().put(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Standard"));
+
+        // An update that only sends the tier keeps the stored name.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "sku": {"tier": "Premium"}, "properties": {"dnsPrefix": "std"}}
+                """)
+            .when().put(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Premium"));
+
+        // A tags PATCH leaves the SKU alone.
+        given()
+            .contentType("application/json")
+            .body("{\"tags\":{\"env\":\"test\"}}")
+            .when().patch(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.tier", equalTo("Premium"));
+
+        given().when().get(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Premium"));
+    }
+
     @Test
     @DisplayName("LIST agentPools returns value array")
     void listAgentPools() {
