@@ -192,13 +192,71 @@ class BlobConditionalWritesTest {
             .statusCode(202);
     }
 
-    private static void putBlob(String blob, String content) {
+    @Test
+    void aMatchingIfMatchDecidesTheWriteWhateverItsIfUnmodifiedSinceSays() {
+        String etag = putBlob("decided.txt", "content");
+
         given()
+            .header("If-Match", etag)
+            .header("If-Unmodified-Since", httpDate(Instant.now().minus(Duration.ofHours(1))))
+            .header("x-ms-meta-owner", "someone")
+            .when().put("/{account}/{container}/{blob}?comp=metadata", ACCOUNT, CONTAINER, "decided.txt")
+            .then()
+            .statusCode(200);
+    }
+
+    @Test
+    void aNonMatchingIfNoneMatchDecidesTheWriteWhateverItsIfModifiedSinceSays() {
+        putBlob("decided.txt", "content");
+
+        given()
+            .header("If-None-Match", "\"0x0000000000000000\"")
+            .header("If-Modified-Since", httpDate(Instant.now().plus(Duration.ofHours(1))))
+            .header("x-ms-meta-owner", "someone")
+            .when().put("/{account}/{container}/{blob}?comp=metadata", ACCOUNT, CONTAINER, "decided.txt")
+            .then()
+            .statusCode(200);
+    }
+
+    @Test
+    void aMixedPairOfConditionsIsMultipleConditionHeadersNotSupported() {
+        String etag = putBlob("mixed.txt", "content");
+
+        given()
+            .header("If-Match", etag)
+            .header("If-Modified-Since", httpDate(Instant.now().minus(Duration.ofHours(1))))
+            .when().delete("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, "mixed.txt")
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "MultipleConditionHeadersNotSupported");
+
+        assertContent("mixed.txt", "content");
+    }
+
+    @Test
+    void threeConditionsAreMultipleConditionHeadersNotSupported() {
+        String etag = putBlob("three.txt", "content");
+
+        given()
+            .header("If-Match", etag)
+            .header("If-Unmodified-Since", httpDate(Instant.now().plus(Duration.ofHours(1))))
+            .header("If-Modified-Since", httpDate(Instant.now().minus(Duration.ofHours(1))))
+            .header("x-ms-meta-owner", "someone")
+            .when().put("/{account}/{container}/{blob}?comp=metadata", ACCOUNT, CONTAINER, "three.txt")
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "MultipleConditionHeadersNotSupported");
+    }
+
+    /** Uploads a block blob and returns its ETag. */
+    private static String putBlob(String blob, String content) {
+        return given()
             .header("x-ms-blob-type", "BlockBlob")
             .body(content)
             .when().put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, blob)
             .then()
-            .statusCode(201);
+            .statusCode(201)
+            .extract().header("ETag");
     }
 
     private static void stageBlock(String blob, String block, String content) {

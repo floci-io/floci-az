@@ -4654,14 +4654,38 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * A condition that is not met answers 412 ConditionNotMet.
      */
     private static Response validateBlobConditions(AzureRequest request, Optional<StoredObject> object) {
+        Response combination = validateConditionCombination(request);
+        if (combination != null) {
+            return combination;
+        }
         Response etagFailure = validateEtagConditions(request, object);
         if (etagFailure != null) {
             return etagFailure;
         }
-        if (object.isPresent() && !dateConditionsMet(request, object.get())) {
+        // An ETag condition that holds decides the request: If-Match is evaluated in place of If-Unmodified-Since,
+        // and If-None-Match in place of If-Modified-Since, as Azurite's write validator does.
+        boolean etagDecides = request.headers().getHeaderString(HttpHeaders.IF_MATCH) != null
+                || request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH) != null;
+        if (!etagDecides && object.isPresent() && !dateConditionsMet(request, object.get())) {
             return conditionNotMet();
         }
         return validateIfTags(request, object);
+    }
+
+    /**
+     * The combinations a write accepts: at most two of the four conditional headers, and two only as
+     * {@code If-Match} with {@code If-Unmodified-Since} or {@code If-None-Match} with {@code If-Modified-Since}.
+     * Any other is {@code 400 MultipleConditionHeadersNotSupported}, as in Azurite's write validator.
+     */
+    private static Response validateConditionCombination(AzureRequest request) {
+        boolean ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH) != null;
+        boolean ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH) != null;
+        boolean ifModifiedSince = request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE) != null;
+        boolean ifUnmodifiedSince = request.headers().getHeaderString(HttpHeaders.IF_UNMODIFIED_SINCE) != null;
+        int present = (ifMatch ? 1 : 0) + (ifNoneMatch ? 1 : 0) + (ifModifiedSince ? 1 : 0) + (ifUnmodifiedSince ? 1 : 0);
+        boolean allowed = present < 2 || present == 2 && ifNoneMatch == ifModifiedSince;
+        return allowed ? null : new AzureErrorResponse("MultipleConditionHeadersNotSupported",
+                "Multiple condition headers are not supported.").toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
     }
 
     /**
