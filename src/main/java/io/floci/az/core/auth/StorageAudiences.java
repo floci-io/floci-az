@@ -22,7 +22,7 @@ import java.util.Set;
 public final class StorageAudiences {
 
     /** The storage resource id; the same in the public, US Government and China clouds. */
-    public static final String STORAGE_RESOURCE = "https://storage.azure.com";
+    public static final String STORAGE_RESOURCE = "https://storage.azure.com"; // cloud-literal: same storage resource id in every cloud
 
     private StorageAudiences() {
     }
