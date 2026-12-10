@@ -93,7 +93,8 @@ class RoutingTableAssemblyTest {
      * of the filter's provider lane into the ArmHandler lane (it implements {@code ArmProviderService}),
      * so it is no longer a filter provider route. {@code Microsoft.Authorization} was added later for
      * the guarded Azure Policy route and again for the guarded role (RBAC) route, {@code Microsoft.ResourceGraph} for the tenant-rooted Resource Graph
-     * query endpoint, and {@code Microsoft.Management} for management groups. Every other entry is unchanged from A4.
+     * query endpoint, {@code Microsoft.Management} for management groups, and {@code Microsoft.Resources} a second time
+     * for the guarded tags-at-scope route. Every other entry is unchanged from A4.
      */
     private static final Set<Map.Entry<String, String>> GOLDEN_PROVIDER_ROUTES = Set.of(
         Map.entry("/providers/Microsoft.ManagedIdentity/", "managedidentity"),
@@ -118,7 +119,8 @@ class RoutingTableAssemblyTest {
         Map.entry("/providers/Microsoft.ServiceBus/", "servicebus"),
         Map.entry("/providers/Microsoft.EventHub/", "eventhub"),
         Map.entry("/providers/Microsoft.App/", "containerapps"),
-        Map.entry("/providers/Microsoft.Resources/", "deployments")
+        Map.entry("/providers/Microsoft.Resources/", "deployments"),
+        Map.entry("/providers/Microsoft.Resources/", "arm")
     );
 
     private static Set<Map.Entry<String, String>> asEntries(List<SuffixRoute> routes) {
@@ -148,7 +150,7 @@ class RoutingTableAssemblyTest {
      * ARM resolves a provider namespace however a client spells it, so every provider route must claim the
      * lowercased and uppercased spellings of its namespace exactly as it claims the declared one. The type
      * segment is a policy or a role type for Microsoft.Authorization (Policy and RBAC share the namespace) and
-     * deployments for Microsoft.Resources, whose guards
+     * deployments or tags for Microsoft.Resources, whose guards
      * claim only those.
      */
     @Test
@@ -158,7 +160,7 @@ class RoutingTableAssemblyTest {
             String namespace = marker.substring("/providers/".length(), marker.length() - 1);
             String type = switch (namespace) {
                 case "Microsoft.Authorization" -> "rbac".equals(route.getValue()) ? "roleAssignments" : "policyAssignments";
-                case "Microsoft.Resources" -> "deployments";
+                case "Microsoft.Resources" -> "arm".equals(route.getValue()) ? "tags" : "deployments";
                 default -> "widgets";
             };
             List<String> declared = armRouter.claimingServiceTypes(resourcePath(namespace, type));
@@ -171,7 +173,9 @@ class RoutingTableAssemblyTest {
     }
 
     private static String resourcePath(String namespace, String type) {
-        return "/subscriptions/sub/resourceGroups/rg/providers/" + namespace + "/" + type + "/name";
+        // The tags resource has one name, and its guard claims only that one.
+        String name = "tags".equals(type) ? "default" : "name";
+        return "/subscriptions/sub/resourceGroups/rg/providers/" + namespace + "/" + type + "/" + name;
     }
 
     /**

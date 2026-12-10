@@ -133,6 +133,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.ResourceGraph/queries                                                RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Resources/deployments                                                RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.Resources/resourceGroups                                             SUBSCRIPTION    REQUIRED  ARM_HANDLER
+        Microsoft.Resources/tags                                                       EXTENSION       NONE      ARM_HANDLER
         Microsoft.Search/searchServices                                                RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.ServiceBus/namespaces                                                RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.ServiceBus/namespaces/AuthorizationRules                             RESOURCE_GROUP  OPTIONAL  FILTER

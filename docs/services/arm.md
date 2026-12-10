@@ -47,6 +47,13 @@ Managed Identity, and the other `Microsoft.*` providers).
   them
 - **App Service plans**: `Microsoft.Web/serverFarms` documents with no runtime behind them, kept in the same
   `arm-web` store, so `azurerm_service_plan` applies and the sites that reference it can follow
+- **Tags**: the `Microsoft.Resources` tags API (`az tag`). Get, create or update, update (`Replace`, `Merge`,
+  `Delete`) and delete the tags of a subscription, a resource group or a resource at
+  `{scope}/providers/Microsoft.Resources/tags/default`, each answered with `200`. A group's tags are the group's
+  own, a resource's are read and written through the resource itself (a resource whose API has no `PATCH` answers
+  its own error), and a subscription's are echoed on `GET /subscriptions/{sub}`. `tagNames` lists every tag name in
+  use or predefined with its values and usage counts, and adds and deletes predefined names and values. Deleting a
+  name still in use, the reserved `microsoft`, `azure` and `windows` prefixes and the 50-tag limit are not enforced
 - **Resource listing**: `GET /subscriptions/{sub}/resources` and
   `POST .../{namespace}/checkNameAvailability`
 - **Resource providers**: every namespace floci-az serves, with its resource types and Azure's
@@ -71,6 +78,14 @@ PATCH  /subscriptions/{sub}/resourceGroups/{rg}
 DELETE /subscriptions/{sub}/resourceGroups/{rg}
 GET    /subscriptions/{sub}/resourceGroups
 GET    /subscriptions/{sub}/operationresults/{operationId}   # poll of a resource-group delete
+
+GET    /{scope}/providers/Microsoft.Resources/tags/default
+PUT    /{scope}/providers/Microsoft.Resources/tags/default
+PATCH  /{scope}/providers/Microsoft.Resources/tags/default      # operation: Replace, Merge or Delete
+DELETE /{scope}/providers/Microsoft.Resources/tags/default
+GET    /subscriptions/{sub}/tagNames
+PUT    /subscriptions/{sub}/tagNames/{name}[/tagValues/{value}]
+DELETE /subscriptions/{sub}/tagNames/{name}[/tagValues/{value}]
 
 GET    /subscriptions/{sub}/resources
 GET    /subscriptions/{sub}/providers[/{namespace}]

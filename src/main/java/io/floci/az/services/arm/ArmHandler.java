@@ -3,6 +3,7 @@ package io.floci.az.services.arm;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmPaths;
@@ -86,13 +87,17 @@ public class ArmHandler implements AzureServiceHandler {
      */
     private final Instance<DeploymentsHandler> deployments;
 
+    /** The tags API: tags at any scope, and a subscription's tag names and values. */
+    private final TagsService tags;
+
     @Inject
     public ArmHandler(EmulatorConfig config, ApiManagementHandler apiManagementHandler,
                       NetworkHandler networkHandler, ManagedIdentityHandler managedIdentityHandler,
                       Instance<ArmProviderService> providerServices,
                       Instance<ResourceIndexContributor> resourceIndexContributors, ArmRequestGate gate,
                       AzureDirectory directory, ResourceGroupService resourceGroups,
-                      ProviderService providerService, Instance<DeploymentsHandler> deployments) {
+                      ProviderService providerService, Instance<DeploymentsHandler> deployments,
+                      TagsService tags) {
         this.config               = config;
         this.apiManagementHandler = apiManagementHandler;
         this.networkHandler       = networkHandler;
@@ -104,6 +109,7 @@ public class ArmHandler implements AzureServiceHandler {
         this.resourceGroups       = resourceGroups;
         this.providerService      = providerService;
         this.deployments          = deployments;
+        this.tags                 = tags;
     }
 
     /**
@@ -126,6 +132,19 @@ public class ArmHandler implements AzureServiceHandler {
 
     @Override
     public String getServiceType() { return "arm"; }
+
+    /**
+     * The tags API at a scope ({@code {scope}/providers/Microsoft.Resources/tags/default}). The guard claims only a
+     * path whose last provider segment is the tags resource, so at a resource scope this route wins over the
+     * resource's own namespace, as guarded routes are tried first; every other {@code Microsoft.Resources} path stays
+     * with the deployments route or this handler's generic stage.
+     */
+    @Override
+    public ServiceRoutes routes() {
+        return ServiceRoutes.builder()
+            .provider("Microsoft.Resources", TagsService::isTagsAtScopePath)
+            .build();
+    }
 
     @Override
     public boolean enabled(String serviceType) {
@@ -158,6 +177,16 @@ public class ArmHandler implements AzureServiceHandler {
         String method = req.method().toUpperCase();
 
         LOG.debugf("ArmHandler %s %s", method, path);
+
+        // ── Tags API ──────────────────────────────────────────────────────────
+        // First: a tags path at a resource scope carries the resource's own /providers/ segment (Network's included).
+        if (TagsService.isTagsAtScopePath(path)) {
+            return tags.handleAtScope(req, method);
+        }
+        if (TagsService.isTagNamesPath(path)) {
+            return tags.handleTagNames(req, method,
+                () -> indexedResources(extractSub(path), null, config.resourceGroupDelete()));
+        }
 
         // ── Template deployments without a provider segment ───────────────────
         // subscriptions/{sub}/resourcegroups/{rg}/deployments/{name}/operations: the spec's own path, and the one
@@ -197,7 +226,8 @@ public class ArmHandler implements AzureServiceHandler {
         // GET /subscriptions — the az CLI enumerates subscriptions during `az login`.
         if (path.matches("subscriptions([?].*)?")) {
             return Response.ok(Map.of("value", callerSubscriptions(req).stream()
-                    .map(subscription -> subscriptionBody(subscription, subscription.id())).toList())).build();
+                    .map(subscription -> subscriptionBody(subscription, subscription.id(),
+                            tags.subscriptionTags(subscription.id()))).toList())).build();
         }
 
         // ── Subscription ──────────────────────────────────────────────────────
@@ -209,7 +239,8 @@ public class ArmHandler implements AzureServiceHandler {
             // the directory's spelling, as Azure echoes its canonical id.
             return directory.subscription(sub)
                     .map(subscription -> Response.ok(subscriptionBody(subscription,
-                            config.subscriptionListing() ? subscription.id() : sub)).build())
+                            config.subscriptionListing() ? subscription.id() : sub,
+                            tags.subscriptionTags(subscription.id()))).build())
                     .orElseGet(() -> ArmErrors.subscriptionNotFound(sub));
         }
 
@@ -419,9 +450,13 @@ public class ArmHandler implements AzureServiceHandler {
 
     // ── Subscription ─────────────────────────────────────────────────────────
 
-    /** {@code subscriptionId} is the spelling the body reports; the rest comes from the directory. */
-    private static Map<String, Object> subscriptionBody(Subscription subscription, String subscriptionId) {
-        return Map.of(
+    /**
+     * {@code subscriptionId} is the spelling the body reports; the rest comes from the directory. {@code tags} is
+     * written only when the subscription has some, set through the tags API.
+     */
+    private static Map<String, Object> subscriptionBody(Subscription subscription, String subscriptionId,
+                                                        Map<String, String> tags) {
+        Map<String, Object> body = new HashMap<>(Map.of(
                 "id",                   "/subscriptions/" + subscriptionId,
                 "subscriptionId",       subscriptionId,
                 "displayName",          subscription.displayName(),
@@ -433,7 +468,11 @@ public class ArmHandler implements AzureServiceHandler {
                         "locationPlacementId", "Internal_2014-09-01",
                         "quotaId",             "Internal_2014-09-01",
                         "spendingLimit",       "Off")
-        );
+        ));
+        if (!tags.isEmpty()) {
+            body.put("tags", tags);
+        }
+        return body;
     }
 
     /**
