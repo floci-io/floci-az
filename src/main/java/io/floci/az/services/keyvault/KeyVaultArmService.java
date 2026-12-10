@@ -70,6 +70,13 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
     /** The data-plane account the ARM-base fallback uses when no single vault names one. */
     private static final String DEFAULT_DATA_PLANE_ACCOUNT = "kv-default";
 
+    /**
+     * A tenant identifier safe to place in a quoted bearer-challenge URL: a GUID or a domain-style name of
+     * letters, digits, dots and hyphens.
+     */
+    private static final Pattern SAFE_TENANT_ID = Pattern.compile(
+        "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*");
+
     /** A vault's or managed HSM's own path, namespace and type in any case: group 1 the type, group 2 the name. */
     private static final Pattern RESOURCE_PATH = Pattern.compile(
         ".*/providers/Microsoft\\.KeyVault/(vaults|managedHSMs)/([^/?]+)/?([?].*)?", Pattern.CASE_INSENSITIVE);
@@ -616,7 +623,8 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
      * resolved it, matched ignoring case as the two planes spell the name. Read from the current document, so a
      * tenant changed through {@code Vaults_Update} is what a later challenge names. The directory default when
      * no such resource exists or its document names no tenant: a challenge must still carry an authority to
-     * resolve.
+     * resolve. Blank or malformed stored tenants fall back to the default so the challenge header stays
+     * well-formed.
      */
     public String dataPlaneTenant(String account, boolean hsm) {
         ArmResourceStore<Map<String, Object>> store = hsm ? hsms : vaults;
@@ -624,8 +632,8 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             .map(Stored::value)
             .filter(document -> account.equalsIgnoreCase(String.valueOf(document.get("name"))))
             .findFirst()
-            .map(document -> ArmJson.string(ArmJson.cast(document.get("properties")), "tenantId",
-                directory.defaultTenantId()))
+            .map(document -> ArmJson.string(ArmJson.cast(document.get("properties")), "tenantId", null))
+            .filter(tenant -> !tenant.isBlank() && SAFE_TENANT_ID.matcher(tenant).matches())
             .orElse(directory.defaultTenantId());
     }
 
