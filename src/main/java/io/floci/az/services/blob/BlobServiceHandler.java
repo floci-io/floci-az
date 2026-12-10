@@ -2639,7 +2639,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateBlobConditions(request, object);
+        Response conditionFailure = validateReadConditions(request, object);
         if (conditionFailure != null) {
             return conditionFailure;
         }
@@ -3204,7 +3204,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateBlobConditions(request, object);
+        Response conditionFailure = validateReadConditions(request, object);
         if (conditionFailure != null) {
             return conditionFailure;
         }
@@ -4008,6 +4008,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 List<String> committedMeta = new ArrayList<>(entries.size()); // "base64id:size"
                 Optional<StoredObject> existing = store.get(
                         objKey(request.accountName(), containerName, blobName));
+                // The commit is the write, so it takes Put Blob's destination checks: the conditions, the lease,
+                // then 409 BlobAlreadyExists for a create-only (If-None-Match: *) commit over an existing blob.
+                Response destinationFailure = validateBlobDestination(request, containerName, blobName, existing);
+                if (destinationFailure != null) {
+                    return destinationFailure;
+                }
                 Map<String, int[]> committedRanges = committedBlockRanges(existing);
                 String existingCustomerProvidedKeySha256 = existing.map(StoredObject::metadata)
                         .map(metadata -> metadata.get(CUSTOMER_PROVIDED_KEY_SHA256))
@@ -4092,12 +4098,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 for (byte[] chunk : chunks) {
                     System.arraycopy(chunk, 0, assembled, offset, chunk.length);
                     offset += chunk.length;
-                }
-
-                Response leaseFailure = leaseService.validateWrite(request,
-                        objKey(request.accountName(), containerName, blobName));
-                if (leaseFailure != null) {
-                    return leaseFailure;
                 }
 
                 // Build blob metadata
@@ -4649,19 +4649,60 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .anyMatch(value::equalsIgnoreCase);
     }
 
+    /**
+     * The conditions of a write: {@code If-Match}, {@code If-None-Match}, the two dates, then {@code x-ms-if-tags}.
+     * A condition that is not met answers 412 ConditionNotMet.
+     */
     private static Response validateBlobConditions(AzureRequest request, Optional<StoredObject> object) {
-        String ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH);
-        if (ifMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifMatch, etag)).isEmpty()) {
-            return new AzureErrorResponse("ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
-                    .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+        Response etagFailure = validateEtagConditions(request, object);
+        if (etagFailure != null) {
+            return etagFailure;
         }
-
-        String ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH);
-        if (ifNoneMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifNoneMatch, etag)).isPresent()) {
-            return new AzureErrorResponse("ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
-                    .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+        if (object.isPresent() && !dateConditionsMet(request, object.get())) {
+            return conditionNotMet();
         }
         return validateIfTags(request, object);
+    }
+
+    /**
+     * The conditions Get Blob and Get Blob Properties evaluate today: the ETags and {@code x-ms-if-tags}. The date
+     * conditions are left out because a read answers a failed {@code If-Modified-Since} with 304, not the 412 of a
+     * write.
+     */
+    private static Response validateReadConditions(AzureRequest request, Optional<StoredObject> object) {
+        Response etagFailure = validateEtagConditions(request, object);
+        return etagFailure != null ? etagFailure : validateIfTags(request, object);
+    }
+
+    private static Response validateEtagConditions(AzureRequest request, Optional<StoredObject> object) {
+        String ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH);
+        if (ifMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifMatch, etag)).isEmpty()) {
+            return conditionNotMet();
+        }
+        String ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH);
+        if (ifNoneMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifNoneMatch, etag)).isPresent()) {
+            return conditionNotMet();
+        }
+        return null;
+    }
+
+    private static Response conditionNotMet() {
+        return new AzureErrorResponse("ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
+                .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+    }
+
+    /**
+     * {@code If-Modified-Since} and {@code If-Unmodified-Since} on a write, against the blob's {@code Last-Modified}
+     * to the second, the precision it is served with. As in Azurite, a blob that does not exist yet has no date to
+     * test, and a date that does not parse is not a condition.
+     */
+    private static boolean dateConditionsMet(AzureRequest request, StoredObject object) {
+        Instant lastModified = object.lastModified().truncatedTo(ChronoUnit.SECONDS);
+        Optional<Instant> ifModifiedSince = httpDate(request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE));
+        Optional<Instant> ifUnmodifiedSince =
+                httpDate(request.headers().getHeaderString(HttpHeaders.IF_UNMODIFIED_SINCE));
+        return ifModifiedSince.map(lastModified::isAfter).orElse(true)
+                && ifUnmodifiedSince.map(since -> !lastModified.isAfter(since)).orElse(true);
     }
 
     /**

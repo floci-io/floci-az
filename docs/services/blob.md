@@ -54,6 +54,12 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   sequential append positions, including append requests carrying `flush=true` / `close=true`.
 - **Range download**: `Range: bytes=…` returns `206 Partial Content`
 - **Conditional download**: `If-Match` / `If-None-Match` honored; a stale ETag is rejected
+- **Conditional writes**: Put Blob, Put Block List, Set Blob Metadata, Set Blob Properties and Delete Blob honor
+  `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`. A failed condition is
+  `412 ConditionNotMet`, and a create-only write (`If-None-Match: *`) over an existing blob is
+  `409 BlobAlreadyExists`, so an SDK upload with overwrite off fails whether or not it stages blocks. Dates are
+  compared to `Last-Modified` at second precision, a blob that does not exist yet is not date-tested, and a date
+  that does not parse is ignored, as in Azurite
 - **ETags**: sent in the quoted `0x` hex form the Blob service uses (`"0x8DC1A2B3C4D5E6F"`). List
   Blobs reports each blob's ETag without the quotes, as Azurite does. A container keeps the ETag and
   `Last-Modified` from Create Container, so Get Container Properties and List Containers repeat them
