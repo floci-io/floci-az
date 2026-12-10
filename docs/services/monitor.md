@@ -260,7 +260,8 @@ A subscription's diagnostic setting (see [Diagnostic settings](#diagnostic-setti
 Activity Log entries as they are recorded: an entry goes through every setting of its subscription with an enabled
 log entry naming its category (`Administrative`, `Policy`, ...) or the `allLogs` category group. Azure documents a
 latency of 3 to 20 minutes for the Activity Log; floci-az delivers at once. Entries recorded before the setting, and
-tenant and management-group entries (no subscription), are not exported.
+tenant and management-group entries (no subscription), are not exported. An export that fails is logged and fails
+neither the operation nor the other destinations.
 
 - **Log Analytics** (`workspaceId`): each entry is a row of the workspace's `AzureActivity` table, readable through
   the query API (`AzureActivity | where CategoryValue == 'Administrative'`). The row carries the table's columns as
@@ -270,9 +271,11 @@ tenant and management-group entries (no subscription), are not exported.
   `CorrelationId`, `EventDataId`, `Hierarchy` (`{tenant}/{management groups}/{subscription}`), `Authorization` and
   `Claims` as text and as `Authorization_d` and `Claims_d`, `Properties` and `Properties_d` (the exported properties
   plus `caller`, `eventDataId`, `eventSubmissionTimestamp`, `httpRequest`, `resource`, `resourceGroup`,
-  `resourceProviderValue`, `subscriptionId`, `activityStatusValue` and `activitySubstatusValue`), `HTTPRequest`,
-  `TimeGenerated` and `EventSubmissionTimestamp`, `TenantId` the workspace id, `SourceSystem` `Azure` and `Type`
-  `AzureActivity`. The deprecated columns (`OperationName`, `Category`, `ActivityStatus`, `ActivitySubstatus`,
+  `resourceProviderValue`, `subscriptionId`, `activityStatusValue` and `activitySubstatusValue`), `HTTPRequest`
+  (`clientRequestId`, `clientIpAddress` and `method`), `TimeGenerated` and `EventSubmissionTimestamp`, `TenantId` the
+  workspace id, `SourceSystem` `Azure` and `Type` `AzureActivity`. The query API types the columns as the table
+  reference does: `Authorization_d`, `Claims_d` and `Properties_d` `dynamic`, `TimeGenerated` and
+  `EventSubmissionTimestamp` `datetime`. The deprecated columns (`OperationName`, `Category`, `ActivityStatus`, `ActivitySubstatus`,
   `ResourceId`, `ResourceProvider`, `Resource`, `OperationId`) are empty.
 - **The exported record**, the resource-log schema storage accounts and event hubs receive, is built once per entry:
   `time`, `resourceId` and `operationName` uppercased, `category`, `resultType` (`Start`, `Success`, `Failure`),

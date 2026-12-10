@@ -68,4 +68,37 @@ class ActivityLogExportRecordTest {
             "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Logic/workflows/logic-huginn-lab/triggers/manual"));
         assertEquals("ee749482-0000-0000-0000-000000000001", ActivityLogExport.resourceName(RESOURCE));
     }
+
+    @Test
+    void aResourceNamedProvidersKeepsItsName() {
+        assertEquals("providers", ActivityLogExport.resourceName(
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/providers"));
+        assertEquals("providers/default", ActivityLogExport.resourceName(
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Logic/workflows/providers/triggers/default"));
+        assertEquals("d", ActivityLogExport.resourceName("/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage"
+            + "/storageAccounts/sa/providers/Microsoft.Insights/diagnosticSettings/d"));
+        assertEquals("", ActivityLogExport.resourceName("/subscriptions/s/resourceGroups/rg"));
+    }
+
+    private static ActivityLogEvent at(String operationId, String eventName, Instant time) {
+        return new ActivityLogEvent("data-" + operationId, operationId, "corr", time, time, "Administrative", eventName,
+            "op", "Informational", "Started", "", null, Map.of(), "op", RESOURCE, "PUT", "/x", null, null, RESOURCE,
+            "t", "p", "rg1", "s", null, Map.of());
+    }
+
+    @Test
+    void operationsLeftOpenPastTheCapDropOnlyTheOldestStarts() {
+        ActivityLogExport export = new ActivityLogExport(null, null);
+        Instant start = Instant.parse("2025-06-11T20:15:57Z");
+        for (int i = 0; i < ActivityLogExport.MAX_OPEN_OPERATIONS - 1; i++) {
+            export.durationMs(at("never-ended-" + i, "BeginRequest", start));
+        }
+        assertEquals(0, export.durationMs(at("op-a", "BeginRequest", start)));
+        export.durationMs(at("op-b", "BeginRequest", start));
+
+        assertEquals(1500, export.durationMs(at("op-a", "EndRequest", start.plusMillis(1500))),
+            "an open operation keeps its start when an older one is dropped");
+        assertEquals(0, export.durationMs(at("never-ended-0", "EndRequest", start.plusMillis(1500))),
+            "the oldest start was dropped");
+    }
 }

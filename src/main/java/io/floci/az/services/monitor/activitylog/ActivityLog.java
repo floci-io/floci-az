@@ -6,6 +6,7 @@ import io.floci.az.core.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -28,6 +29,7 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class ActivityLog implements Resettable {
 
+    private static final Logger LOG = Logger.getLogger(ActivityLog.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** An entry with the sequence number that orders it, which page cursors refer to. */
@@ -55,7 +57,8 @@ public class ActivityLog implements Resettable {
 
     /**
      * Keeps {@code event} and hands it to its observers (the export of the subscription diagnostic settings), once
-     * kept and outside the log's lock.
+     * kept and outside the log's lock; an observer that fails is logged, and fails neither the recording nor the
+     * request that made it.
      */
     public void record(ActivityLogEvent event) {
         synchronized (this) {
@@ -68,7 +71,12 @@ public class ActivityLog implements Resettable {
             events.addLast(new Entry(nextSequence++, event));
         }
         if (recorded != null) {
-            recorded.fire(event);
+            try {
+                recorded.fire(event);
+            } catch (RuntimeException e) {
+                // An observer's failure is the export's, not the request's that wrote the entry.
+                LOG.warnv(e, "Activity Log: an observer failed on the entry {0}", event.eventDataId());
+            }
         }
     }
 

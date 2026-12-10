@@ -1,6 +1,8 @@
 package io.floci.az.services.monitor;
 
 import io.floci.az.services.entra.EntraStore;
+import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,6 +59,7 @@ class ActivityLogExportTest {
 
     private static void storageAccount(String correlationId) {
         given().header("Authorization", "Bearer " + token()).header("x-ms-correlation-request-id", correlationId)
+                .header("x-ms-client-request-id", "client-" + correlationId)
                 .contentType("application/json")
                 .body("{\"location\": \"eastus\", \"kind\": \"StorageV2\", \"sku\": {\"name\": \"Standard_LRS\"}}")
                 .when().put(SA + "?api-version=2023-01-01").then().statusCode(isOneOf(200, 201));
@@ -140,5 +143,72 @@ class ActivityLogExportTest {
 
         assertEquals(0, rows("CorrelationId == 'corr-before'").size());
         assertEquals(0, rows("SubscriptionId == '00000000-0000-0000-0000-0000000000aa'").size());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theRowCarriesTheRequestsClientRequestIdAndMethod() {
+        setting("[{\"category\": \"Administrative\", \"enabled\": true}]");
+        storageAccount("corr-http");
+
+        Map<String, Object> success = rows("CorrelationId == 'corr-http' and ActivityStatusValue == 'Success'").getFirst();
+        JsonPath httpRequest = JsonPath.from((String) success.get("HTTPRequest"));
+        assertEquals("client-corr-http", httpRequest.getString("clientRequestId"));
+        assertEquals("PUT", httpRequest.getString("method"));
+        assertTrue(httpRequest.getString("clientIpAddress") != null, "the caller's address");
+        Map<String, Object> properties = (Map<String, Object>) success.get("Properties_d");
+        assertEquals(success.get("HTTPRequest"), properties.get("httpRequest"));
+    }
+
+    @Test
+    void theQueryTypesTheColumnsAsTheTableReferenceDoes() {
+        setting("[{\"category\": \"Administrative\", \"enabled\": true}]");
+        storageAccount("corr-types");
+
+        JsonPath result = given().contentType("application/json")
+                .body(Map.of("query", "AzureActivity | where CorrelationId == 'corr-types'"))
+                .when().post("/v1/workspaces/" + customerId + "/query").then().statusCode(200).extract().jsonPath();
+        Map<String, String> types = new LinkedHashMap<>();
+        List<Map<String, String>> columns = result.getList("tables[0].columns");
+        columns.forEach(column -> types.put(column.get("name"), column.get("type")));
+        assertEquals("dynamic", types.get("Authorization_d"));
+        assertEquals("dynamic", types.get("Claims_d"));
+        assertEquals("dynamic", types.get("Properties_d"));
+        assertEquals("datetime", types.get("EventSubmissionTimestamp"));
+        assertEquals("datetime", types.get("TimeGenerated"));
+        assertEquals("string", types.get("Authorization"));
+        assertEquals("string", types.get("CategoryValue"));
+    }
+
+    @Test
+    void aDeletedSettingExportsNoMore() {
+        setting("[{\"category\": \"Administrative\", \"enabled\": true}]");
+        storageAccount("corr-while-set");
+        given().when().delete(SETTING + API).then().statusCode(isOneOf(200, 204));
+        storageAccount("corr-after-delete");
+
+        assertEquals(2, rows("CorrelationId == 'corr-while-set'").size());
+        assertEquals(0, rows("CorrelationId == 'corr-after-delete'").size());
+    }
+
+    @Test
+    void aFailingExportFailsNeitherTheWriteNorItsActivityLog() {
+        QuarkusMock.installMockForType(new ActivityLogExport(null, null) {
+            @Override
+            Exported export(ActivityLogEvent event, long durationMs) {
+                throw new IllegalStateException("export refused by the test");
+            }
+        }, ActivityLogExport.class);
+        setting("[{\"category\": \"Administrative\", \"enabled\": true}]");
+
+        storageAccount("corr-export-fails");
+
+        given().when().get(SA + "?api-version=2023-01-01").then().statusCode(200);
+        List<String> correlations = given().queryParam("api-version", "2015-04-01")
+                .queryParam("$filter", "eventTimestamp ge '2020-01-01T00:00:00Z'")
+                .when().get(SUB + "/providers/Microsoft.Insights/eventtypes/management/values")
+                .then().statusCode(200).extract().jsonPath().getList("value.correlationId");
+        assertEquals(2, correlations.stream().filter("corr-export-fails"::equals).count(),
+                "the write's begin and end entries are kept");
     }
 }

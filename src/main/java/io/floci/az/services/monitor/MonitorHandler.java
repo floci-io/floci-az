@@ -160,6 +160,9 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
 
     private final ActivityLogEndpoint activityLog;
     private final ActivityLogExport export;
+    /** Diagnostic settings by the canonical key of their scope; null until first needed, and after a write. */
+    private Map<String, List<MonitorResource>> settingsByScope;
+    private final Object settingsByScopeLock = new Object();
     private final CloudDefaults defaults;
 
     @Inject
@@ -966,38 +969,71 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
      * minutes; the emulator delivers at once.
      */
     void onActivityLogEntry(@Observes ActivityLogEvent event) {
-        if (!config.services().monitor().enabled() || event.subscriptionId() == null) {
+        if (!config.services().monitor().enabled()) {
             return;
         }
-        ArmResourceId subscription = ArmResourceId.parse("/subscriptions/" + event.subscriptionId()).orElse(null);
-        if (subscription == null) {
+        long durationMs = export.durationMs(event);
+        if (event.subscriptionId() == null) {
             return;
         }
-        String subscriptionKey = subscription.canonicalKey();
-        List<MonitorResource> settings = diagnosticSettings.all().stream()
-            .filter(stored -> stored.id().scope() != null && subscriptionKey.equals(stored.id().scope().canonicalKey()))
-            .map(ArmResourceStore.Stored::value)
+        List<MonitorResource> settings = settingsOfScope("/subscriptions/" + event.subscriptionId()).stream()
             .filter(setting -> ActivityLogExport.exports(setting, event))
             .toList();
         if (settings.isEmpty()) {
             return;
         }
-        ActivityLogExport.Exported exported = export.export(event);
+        ActivityLogExport.Exported exported = export.export(event, durationMs);
         for (MonitorResource setting : settings) {
             String workspaceResourceId = setting.property("workspaceId");
             if (workspaceResourceId == null) {
                 continue;
             }
-            ArmResourceId.parse(workspaceResourceId)
-                .filter(id -> WORKSPACE_TYPE.equalsIgnoreCase(id.typePath()))
-                .flatMap(workspaces::get)
-                .map(ArmResourceStore.Stored::value)
-                .ifPresent(workspace -> {
-                    String customerId = workspace.property("customerId") != null
-                        ? workspace.property("customerId") : workspace.name();
-                    writeRecord(customerId, ActivityLogExport.TABLE,
-                        ActivityLogExport.azureActivityRow(exported, customerId), event.submissionTimestamp());
-                });
+            // Azure exports apart from the operation: one destination failing neither fails it nor skips the others.
+            try {
+                ArmResourceId.parse(workspaceResourceId)
+                    .filter(id -> WORKSPACE_TYPE.equalsIgnoreCase(id.typePath()))
+                    .flatMap(workspaces::get)
+                    .map(ArmResourceStore.Stored::value)
+                    .ifPresent(workspace -> {
+                        String customerId = workspace.property("customerId") != null
+                            ? workspace.property("customerId") : workspace.name();
+                        writeRecord(customerId, ActivityLogExport.TABLE,
+                            ActivityLogExport.azureActivityRow(exported, customerId), event.submissionTimestamp());
+                    });
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Monitor: the Activity Log entry {0} was not exported to {1}", event.eventDataId(),
+                    workspaceResourceId);
+            }
+        }
+    }
+
+    /**
+     * The diagnostic settings of one scope, such as a subscription, from an index by scope built on first use and
+     * dropped on every write of a setting, so the export does not walk the store, log records included, per entry.
+     */
+    private List<MonitorResource> settingsOfScope(String scope) {
+        String key = ArmResourceId.parse(scope).map(ArmResourceId::canonicalKey).orElse(null);
+        if (key == null) {
+            return List.of();
+        }
+        synchronized (settingsByScopeLock) {
+            if (settingsByScope == null) {
+                Map<String, List<MonitorResource>> index = new HashMap<>();
+                for (ArmResourceStore.Stored<MonitorResource> stored : diagnosticSettings.all()) {
+                    if (stored.id().scope() != null) {
+                        index.computeIfAbsent(stored.id().scope().canonicalKey(), k -> new ArrayList<>())
+                            .add(stored.value());
+                    }
+                }
+                settingsByScope = index;
+            }
+            return settingsByScope.getOrDefault(key, List.of());
+        }
+    }
+
+    private void dropSettingsIndex() {
+        synchronized (settingsByScopeLock) {
+            settingsByScope = null;
         }
     }
 
@@ -1073,7 +1109,9 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         for (String col : kqlResult.columns) {
             Map<String, String> colMap = new LinkedHashMap<>();
             colMap.put("name", col);
-            colMap.put("type", determineColType(col, kqlResult.rows, kqlResult.columns.indexOf(col)));
+            String known = ActivityLogExport.TABLE.equalsIgnoreCase(cleanTable) ? ActivityLogExport.columnType(col) : null;
+            colMap.put("type", known != null ? known
+                : determineColType(col, kqlResult.rows, kqlResult.columns.indexOf(col)));
             columnsList.add(colMap);
         }
         tableMap.put("columns", columnsList);
@@ -1141,7 +1179,13 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
 
     private Response handleDiagnosticSettingsArm(AzureRequest req, String path, String method) {
         Map<String, Object> body = "PUT".equals(method) ? parseBody(req) : Map.of();
-        return new DiagnosticSettings(diagnosticSettings, config.strictDiagnosticSettings()).handle(path, method, body);
+        try {
+            return new DiagnosticSettings(diagnosticSettings, config.strictDiagnosticSettings()).handle(path, method, body);
+        } finally {
+            if (!"GET".equals(method)) {
+                dropSettingsIndex();
+            }
+        }
     }
 
     public synchronized void clear() {
@@ -1156,6 +1200,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         store.clear();
         rulesByImmutableId = null;
         workspacesByCustomerId = null;
+        dropSettingsIndex();
     }
 
     private synchronized Map<String, ArmResourceId> ruleIndex() {

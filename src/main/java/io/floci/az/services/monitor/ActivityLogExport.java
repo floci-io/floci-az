@@ -1,6 +1,7 @@
 package io.floci.az.services.monitor;
 
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.managementgroups.ManagementGroupStore;
@@ -19,7 +20,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The Activity Log as a subscription diagnostic setting exports it: which entries a setting takes, the exported record
@@ -27,16 +27,29 @@ import java.util.concurrent.ConcurrentHashMap;
  * workspace receives. Entries are exported as they are recorded.
  */
 @ApplicationScoped
-public class ActivityLogExport {
+public class ActivityLogExport implements Resettable {
 
     static final String TABLE = "AzureActivity";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** Operations begun and not yet ended, whose start the end's {@code durationMs} counts from. */
-    private static final int MAX_OPEN_OPERATIONS = 10_000;
+    static final int MAX_OPEN_OPERATIONS = 10_000;
+    /** The {@code AzureActivity} columns the table reference types other than {@code string}. */
+    private static final Map<String, String> COLUMN_TYPES = Map.of(
+        "TimeGenerated", "datetime",
+        "EventSubmissionTimestamp", "datetime",
+        "Authorization_d", "dynamic",
+        "Claims_d", "dynamic",
+        "Properties_d", "dynamic");
 
     private final ManagementGroupStore managementGroups;
     private final AzureDirectory directory;
-    private final Map<String, Instant> begun = new ConcurrentHashMap<>();
+    /** The start of each begun operation, oldest first; past the cap the oldest start is dropped, not the others. */
+    private final Map<String, Instant> begun = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Instant> eldest) {
+            return size() > MAX_OPEN_OPERATIONS;
+        }
+    };
 
     @Inject
     public ActivityLogExport(ManagementGroupStore managementGroups, AzureDirectory directory) {
@@ -67,10 +80,18 @@ public class ActivityLogExport {
     record Exported(ActivityLogEvent event, Map<String, Object> record, String hierarchy) {
     }
 
-    /** Builds the export of {@code event}; call once per recorded entry, since it pairs begin and end entries. */
-    Exported export(ActivityLogEvent event) {
+    /** Builds the export of {@code event}, whose {@code durationMs} {@link #durationMs} gave. */
+    Exported export(ActivityLogEvent event, long durationMs) {
         String hierarchy = "Policy".equals(event.category()) ? "" : hierarchy(event);
-        return new Exported(event, record(event, durationMs(event), hierarchy), hierarchy);
+        return new Exported(event, record(event, durationMs, hierarchy), hierarchy);
+    }
+
+    /**
+     * The type the query API gives an {@code AzureActivity} column, as the table reference lists it, or null for a
+     * column the table does not type other than {@code string}.
+     */
+    static String columnType(String column) {
+        return COLUMN_TYPES.get(column);
     }
 
     /**
@@ -125,9 +146,16 @@ public class ActivityLogExport {
         Map<String, Object> record = exported.record();
         @SuppressWarnings("unchecked")
         Map<String, Object> identity = (Map<String, Object>) record.get("identity");
+        // The table reference: "Usually includes the clientRequestId, clientIpAddress and method".
         Map<String, Object> httpRequest = new LinkedHashMap<>();
+        if (event.clientRequestId() != null && !"Policy".equals(event.category())) {
+            httpRequest.put("clientRequestId", event.clientRequestId());
+        }
         if (event.clientIpAddress() != null) {
             httpRequest.put("clientIpAddress", event.clientIpAddress());
+        }
+        if (event.httpMethod() != null && !"Policy".equals(event.category())) {
+            httpRequest.put("method", event.httpMethod());
         }
         String statusCode = event.properties() == null ? null : event.properties().get("statusCode");
         @SuppressWarnings("unchecked")
@@ -218,40 +246,32 @@ public class ActivityLogExport {
         return String.join("/", chain);
     }
 
-    /** {@code 0} for a begin entry; for an end entry, the time since its begin entry. */
-    private long durationMs(ActivityLogEvent event) {
+    /**
+     * {@code 0} for a begin entry; for an end entry, the time since its begin entry. Call it for every recorded entry,
+     * exported or not, so an operation a setting starts exporting between its begin and its end still has its duration.
+     */
+    synchronized long durationMs(ActivityLogEvent event) {
         String operation = event.operationId();
         if ("BeginRequest".equals(event.eventName())) {
-            if (begun.size() >= MAX_OPEN_OPERATIONS) {
-                begun.clear();
+            if (operation != null) {
+                begun.put(operation, event.eventTimestamp());
             }
-            begun.put(operation, event.eventTimestamp());
             return 0;
         }
         Instant start = operation == null ? null : begun.remove(operation);
         return start == null ? 0 : Math.max(0, Duration.between(start, event.eventTimestamp()).toMillis());
     }
 
-    /** The name segments of a resource id after its last provider namespace, joined with {@code /}. */
+    @Override
+    public synchronized void clear() {
+        begun.clear();
+    }
+
+    /** The names of a resource id's last provider section, joined with {@code /}. */
     static String resourceName(String resourceId) {
         return ArmResourceId.parse(resourceId)
-            .map(id -> {
-                List<String> segments = List.of(id.id().split("/"));
-                int provider = -1;
-                for (int i = 0; i < segments.size(); i++) {
-                    if ("providers".equalsIgnoreCase(segments.get(i))) {
-                        provider = i;
-                    }
-                }
-                if (provider < 0 || provider + 2 >= segments.size()) {
-                    return "";
-                }
-                List<String> names = new ArrayList<>();
-                for (int i = provider + 3; i < segments.size(); i += 2) {
-                    names.add(segments.get(i));
-                }
-                return String.join("/", names);
-            })
+            .filter(id -> id.providerNamespace() != null)
+            .map(id -> String.join("/", id.names()))
             .orElse("");
     }
 
