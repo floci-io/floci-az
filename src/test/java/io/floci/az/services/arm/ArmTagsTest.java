@@ -30,6 +30,7 @@ class ArmTagsTest {
     private static final String RG_SCOPE = SUB_SCOPE + "/resourceGroups/rg-tags";
     private static final String VAULT_SCOPE = RG_SCOPE + "/providers/Microsoft.KeyVault/vaults/kv-tags";
     private static final String TAGS = "/providers/Microsoft.Resources/tags/default";
+    private static final String POLICY_API = "?api-version=2025-03-01";
 
     @BeforeEach
     void reset() {
@@ -93,6 +94,46 @@ class ArmTagsTest {
         given().when().get(RG_SCOPE + TAGS + API)
             .then().statusCode(200)
             .body("properties.tags", anEmptyMap());
+    }
+
+    @Test
+    void aMalformedPutIsInvalidRequestContentAndKeepsTheTags() {
+        given().contentType("application/json").body("{\"properties\":{\"tags\":")
+            .when().put(RG_SCOPE + TAGS + API)
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequestContent"));
+
+        given().when().get(RG_SCOPE + TAGS + API)
+            .then().statusCode(200)
+            .body("properties.tags.env", equalTo("dev"));
+    }
+
+    /**
+     * A policy that requires a tag must not refuse a tags write that keeps it: the tags resource carries its tags
+     * under {@code properties.tags}, so it is not judged itself, and the resource is judged when the tags reach it.
+     */
+    @Test
+    void aPolicyRequiringATagDoesNotRefuseATagsWriteThatKeepsIt() {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"tags\":{\"team\":\"core\"},\"properties\":{\"tenantId\":"
+                + "\"00000000-0000-0000-0000-000000000002\",\"sku\":{\"family\":\"A\",\"name\":\"standard\"},"
+                + "\"accessPolicies\":[]}}")
+            .when().put(VAULT_SCOPE + "?api-version=2023-02-01")
+            .then().statusCode(anyOf(equalTo(200), equalTo(201)));
+        String definition = SUB_SCOPE + "/providers/Microsoft.Authorization/policyDefinitions/require-team";
+        given().contentType("application/json").body("""
+                {"properties": {"mode": "All", "policyRule": {
+                  "if": {"field": "tags['team']", "exists": "false"},
+                  "then": {"effect": "deny"}}}}""")
+            .when().put(definition + POLICY_API).then().statusCode(201);
+        given().contentType("application/json")
+            .body("{\"properties\": {\"policyDefinitionId\": \"" + definition + "\"}}")
+            .when().put(VAULT_SCOPE + "/providers/Microsoft.Authorization/policyAssignments/require-team" + POLICY_API)
+            .then().statusCode(201);
+
+        patch(VAULT_SCOPE, "Merge", "{\"owner\":\"a\"}")
+            .body("properties.tags.team", equalTo("core"))
+            .body("properties.tags.owner", equalTo("a"));
     }
 
     @Test

@@ -115,7 +115,12 @@ public class TagsService implements Resettable {
         Scope target = scope(scope, req);
         return switch (method) {
             case "GET" -> target.read().map(tags -> answer(scope, tags)).orElseGet(target::missing);
-            case "PUT" -> write(target, scope, current -> tagsOf(ArmJson.parseBodyLenient(req)));
+            case "PUT" -> {
+                // Strict, as for every write here: a malformed body is 400 InvalidRequestContent, never a replacement
+                // by no tags at all.
+                Map<String, String> given = tagsOf(ArmJson.parseBodyStrict(req));
+                yield write(target, scope, current -> given);
+            }
             case "PATCH" -> patch(req, target, scope);
             case "DELETE" -> {
                 Response written = write(target, scope, current -> Map.of());
@@ -126,7 +131,7 @@ public class TagsService implements Resettable {
     }
 
     private Response patch(AzureRequest req, Scope target, String scope) {
-        Map<String, Object> body = ArmJson.parseBodyLenient(req);
+        Map<String, Object> body = ArmJson.parseBodyStrict(req);
         Map<String, String> given = tagsOf(body);
         String operation = body.get("operation") instanceof String text ? text.toLowerCase(Locale.ROOT) : "";
         return switch (operation) {
