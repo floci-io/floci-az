@@ -28,7 +28,7 @@
   "key vault challenge without a token" : {
     "body" : null,
     "headers" : {
-      "WWW-Authenticate" : "Bearer authorization=\"https://login.microsoftonline.com/common\", resource=\"https://vault.azure.net\""
+      "WWW-Authenticate" : "Bearer authorization=\"https://login.microsoftonline.com/00000000-0000-0000-0000-000000000002\", resource=\"https://vault.azure.net\""
     },
     "request" : "GET /devstoreaccount1-keyvault/secrets?api-version=7.4",
     "status" : 401
