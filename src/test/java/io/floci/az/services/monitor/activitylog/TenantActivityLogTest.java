@@ -7,12 +7,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.isOneOf;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -122,5 +125,40 @@ class TenantActivityLogTest {
 
         given().queryParam("api-version", "2015-04-01").queryParam("$filter", "resourceProvider eq 'Microsoft.Authorization'")
                 .when().get(TENANT_LOGS).then().statusCode(400).body("code", equalTo("BadRequest"));
+    }
+
+    @Test
+    void aWriteWithoutATokenIsTheDefaultTenants() {
+        given().contentType("application/json").body("{\"properties\": {\"displayName\": \"Audit\"}}")
+                .when().put(MG + "?api-version=2021-04-01").then().statusCode(isOneOf(200, 201, 202));
+
+        JsonPath log = tenantLog();
+        assertEquals(2, log.getList("value").size());
+        assertEquals(List.of(TENANT, TENANT), log.getList("value.tenantId"));
+    }
+
+    @Test
+    void aProviderLevelActionIsNamedOnce() {
+        given().header("Authorization", "Bearer " + token)
+                .when().post("/providers/Microsoft.Management/startTenantBackfill?api-version=2021-04-01");
+
+        JsonPath log = tenantLog();
+        assertEquals(List.of("Microsoft.Management/startTenantBackfill/action",
+                "Microsoft.Management/startTenantBackfill/action"), log.getList("value.operationName.value"));
+        assertEquals(List.of("Microsoft.Management/startTenantBackfill/action",
+                "Microsoft.Management/startTenantBackfill/action"), log.getList("value.authorization.action"));
+    }
+
+    @Test
+    void aManagementGroupListRefusesANameTheGroupsCannotHave() {
+        String overlong = "g".repeat(91);
+        for (String name : List.of(overlong, "a%23b")) {
+            String filter = URLEncoder.encode("eventTimestamp ge '" + since + "'", StandardCharsets.UTF_8);
+            given().urlEncodingEnabled(false)
+                    .when().get("/providers/Microsoft.Management/managementGroups/" + name
+                            + "/providers/Microsoft.Insights/eventtypes/management/values"
+                            + "?api-version=2017-03-01-preview&$filter=" + filter)
+                    .then().statusCode(not(200));
+        }
     }
 }

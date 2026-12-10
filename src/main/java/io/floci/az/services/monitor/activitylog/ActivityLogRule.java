@@ -7,6 +7,7 @@ import io.floci.az.core.arm.ArmRequestRule;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmVerdict;
 import io.floci.az.core.auth.BearerClaims;
+import io.floci.az.core.directory.AzureDirectory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -38,6 +39,7 @@ public class ActivityLogRule implements ArmRequestRule {
     public static final int ORDER = 2;
 
     private final ActivityLog log;
+    private final AzureDirectory directory;
     private final boolean enabled;
 
     /** The operations begun and not yet ended, by call identity. */
@@ -51,13 +53,10 @@ public class ActivityLogRule implements ArmRequestRule {
         Collections.synchronizedMap(new IdentityHashMap<>());
 
     @Inject
-    public ActivityLogRule(ActivityLog log, EmulatorConfig config) {
-        this(log, config.services().monitor().enabled() && config.services().monitor().activityLog().enabled());
-    }
-
-    ActivityLogRule(ActivityLog log, boolean enabled) {
+    public ActivityLogRule(ActivityLog log, AzureDirectory directory, EmulatorConfig config) {
         this.log = log;
-        this.enabled = enabled;
+        this.directory = directory;
+        this.enabled = config.services().monitor().enabled() && config.services().monitor().activityLog().enabled();
     }
 
     @Override
@@ -132,7 +131,9 @@ public class ActivityLogRule implements ArmRequestRule {
         return switch (call.method()) {
             case "PUT", "PATCH" -> type + "/write";
             case "DELETE" -> type + "/delete";
-            default -> id.isCollection() && id.providerNamespace() != null
+            // An action on a resource names its type then the action; one on the provider itself
+            // (startTenantBackfill) is already the type, so it is named once.
+            default -> id.isCollection() && id.providerNamespace() != null && id.types().size() > 1
                 ? type + "/" + id.types().getLast() + "/action"
                 : type + "/action";
         };
@@ -173,18 +174,25 @@ public class ActivityLogRule implements ArmRequestRule {
     /**
      * The request-side facts of a logged call ({@link #isLogged}): its correlation id (the request's
      * {@code x-ms-correlation-request-id}, or a new one), caller, claims, RBAC action, resource and scope. Other
-     * gate rules that write to the Activity Log, such as policy evaluation, build their entries from these too.
+     * gate rules that write to the Activity Log, such as policy evaluation, build their entries from these too. An
+     * entry outside any subscription belongs to the caller's tenant as the directory resolves it, the tenant whose
+     * log lists it.
      */
-    public static ActivityLog.RequestFacts facts(ArmCall call) {
+    private ActivityLog.RequestFacts facts(ArmCall call) {
         AzureRequest request = call.request();
         BearerClaims claims = BearerClaims.of(request);
         ArmResourceId id = call.id();
         String correlationId = header(request, "x-ms-correlation-request-id");
         String uri = request == null ? null
             : "/" + request.rawPath() + (request.rawQuery() == null ? "" : "?" + request.rawQuery());
-        String tenantId = call.scope() == null ? null : call.scope().tenantId();
-        if (tenantId == null && claims.claims().get("tid") != null) {
-            tenantId = claims.claims().get("tid");
+        String tenantId;
+        if (id.subscriptionId() == null) {
+            tenantId = ActivityLogScope.callerTenantId(directory, call.scope());
+        } else {
+            tenantId = call.scope() == null ? null : call.scope().tenantId();
+            if (tenantId == null && claims.claims().get("tid") != null) {
+                tenantId = claims.claims().get("tid");
+            }
         }
         return new ActivityLog.RequestFacts(UUID.randomUUID().toString(),
             correlationId == null ? UUID.randomUUID().toString() : correlationId,

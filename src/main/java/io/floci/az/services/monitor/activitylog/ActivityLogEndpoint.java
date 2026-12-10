@@ -2,6 +2,7 @@ package io.floci.az.services.monitor.activitylog;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.directory.AzureDirectory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -34,16 +35,14 @@ public class ActivityLogEndpoint {
     static final String PATH_MARKER = "/providers/microsoft.insights/eventtypes/management/values";
 
     private final ActivityLog log;
+    private final AzureDirectory directory;
     private final int pageSize;
 
     @Inject
-    public ActivityLogEndpoint(ActivityLog log, EmulatorConfig config) {
-        this(log, config.services().monitor().activityLog().pageSize());
-    }
-
-    ActivityLogEndpoint(ActivityLog log, int pageSize) {
+    public ActivityLogEndpoint(ActivityLog log, AzureDirectory directory, EmulatorConfig config) {
         this.log = log;
-        this.pageSize = Math.max(1, pageSize);
+        this.directory = directory;
+        this.pageSize = Math.max(1, config.services().monitor().activityLog().pageSize());
     }
 
     static Response error(int status, String code, String message) {
@@ -81,7 +80,10 @@ public class ActivityLogEndpoint {
             }
             before = cursor;
         }
-        List<ActivityLog.Entry> entries = log.query(scope.holds().and(filter), before);
+        // A tenant or management-group log holds the caller's tenant's entries only.
+        ActivityLogScope read = scope.subscriptionId() == null
+            ? scope.ofTenant(ActivityLogScope.callerTenantId(directory, req.scope())) : scope;
+        List<ActivityLog.Entry> entries = log.query(read.holds().and(filter), before);
         int to = Math.min(pageSize, entries.size());
         List<Map<String, Object>> value = new ArrayList<>();
         for (ActivityLog.Entry entry : entries.subList(0, to)) {

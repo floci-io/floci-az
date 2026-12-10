@@ -299,12 +299,14 @@ public class ArmRouter {
      */
     RouteOutcome routeMonitor(RoutingContext ctx) {
         boolean diagnosticSettings = MonitorHandler.isDiagnosticSettingsPath(ctx.path());
+        // The tenant and management-group Activity Logs are ARM operations too: they pass the gate and its token check.
+        boolean tenantActivityLog = ActivityLogScope.outsideSubscriptions(ctx.path()).isPresent();
         if (!ctx.path().startsWith("dataCollectionRules/") && !ctx.path().startsWith("v1/workspaces/")
-                && !diagnosticSettings && ActivityLogScope.outsideSubscriptions(ctx.path()).isEmpty()) {
+                && !diagnosticSettings && !tenantActivityLog) {
             return Fallthrough.TO_NEXT_STAGE;
         }
         return dispatcher.dispatchOrServiceDisabled(ctx, "monitor", "monitor", ctx.path(),
-            diagnosticSettings ? gated : RouteDispatcher.DIRECT);
+            diagnosticSettings || tenantActivityLog ? gated : RouteDispatcher.DIRECT);
     }
 
     /**
