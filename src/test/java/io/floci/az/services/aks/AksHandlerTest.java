@@ -9,6 +9,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -728,6 +729,46 @@ class AksHandlerTest {
             .then().statusCode(200)
             .body("sku.name", equalTo("Automatic"))
             .body("sku.tier", equalTo("Premium"));
+    }
+
+    @Test
+    @DisplayName("PUT managedCluster rejects a malformed sku and keeps the stored one")
+    void malformedSkuIsRejected() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "sku": {"name": "Base", "tier": "Standard"},
+                 "properties": {"dnsPrefix": "bad"}}
+                """)
+            .when().put(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+            .then().statusCode(201);
+
+        for (String sku : List.of("\"Standard\"", "[]", "{\"tier\": true}", "{\"tier\": 1}",
+                "{\"tier\": \"  \"}", "{\"name\": {}}", "{\"name\": \"\"}")) {
+            given()
+                .contentType("application/json")
+                .body("{\"location\": \"eastus\", \"sku\": " + sku + ", \"properties\": {\"dnsPrefix\": \"bad\"}}")
+                .when().put(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequest"))
+                .body("error.message", containsString("'sku"));
+        }
+
+        // A null sku, or a null sku member, counts as left out.
+        for (String sku : List.of("null", "{\"name\": null, \"tier\": null}")) {
+            given()
+                .contentType("application/json")
+                .body("{\"location\": \"eastus\", \"sku\": " + sku + ", \"properties\": {\"dnsPrefix\": \"bad\"}}")
+                .when().put(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+                .then().statusCode(200)
+                .body("sku.name", equalTo("Base"))
+                .body("sku.tier", equalTo("Standard"));
+        }
+
+        given().when().get(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Standard"));
     }
 
     @Test

@@ -241,6 +241,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private Response handleCreateOrUpdate(String sub, String rg, String clusterName, AzureRequest req) {
         try {
             JsonNode body = readBody(req.bodyStream());
+            Response invalid = invalidSku(body.path("sku"));
+            if (invalid != null) {
+                return invalid;
+            }
             String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode props = body.path("properties");
             String k8sVersion = props.path("kubernetesVersion").asString("1.29");
@@ -899,6 +903,26 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static Response notFound(String message) {
         return ArmErrors.notFound(message);
+    }
+
+    /**
+     * A {@code 400} when the request's {@code sku} is sent but isn't an object, or one of its members is sent but
+     * isn't a non-empty string; else null. A missing or {@code null} sku or member counts as left out.
+     */
+    private static Response invalidSku(JsonNode sku) {
+        if (sku.isMissingNode() || sku.isNull()) {
+            return null;
+        }
+        if (!sku.isObject()) {
+            return badRequest("The property 'sku' must be an object.");
+        }
+        for (String member : List.of("name", "tier")) {
+            JsonNode value = sku.path(member);
+            if (!value.isMissingNode() && !value.isNull() && (!value.isString() || value.asString().isBlank())) {
+                return badRequest("The property 'sku." + member + "' must be a non-empty string.");
+            }
+        }
+        return null;
     }
 
     private static Response badRequest(String message) {
