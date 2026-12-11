@@ -181,6 +181,14 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
         store.put(appKey(accountName, appName), toStoredObject(app));
     }
 
+    /**
+     * Restarts a Function App as App Service's restart does: its warm containers are stopped, so its next invocation
+     * starts a new one. An app with no warm container is left as it is.
+     */
+    public void restartApp(String accountName, String appName) {
+        warmPool.drain(accountName + "/" + appName);
+    }
+
     private Response getApp(AzureRequest request, String appName) {
         return store.get(appKey(request.accountName(), appName))
                 .map(so -> {

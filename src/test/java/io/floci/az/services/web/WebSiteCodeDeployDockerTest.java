@@ -155,7 +155,7 @@ class WebSiteCodeDeployDockerTest {
             .body("""
                 {"location":"eastus","properties":{"siteConfig":{"linuxFxVersion":"NODE|20-lts",
                   "appSettings":[{"name":"GREETING","value":"hello"},{"name":"WEBSITE_RUN_FROM_PACKAGE",
-                  "value":"https://devstoreaccount1.blob.core.windows.net/packages/pkgsite.zip?sv=2024-11-04&sig=x"}]}}}""")
+                  "value":"https://devstoreaccount1.blob.core.windows.net/packages/pkgsite.zip"}]}}}""")
             .when().put(PACKAGE_SITE + API)
             .then().statusCode(200);
 
@@ -189,7 +189,7 @@ class WebSiteCodeDeployDockerTest {
 
         given().header("Host", PACKAGE_HOST).when().get("/")
             .then().statusCode(503)
-            .body(containsString("does not exist"))
+            .body(containsString("answered 404 BlobNotFound"))
             .body(not(containsString("secret")));
 
         given().when().delete(PACKAGE_SITE + API).then().statusCode(200);

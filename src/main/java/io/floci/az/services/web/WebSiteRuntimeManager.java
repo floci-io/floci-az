@@ -182,7 +182,7 @@ public class WebSiteRuntimeManager {
      * it is copied. A message names the URL without its query, which holds a SAS token when there is one.
      */
     private void copyPackageFrom(HostedSite site, String url, String containerId) {
-        String fetchId = "url-" + UUID.randomUUID().toString().replace("-", "");
+        String fetchId = WebSitePackageStore.FETCHED_PREFIX + UUID.randomUUID().toString().replace("-", "");
         try {
             try (InputStream zip = packageSource.open(url)) {
                 packages.save(site.id(), fetchId, zip);

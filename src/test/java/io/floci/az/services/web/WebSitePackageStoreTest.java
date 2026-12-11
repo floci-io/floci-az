@@ -203,6 +203,19 @@ class WebSitePackageStoreTest {
     }
 
     @Test
+    void retainOnlyLeavesAPackageFetchedForRunFromPackageToItsStart() throws Exception {
+        byte[] body = zip(Map.of("a.txt", "a"));
+        String fetched = WebSitePackageStore.FETCHED_PREFIX + "0123abcd";
+        store.save(SHOP, "d1", new ByteArrayInputStream(body));
+        store.save(SHOP, fetched, new ByteArrayInputStream(body));
+
+        store.retainOnly(SHOP, List.of());
+
+        assertFalse(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(SHOP, fetched), "a start still copying its fetched package keeps it");
+    }
+
+    @Test
     void removeDropsOnePackageOnly() throws Exception {
         byte[] body = zip(Map.of("a.txt", "a"));
         store.save(SHOP, "d1", new ByteArrayInputStream(body));

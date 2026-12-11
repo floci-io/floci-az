@@ -309,7 +309,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
 
     /**
      * {@code POST sites/{name}/restart}: stops the site's container, so its next request starts it again, as
-     * {@code az webapp restart} restarts the site. A site that runs from a package URL fetches it again then.
+     * {@code az webapp restart} restarts the site. A site that runs from a package URL fetches it again then. A
+     * Function App's functions run in the Functions service's containers, which are stopped too.
      */
     private Response restartSite(String method, ArmResourceId id) {
         if (sites.get(id).isEmpty()) {
@@ -319,6 +320,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             return Response.status(405).build();
         }
         runtime.stop(id);
+        functionsHandler.restartApp(DEFAULT_FUNCTIONS_ACCOUNT, id.name());
         LOG.infov("ARM: restarted site {0}", id.name());
         return Response.ok().build();
     }

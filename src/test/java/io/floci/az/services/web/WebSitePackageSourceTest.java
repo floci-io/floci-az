@@ -2,6 +2,7 @@ package io.floci.az.services.web;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.web.WebSitePackageSource.BlobLocation;
 import org.junit.jupiter.api.AfterEach;
@@ -14,9 +15,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.List;
-import java.util.Map;
+import java.time.Duration;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -42,7 +41,7 @@ class WebSitePackageSourceTest {
         when(config.port()).thenReturn(4577);
         when(config.baseUrl()).thenReturn("http://localhost:4577");
         when(config.effectiveBaseUrl()).thenReturn("http://floci-az:4577");
-        source = new WebSitePackageSource(blobs, config);
+        source = new WebSitePackageSource(blobs, mock(AuthPipeline.class), config, Duration.ofSeconds(1));
 
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/app.zip", exchange -> {
@@ -54,6 +53,19 @@ class WebSitePackageSourceTest {
             exchange.sendResponseHeaders(404, -1);
             exchange.close();
         });
+        server.createContext("/stalls.zip", exchange -> {
+            // Headers and one byte of a longer body, then nothing: the request timeout ends at the headers.
+            exchange.sendResponseHeaders(200, 1_000);
+            exchange.getResponseBody().write(ZIP, 0, 1);
+            exchange.getResponseBody().flush();
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         server.start();
     }
 
@@ -66,32 +78,43 @@ class WebSitePackageSourceTest {
         return source.flociBlob(URI.create(url));
     }
 
-    private static BlobServiceHandler.ListedBlob blob(String name, boolean directory) {
-        return new BlobServiceHandler.ListedBlob(name, 0, "application/zip", null, Map.of(), Instant.now(), "etag",
-            directory);
-    }
-
     @Test
     void anAccountHostInAnyCloudNamesAFlociBlob() {
-        assertEquals(Optional.of(new BlobLocation("acct", "pkgs", "builds/app.zip")),
+        assertEquals(Optional.of(new BlobLocation("acct", "pkgs/builds/app.zip")),
             blobOf("https://acct.blob.core.windows.net/pkgs/builds/app.zip?sv=2024&sig=x"));
-        assertEquals(Optional.of(new BlobLocation("acct", "pkgs", "app.zip")),
+        assertEquals(Optional.of(new BlobLocation("acct", "pkgs/app.zip")),
             blobOf("https://ACCT.blob.core.usgovcloudapi.net/pkgs/app.zip"));
     }
 
     @Test
-    void theEmulatorHostFormNamesAFlociBlob() {
-        assertEquals(Optional.of(new BlobLocation("acct", "pkgs", "app.zip")),
+    void theEmulatorHostFormOnFlociAzsOwnHostnamesNamesAFlociBlob() {
+        assertEquals(Optional.of(new BlobLocation("acct", "pkgs/app.zip")),
             blobOf("http://acct.blob.localhost:4577/pkgs/app.zip"));
+        assertEquals(Optional.of(new BlobLocation("acct", "pkgs/app.zip")),
+            blobOf("http://acct.blob.floci-az:4577/pkgs/app.zip"));
+    }
+
+    @Test
+    void anotherHostWhoseSecondLabelIsBlobIsFetchedOverHttp() {
+        assertEquals(Optional.empty(), blobOf("https://acct.blob.example.com/pkgs/app.zip"));
+        assertEquals(Optional.empty(), blobOf("https://acct.blob.localhost.example.com/pkgs/app.zip"));
+    }
+
+    @Test
+    void emptySegmentsCollapseAndDotSegmentsAreLeftForGetBlobToResolve() {
+        assertEquals(Optional.of(new BlobLocation("acct", "pkgs/releases/app.zip")),
+            blobOf("https://acct.blob.core.windows.net/pkgs/releases//app.zip"));
+        assertEquals(Optional.of(new BlobLocation("acct", "pkgs/./app.zip")),
+            blobOf("https://acct.blob.core.windows.net/pkgs/./app.zip"));
     }
 
     @Test
     void aPathStyleUrlOnFlociAzsOwnAddressNamesAFlociBlob() {
-        assertEquals(Optional.of(new BlobLocation("devstoreaccount1", "pkgs", "my app.zip")),
+        assertEquals(Optional.of(new BlobLocation("devstoreaccount1", "pkgs/my app.zip")),
             blobOf("http://localhost:4577/devstoreaccount1/pkgs/my%20app.zip"));
-        assertEquals(Optional.of(new BlobLocation("devstoreaccount1", "pkgs", "app.zip")),
+        assertEquals(Optional.of(new BlobLocation("devstoreaccount1", "pkgs/app.zip")),
             blobOf("http://floci-az:4577/devstoreaccount1/pkgs/app.zip"));
-        assertEquals(Optional.of(new BlobLocation("devstoreaccount1", "pkgs", "app.zip")),
+        assertEquals(Optional.of(new BlobLocation("devstoreaccount1", "pkgs/app.zip")),
             blobOf("http://127.0.0.1:4577/devstoreaccount1/pkgs/app.zip"));
     }
 
@@ -100,40 +123,6 @@ class WebSitePackageSourceTest {
         assertEquals(Optional.empty(), blobOf("https://github.com/org/repo/releases/download/v1/app.zip"));
         assertEquals(Optional.empty(), blobOf("http://localhost:8080/devstoreaccount1/pkgs/app.zip"));
         assertEquals(Optional.empty(), blobOf("https://acct.blob.core.windows.net/only-a-container"));
-    }
-
-    @Test
-    void aFlociBlobIsReadInProcess() throws IOException {
-        when(blobs.listBlobs("acct", "pkgs", "app.zip"))
-            .thenReturn(List.of(blob("app.zip", false), blob("app.zip.bak", false)));
-        when(blobs.readBlob("acct", "pkgs", "app.zip")).thenReturn(Optional.of(ZIP));
-
-        try (InputStream in = source.open("https://acct.blob.core.windows.net/pkgs/app.zip?sig=secret")) {
-            assertArrayEquals(ZIP, in.readAllBytes());
-        }
-    }
-
-    @Test
-    void aMissingFlociBlobFailsWithoutItsSas() {
-        when(blobs.listBlobs("acct", "pkgs", "app.zip")).thenReturn(List.of(blob("app.zip.bak", false)));
-
-        IOException failure = assertThrows(IOException.class,
-            () -> source.open("https://acct.blob.core.windows.net/pkgs/app.zip?sig=secret"));
-
-        assertTrue(failure.getMessage().contains("https://acct.blob.core.windows.net/pkgs/app.zip"),
-            failure.getMessage());
-        assertFalse(failure.getMessage().contains("secret"), failure.getMessage());
-    }
-
-    @Test
-    void aDataLakeDirectoryIsNotAPackage() {
-        when(blobs.listBlobs("acct", "pkgs", "app.zip")).thenReturn(List.of(blob("app.zip", true)));
-        when(blobs.readBlob("acct", "pkgs", "app.zip")).thenReturn(Optional.of(new byte[0]));
-
-        IOException failure = assertThrows(IOException.class,
-            () -> source.open("https://acct.blob.core.windows.net/pkgs/app.zip"));
-
-        assertTrue(failure.getMessage().contains("does not exist"), failure.getMessage());
     }
 
     @Test
@@ -150,6 +139,30 @@ class WebSitePackageSourceTest {
 
         assertTrue(failure.getMessage().contains("answered 404"), failure.getMessage());
         assertFalse(failure.getMessage().contains("secret"), failure.getMessage());
+    }
+
+    @Test
+    void aMessageNamesTheUrlWithoutItsUserInfo() {
+        IOException failure = assertThrows(IOException.class, () -> source.open(
+            "http://deployer:hunter2@127.0.0.1:" + server.getAddress().getPort() + "/missing.zip"));
+
+        assertTrue(failure.getMessage().contains("http://127.0.0.1:" + server.getAddress().getPort() + "/missing.zip"),
+            failure.getMessage());
+        assertFalse(failure.getMessage().contains("hunter2"), failure.getMessage());
+        assertFalse(failure.getMessage().contains("deployer"), failure.getMessage());
+    }
+
+    @Test
+    void aDownloadThatStallsAfterItsHeadersFailsAtTheDeadline() {
+        long start = System.nanoTime();
+
+        IOException failure = assertThrows(IOException.class, () -> source.open(
+            "http://127.0.0.1:" + server.getAddress().getPort() + "/stalls.zip?token=secret"));
+
+        assertTrue(failure.getMessage().contains("did not finish downloading"), failure.getMessage());
+        assertFalse(failure.getMessage().contains("secret"), failure.getMessage());
+        assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(5)) < 0,
+            "the fetch outlived its deadline");
     }
 
     @Test
