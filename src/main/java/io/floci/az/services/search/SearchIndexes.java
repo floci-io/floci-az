@@ -310,7 +310,7 @@ public class SearchIndexes {
     /** {@code Indexes_List}: every index by name, or the properties {@code $select} names. */
     private Response list(AzureRequest req, Service service, String serviceUrl) {
         return SearchEntities.listing(serviceUrl, "indexes", SearchEntities.select(req),
-                entries(service).stream().map(SearchIndexes::body).toList());
+                entries(service).stream().map(SearchIndexes::body));
     }
 
     /**

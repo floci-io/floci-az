@@ -122,10 +122,12 @@ final class SearchErrors {
 
         /**
          * A refusal with an answer built elsewhere, which is not a data-plane error: an ARM error, or a success that
-         * ends a store change early. Its message is null.
+         * ends a store change early. Its message is the answer's status, such as {@code 204 No Content}, so
+         * {@link #getMessage()} is never null.
          */
         static Refused answering(Response response) {
-            return new Refused(response, null);
+            Response.StatusType status = response.getStatusInfo();
+            return new Refused(response, status.getStatusCode() + " " + status.getReasonPhrase());
         }
 
         /** {@link SearchErrors#error(int, String, String)} as a refusal. */

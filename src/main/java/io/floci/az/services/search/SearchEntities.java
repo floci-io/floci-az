@@ -5,13 +5,13 @@ import jakarta.ws.rs.core.Response;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * What the named resources of a service (indexes, aliases, synonym maps, data sources, indexers, skillsets) share
@@ -43,29 +43,28 @@ final class SearchEntities {
      * names, and an {@code @odata.context} that names them.
      *
      * @param collection the collection's path segment: {@code indexes}
-     * @param resources  each resource as a {@code GET} answers it, in the listing's order
+     * @param resources  each resource as a {@code GET} answers it, in the listing's order; each is projected as it
+     *                   comes, so a narrow {@code $select} keeps only what it names
      */
     static Response listing(String serviceUrl, String collection, Optional<List<String>> select,
-                            List<Map<String, Object>> resources) {
-        List<Map<String, Object>> value = new ArrayList<>();
-        for (Map<String, Object> full : resources) {
-            if (select.isEmpty()) {
-                value.add(full);
-                continue;
-            }
-            Map<String, Object> chosen = new LinkedHashMap<>();
-            for (String property : select.get()) {
-                if (full.containsKey(property)) {
-                    chosen.put(property, full.get(property));
-                }
-            }
-            value.add(chosen);
-        }
+                            Stream<Map<String, Object>> resources) {
+        List<Map<String, Object>> value = resources.map(full -> select.map(properties -> chosen(full, properties))
+                .orElse(full)).toList();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put(CONTEXT, serviceUrl + "/$metadata#" + collection
                 + select.map(properties -> "(" + String.join(",", properties) + ")").orElse(""));
         body.put("value", value);
         return SearchErrors.json(200, body).build();
+    }
+
+    private static Map<String, Object> chosen(Map<String, Object> full, List<String> properties) {
+        Map<String, Object> chosen = new LinkedHashMap<>();
+        for (String property : properties) {
+            if (full.containsKey(property)) {
+                chosen.put(property, full.get(property));
+            }
+        }
+        return chosen;
     }
 
     // ── Creation ─────────────────────────────────────────────────────────────
