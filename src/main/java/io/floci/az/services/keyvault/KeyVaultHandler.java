@@ -42,13 +42,15 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
     private final StorageBackend<String, StoredObject> store;
     private final EmulatorConfig config;
+    private final KeyVaultArmService armService;
     private final KeyVaultKeys keys;
     private final KeyVaultCertificates certificates;
 
     @Inject
-    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config) {
+    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService) {
         this.store = factory.create("keyvault");
         this.config = config;
+        this.armService = armService;
         this.keys = new KeyVaultKeys(store);
         this.certificates = new KeyVaultCertificates(store);
     }
@@ -108,13 +110,16 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
         // The Azure SDK challenge_auth_policy sends a bodiless probe to elicit a challenge, then
         // retries with the real body. Return 401 with a Bearer challenge so the SDK caches it and
-        // sends subsequent requests with the Authorization header and their original bodies.
+        // sends subsequent requests with the Authorization header and their original bodies. The
+        // authorization URL names the routed vault's (or managed HSM's) own tenant, the authority
+        // the SDK then requests its token from, rather than Azure's pan-tenant "common" alias.
         String auth = req.headers().getHeaderString("Authorization");
         if (auth == null || auth.isEmpty()) {
             String challengeResource = hsm ? "https://managedhsm.azure.net" : "https://vault.azure.net";
             return Response.status(401)
                     .header("WWW-Authenticate",
-                            "Bearer authorization=\"https://login.microsoftonline.com/common\", "
+                            "Bearer authorization=\"https://login.microsoftonline.com/"
+                            + armService.dataPlaneTenant(account, hsm) + "\", "
                             + "resource=\"" + challengeResource + "\"")
                     .build();
         }

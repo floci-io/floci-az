@@ -38,6 +38,9 @@ class KeyVaultKeysTest {
     private static final String BASE = "/devstoreaccount1-keyvault";
     private static final String API = "?api-version=7.4";
     private static final String AUTH = "Bearer fake";
+    /** The configured default tenant, {@code floci-az.services.entra.default-tenant-id}. */
+    private static final String DEFAULT_TENANT = "00000000-0000-0000-0000-000000000002";
+    private static final String ARM_API = "?api-version=2023-07-01";
 
     @BeforeEach
     void reset() {
@@ -419,6 +422,70 @@ class KeyVaultKeysTest {
                 .then().statusCode(200)
                 .body("type", equalTo("Microsoft.KeyVault/managedHSMs"))
                 .body("id", equalTo("https://hsm1.managedhsm.azure.net/"));
+    }
+
+    @Test
+    @DisplayName("bearer challenge names the routed vault's own tenant, the default for an unprovisioned account")
+    void challengeNamesTheRoutedAccountsTenant() {
+        String tenant = "11111111-1111-1111-1111-111111111114";
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + tenant + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/chal-vault" + ARM_API)
+                .then().statusCode(200);
+
+        // The vault's keys without credentials: the whole challenge, because its authorization URL is
+        // the authority the SDK goes on to request its token from.
+        given().when().get("/chal-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + tenant + "\", resource=\"https://vault.azure.net\""));
+
+        // An account no vault names: the configured default tenant.
+        given().when().get(BASE + "/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + DEFAULT_TENANT + "\", resource=\"https://vault.azure.net\""));
+
+        // The managed HSM flavor keeps its own audience and reads the managed HSM store, where no
+        // resource of this name exists even though a vault does.
+        given().header("Host", "chal-vault.managedhsm.azure.net:4577")
+                .when().get("/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + DEFAULT_TENANT + "\", resource=\"https://managedhsm.azure.net\""));
+    }
+
+    @Test
+    @DisplayName("bearer challenge falls back to the default tenant for blank or malformed vault tenants")
+    void challengeFallsBackToDefaultForBlankOrMalformedTenant() {
+        String expected = "Bearer authorization=\"https://login.microsoftonline.com/"
+                + DEFAULT_TENANT + "\", resource=\"https://vault.azure.net\"";
+
+        // A blank tenantId would otherwise produce an authorization URL with no tenant segment.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/blank-tenant-vault" + ARM_API)
+                .then().statusCode(200);
+
+        given().when().get("/blank-tenant-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(expected));
+
+        // A tenantId with header-breaking punctuation must not be interpolated into the quoted URL.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"11111111\\\"x\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/bad-tenant-vault" + ARM_API)
+                .then().statusCode(200);
+
+        given().when().get("/bad-tenant-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(expected));
     }
 
     // ── Managed HSM / Key Vault isolation ──────────────────────────────────────

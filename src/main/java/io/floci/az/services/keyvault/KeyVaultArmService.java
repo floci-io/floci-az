@@ -47,8 +47,9 @@ import java.util.stream.Stream;
  * the casing of its first PUT is what responses echo. The store follows the global storage mode. These resources
  * were kept in memory before, so there are no older entries to read.
  *
- * <p>The data plane does not consult these records: it serves any vault name it is addressed by. The one reader is
- * the Key Vault fallback at the ARM base URL ({@link #defaultDataPlaneAccount()}).
+ * <p>The data plane does not otherwise consult these records: it serves any vault name it is addressed by. The
+ * two readers are the Key Vault fallback at the ARM base URL ({@link #defaultDataPlaneAccount()}) and the bearer
+ * challenge's tenant lookup ({@link #dataPlaneTenant(String, boolean)}).
  *
  * <p>Deleting a vault with {@code enableSoftDelete} leaves a record in a third store, which {@code Vaults_GetDeleted},
  * {@code Vaults_ListDeleted} and {@code Vaults_PurgeDeleted} serve. azurerm purges that record on destroy with default
@@ -68,6 +69,13 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
 
     /** The data-plane account the ARM-base fallback uses when no single vault names one. */
     private static final String DEFAULT_DATA_PLANE_ACCOUNT = "kv-default";
+
+    /**
+     * A tenant identifier safe to place in a quoted bearer-challenge URL: a GUID or a domain-style name of
+     * letters, digits, dots and hyphens.
+     */
+    private static final Pattern SAFE_TENANT_ID = Pattern.compile(
+        "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*");
 
     /** A vault's or managed HSM's own path, namespace and type in any case: group 1 the type, group 2 the name. */
     private static final Pattern RESOURCE_PATH = Pattern.compile(
@@ -597,7 +605,7 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         return "https://" + vaultName + ".vault.azure.net/";
     }
 
-    // ── The Key Vault data plane at the ARM base URL ────────────────────────
+    // ── The Key Vault data plane's reads of these records ────────────────
 
     /**
      * The account the Key Vault data plane serves at the ARM base URL: the one vault's name when exactly one exists,
@@ -610,6 +618,26 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             return name;
         }
         return DEFAULT_DATA_PLANE_ACCOUNT;
+    }
+
+    /**
+     * The tenant the data plane's bearer challenge names for {@code account}: the {@code properties.tenantId} of
+     * the vault or managed HSM of that name, {@code hsm} selecting which store as the handler's flavor check
+     * resolved it, matched ignoring case as the two planes spell the name. Read from the current document, so a
+     * tenant changed through {@code Vaults_Update} is what a later challenge names. The directory default when
+     * no such resource exists or its document names no tenant: a challenge must still carry an authority to
+     * resolve. Blank or malformed stored tenants fall back to the default so the challenge header stays
+     * well-formed.
+     */
+    public String dataPlaneTenant(String account, boolean hsm) {
+        ArmResourceStore<Map<String, Object>> store = hsm ? hsms : vaults;
+        return store.all().stream()
+            .map(Stored::value)
+            .filter(document -> account.equalsIgnoreCase(String.valueOf(document.get("name"))))
+            .findFirst()
+            .map(document -> ArmJson.string(ArmJson.cast(document.get("properties")), "tenantId", null))
+            .filter(tenant -> !tenant.isBlank() && SAFE_TENANT_ID.matcher(tenant).matches())
+            .orElse(directory.defaultTenantId());
     }
 
     // ── StoreIndexSource ────────────────────────────────────────────
