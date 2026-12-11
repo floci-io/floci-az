@@ -6,6 +6,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.specification.RequestSpecification;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +25,8 @@ import static io.floci.az.testing.StorageSigning.now;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * {@code parity-overrides.strict-storage-access} on its own: every Queue request needs a credential the account's
@@ -32,6 +35,10 @@ import static org.hamcrest.Matchers.containsString;
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
 class QueueStrictAuthTest {
+
+    private static final Matcher<String> CHALLENGE = matchesPattern(
+            "Bearer authorization_uri=http://[^ ]+/00000000-0000-0000-0000-000000000002/oauth2/authorize "
+                    + "resource_id=https://storage\\.azure\\.com");
 
     /** The path-style queue endpoint the SDKs use against the emulator. */
     private static final String ENDPOINT = ACCOUNT + "-queue";
@@ -46,6 +53,7 @@ class QueueStrictAuthTest {
     @Test
     void anonymousRequestsAreRefused() {
         given().put("/" + ENDPOINT + "/anon-q").then().statusCode(403)
+                .header("WWW-Authenticate", nullValue())
                 .body(containsString("AuthenticationFailed"));
         createQueue("anon-q");
         given().contentType("application/xml").body(MESSAGE).post("/" + ENDPOINT + "/anon-q/messages")
@@ -249,9 +257,10 @@ class QueueStrictAuthTest {
         given().auth().oauth2(token).contentType("application/xml").body(MESSAGE)
                 .post("/" + ENDPOINT + "/bearer-q/messages").then().statusCode(201);
         given().header("Authorization", "Bearer anything").get("/" + ENDPOINT + "/bearer-q/messages")
-                .then().statusCode(401).body(containsString("InvalidAuthenticationInfo"));
+                .then().statusCode(401).header("WWW-Authenticate", CHALLENGE)
+                .body(containsString("InvalidAuthenticationInfo"));
         given().auth().oauth2(tokenFor("https://vault.azure.net")).get("/" + ENDPOINT + "/bearer-q/messages")
-                .then().statusCode(401);
+                .then().statusCode(401).header("WWW-Authenticate", CHALLENGE);
     }
 
     @Test
