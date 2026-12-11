@@ -37,6 +37,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -240,6 +241,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private Response handleCreateOrUpdate(String sub, String rg, String clusterName, AzureRequest req) {
         try {
             JsonNode body = readBody(req.bodyStream());
+            Response invalid = invalidSku(body.path("sku"));
+            if (invalid != null) {
+                return invalid;
+            }
             String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode props = body.path("properties");
             String k8sVersion = props.path("kubernetesVersion").asString("1.29");
@@ -296,6 +301,13 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             cluster.setFqdn(dnsPrefix + ".hcp." + location + ".azmk8s.io");
             cluster.setAgentPoolProfiles(pools);
             cluster.setTags(tags);
+            // The SKU Azure returns on every read: a PUT keeps the stored name or tier it leaves out, and a new
+            // cluster gets Base / Free for them.
+            JsonNode sku = body.path("sku");
+            cluster.setSkuName(sku.path("name").asString(
+                    Objects.requireNonNullElse(cluster.getSkuName(), ManagedCluster.DEFAULT_SKU_NAME)));
+            cluster.setSkuTier(sku.path("tier").asString(
+                    Objects.requireNonNullElse(cluster.getSkuTier(), ManagedCluster.DEFAULT_SKU_TIER)));
             // A PUT without a networkProfile object keeps the cluster's: most of it can't change after creation.
             // One that sends the object keeps the stored settings it leaves out, so the create-time defaults never
             // replace what the cluster has.
@@ -627,6 +639,11 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         if (cluster.getTags() != null && !cluster.getTags().isEmpty()) {
             out.put("tags", cluster.getTags());
         }
+        // A cluster stored before the SKU was kept gets Azure's defaults.
+        Map<String, Object> sku = new LinkedHashMap<>();
+        sku.put("name", Objects.requireNonNullElse(cluster.getSkuName(), ManagedCluster.DEFAULT_SKU_NAME));
+        sku.put("tier", Objects.requireNonNullElse(cluster.getSkuTier(), ManagedCluster.DEFAULT_SKU_TIER));
+        out.put("sku", sku);
         out.put("properties", props);
         return out;
     }
@@ -886,6 +903,26 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static Response notFound(String message) {
         return ArmErrors.notFound(message);
+    }
+
+    /**
+     * A {@code 400} when the request's {@code sku} is sent but isn't an object, or one of its members is sent but
+     * isn't a non-empty string; else null. A missing or {@code null} sku or member counts as left out.
+     */
+    private static Response invalidSku(JsonNode sku) {
+        if (sku.isMissingNode() || sku.isNull()) {
+            return null;
+        }
+        if (!sku.isObject()) {
+            return badRequest("The property 'sku' must be an object.");
+        }
+        for (String member : List.of("name", "tier")) {
+            JsonNode value = sku.path(member);
+            if (!value.isMissingNode() && !value.isNull() && (!value.isString() || value.asString().isBlank())) {
+                return badRequest("The property 'sku." + member + "' must be a non-empty string.");
+            }
+        }
+        return null;
     }
 
     private static Response badRequest(String message) {

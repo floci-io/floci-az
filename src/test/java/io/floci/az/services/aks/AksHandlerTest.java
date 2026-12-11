@@ -9,6 +9,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -652,6 +653,122 @@ class AksHandlerTest {
             .body("properties.networkProfile.podCidr", not(equalTo(podV6)))
             .body("properties.networkProfile.podCidrs[1]", equalTo("10.244.0.0/16"))
             .body("properties.networkProfile", not(hasKey("dnsServiceIP")));
+    }
+
+    // ── SKU (azurerm's kubernetes cluster data source fails without one) ──────
+
+    @Test
+    @DisplayName("A cluster created without a SKU reports Base / Free on every read")
+    void skuDefaultsToBaseFree() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "nosku"}}
+                """)
+            .when().put(BASE + "/managedClusters/nosku?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Free"));
+
+        given().when().get(BASE + "/managedClusters/nosku?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Free"));
+
+        given().when().get(BASE + "/managedClusters?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("value.find { it.name == 'nosku' }.sku.name", equalTo("Base"))
+            .body("value.find { it.name == 'nosku' }.sku.tier", equalTo("Free"));
+    }
+
+    @Test
+    @DisplayName("The SKU a PUT sends is returned, and an update keeps the name or tier it leaves out")
+    void skuRoundTripsAndUpdatesKeepIt() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "sku": {"name": "Automatic", "tier": "Standard"},
+                 "properties": {"dnsPrefix": "std"}}
+                """)
+            .when().put(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Standard"));
+
+        // An update without a SKU keeps the stored one, not the create-time default.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"dnsPrefix": "std"}}
+                """)
+            .when().put(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Standard"));
+
+        // An update that only sends the tier keeps the stored name.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "sku": {"tier": "Premium"}, "properties": {"dnsPrefix": "std"}}
+                """)
+            .when().put(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Premium"));
+
+        // A tags PATCH leaves the SKU alone.
+        given()
+            .contentType("application/json")
+            .body("{\"tags\":{\"env\":\"test\"}}")
+            .when().patch(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.tier", equalTo("Premium"));
+
+        given().when().get(BASE + "/managedClusters/std?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Automatic"))
+            .body("sku.tier", equalTo("Premium"));
+    }
+
+    @Test
+    @DisplayName("PUT managedCluster rejects a malformed sku and keeps the stored one")
+    void malformedSkuIsRejected() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location": "eastus", "sku": {"name": "Base", "tier": "Standard"},
+                 "properties": {"dnsPrefix": "bad"}}
+                """)
+            .when().put(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+            .then().statusCode(201);
+
+        for (String sku : List.of("\"Standard\"", "[]", "{\"tier\": true}", "{\"tier\": 1}",
+                "{\"tier\": \"  \"}", "{\"name\": {}}", "{\"name\": \"\"}")) {
+            given()
+                .contentType("application/json")
+                .body("{\"location\": \"eastus\", \"sku\": " + sku + ", \"properties\": {\"dnsPrefix\": \"bad\"}}")
+                .when().put(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequest"))
+                .body("error.message", containsString("'sku"));
+        }
+
+        // A null sku, or a null sku member, counts as left out.
+        for (String sku : List.of("null", "{\"name\": null, \"tier\": null}")) {
+            given()
+                .contentType("application/json")
+                .body("{\"location\": \"eastus\", \"sku\": " + sku + ", \"properties\": {\"dnsPrefix\": \"bad\"}}")
+                .when().put(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+                .then().statusCode(200)
+                .body("sku.name", equalTo("Base"))
+                .body("sku.tier", equalTo("Standard"));
+        }
+
+        given().when().get(BASE + "/managedClusters/bad-sku?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("sku.name", equalTo("Base"))
+            .body("sku.tier", equalTo("Standard"));
     }
 
     @Test
