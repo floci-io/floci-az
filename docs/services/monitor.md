@@ -228,10 +228,12 @@ way, with an empty `subscriptionId`, and listed by the two other forms of the li
   under its id. A `groupId` outside the management groups' name grammar is not served as this list.
 
 Both take the same `$filter`, `$select` and paging as the subscription list, and pass the ARM request gate as it
-does, so `parity-overrides.strict-tokens` refuses a missing or invalid token. Such an entry belongs to the caller's
-tenant, the token's when the directory holds it and the default one otherwise, as the management-group hierarchy
-resolves it; both lists hold the caller's tenant's entries only. An action on a provider itself is named once:
-`Microsoft.Management/startTenantBackfill/action`.
+does, so `parity-overrides.strict-tokens` refuses a missing or invalid token. The tenant list's `$filter` is
+optional, as the Tenant Activity Logs operation declares it: without one, it lists every tenant entry the log holds,
+newest first and paged; the management-group list requires one, as the subscription list does. Such an entry belongs
+to the caller's tenant, the token's when the directory holds it and the default one otherwise, as the
+management-group hierarchy resolves it; both lists hold the caller's tenant's entries only. An action on a provider
+itself is named once: `Microsoft.Management/startTenantBackfill/action`.
 
 ## Diagnostic settings
 
