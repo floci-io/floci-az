@@ -9,7 +9,8 @@ Managed Identity, and the other `Microsoft.*` providers).
 > **HTTP-only: no Docker.** ARM resource state (resource groups and the ARM shells) is in-memory and
 > ephemeral; it does not persist across restarts regardless of `storage.mode`. The tenant and
 > subscription directory is the exception: it follows `storage.mode` (see
-> [Tenants and subscriptions](#tenants-and-subscriptions)), and so do resource groups under
+> [Tenants and subscriptions](#tenants-and-subscriptions)), with each subscription's tags and predefined tag
+> names, and so do resource groups under
 > `resource-group-semantics` (see [Resource groups](#resource-groups)).
 
 !!! note "Disabling ARM disables the management plane"
@@ -51,7 +52,8 @@ Managed Identity, and the other `Microsoft.*` providers).
   `Delete`) and delete the tags of a subscription, a resource group or a resource at
   `{scope}/providers/Microsoft.Resources/tags/default`, each answered with `200`. A group's tags are the group's
   own, a resource's are read and written through the resource itself (a resource whose API has no `PATCH` answers
-  its own error), and a subscription's are echoed on `GET /subscriptions/{sub}`. `tagNames` lists every tag name in
+  its own error), and a subscription's are echoed on `GET /subscriptions/{sub}` and persist with the subscription in
+  the directory store, as its predefined tag names do. `tagNames` lists every tag name in
   use or predefined with its values and usage counts, and adds and deletes predefined names and values. Deleting a
   name still in use, the reserved `microsoft`, `azure` and `windows` prefixes and the 50-tag limit are not enforced
 - **Resource listing**: `GET /subscriptions/{sub}/resources` and
@@ -598,7 +600,8 @@ servers is not publicly documented either; `409` is the likeliest.
   sent and not validated unless `location-normalize` or `strict-locations` is on (see
   [Resource locations](#resource-locations)).
 - **ARM state is in-memory**: resource groups and the ARM shells do not persist across restarts; only
-  the tenant and subscription directory follows `storage.mode`, and resource groups too under
+  the tenant and subscription directory follows `storage.mode` (with subscription tags and predefined tag
+  names), and resource groups too under
   `resource-group-semantics`.
 - **Resource-group deletion does not cascade by default**: deleting a group leaves resources created
   under it behind (they still appear in `GET .../resources`, so Terraform's

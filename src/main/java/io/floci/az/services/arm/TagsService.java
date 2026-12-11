@@ -3,7 +3,6 @@ package io.floci.az.services.arm;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmPaths;
@@ -22,7 +21,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -31,7 +29,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,11 +40,12 @@ import java.util.regex.Pattern;
  *
  * <p>The tags of a scope are the scope's own: a resource group's are the group's, a resource's are read and written
  * through the resource's handler (an internal {@code GET}, {@code PATCH {"tags": ...}} and {@code GET} read back),
- * so the tags API and the resource never disagree. A subscription's are kept here and echoed on the subscription.
+ * so the tags API and the resource never disagree. A subscription's, and its predefined tag names, are kept in the
+ * {@link SubscriptionTagStore}, which persists them with the subscription, and are echoed on the subscription.
  * Every write answers 200 synchronously, which the spec allows and every recorded Azure answer shows.
  */
 @ApplicationScoped
-public class TagsService implements Resettable {
+public class TagsService {
 
     private static final Logger LOG = Logger.getLogger(TagsService.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -68,11 +66,8 @@ public class TagsService implements Resettable {
     private final ArmTypeRegistry types;
     private final Instance<ArmRouter> router;
 
-    /** Subscription tags, keyed by the lowercased subscription id. */
-    private final Map<String, Map<String, String>> subscriptionTags = new ConcurrentHashMap<>();
-
-    /** Predefined tag names and their predefined values, keyed by the lowercased subscription id. */
-    private final Map<String, PredefinedTags> predefined = new ConcurrentHashMap<>();
+    /** The subscription's own tags and predefined tag names, which persist with the subscription. */
+    private final SubscriptionTagStore subscriptionTags;
 
     /**
      * Locks that make a tags write one read, change and write: two merges at one scope at once must not both start
@@ -82,11 +77,12 @@ public class TagsService implements Resettable {
 
     @Inject
     public TagsService(ResourceGroups groups, AzureDirectory directory, ArmTypeRegistry types,
-                       Instance<ArmRouter> router) {
+                       Instance<ArmRouter> router, SubscriptionTagStore subscriptionTags) {
         this.groups = groups;
         this.directory = directory;
         this.types = types;
         this.router = router;
+        this.subscriptionTags = subscriptionTags;
     }
 
     /** True for {@code {scope}/providers/Microsoft.Resources/tags/default}: the provider route's guard. */
@@ -104,13 +100,7 @@ public class TagsService implements Resettable {
 
     /** The tags of a subscription, or an empty map; echoed on the subscription's body. */
     public Map<String, String> subscriptionTags(String subscriptionId) {
-        return subscriptionTags.getOrDefault(subscriptionId.toLowerCase(Locale.ROOT), Map.of());
-    }
-
-    @Override
-    public void clear() {
-        subscriptionTags.clear();
-        predefined.clear();
+        return subscriptionTags.tags(subscriptionId);
     }
 
     // ── Tags at a scope ──────────────────────────────────────────────────────
@@ -264,12 +254,7 @@ public class TagsService implements Resettable {
 
         @Override
         public Optional<Response> write(Map<String, String> tags) {
-            String key = subscriptionId.toLowerCase(Locale.ROOT);
-            if (tags.isEmpty()) {
-                subscriptionTags.remove(key);
-            } else {
-                subscriptionTags.put(key, Collections.unmodifiableMap(new LinkedHashMap<>(tags)));
-            }
+            subscriptionTags.setTags(subscriptionId, tags);
             return Optional.empty();
         }
 
@@ -403,55 +388,54 @@ public class TagsService implements Resettable {
         if (directory.subscription(subscriptionId).isEmpty()) {
             return ArmErrors.subscriptionNotFound(subscriptionId);
         }
-        PredefinedTags names = predefined.computeIfAbsent(subscriptionId.toLowerCase(Locale.ROOT),
-            key -> new PredefinedTags());
         if (name == null) {
             return "GET".equals(method)
-                ? Response.ok(Map.of("value", summary(subscriptionId, names, inUse.get()))).build()
+                ? Response.ok(Map.of("value", summary(subscriptionId, inUse.get()))).build()
                 : Response.status(405).build();
         }
         if (value == null) {
             return switch (method) {
                 case "PUT" -> {
                     Usage usage = usage(subscriptionId, inUse.get());
-                    boolean created = names.addName(name) && usage.count(name) == 0;
+                    boolean created = subscriptionTags.addName(subscriptionId, name) && usage.count(name) == 0;
                     yield Response.status(created ? 201 : 200)
-                        .entity(tagDetails(subscriptionId, names.spelling(name), usage, names))
+                        .entity(tagDetails(subscriptionId, subscriptionTags.spelling(subscriptionId, name), usage))
                         .build();
                 }
-                case "DELETE" -> Response.status(names.removeName(name) ? 200 : 204).build();
+                case "DELETE" -> Response.status(subscriptionTags.removeName(subscriptionId, name) ? 200 : 204).build();
                 default -> Response.status(405).build();
             };
         }
         return switch (method) {
             case "PUT" -> {
-                boolean created = names.addValue(name, value);
+                boolean created = subscriptionTags.addValue(subscriptionId, name, value);
                 Usage usage = usage(subscriptionId, inUse.get());
                 yield Response.status(created ? 201 : 200)
-                    .entity(tagValue(subscriptionId, names.spelling(name), value, usage.count(name, value)))
+                    .entity(tagValue(subscriptionId, subscriptionTags.spelling(subscriptionId, name), value,
+                        usage.count(name, value)))
                     .build();
             }
-            case "DELETE" -> Response.status(names.removeValue(name, value) ? 200 : 204).build();
+            case "DELETE" -> Response.status(subscriptionTags.removeValue(subscriptionId, name, value) ? 200 : 204)
+                .build();
             default -> Response.status(405).build();
         };
     }
 
     /** Every tag name in use or predefined, with its values and usage counts, predefined names first. */
-    private List<Map<String, Object>> summary(String subscriptionId, PredefinedTags names,
-                                              List<Map<String, Object>> resources) {
+    private List<Map<String, Object>> summary(String subscriptionId, List<Map<String, Object>> resources) {
         Usage usage = usage(subscriptionId, resources);
         Map<String, String> spellings = new LinkedHashMap<>();
-        names.names().forEach(name -> spellings.putIfAbsent(name.toLowerCase(Locale.ROOT), name));
+        subscriptionTags.names(subscriptionId)
+            .forEach(name -> spellings.putIfAbsent(name.toLowerCase(Locale.ROOT), name));
         usage.names().forEach(name -> spellings.putIfAbsent(name.toLowerCase(Locale.ROOT), name));
         List<Map<String, Object>> value = new ArrayList<>();
-        spellings.values().forEach(name -> value.add(tagDetails(subscriptionId, name, usage, names)));
+        spellings.values().forEach(name -> value.add(tagDetails(subscriptionId, name, usage)));
         return value;
     }
 
-    private static Map<String, Object> tagDetails(String subscriptionId, String name, Usage usage,
-                                                  PredefinedTags names) {
+    private Map<String, Object> tagDetails(String subscriptionId, String name, Usage usage) {
         Map<String, String> values = new LinkedHashMap<>();
-        names.values(name).forEach(value -> values.putIfAbsent(value, value));
+        subscriptionTags.values(subscriptionId, name).forEach(value -> values.putIfAbsent(value, value));
         usage.values(name).forEach(value -> values.putIfAbsent(value, value));
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("id", tagNameId(subscriptionId, name));
@@ -531,55 +515,6 @@ public class TagsService implements Resettable {
 
         int count(String name, String value) {
             return valueCounts.getOrDefault(name.toLowerCase(Locale.ROOT), Map.of()).getOrDefault(value, 0);
-        }
-    }
-
-    /** One subscription's predefined tag names, case-insensitive, each with its predefined values. */
-    private static final class PredefinedTags {
-        private final Map<String, String> spellings = new LinkedHashMap<>();
-        private final Map<String, List<String>> values = new LinkedHashMap<>();
-
-        synchronized boolean addName(String name) {
-            String key = name.toLowerCase(Locale.ROOT);
-            if (spellings.containsKey(key)) {
-                return false;
-            }
-            spellings.put(key, name);
-            values.put(key, new ArrayList<>());
-            return true;
-        }
-
-        synchronized boolean removeName(String name) {
-            String key = name.toLowerCase(Locale.ROOT);
-            values.remove(key);
-            return spellings.remove(key) != null;
-        }
-
-        synchronized boolean addValue(String name, String value) {
-            addName(name);
-            List<String> known = values.get(name.toLowerCase(Locale.ROOT));
-            if (known.contains(value)) {
-                return false;
-            }
-            known.add(value);
-            return true;
-        }
-
-        synchronized boolean removeValue(String name, String value) {
-            List<String> known = values.get(name.toLowerCase(Locale.ROOT));
-            return known != null && known.remove(value);
-        }
-
-        synchronized String spelling(String name) {
-            return spellings.getOrDefault(name.toLowerCase(Locale.ROOT), name);
-        }
-
-        synchronized List<String> names() {
-            return List.copyOf(spellings.values());
-        }
-
-        synchronized List<String> values(String name) {
-            return List.copyOf(values.getOrDefault(name.toLowerCase(Locale.ROOT), List.of()));
         }
     }
 
