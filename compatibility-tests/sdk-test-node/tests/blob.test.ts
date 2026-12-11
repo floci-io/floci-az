@@ -130,6 +130,40 @@ test("blob conditional download: rejects wrong etag", async () => {
   await client.deleteContainer(name);
 });
 
+test("list blobs with includeSnapshots and includeMetadata returns snapshots oldest to newest before base blob", async () => {
+  const name = containerName();
+  const { containerClient } = await client.createContainer(name);
+  const blob = containerClient.getBlockBlobClient("legal/terms.html");
+
+  await blob.upload(Buffer.from("v1"), 2, { metadata: { version: "1.0" } });
+  const snap1 = (await blob.createSnapshot()).snapshot!;
+
+  await blob.upload(Buffer.from("v2-updated"), 10, { metadata: { version: "2.0" } });
+  const snap2 = (await blob.createSnapshot()).snapshot!;
+
+  await blob.upload(Buffer.from("v3-live"), 7, { metadata: { version: "3.0" } });
+
+  const items = [];
+  for await (const item of containerClient.listBlobsFlat({
+    prefix: "legal/terms.html",
+    includeSnapshots: true,
+    includeMetadata: true,
+  })) {
+    items.push(item);
+  }
+
+  expect(items).toHaveLength(3);
+  expect(items[0].name).toBe("legal/terms.html");
+  expect(items[0].snapshot).toBe(snap1);
+  expect(items[0].metadata).toMatchObject({ version: "1.0" });
+  expect(items[1].snapshot).toBe(snap2);
+  expect(items[1].metadata).toMatchObject({ version: "2.0" });
+  expect(items[2].snapshot).toBeUndefined();
+  expect(items[2].metadata).toMatchObject({ version: "3.0" });
+
+  await client.deleteContainer(name);
+});
+
 // --- Error cases ---
 
 test("download missing blob → 404 BlobNotFound", async () => {
