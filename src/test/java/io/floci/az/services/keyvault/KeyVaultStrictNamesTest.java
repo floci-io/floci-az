@@ -40,10 +40,10 @@ class KeyVaultStrictNamesTest {
     @Test
     void namesInsideTheRuleAreCreated() {
         given().contentType("application/json").body(VAULT_BODY).when().put(BASE + "vaults/my-Vault-1" + API)
-            .then().statusCode(200);
+            .then().statusCode(201);
         given().contentType("application/json").body(VAULT_BODY).when()
             .put(BASE + "vaults/a23456789012345678901234" + API)
-            .then().statusCode(200);
+            .then().statusCode(201);
         given().contentType("application/json").body(HSM_BODY).when().put(BASE + "managedHSMs/my-hsm-1" + API)
             .then().statusCode(200);
     }

@@ -58,7 +58,7 @@ class ResourceGroupDeleteOverrideTest {
         json("{\"location\":\"eastus\"}").when().put(group("rg-kv") + API).then().statusCode(201);
         json("{\"location\":\"eastus\",\"properties\":{\"accessPolicies\":[]}}")
             .when().put(group("rg-kv") + "/providers/Microsoft.KeyVault/vaults/kv-cascade" + keyVaultApi)
-            .then().statusCode(200);
+            .then().statusCode(201);
 
         given().when().delete(group("rg-kv") + API).then().statusCode(202);
 
