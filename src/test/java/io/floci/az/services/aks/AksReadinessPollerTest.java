@@ -59,8 +59,9 @@ class AksReadinessPollerTest {
             }
             if (blockedInstance.compareAndSet(null, cluster.getInstanceId())) {
                 blocked.countDown();
-                assertTrue(release.await(30, TimeUnit.SECONDS), "the test never released the poller");
-                return true;
+                // No assertion here: this runs on the poller's thread, where an AssertionError would cancel the
+                // fixed-rate task for every later test. A timeout leaves the cluster Creating, which the test sees.
+                return release.await(30, TimeUnit.SECONDS);
             }
             if (blockedInstance.get().equals(cluster.getInstanceId())) {
                 return true;
@@ -157,6 +158,7 @@ class AksReadinessPollerTest {
         }
 
         assertEquals("Creating", state());
+        assertEquals(0, laterPass.getCount(), "the poller never checked the new cluster after the blocked pass");
         given().contentType("application/json")
             .post(CLUSTER + "/listClusterAdminCredential" + API)
             .then().statusCode(409);
