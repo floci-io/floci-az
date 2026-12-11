@@ -33,8 +33,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.temporal.ChronoField;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,6 +69,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final Logger LOGGER = Logger.getLogger(BlobServiceHandler.class);
     private static final DateTimeFormatter RFC1123_DATE_TIME = DateTimeFormatter
             .ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+            .withZone(ZoneId.of("GMT"));
+    /**
+     * RFC 850's obsolete HTTP-date, {@code Sunday, 06-Nov-94 08:49:37 GMT}, which a recipient must accept
+     * (RFC 9110 5.6.7). A two-digit year more than 50 years ahead is the most recent past year with those digits.
+     */
+    private static final DateTimeFormatter RFC850_DATE_TIME = new DateTimeFormatterBuilder()
+            .appendPattern("EEEE, dd-MMM-")
+            .appendValueReduced(ChronoField.YEAR, 2, 2, LocalDate.now(ZoneOffset.UTC).minusYears(49))
+            .appendPattern(" HH:mm:ss 'GMT'")
+            .toFormatter(Locale.US)
+            .withZone(ZoneId.of("GMT"));
+    /** ANSI C's {@code asctime()} HTTP-date, {@code Sun Nov  6 08:49:37 1994}, also obsolete and also accepted. */
+    private static final DateTimeFormatter ASCTIME_DATE_TIME = DateTimeFormatter
+            .ofPattern("EEE MMM ppd HH:mm:ss yyyy", Locale.US)
             .withZone(ZoneId.of("GMT"));
 
     private static final String NS_PREFIX  = "__ns__:";
@@ -1120,16 +1138,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
     }
 
+    /** A conditional date in any of the three HTTP-date forms (RFC 9110 5.6.7), empty when it is in none. */
     private static Optional<Instant> httpDate(String value) {
         if (value == null) {
             return Optional.empty();
         }
-        try {
-            return Optional.of(Instant.from(RFC1123_DATE_TIME.parse(value.trim())));
-        } catch (DateTimeException ignored) {
-            // An unparseable conditional date is not a condition (RFC 9110 13.1.3), so the request proceeds.
-            return Optional.empty();
+        String trimmed = value.trim();
+        for (DateTimeFormatter format : List.of(RFC1123_DATE_TIME, RFC850_DATE_TIME, ASCTIME_DATE_TIME)) {
+            try {
+                return Optional.of(Instant.from(format.parse(trimmed)));
+            } catch (DateTimeException ignored) {
+                // Not this form; the next one is tried.
+            }
         }
+        // An unparseable conditional date is not a condition (RFC 9110 13.1.3), so the request proceeds.
+        return Optional.empty();
     }
 
     private static Response cannotVerifyCopySource(int status, String message) {
@@ -2353,7 +2376,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     }
                 }
 
-                Response conditionFailure = validateBlobConditions(request, existing);
+                // Path_AppendData declares no conditional header, so it keeps the ETag and tag checks it had and
+                // takes on none of the write date and combination rules.
+                Response conditionFailure = validateEtagAndTagConditions(request, existing);
                 if (conditionFailure != null) {
                     return conditionFailure;
                 }
@@ -2639,7 +2664,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateBlobConditions(request, object);
+        Response conditionFailure = validateEtagAndTagConditions(request, object);
         if (conditionFailure != null) {
             return conditionFailure;
         }
@@ -3204,7 +3229,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateBlobConditions(request, object);
+        Response conditionFailure = validateEtagAndTagConditions(request, object);
         if (conditionFailure != null) {
             return conditionFailure;
         }
@@ -4008,6 +4033,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 List<String> committedMeta = new ArrayList<>(entries.size()); // "base64id:size"
                 Optional<StoredObject> existing = store.get(
                         objKey(request.accountName(), containerName, blobName));
+                // The commit is the write, so it takes Put Blob's destination checks: the conditions, the lease,
+                // then 409 BlobAlreadyExists for a create-only (If-None-Match: *) commit over an existing blob.
+                Response destinationFailure = validateBlobDestination(request, containerName, blobName, existing);
+                if (destinationFailure != null) {
+                    return destinationFailure;
+                }
                 Map<String, int[]> committedRanges = committedBlockRanges(existing);
                 String existingCustomerProvidedKeySha256 = existing.map(StoredObject::metadata)
                         .map(metadata -> metadata.get(CUSTOMER_PROVIDED_KEY_SHA256))
@@ -4092,12 +4123,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 for (byte[] chunk : chunks) {
                     System.arraycopy(chunk, 0, assembled, offset, chunk.length);
                     offset += chunk.length;
-                }
-
-                Response leaseFailure = leaseService.validateWrite(request,
-                        objKey(request.accountName(), containerName, blobName));
-                if (leaseFailure != null) {
-                    return leaseFailure;
                 }
 
                 // Build blob metadata
@@ -4649,19 +4674,84 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .anyMatch(value::equalsIgnoreCase);
     }
 
+    /**
+     * The conditions of a write: {@code If-Match}, {@code If-None-Match}, the two dates, then {@code x-ms-if-tags}.
+     * A condition that is not met answers 412 ConditionNotMet.
+     */
     private static Response validateBlobConditions(AzureRequest request, Optional<StoredObject> object) {
-        String ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH);
-        if (ifMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifMatch, etag)).isEmpty()) {
-            return new AzureErrorResponse("ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
-                    .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+        Response combination = validateConditionCombination(request);
+        if (combination != null) {
+            return combination;
         }
-
-        String ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH);
-        if (ifNoneMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifNoneMatch, etag)).isPresent()) {
-            return new AzureErrorResponse("ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
-                    .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+        Response etagFailure = validateEtagConditions(request, object);
+        if (etagFailure != null) {
+            return etagFailure;
+        }
+        // An ETag condition that holds decides the request: If-Match is evaluated in place of If-Unmodified-Since,
+        // and If-None-Match in place of If-Modified-Since, as Azurite's write validator does.
+        boolean etagDecides = request.headers().getHeaderString(HttpHeaders.IF_MATCH) != null
+                || request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH) != null;
+        if (!etagDecides && object.isPresent() && !dateConditionsMet(request, object.get())) {
+            return conditionNotMet();
         }
         return validateIfTags(request, object);
+    }
+
+    /**
+     * The combinations a write accepts: at most two of the four conditional headers, and two only as
+     * {@code If-Match} with {@code If-Unmodified-Since} or {@code If-None-Match} with {@code If-Modified-Since}.
+     * Any other is {@code 400 MultipleConditionHeadersNotSupported}, as in Azurite's write validator.
+     */
+    private static Response validateConditionCombination(AzureRequest request) {
+        boolean ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH) != null;
+        boolean ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH) != null;
+        boolean ifModifiedSince = request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE) != null;
+        boolean ifUnmodifiedSince = request.headers().getHeaderString(HttpHeaders.IF_UNMODIFIED_SINCE) != null;
+        int present = (ifMatch ? 1 : 0) + (ifNoneMatch ? 1 : 0) + (ifModifiedSince ? 1 : 0) + (ifUnmodifiedSince ? 1 : 0);
+        boolean allowed = present < 2 || present == 2 && ifNoneMatch == ifModifiedSince;
+        return allowed ? null : new AzureErrorResponse("MultipleConditionHeadersNotSupported",
+                "Multiple condition headers are not supported.").toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
+    /**
+     * The ETags and {@code x-ms-if-tags}, without the dates: what Get Blob and Get Blob Properties evaluate today (a
+     * read answers a failed {@code If-Modified-Since} with 304, not the 412 of a write), and Data Lake Append Data,
+     * whose operation declares no conditional header.
+     */
+    private static Response validateEtagAndTagConditions(AzureRequest request, Optional<StoredObject> object) {
+        Response etagFailure = validateEtagConditions(request, object);
+        return etagFailure != null ? etagFailure : validateIfTags(request, object);
+    }
+
+    private static Response validateEtagConditions(AzureRequest request, Optional<StoredObject> object) {
+        String ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH);
+        if (ifMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifMatch, etag)).isEmpty()) {
+            return conditionNotMet();
+        }
+        String ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH);
+        if (ifNoneMatch != null && object.map(StoredObject::etag).filter(etag -> etagMatches(ifNoneMatch, etag)).isPresent()) {
+            return conditionNotMet();
+        }
+        return null;
+    }
+
+    private static Response conditionNotMet() {
+        return new AzureErrorResponse("ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
+                .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+    }
+
+    /**
+     * {@code If-Modified-Since} and {@code If-Unmodified-Since} on a write, against the blob's {@code Last-Modified}
+     * to the second, the precision it is served with. As in Azurite, a blob that does not exist yet has no date to
+     * test, and a date that does not parse is not a condition.
+     */
+    private static boolean dateConditionsMet(AzureRequest request, StoredObject object) {
+        Instant lastModified = object.lastModified().truncatedTo(ChronoUnit.SECONDS);
+        Optional<Instant> ifModifiedSince = httpDate(request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE));
+        Optional<Instant> ifUnmodifiedSince =
+                httpDate(request.headers().getHeaderString(HttpHeaders.IF_UNMODIFIED_SINCE));
+        return ifModifiedSince.map(lastModified::isAfter).orElse(true)
+                && ifUnmodifiedSince.map(since -> !lastModified.isAfter(since)).orElse(true);
     }
 
     /**
