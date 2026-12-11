@@ -24,7 +24,8 @@ import java.util.function.Predicate;
  * {@code GET /subscriptions/{sub}/providers/Microsoft.Insights/eventtypes/management/values}: the Activity
  * Logs list operation, and its tenant ({@code /providers/Microsoft.Insights/eventtypes/management/values}) and
  * management-group ({@code /providers/Microsoft.Management/managementGroups/{id}/providers/...}) forms, which
- * list the entries generated outside any subscription, with its {@code $filter} grammar, {@code $select} projection and {@code nextLink}
+ * list the entries generated outside any subscription, with its {@code $filter} grammar (optional on the tenant
+ * list), {@code $select} projection and {@code nextLink}
  * paging through an opaque {@code $skiptoken} that names the entry the previous page ended on, so a
  * page stays stable while writes keep adding entries. Errors use this API's own flat {@code ErrorResponse}
  * ({@code {"code": ..., "message": ...}}), not ARM's {@code error} wrapper.
@@ -63,9 +64,12 @@ public class ActivityLogEndpoint {
             return error(405, "MethodNotAllowed",
                 "The requested resource does not support http method '" + req.method() + "'.");
         }
+        String rawFilter = req.queryParams().get("$filter");
         Predicate<ActivityLogEvent> filter;
         try {
-            filter = ActivityLogFilter.parse(req.queryParams().get("$filter"));
+            // TenantActivityLogs_List declares $filter optional and answers without one; the other lists require it.
+            filter = scope.isTenant() && (rawFilter == null || rawFilter.isBlank())
+                ? event -> true : ActivityLogFilter.parse(rawFilter);
         } catch (ActivityLogFilter.InvalidFilterException e) {
             return error(400, "BadRequest", e.getMessage());
         }

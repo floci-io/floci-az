@@ -59,6 +59,11 @@ public record ActivityLogScope(String subscriptionId, String managementGroupId, 
         return directory.tenant(tokenTenantId).map(Tenant::id).orElse(directory.defaultTenantId());
     }
 
+    /** Whether this is the tenant's log, neither a subscription's nor a management group's. */
+    boolean isTenant() {
+        return subscriptionId == null && managementGroupId == null;
+    }
+
     /** This scope, restricted to {@code tenantId}'s entries. */
     ActivityLogScope ofTenant(String tenantId) {
         return new ActivityLogScope(subscriptionId, managementGroupId, tenantId);

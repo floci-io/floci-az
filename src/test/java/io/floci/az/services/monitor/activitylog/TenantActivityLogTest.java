@@ -128,6 +128,22 @@ class TenantActivityLogTest {
     }
 
     @Test
+    void theTenantListAnswersWithoutAFilterWhereTheSubscriptionListRequiresOne() {
+        put(MG, "2021-04-01", "{\"properties\": {\"displayName\": \"Audit\"}}");
+        put(ROOT_ASSIGNMENT, "2022-04-01", assignment(EntraStore.DEV_SP_OBJECT_ID));
+
+        JsonPath log = given().queryParam("api-version", "2015-04-01")
+                .when().get(TENANT_LOGS).then().statusCode(200).extract().jsonPath();
+        assertEquals(4, log.getList("value").size(), "every tenant entry: " + log.getList("value.operationName.value"));
+        assertEquals(ROOT_ASSIGNMENT, log.getString("value[0].resourceId"));
+        assertEquals("Microsoft.Authorization/roleAssignments/write", log.getString("value[0].authorization.action"));
+        assertEquals(EntraStore.DEV_SP_OBJECT_ID, log.getString("value[0].caller"));
+
+        given().queryParam("api-version", "2015-04-01")
+                .when().get(SUB_LOGS).then().statusCode(400).body("code", equalTo("BadRequest"));
+    }
+
+    @Test
     void aWriteWithoutATokenIsTheDefaultTenants() {
         given().contentType("application/json").body("{\"properties\": {\"displayName\": \"Audit\"}}")
                 .when().put(MG + "?api-version=2021-04-01").then().statusCode(isOneOf(200, 201, 202));
