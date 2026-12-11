@@ -3,7 +3,7 @@ package io.floci.az.services.search;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -96,7 +96,7 @@ public class SearchAnalyze {
             // Only the definition is read under the index's lock: the analysis itself does not touch the index.
             Prepared prepared = sync.locked(cloud, service, index, () -> {
                 Map<String, Object> definition = indexes.find(cloud, service, index)
-                        .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                        .orElseThrow(() -> Refused.indexNotFound(service, index));
                 refuseUnknownNames(request, definition);
                 if (request.normalizer() != null) {
                     return new Prepared(normalized(request, definition), null, null);
@@ -185,14 +185,14 @@ public class SearchAnalyze {
         try {
             engine = sync.available();
         } catch (SearchIndexSync.Unavailable e) {
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, e.getMessage()));
+            throw Refused.error(503, UNAVAILABLE, e.getMessage());
         }
         String type = typeName(analyzer);
         try {
             return tokens(analyzeIn(engine, type, analyzer, files, text), type);
         } catch (SearchSolrClient.SolrUnreachable e) {
             sync.lost(engine);
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar stopped answering."));
+            throw Refused.error(503, UNAVAILABLE, "The Solr sidecar stopped answering.");
         } catch (SearchSolrClient.SolrError e) {
             if (e.status() == 400) {
                 // Options Lucene refuses that the index's checks let through.
@@ -200,7 +200,7 @@ public class SearchAnalyze {
             }
             LOG.warnv("Search: Solr answered {0} to an analysis in index {1}: {2}", e.status(), index,
                     e.getMessage());
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar could not run the analysis."));
+            throw Refused.error(503, UNAVAILABLE, "The Solr sidecar could not run the analysis.");
         }
     }
 
@@ -304,7 +304,7 @@ public class SearchAnalyze {
             return null;
         }
         if (!(value instanceof String text)) {
-            throw new Refused(SearchErrors.cannotConvert(value, "Edm.String"));
+            throw Refused.cannotConvert(value, "Edm.String");
         }
         return text;
     }
@@ -325,6 +325,6 @@ public class SearchAnalyze {
     }
 
     private static Refused refuse(String detail) {
-        return new Refused(SearchErrors.invalid(detail));
+        return Refused.invalid(detail);
     }
 }

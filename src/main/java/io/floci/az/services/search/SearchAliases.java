@@ -4,6 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -13,10 +14,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -107,7 +105,7 @@ public class SearchAliases {
                 case "DELETE" -> delete(req, cloud, service, alias.get());
                 default -> SearchErrors.methodNotAllowed();
             };
-        } catch (SearchDocuments.Refused refused) {
+        } catch (Refused refused) {
             return refused.response();
         } catch (ArmJson.InvalidBodyException e) {
             return SearchErrors.invalid("The request body is not a valid JSON object.");
@@ -139,14 +137,14 @@ public class SearchAliases {
     private Response createOrUpdate(AzureRequest req, String cloud, String service, String name, String serviceUrl) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
         if (body.get("name") instanceof String sent && !sent.equals(name)) {
-            throw new SearchDocuments.Refused(SearchErrors.error(400, "400", "The alias name '" + sent
-                    + "' in the request payload does not match the name '" + name + "' in the request URL."));
+            throw Refused.error(400, "400", "The alias name '" + sent
+                    + "' in the request payload does not match the name '" + name + "' in the request URL.");
         }
         Map<String, Object> named = new LinkedHashMap<>(body);
         named.put("name", name);
         synchronized (indexes.writeLock()) {
             Optional<Alias> existing = read(cloud, service, name);
-            if (SearchIndexes.conditionsFail(req, existing.map(Alias::etag))) {
+            if (SearchEntities.conditionsFail(req, existing.map(Alias::etag))) {
                 return SearchErrors.preconditionFailed();
             }
             Alias alias = checked(named, cloud, service);
@@ -165,12 +163,10 @@ public class SearchAliases {
      */
     private Response delete(AzureRequest req, String cloud, String service, String name) {
         synchronized (indexes.writeLock()) {
-            Optional<Alias> existing = read(cloud, service, name);
-            if (existing.isEmpty() && req.headers().getHeaderString("If-Match") == null) {
-                return notFound(service, name, "delete");
-            }
-            if (SearchIndexes.conditionsFail(req, existing.map(Alias::etag))) {
-                return SearchErrors.preconditionFailed();
+            Optional<Response> refused = SearchEntities.refuseDelete(req, read(cloud, service, name).map(Alias::etag),
+                    () -> notFound(service, name, "delete"));
+            if (refused.isPresent()) {
+                return refused.get();
             }
             storage.delete(key(cloud, service, name));
         }
@@ -180,14 +176,10 @@ public class SearchAliases {
 
     /** {@code Aliases_List}: every alias, by name. */
     private Response list(String cloud, String service, String serviceUrl) {
-        List<Map<String, Object>> value = new ArrayList<>();
         String prefix = prefix(cloud, service);
-        storage.scan(key -> key.startsWith(prefix)).stream().map(SearchAliases::decode)
-                .sorted(Comparator.comparing(Alias::name)).forEach(alias -> value.add(entity(alias)));
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put(CONTEXT, serviceUrl + "/$metadata#aliases");
-        body.put("value", value);
-        return SearchErrors.json(200, body).build();
+        return SearchEntities.listing(serviceUrl, "aliases", Optional.empty(),
+                storage.scan(key -> key.startsWith(prefix)).stream().map(SearchAliases::decode)
+                        .sorted(Comparator.comparing(Alias::name)).map(SearchAliases::entity));
     }
 
     // ── For the router and the indexes ───────────────────────────────────────
@@ -231,24 +223,24 @@ public class SearchAliases {
      */
     private Alias checked(Map<String, Object> body, String cloud, String service) {
         if (body.get("name") != null && !(body.get("name") instanceof String)) {
-            throw new SearchDocuments.Refused(SearchErrors.cannotConvert(body.get("name"), "Edm.String"));
+            throw Refused.cannotConvert(body.get("name"), "Edm.String");
         }
         if (!(body.get("name") instanceof String name) || name.isEmpty()) {
-            throw new SearchDocuments.Refused(SearchErrors.invalid("The alias needs a 'name'."));
+            throw Refused.invalid("The alias needs a 'name'.");
         }
         if (name.length() > MAX_NAME_LENGTH || !NAME.matcher(name).matches()) {
             String rule = "Index alias name must only contain lowercase letters, digits or dashes, cannot start or end"
                     + " with dashes and is limited to " + MAX_NAME_LENGTH + " characters.";
-            throw new SearchDocuments.Refused(SearchErrors.error(400, "InvalidName", SearchErrors.INVALID_PREFIX
-                    + "alias : " + rule, "InvalidIndexAliasName", rule + " Parameters: alias"));
+            throw Refused.error(400, "InvalidName", SearchErrors.INVALID_PREFIX
+                    + "alias : " + rule, "InvalidIndexAliasName", rule + " Parameters: alias");
         }
         if (!(body.get("indexes") instanceof List<?> named) || named.isEmpty()) {
-            throw new SearchDocuments.Refused(SearchErrors.invalid("The alias needs 'indexes', a list of one index"
-                    + " name."));
+            throw Refused.invalid("The alias needs 'indexes', a list of one index"
+                    + " name.");
         }
         for (Object index : named) {
             if (!(index instanceof String)) {
-                throw new SearchDocuments.Refused(SearchErrors.cannotConvert(index, "Edm.String"));
+                throw Refused.cannotConvert(index, "Edm.String");
             }
         }
         if (named.size() > 1) {
@@ -263,10 +255,10 @@ public class SearchAliases {
         return new Alias(name, index, SearchIndexes.newEtag());
     }
 
-    private static SearchDocuments.Refused invalidMapping(String detail) {
-        return new SearchDocuments.Refused(SearchErrors.error(400, "InvalidRequestParameter",
+    private static Refused invalidMapping(String detail) {
+        return Refused.error(400, "InvalidRequestParameter",
                 "Index alias was not valid for creation.", "InvalidIndexAliasMapping",
-                detail + " Learn more at " + LEARN + "create-or-update"));
+                detail + " Learn more at " + LEARN + "create-or-update");
     }
 
     /** The recorded {@code 404} of a missing alias, which names the operation's page on Learn. */
@@ -331,11 +323,8 @@ public class SearchAliases {
 
     /** {@code 201}, with a {@code Location} that carries the api-version of the request, as recorded. */
     private static Response created(Alias alias, AzureRequest req, String serviceUrl) {
-        String location = serviceUrl + "/aliases('" + alias.name() + "')";
-        String apiVersion = req.queryParams().get("api-version");
-        if (apiVersion != null) {
-            location += "?api-version=" + URLEncoder.encode(apiVersion, StandardCharsets.UTF_8);
-        }
+        String location = SearchEntities.location(serviceUrl, "aliases", alias.name(),
+                req.queryParams().get("api-version"));
         return answer(201, alias, serviceUrl).header("Location", location).build();
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.services.search.SearchErrors.Refused;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -53,7 +54,7 @@ final class SearchIndexerMappings {
      * none is sent, as recorded) and {@code mappingFunction} ({@code null} when none is sent, as recorded).
      */
     static Map<String, Object> normalise(Object sent, boolean output) {
-        Map<String, Object> mapping = SearchDataSources.map(sent);
+        Map<String, Object> mapping = SearchJson.map(sent);
         if (!(mapping.get("sourceFieldName") instanceof String source) || source.isBlank()) {
             throw SearchDataSources.refuse("Each field mapping needs a 'sourceFieldName'.");
         }
@@ -62,7 +63,7 @@ final class SearchIndexerMappings {
         Object target = mapping.get("targetFieldName");
         stored.put("targetFieldName", target instanceof String text && !text.isBlank() ? text
                 : output ? lastSegment(source) : source);
-        Map<String, Object> function = SearchDataSources.object(mapping, "mappingFunction");
+        Map<String, Object> function = SearchJson.object(mapping, "mappingFunction");
         if (function != null) {
             if (!(function.get("name") instanceof String name) || !FUNCTIONS.contains(name)) {
                 throw SearchDataSources.refuse("The field mapping function '" + function.get("name")
@@ -93,7 +94,7 @@ final class SearchIndexerMappings {
         if (!(mapping.get("mappingFunction") instanceof Map<?, ?> function) || value == null) {
             return value;
         }
-        Map<String, Object> parameters = SearchDataSources.map(function.get("parameters"));
+        Map<String, Object> parameters = SearchJson.map(function.get("parameters"));
         String name = String.valueOf(function.get("name"));
         if (value instanceof List<?> list && !JSON_ARRAY_TO_STRINGS.equals(name)) {
             List<Object> each = new ArrayList<>();

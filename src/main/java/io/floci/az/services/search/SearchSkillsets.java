@@ -2,7 +2,7 @@ package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
 import io.floci.az.services.search.SearchDataPlane.ApiVersion;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchResourceCrud.Entry;
 import io.floci.az.services.search.SearchResourceCrud.Scope;
 import io.floci.core.storage.StorageFactory;
@@ -10,7 +10,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -19,10 +18,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import static io.floci.az.services.search.SearchDataSources.map;
-import static io.floci.az.services.search.SearchDataSources.object;
 import static io.floci.az.services.search.SearchDataSources.refuse;
-import static io.floci.az.services.search.SearchDataSources.string;
+import static io.floci.az.services.search.SearchJson.map;
+import static io.floci.az.services.search.SearchJson.object;
+import static io.floci.az.services.search.SearchJson.string;
 
 /**
  * The skillsets of the search services: the {@code /skillsets} operations of the data-plane spec, and the preview's
@@ -161,7 +160,7 @@ public class SearchSkillsets {
                                                  Optional<Map<String, Object>> existing) {
         if (!(sent.get("skills") instanceof List<?> skills)) {
             throw sent.get("skills") == null ? refuse("The skillset needs 'skills'.")
-                    : new Refused(SearchErrors.invalid("'skills' must be an array."));
+                    : Refused.invalid("'skills' must be an array.");
         }
         List<Map<String, Object>> normalised = new ArrayList<>();
         Set<String> names = new HashSet<>();
@@ -193,7 +192,7 @@ public class SearchSkillsets {
 
     private static Map<String, Object> skill(Object sent, int position, String apiVersion) {
         if (!(sent instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.invalid("Each skill must be an object."));
+            throw Refused.invalid("Each skill must be an object.");
         }
         Map<String, Object> skill = map(sent);
         if (!(skill.get(ODATA_TYPE) instanceof String type)) {
@@ -202,7 +201,7 @@ public class SearchSkillsets {
         String shortType = type.startsWith(PREFIX) ? type.substring(PREFIX.length()) : null;
         List<String> own = shortType == null ? null : PROPERTIES.get(shortType);
         if (own == null) {
-            throw new Refused(SearchErrors.invalid("The skill type '" + type + "' is not known."));
+            throw Refused.invalid("The skill type '" + type + "' is not known.");
         }
         checkAvailable(shortType, apiVersion);
         Map<String, Object> stored = new LinkedHashMap<>();
@@ -274,14 +273,8 @@ public class SearchSkillsets {
 
     private static int whole(Map<String, Object> skill, String property) {
         Object value = skill.get(property);
-        if (value instanceof Number number) {
-            try {
-                return new BigDecimal(number.toString()).intValueExact();
-            } catch (ArithmeticException | NumberFormatException e) {
-                // Refused below.
-            }
-        }
-        throw new Refused(SearchErrors.cannotConvert(value, "Edm.Int32"));
+        return SearchJson.wholeInt32(value)
+                .orElseThrow(() -> Refused.cannotConvert(value, "Edm.Int32"));
     }
 
     private static void checkAvailable(String shortType, String apiVersion) {
@@ -289,14 +282,14 @@ public class SearchSkillsets {
         if (!SearchDataPlane.ApiVersion.since(apiVersion, availability.stableFrom(), availability.previewFrom())) {
             String first = availability.previewFrom() == null ? availability.stableFrom()
                     : availability.previewFrom() + "-Preview";
-            throw new Refused(SearchErrors.invalid("The requested API version does not support the resource"
-                    + " Microsoft.Skills." + shortType + ". Make sure to use API version beginning with " + first));
+            throw Refused.invalid("The requested API version does not support the resource"
+                    + " Microsoft.Skills." + shortType + ". Make sure to use API version beginning with " + first);
         }
         boolean preview = SearchDataPlane.ApiVersion.parse(apiVersion).preview();
         String until = preview ? availability.previewUntil() : availability.stableUntil();
         if (until != null && SearchDataPlane.ApiVersion.parse(apiVersion).date().compareTo(until) > 0) {
-            throw new Refused(SearchErrors.invalid("The requested API version does not support the resource"
-                    + " Microsoft.Skills." + shortType + ", which was retired; its V3 skill replaces it."));
+            throw Refused.invalid("The requested API version does not support the resource"
+                    + " Microsoft.Skills." + shortType + ", which was retired; its V3 skill replaces it.");
         }
     }
 

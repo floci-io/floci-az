@@ -1042,7 +1042,7 @@ floci-az:
         heap: 256m
         start-timeout-seconds: 120
       vectorizer:
-        mode: mock                   # proxy: text of azureOpenAI vectorizers to proxy-url
+        mode: mock                   # proxy: text of azureOpenAI vectorizers and embedding skills to proxy-url
         # proxy-url: http://localhost:11434/v1
         # proxy-api-key: ...
         # proxy-model: nomic-embed-text
@@ -1056,7 +1056,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_IMAGE` | `solr:10.1.0-slim` | Solr image of the sidecar |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_HEAP` | `256m` | Solr's JVM heap (`SOLR_HEAP`) |
 | `FLOCI_AZ_SERVICES_SEARCH_ENGINE_START_TIMEOUT_SECONDS` | `120` | How long a search waits for the sidecar to start, the image pull included |
-| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_MODE` | `mock` | `mock`: deterministic vectors from the text or the image's bytes. `proxy`: the text of an `azureOpenAI` vectorizer goes to `proxy-url`; images stay on the mock |
+| `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_MODE` | `mock` | `mock`: deterministic vectors from the text or the image's bytes. `proxy`: the text of an `azureOpenAI` vectorizer or an `AzureOpenAIEmbeddingSkill` goes to `proxy-url`; images stay on the mock |
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_URL` | unset | Base URL of an OpenAI-compatible API; floci-az posts to `{proxy-url}/embeddings` |
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_API_KEY` | unset | Sent as `Authorization: Bearer` |
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_PROXY_MODEL` | the vectorizer's `modelName` or `deploymentId` | The model to ask the proxy for |
@@ -1164,8 +1164,7 @@ its data, but its resource group answers `404`.
   [Suggestions and autocomplete](#suggestions-and-autocomplete) and [Vector queries](#vector-queries)).
   Only their JSON type is checked: an analyzer name that is not defined is accepted, and so is a
   semantic configuration that names a field the index does not have. A property a newer api-version adds is kept
-  and answered too. These rules of the spec are not enforced either, and wait for the phases that use
-  the sections:
+  and answered too. These rules of the spec are not enforced either:
   - `analyzer` only on a searchable field, never together with `searchAnalyzer` or `indexAnalyzer`
   - `searchAnalyzer` and `indexAnalyzer` set together, and neither naming a language analyzer
   - `synonymMaps` only on a searchable field, with at most one map

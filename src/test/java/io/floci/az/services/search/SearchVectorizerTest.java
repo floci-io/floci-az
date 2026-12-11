@@ -3,7 +3,7 @@ package io.floci.az.services.search;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchSolrSchema.VectorField;
 import io.floci.az.services.search.SearchVectorizer.Input;
 import org.junit.jupiter.api.AfterEach;
