@@ -16,6 +16,10 @@ import java.util.Map;
  *                              {@code cid}, ...
  * @param applicationProperties the other properties of the bag, decoded
  * @param enqueuedTime          when the hub took the message: the broker's receipt over MQTT, the request over HTTPS
+ * @param id                    floci-az's identity of the accepted message, unique per message and the same each time
+ *                              the message is offered again: stamped by the broker when it takes an MQTT publish,
+ *                              generated for each HTTPS message. Not the device's {@code messageId} ({@code $.mid}),
+ *                              which the device chooses and may repeat
  */
 public record IotHubTelemetry(
         IotHubRef hub,
@@ -24,9 +28,13 @@ public record IotHubTelemetry(
         byte[] body,
         Map<String, String> systemProperties,
         Map<String, String> applicationProperties,
-        Instant enqueuedTime) {
+        Instant enqueuedTime,
+        String id) {
 
     public IotHubTelemetry {
+        if (id == null || id.isEmpty()) {
+            throw new IllegalArgumentException("An accepted message needs its id");
+        }
         systemProperties = Map.copyOf(systemProperties);
         applicationProperties = Map.copyOf(applicationProperties);
     }

@@ -5,7 +5,8 @@ Compatible with the `Microsoft.Devices` ARM management plane as the `azurerm_iot
 identity registry of the IoT Hub service API as `az iot hub device-identity` (the `azure-iot` extension) uses
 it. Floci AZ serves IoT hubs with their shared access policies and keys, and each hub's devices on its
 `hostName`. Devices send telemetry over HTTPS, and over MQTT when it is turned on. Message routing evaluates
-each message against the hub's routes, though no endpoint delivers yet: see [Message routing](#message-routing).
+each message against the hub's routes and writes what is routed to Cosmos DB endpoints into floci-az's own Cosmos
+DB; the other endpoints do not deliver yet: see [Message routing](#message-routing).
 
 > **Device telemetry over HTTPS and MQTT.** Devices can send telemetry over HTTPS with their SAS tokens (see
 > [HTTPS telemetry](#https-telemetry)), and with `mqtt.enabled` over MQTT on `{hub}.azure-devices.net:8883`
@@ -49,7 +50,7 @@ each message against the hub's routes, though no endpoint delivers yet: see [Mes
   `renew-key`, `list` and `delete` do, with symmetric keys generated when none are sent. Every request is
   checked against the hub's shared access policies. See [Device registry](#device-registry)
 - **Device telemetry over MQTT** (opt in, needs Docker): devices connect to `{hub}.azure-devices.net:8883`
-  with SAS tokens signed with their own keys, as the Azure IoT device SDKs and an ESP32 do, and publish
+  with SAS tokens signed with their own keys, as the Azure IoT device SDKs do, and publish
   telemetry with its property bag. Sessions end when the token expires or the device is disabled, deleted or
   renews its key. See [MQTT telemetry](#mqtt-telemetry)
 - **Device telemetry over HTTPS**: `POST /devices/{deviceId}/messages/events` on the hub's host, one
@@ -57,7 +58,9 @@ each message against the hub's routes, though no endpoint delivers yet: see [Mes
   needed. See [HTTPS telemetry](#https-telemetry)
 - **Message routing**: custom endpoints, routes and the fallback route are stored and checked as the spec
   describes them, and each message is matched against the routes' conditions in the IoT Hub routing query
-  syntax. No endpoint delivers yet, so a routed message is dropped. See [Message routing](#message-routing)
+  syntax. Messages routed to a Cosmos DB endpoint are written as documents into floci-az's own Cosmos DB for
+  NoSQL; the built-in `events` endpoint and the other endpoint types do not deliver yet. See
+  [Message routing](#message-routing)
 
 ---
 
@@ -125,11 +128,11 @@ az iot hub consumer-group create --hub-name my-hub -g my-rg -n analytics
 az iot hub consumer-group list --hub-name my-hub -g my-rg
 az iot hub show-quota-metrics -n my-hub -g my-rg
 az extension add --name azure-iot
-az iot hub device-identity create -n my-hub -g my-rg -d esp32-1
-az iot hub device-identity connection-string show -n my-hub -g my-rg -d esp32-1
-az iot hub device-identity update -n my-hub -g my-rg -d esp32-1 --set status=disabled
+az iot hub device-identity create -n my-hub -g my-rg -d device-1
+az iot hub device-identity connection-string show -n my-hub -g my-rg -d device-1
+az iot hub device-identity update -n my-hub -g my-rg -d device-1 --set status=disabled
 az iot hub device-identity list -n my-hub -g my-rg
-az iot hub device-identity delete -n my-hub -g my-rg -d esp32-1
+az iot hub device-identity delete -n my-hub -g my-rg -d device-1
 az iot hub delete -n my-hub -g my-rg
 ```
 
@@ -336,7 +339,9 @@ With `mqtt.enabled`, devices send device-to-cloud telemetry over MQTT 3.1.1, as 
 plain MQTT clients do. floci-az listens on port `8883` (`mqtt.port`) with TLS. Each hub runs an Artemis broker
 in its own container, started in the background when the hub is created (or at boot, for a hub persistence
 kept) and removed when it is deleted. A broker that fails to start makes `/health` report it down; the hub
-itself keeps working.
+itself keeps working. So does the container of a deleted hub's broker that Docker did not confirm removed: its
+removal is tried again in the background (after 30 seconds, then at doubling intervals up to 10 minutes),
+whenever a broker starts or stops, and at shutdown, and `/health` reports it until it is gone.
 
 **Setting it up**
 
@@ -346,11 +351,11 @@ itself keeps working.
    ports are not for devices: they refuse any client but floci-az, and are bound to `127.0.0.1` when the
    Docker daemon is local.
 3. Resolve the hub's host name, `{hub}.azure-devices.net`, to the machine running floci-az: an `/etc/hosts`
-   entry, or a DNS record on your LAN for devices such as an ESP32. A device that connects by another name,
+   entry, or for a device on your LAN, a DNS record there. A device that connects by another name,
    such as `localhost` or an IP address, gets its hub from the MQTT user name instead, but most device SDKs
    connect by the hub's host name.
 4. Have the device trust the CA from `GET /_floci/tls-cert` (see [TLS certificate](../configuration/endpoints.md#tls-certificate)).
-   On an ESP32 sample, put that PEM where the sample keeps Azure's root certificates.
+   Put that PEM wherever the device or its SDK keeps Azure's root certificates.
 5. Sync the device's clock: a SAS token is checked against its `se` expiry, so a device whose clock is
    unset (1970) signs tokens that look expired.
 
@@ -398,8 +403,11 @@ The device then reconnects with a new token, as the SDKs do.
   broker's existing queues instead, such as a shared (`$share/...`) subscription or one whose topic names the
   broker's telemetry queue, closes the connection.
 - The same device ID can connect to two hubs at once: each hub has its own broker.
-- Telemetry a broker holds when floci-az stops is lost. A message floci-az fails to take 30 times, once a second,
-  is dropped, so it cannot hold up the hub's later telemetry.
+- Telemetry a broker holds when floci-az stops is lost. A message routing fails to take (a Cosmos DB write that
+  fails for a reason that may pass) is offered again a second later, while the hub's later messages go on; after
+  30 tries it is dropped. Messages offered again may therefore arrive out of order. The first refusal is logged
+  at WARN by `io.floci.az.services.iothub.mqtt.IotHubTelemetryConsumer`, the ones after it at DEBUG, and the
+  next message routing takes at INFO.
 - A broker that failed to start is started again by the hub's next PUT or the next device that connects;
   one whose container stopped is replaced when a device cannot reach it.
 
@@ -436,7 +444,7 @@ tunnels that host to floci-az, and floci-az's CA through `ClientOptions.sslConte
 | No token, a token for another device or hub, an expired token, a token signed with a shared access policy (`skn`: floci-az accepts device keys only, as it does over MQTT), or a device that is not registered, is disabled or does not use symmetric keys | `401 IotHubUnauthorizedAccess`, in the same words whatever the reason, so the answer does not tell which device IDs exist. The reason is logged at DEBUG by `io.floci.az.services.iothub.IotHubDeviceMessages` |
 | A message, or a batch's messages together, over 256 KB, counting bodies and property names and values (and a batch's per-message and per-property overhead), or a request body over 1 MB | `413 MessageTooLarge` |
 | A batch that is not one JSON array of messages (nothing may follow it), a body that is not base64, or an application property outside the HTTPS character set | `400 ArgumentInvalid` |
-| Message routing fails | `500 ServerError`; the device sends the request again, so the messages of a batch routed before the failure arrive twice |
+| Message routing fails for a reason that may pass (not one of the endpoint failures that drop a message, see [Cosmos DB endpoints](#cosmos-db-endpoints)) | `500 ServerError`; the device sends the request again, so the messages of a batch routed before the failure arrive twice, as new documents |
 | A method other than `POST` | `405` |
 
 The error codes come from the IoT Hub error shape floci-az already answers; Azure's codes for a message that is too
@@ -458,9 +466,16 @@ request that fails a check is refused with `400 InvalidRequestContent` and chang
 - An endpoint's `authenticationType` is `keyBased`, the default, or `identityBased`. A key-based endpoint needs
   its `connectionString`, or for Cosmos DB a `primaryKey` or `secondaryKey`. An identity-based one needs its
   `endpointUri`, and for Service Bus and Event Hubs its `entityPath`. An `endpointUri` includes the protocol the
-  spec gives: `sb://` for Service Bus and Event Hubs, `https://` for storage and Cosmos DB. A field the spec
-  types as a string, such as `endpointUri` or `connectionString`, is refused when it is another type. Whether
+  spec gives: `sb://` for Service Bus and Event Hubs, `https://` for storage and Cosmos DB. A Cosmos DB endpoint
+  may also name floci-az's own data-plane URL, `http://localhost:4577/{account}-cosmos/`, which is the
+  `documentEndpoint` its Cosmos DB accounts answer (`azurerm_cosmosdb_account.endpoint`,
+  `az cosmosdb show --query documentEndpoint`). Azure refuses that URL; floci-az accepts it so a configuration can
+  pass the account's endpoint on. A field the spec types as a string, such as `endpointUri` or
+  `connectionString`, is refused when it is another type. Whether
   the target exists, and whether the credentials or identity can reach it, is not checked.
+- A Cosmos DB endpoint's `partitionKeyTemplate` includes at least one of `{iothub}`, `{deviceid}`, `{DD}`, `{MM}`
+  and `{YYYY}`, each at most once, and is required with a `partitionKeyName`, as the spec says. Placeholders are
+  matched as the spec writes them, case included.
 - An enabled route names an endpoint the hub has: a custom one, or the built-in `events`.
 - A condition is valid [routing query syntax](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-routing-query-syntax),
   as Learn requires for a route to be saved. It nests at most 100 levels (parentheses, `NOT`, function
@@ -471,7 +486,8 @@ The spec's versions differ in what routing holds, but floci-az applies the same 
 - Both shapes of Cosmos DB endpoint are accepted: `cosmosDBSqlContainers` with `containerName` (2023-06-30-preview
   and later) and `cosmosDBSqlCollections` with `collectionName` (2022-04-30-preview and 2022-11-15-preview, which
   azurerm sends). Each is stored and read back in the list it was sent in, whatever version reads it; floci-az does
-  not convert one into the other.
+  not convert one into the other. Messages go to the container the endpoint's own field names, so a
+  `cosmosDBSqlCollections` endpoint that also carries a `containerName` still writes to its `collectionName`.
 - Route sources include `DigitalTwinChangeEvents` and `MqttBrokerMessages`, which only the preview versions define.
 - A request that uses a field or source its own version does not define is accepted, where Azure may refuse it.
 
@@ -506,9 +522,85 @@ make the router allocate without bound. Learn does not say whether string compar
 strings exactly. `$twin` paths are undefined, since twins are not served, and so is `topic_matches`, which
 reads MQTT 5 topics.
 
-No endpoint delivers yet: a message routed to the built-in `events` endpoint or to a custom endpoint is
-dropped, which is logged at DEBUG by `io.floci.az.services.iothub.routing.IotHubRouter`. Enrichments
-are stored and not applied, and only `DeviceMessages` routes run: the other sources' events are not raised.
+Cosmos DB endpoints deliver; see below. A message routed to the built-in `events` endpoint or to a Service Bus,
+Event Hubs or storage endpoint is dropped, which is logged at DEBUG by
+`io.floci.az.services.iothub.routing.IotHubRouter`. Enrichments are stored and not applied, and only
+`DeviceMessages` routes run: the other sources' events are not raised.
+
+#### Cosmos DB endpoints
+
+A message routed to a `cosmosDBSqlContainers` or `cosmosDBSqlCollections` endpoint is written as one document into
+floci-az's own [Cosmos DB for NoSQL](cosmos.md), in-process, so the data plane, the SDKs and the change feed
+see it at once. The endpoint's `endpointUri` names the account. It is either Azure's
+`https://{account}.documents.azure.com/`, with or without `:443`, or the Cosmos DB suffix of the hub's cloud
+(`documents.azure.us`, ...), or floci-az's `http://{host}/{account}-cosmos/`. Nothing is sent over the network,
+and neither the endpoint's keys nor its identity are checked, as floci-az's Cosmos DB checks neither. The account,
+database and container must already exist: create them with `az cosmosdb`, `azurerm_cosmosdb_*` or the data plane.
+
+```bash
+az cosmosdb create -n my-cosmos -g my-rg
+az cosmosdb sql database create -a my-cosmos -g my-rg -n telemetry
+az cosmosdb sql container create -a my-cosmos -g my-rg -d telemetry -n readings -p /deviceId
+az iot hub message-endpoint create cosmosdb-container -n my-hub -g my-rg --en store \
+  --endpoint-account my-cosmos --erg my-rg --db telemetry --container readings \
+  --pkn deviceId --pkt '{deviceid}'
+az iot hub message-route create -n my-hub -g my-rg --rn hot --en store --source DeviceMessages \
+  --condition '$body.temperature > 30'
+```
+
+With `--endpoint-account`, the azure-iot extension reads the account's connection string and stores its
+`AccountEndpoint`, floci-az's `documentEndpoint`, as the endpoint's `endpointUri`. Given only `--endpoint-uri` and
+`--pk`, the extension asks for `-c` or `--endpoint-account` instead.
+
+Learn's [endpoints page](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-endpoints) says the body
+is written as JSON when the message's `contentType` is `application/json` and its `contentEncoding` is `UTF-8`,
+and base64-encoded otherwise. No public source shows the document IoT Hub writes, so its shape is floci-az's. It
+holds the three parts Learn's [message format](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-messages-construct)
+page names:
+
+```json
+{
+  "id": "6f1c0e52-8f0a-3c43-9a3e-1d5e4b7f2a10",
+  "deviceId": "device-1",
+  "body": {"temperature": 35},
+  "systemProperties": {
+    "connectionAuthMethod": "{\"scope\":\"device\",\"type\":\"sas\",\"issuer\":\"iothub\",\"acceptingIpFilterRule\":null}",
+    "connectionDeviceGenerationId": "638700000000000001",
+    "connectionDeviceId": "device-1",
+    "contentEncoding": "utf-8",
+    "contentType": "application/json",
+    "enqueuedTime": "2026-12-11T08:00:00Z"
+  },
+  "applicationProperties": {"site": "lab"}
+}
+```
+
+- `id` is a UUID floci-az derives from its own id for the message and the endpoint's name. It is the same each
+  time the message is offered again, so a retried message replaces its document and is not written twice, and
+  two endpoints that name one container each write their own document. It is not the device's `messageId`,
+  which is under `systemProperties` with the other system properties, named by their
+  [routing keywords](#message-routing).
+- `body` is the body's JSON value when `contentType` is `application/json` (parameters ignored) and
+  `contentEncoding` is `utf-8` (both ignoring case), and a base64 string otherwise, or when the body is not one
+  JSON document or holds bytes that are not valid UTF-8.
+- With a `partitionKeyName`, the document gets that property set to the `partitionKeyTemplate`, expanded with the
+  hub's name (`{iothub}`), the device ID (`{deviceid}`) and the UTC day, month and year of the enqueued time
+  (`{DD}`, `{MM}`, `{YYYY}`; two, two and four digits). The spec does not say which time the date reads. The
+  container's partition key must be `/{partitionKeyName}`. Without a `partitionKeyName` the document is written as
+  shown, and a container partitioned on another path stores it under an undefined partition key, as an SDK write
+  of that document would.
+
+A message that can never be written is dropped for that endpoint, as Azure drops a message to a dead endpoint, and
+logged at WARN by `io.floci.az.services.iothub.routing.CosmosRouteDestination` once per endpoint and cause (never
+with the payload or keys), and again after the hub's routing changes. That covers Cosmos DB being disabled in
+floci-az, an `endpointUri` that names no local account, a missing database or container, a `partitionKeyName` that
+is not the container's partition key (or is `id`, `body`, `systemProperties`, `applicationProperties` or starts
+with `_`), and a document Cosmos DB refuses, such as one over its 2 MB item limit. Such endpoints are accepted when the routing is saved, as Azure
+checks only the `endpointUri`'s protocol, so they show up at delivery. Any other failure is thrown, so the message
+is offered again: over MQTT a second later, up to 30 times, and over HTTPS as a `500` the device resends. A failure
+at one endpoint does not keep the message from the hub's other endpoints, which are still written; when it is
+offered again, they replace the documents they wrote. Azure's retry durations and endpoint health states are not
+modelled, and `routingEndpointsHealth` is not served.
 
 ---
 
@@ -521,8 +613,9 @@ are stored and not applied, and only `DeviceMessages` routes run: the other sour
   identity registry is served: twins, modules, jobs, configurations and import and export of devices answer
   `404`. The registry holds any number of devices; Azure's `TotalDeviceCount` limit is reported, not
   enforced.
-- **Routing matches, but nothing is delivered.** Routes are evaluated and their endpoints checked, but no
-  endpoint delivers messages yet. See [Message routing](#message-routing).
+- **Only Cosmos DB endpoints deliver.** Messages routed to a Cosmos DB endpoint are written into floci-az's
+  Cosmos DB for NoSQL. The built-in `events` endpoint and the Service Bus, Event Hubs and storage endpoints drop
+  what they are sent. See [Message routing](#message-routing).
 - **Consumer groups are management plane only.** Nothing reads messages through them: the built-in
   `events` endpoint (AMQP, as `EventHubConsumerClient`, the Functions IoT Hub trigger and
   `az iot hub monitor-events` use it) is not served. Only the `events` endpoint has groups: any other
