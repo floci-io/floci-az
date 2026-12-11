@@ -11,9 +11,11 @@ import io.floci.az.services.web.WebSiteRuntimeManager.Launch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -52,14 +54,18 @@ class WebSiteRuntimeManagerTest {
     private static final Launch LAUNCH =
         new Launch(SITE, new WebSiteContainer("nginx", 80, List.of(), List.of()));
 
+    private static final String PACKAGE_URL = "https://acct.blob.core.windows.net/pkgs/app.zip?sig=secret";
+    private static final Launch URL_LAUNCH = new Launch(SITE,
+        new WebSiteContainer("node:20", 8080, List.of(), List.of("sh", "-c", "node server.js"), null, PACKAGE_URL));
     private static final Launch CODE_LAUNCH = new Launch(SITE,
-        new WebSiteContainer("node:20", 8080, List.of(), List.of("sh", "-c", "node server.js"), "d1"));
+        new WebSiteContainer("node:20", 8080, List.of(), List.of("sh", "-c", "node server.js"), "d1", null));
 
     private final AtomicReference<String> warmupPath = new AtomicReference<>();
     private HttpServer listening;
     private EmulatorConfig config;
     private ContainerLifecycleManager lifecycleManager;
     private WebSitePackageStore packages;
+    private WebSitePackageSource packageSource;
     private WebSiteRuntimeManager runtime;
 
     @BeforeEach
@@ -83,7 +89,8 @@ class WebSiteRuntimeManagerTest {
             Map.of(80, new EndpointInfo("127.0.0.1", listening.getAddress().getPort()),
                 8080, new EndpointInfo("127.0.0.1", listening.getAddress().getPort()))));
         packages = mock(WebSitePackageStore.class);
-        runtime = new WebSiteRuntimeManager(containerBuilder, lifecycleManager, config, packages);
+        packageSource = mock(WebSitePackageSource.class);
+        runtime = new WebSiteRuntimeManager(containerBuilder, lifecycleManager, config, packages, packageSource);
     }
 
     @AfterEach
@@ -204,6 +211,37 @@ class WebSiteRuntimeManagerTest {
             () -> runtime.endpoint(ID, () -> Optional.of(CODE_LAUNCH)));
 
         assertTrue(failure.getMessage().contains("deploy the site again"), failure.getMessage());
+        verify(lifecycleManager, never()).startCreated(any(), any());
+        verify(lifecycleManager).stopAndRemove(eq("container-1"), isNull());
+    }
+
+    @Test
+    void aPackageUrlIsFetchedCopiedInAndNotKept() throws Exception {
+        InputStream zip = new ByteArrayInputStream(new byte[] {1});
+        InputStream tar = new ByteArrayInputStream(new byte[] {2});
+        when(packageSource.open(PACKAGE_URL)).thenReturn(zip);
+        when(packages.open(eq(ID), any())).thenReturn(tar);
+
+        runtime.endpoint(ID, () -> Optional.of(URL_LAUNCH));
+
+        ArgumentCaptor<String> fetchId = ArgumentCaptor.forClass(String.class);
+        InOrder order = inOrder(packages, lifecycleManager);
+        order.verify(packages).save(eq(ID), fetchId.capture(), eq(zip));
+        order.verify(lifecycleManager).copyArchiveToContainer("container-1", tar);
+        order.verify(packages).remove(ID, fetchId.getValue());
+        order.verify(lifecycleManager).startCreated(eq("container-1"), any());
+        verify(packages, never()).exists(any(), any());
+    }
+
+    @Test
+    void aPackageUrlThatCannotBeFetchedFailsTheStartAndLeavesNothing() throws Exception {
+        when(packageSource.open(PACKAGE_URL)).thenThrow(new IOException("the blob does not exist"));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> runtime.endpoint(ID, () -> Optional.of(URL_LAUNCH)));
+
+        assertTrue(failure.getMessage().contains("WEBSITE_RUN_FROM_PACKAGE"), failure.getMessage());
+        verify(packages).remove(eq(ID), any());
         verify(lifecycleManager, never()).startCreated(any(), any());
         verify(lifecycleManager).stopAndRemove(eq("container-1"), isNull());
     }

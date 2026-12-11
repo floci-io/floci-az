@@ -37,6 +37,9 @@ echo "127.0.0.1 flocitestsa.blob.core.windows.net" >> /etc/hosts
 echo "127.0.0.1 flocitestsa.queue.core.windows.net" >> /etc/hosts
 # azurerm deploys floci-test-node4's zip_deploy_file through the site's Kudu host.
 echo "127.0.0.1 floci-test-node4.scm.azurewebsites.net" >> /etc/hosts
+# azurerm uploads floci-test-pkg4's run-from-package zip to this account's blob host.
+echo "127.0.0.1 flocitestpkg4.blob.core.windows.net" >> /etc/hosts
+echo "127.0.0.1 flocitestpkg4.queue.core.windows.net" >> /etc/hosts
 
 # Forward port 443 (HTTPS) for Key Vault and storage data-plane endpoints to the emulator
 # so azurerm provider and state backend can use standard domain-based HTTPS endpoints.

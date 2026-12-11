@@ -2,9 +2,9 @@
 # Optional with defaults it sends and compares, where 3.x (the provider the rest of this suite runs)
 # has them Optional+Computed. Kept apart from ../main.tf so the main suite stays on 3.x.
 #
-# App Service plans (Microsoft.Web/serverFarms), a container web app and a Node web app zip deployed through its Kudu
-# host also run here, so the plan-after-apply check covers azurerm_service_plan and azurerm_linux_web_app under the
-# provider version most new configurations use. MySQL flexible server runs here for the same reason.
+# App Service plans (Microsoft.Web/serverFarms), a container web app, a Node web app zip deployed through its Kudu
+# host and one that runs from a package URL also run here, so the plan-after-apply check covers azurerm_service_plan
+# and azurerm_linux_web_app under the provider version most new configurations use. MySQL flexible server runs here for the same reason.
 
 terraform {
   required_providers {
@@ -204,6 +204,85 @@ resource "azurerm_linux_web_app" "node4" {
 
 output "node4_default_hostname" {
   value = azurerm_linux_web_app.node4.default_hostname
+}
+
+# A Node web app that runs from a package URL (WEBSITE_RUN_FROM_PACKAGE): the zip is a blob with a SAS, as an
+# Azure pipeline publishes one, which the emulator reads in-process when the site's container starts.
+resource "azurerm_storage_account" "pkg4" {
+  name                     = "flocitestpkg4"
+  resource_group_name      = azurerm_resource_group.web4.name
+  location                 = azurerm_resource_group.web4.location
+  account_tier             = "Standard"
+  account_replication_type = "LRS"
+}
+
+resource "azurerm_storage_container" "pkg4" {
+  name                  = "packages"
+  storage_account_id    = azurerm_storage_account.pkg4.id
+  container_access_type = "private"
+}
+
+data "archive_file" "pkg4" {
+  type        = "zip"
+  output_path = "/tmp/floci-test-pkg4.zip"
+
+  source {
+    filename = "server.js"
+    content  = <<-EOT
+      require('http').createServer((req, res) => {
+        res.end('hello-from-floci-test-pkg4');
+      }).listen(process.env.PORT);
+    EOT
+  }
+}
+
+resource "azurerm_storage_blob" "pkg4" {
+  name                   = "pkg4.zip"
+  storage_account_name   = azurerm_storage_account.pkg4.name
+  storage_container_name = azurerm_storage_container.pkg4.name
+  type                   = "Block"
+  source                 = data.archive_file.pkg4.output_path
+  content_md5            = data.archive_file.pkg4.output_md5
+}
+
+data "azurerm_storage_account_blob_container_sas" "pkg4" {
+  connection_string = azurerm_storage_account.pkg4.primary_connection_string
+  container_name    = azurerm_storage_container.pkg4.name
+  https_only        = true
+  start             = "2026-01-01T00:00:00Z"
+  expiry            = "2036-01-01T00:00:00Z"
+
+  permissions {
+    read   = true
+    add    = false
+    create = false
+    write  = false
+    delete = false
+    list   = false
+  }
+}
+
+resource "azurerm_linux_web_app" "pkg4" {
+  name                = "floci-test-pkg4"
+  resource_group_name = azurerm_resource_group.web4.name
+  location            = azurerm_resource_group.web4.location
+  service_plan_id     = azurerm_service_plan.web4.id
+
+  site_config {
+    always_on = false
+
+    application_stack {
+      node_version = "20-lts"
+    }
+  }
+
+  app_settings = {
+    WEBSITE_RUN_FROM_PACKAGE = "${azurerm_storage_blob.pkg4.url}${data.azurerm_storage_account_blob_container_sas.pkg4.sas}"
+  }
+}
+
+output "pkg4_default_hostname" {
+  value = azurerm_linux_web_app.pkg4.default_hostname
 }
 
 # azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without

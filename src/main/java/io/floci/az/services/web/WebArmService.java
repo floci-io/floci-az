@@ -120,6 +120,13 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     /** The two policies the API defines, FTP and SCM (Kudu) basic auth, keyed lowercased. */
     private static final Map<String, String> PUBLISHING_POLICIES = Map.of("ftp", "ftp", "scm", "scm");
 
+    /**
+     * A site's {@code restart} action, namespace and segments in any case: group 1 the site name. A site that runs from
+     * a package URL fetches it again when it restarts.
+     */
+    private static final Pattern RESTART_PATH = Pattern.compile(
+        ".*/providers/Microsoft\\.Web/sites/([^/?]+)/restart/?([?].*)?", Pattern.CASE_INSENSITIVE);
+
     /** Only an action, {@code POST .../config/publishingcredentials/list}: the API defines no GET or PUT for it. */
     private static final String PUBLISHING_CREDENTIALS = "publishingcredentials";
     private static final String PUBLISHING_CREDENTIALS_TYPE = NAMESPACE + "/sites/publishingcredentials";
@@ -260,6 +267,10 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         if (serverFarm.matches()) {
             return handleServerFarm(req, method, serverFarmId(sub, rg, serverFarm.group(1)));
         }
+        Matcher restart = RESTART_PATH.matcher(path);
+        if (restart.matches()) {
+            return restartSite(method, siteId(sub, rg, restart.group(1)));
+        }
         Matcher publishingPolicy = PUBLISHING_POLICY_PATH.matcher(path);
         if (publishingPolicy.matches()) {
             return handlePublishingPolicy(req, method, siteId(sub, rg, publishingPolicy.group(1)),
@@ -294,6 +305,24 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             }
             default       -> Response.status(405).build();
         };
+    }
+
+    /**
+     * {@code POST sites/{name}/restart}: stops the site's container, so its next request starts it again, as
+     * {@code az webapp restart} restarts the site. A site that runs from a package URL fetches it again then. A
+     * Function App's functions run in the Functions service's containers, which are stopped too.
+     */
+    private Response restartSite(String method, ArmResourceId id) {
+        if (sites.get(id).isEmpty()) {
+            return armNotFound("sites/" + id.name());
+        }
+        if (!"POST".equals(method)) {
+            return Response.status(405).build();
+        }
+        runtime.stop(id);
+        functionsHandler.restartApp(DEFAULT_FUNCTIONS_ACCOUNT, id.name());
+        LOG.infov("ARM: restarted site {0}", id.name());
+        return Response.ok().build();
     }
 
     private static ArmResourceId siteId(String sub, String rg, String siteName) {

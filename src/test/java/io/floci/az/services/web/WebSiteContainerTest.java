@@ -206,6 +206,65 @@ class WebSiteContainerTest {
     }
 
     @Test
+    void onlyAnHttpValueOfRunFromPackageIsAUrl() {
+        assertEquals("https://x/app.zip", WebSiteContainer.runFromPackageUrl(
+            Map.of("WEBSITE_RUN_FROM_PACKAGE", " https://x/app.zip ")));
+        assertEquals("HTTP://x/a.zip", WebSiteContainer.runFromPackageUrl(
+            Map.of("WEBSITE_RUN_FROM_PACKAGE", "HTTP://x/a.zip")));
+        assertNull(WebSiteContainer.runFromPackageUrl(Map.of("WEBSITE_RUN_FROM_PACKAGE", "1")));
+        assertNull(WebSiteContainer.runFromPackageUrl(Map.of("WEBSITE_RUN_FROM_PACKAGE", "0")));
+        assertNull(WebSiteContainer.runFromPackageUrl(Map.of()));
+        assertTrue(WebSiteContainer.runsFromPackage(Map.of("WEBSITE_RUN_FROM_PACKAGE", "1")));
+        assertTrue(WebSiteContainer.runsFromPackage(Map.of("WEBSITE_RUN_FROM_PACKAGE", "https://x/a.zip")));
+        assertFalse(WebSiteContainer.runsFromPackage(Map.of("WEBSITE_RUN_FROM_PACKAGE", "0")));
+    }
+
+    @Test
+    void aPackageUrlRunsWithoutADeployment() {
+        WebSiteContainer container = WebSiteContainer.of(codeSite("NODE|20-lts", null,
+            Map.of("WEBSITE_RUN_FROM_PACKAGE", "https://acct.blob.core.windows.net/c/app.zip?sv=1"), null), HOST);
+
+        assertEquals("https://acct.blob.core.windows.net/c/app.zip?sv=1", container.packageUrl());
+        assertNull(container.deploymentId());
+    }
+
+    @Test
+    void aPackageUrlTakesThePlaceOfTheActiveDeployment() {
+        WebSiteContainer container = WebSiteContainer.of(codeSite("NODE|20-lts", null,
+            Map.of("WEBSITE_RUN_FROM_PACKAGE", "https://x/app.zip"), "d1"), HOST);
+
+        assertEquals("https://x/app.zip", container.packageUrl());
+        assertNull(container.deploymentId());
+    }
+
+    @Test
+    void runFromPackageOneRunsTheActiveDeploymentAndNeedsOne() {
+        Map<String, String> settings = Map.of("WEBSITE_RUN_FROM_PACKAGE", "1");
+        assertEquals("d1", code("NODE|20-lts", null, settings).deploymentId());
+        assertNull(code("NODE|20-lts", null, settings).packageUrl());
+        assertThrows(WebSiteContainer.NoContentException.class,
+            () -> WebSiteContainer.of(codeSite("NODE|20-lts", null, settings, null), HOST));
+    }
+
+    @Test
+    void aSiteThatRunsFromAPackageIsNotBuilt() {
+        for (String runFromPackage : new String[] {"1", "https://x/app.zip"}) {
+            String script = code("NODE|20-lts", null, Map.of("SCM_DO_BUILD_DURING_DEPLOYMENT", "true",
+                "WEBSITE_RUN_FROM_PACKAGE", runFromPackage)).command().get(2);
+            assertFalse(script.contains("npm install"), script);
+        }
+    }
+
+    @Test
+    void aContainerSiteIgnoresRunFromPackage() {
+        WebSiteContainer container = container("DOCKER|nginx", null,
+            Map.of("WEBSITE_RUN_FROM_PACKAGE", "https://x/app.zip"));
+
+        assertNull(container.packageUrl());
+        assertNull(container.deploymentId());
+    }
+
+    @Test
     void containersStartedTheSameWayAreEqual() {
         WebSiteContainer first = container("DOCKER|nginx", "nginx -g 'daemon off;'", Map.of("A", "1"));
         assertEquals(first, container("DOCKER|nginx", "nginx -g 'daemon off;'", Map.of("A", "1")));
@@ -214,5 +273,7 @@ class WebSiteContainerTest {
         WebSiteContainer deployed = code("NODE|20-lts", null, Map.of());
         assertEquals(deployed, code("NODE|20-lts", null, Map.of()));
         assertNotEquals(deployed, WebSiteContainer.of(codeSite("NODE|20-lts", null, Map.of(), "d2"), HOST));
+        WebSiteContainer fromUrl = code("NODE|20-lts", null, Map.of("WEBSITE_RUN_FROM_PACKAGE", "https://x/v1.zip"));
+        assertNotEquals(fromUrl, code("NODE|20-lts", null, Map.of("WEBSITE_RUN_FROM_PACKAGE", "https://x/v2.zip")));
     }
 }

@@ -79,10 +79,45 @@ Packages are kept under `code-path`, in a directory per site: the active one and
 container starting at the moment of the deployment may still be copying. Deleting the site removes them, its
 deployments and its container. A state reset removes those site directories, and nothing else under `code-path`.
 
+## Run from package
+
+The app setting `WEBSITE_RUN_FROM_PACKAGE` chooses the package a code site runs, as in Azure:
+
+| Value | The site runs |
+|---|---|
+| `1` | Its active Kudu deployment, as deployed: `SCM_DO_BUILD_DURING_DEPLOYMENT` is ignored |
+| A URL (`https://...`) | The zip at that URL, fetched each time its container starts. It needs no Kudu deployment, and Kudu answers a deployment with `409`, as Kudu does |
+
+A URL that names a blob floci-az serves is read from the Blob service in-process, so it needs no DNS entry: the
+account's own host (`https://{account}.blob.core.windows.net/{container}/{blob}?{sas}`, as `primaryEndpoints` and
+azurerm write it, or another cloud's blob suffix), the emulator form on floci-az's own hostnames
+(`http://{account}.blob.localhost:4577/...`, or `{account}.blob.` before the host of floci-az's base URL or
+`hostname`), or a path-style URL on floci-az's address (`http://localhost:4577/{account}/{container}/{blob}`). It is
+read as a Get Blob of that URL: a SAS in the query is checked as the Blob service checks it, `snapshot` selects a
+snapshot, and a blob written with a customer-provided key is refused, since the URL carries no key. Any other URL is
+fetched over HTTP, following redirects, and must finish downloading within 5 minutes.
+
+The URL is read from inside floci-az, so a host-side address that only maps to floci-az's port from outside it, such
+as a port Docker published, is fetched over HTTP and does not reach it. The account's own host form works from
+anywhere, on any port.
+
+A package that cannot be fetched, or is not a zip, fails the start with `503`; the page names the URL without its
+query or user info, so a SAS token or password is not shown. Changing the setting restarts the site on its next
+request. A new blob at the same URL is picked up when the site restarts:
+
+```bash
+az webapp restart -g web -n mysite
+# or: POST /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Web/sites/{name}/restart
+```
+
+A custom container site ignores `WEBSITE_RUN_FROM_PACKAGE`, as in Azure.
+
 ## Restarts
 
 A site whose settings change (a site PUT, a `config/web` PUT, new app settings or connection strings) or that gets a
-new deployment keeps its running container until its next request, which restarts it. A container that stopped is
+new deployment keeps its running container until its next request, which restarts it. So does a site that is
+restarted through `POST .../sites/{name}/restart`, which also stops a Function App's warm containers, so its next
+invocation starts a new one. A container that stopped is
 started again the same way. Before a request reaches a started container, floci-az waits for it to answer
 `GET /robots933456.txt`, App Service's warmup probe, with any status.
 
@@ -173,7 +208,8 @@ floci-az's other services by their Azure hostnames.
 ## Not supported yet
 
 - Kudu beyond deployments: the VFS, command and log-stream APIs, and OneDeploy types other than `zip`
-- `WEBSITE_RUN_FROM_PACKAGE`, and Function App packages through Kudu
+- Function App packages through Kudu or `WEBSITE_RUN_FROM_PACKAGE`, and the legacy `WEBSITE_RUN_FROM_ZIP` and
+  `WEBSITE_USE_ZIP` settings
 - The ARM deployment APIs (`sites/{name}/deployments`, `deploymentStatus`): deployments are read through Kudu
 - `PHP|` and `TOMCAT|` code sites, and Windows sites
 - `COMPOSE|` multi-container sites

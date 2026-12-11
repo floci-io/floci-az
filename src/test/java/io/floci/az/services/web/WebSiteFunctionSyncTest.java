@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verify;
 
 @QuarkusTest
 @DisplayName("Web ARM: a site write and its Function App sync are one step")
@@ -193,5 +194,18 @@ class WebSiteFunctionSyncTest {
             names.commit(CLOUD, CloudSuffix.WEB, "syncsite", id);
         }
         return status;
+    }
+
+    @Test
+    @DisplayName("restarting a Function App stops its warm Functions containers")
+    void restartingAFunctionAppRestartsItsFunctions() {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"kind\":\"functionapp,linux\",\"properties\":{\"siteConfig\":"
+                + "{\"linuxFxVersion\":\"" + PYTHON + "\"}}}")
+            .when().put(SITE + API).then().statusCode(org.hamcrest.Matchers.lessThan(300));
+
+        given().when().post(SITE + "/restart" + API).then().statusCode(200);
+
+        verify(functions).restartApp("devstoreaccount1", "syncsite");
     }
 }

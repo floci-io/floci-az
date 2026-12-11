@@ -44,6 +44,9 @@ import java.util.zip.ZipEntry;
 @ApplicationScoped
 public class WebSitePackageStore {
 
+    /** How the id of a package fetched for {@code WEBSITE_RUN_FROM_PACKAGE} starts: never a deployment's id. */
+    public static final String FETCHED_PREFIX = "url-";
+
     private static final Logger LOG = Logger.getLogger(WebSitePackageStore.class);
 
     /** Where App Service on Linux puts a site's deployed content, in the container. */
@@ -140,11 +143,16 @@ public class WebSitePackageStore {
         }
     }
 
-    /** Removes the site's packages other than those of {@code deploymentIds}, which new deployments superseded. */
+    /**
+     * Removes the site's packages other than those of {@code deploymentIds}, which new deployments superseded. A
+     * package fetched for {@code WEBSITE_RUN_FROM_PACKAGE} ({@link #FETCHED_PREFIX}) is no deployment, and is left to
+     * the start that fetched it, which removes it once copied.
+     */
     public void retainOnly(ArmResourceId siteId, Collection<String> deploymentIds) {
         Set<Path> keep = deploymentIds.stream().map(id -> packagePath(siteId, id)).collect(Collectors.toSet());
         try (Stream<Path> files = Files.list(siteDir(siteId))) {
-            files.filter(path -> !keep.contains(path) && path.getFileName().toString().endsWith(".tar"))
+            files.filter(path -> !keep.contains(path) && path.getFileName().toString().endsWith(".tar")
+                    && !path.getFileName().toString().startsWith(FETCHED_PREFIX))
                 .forEach(path -> {
                     try {
                         Files.deleteIfExists(path);

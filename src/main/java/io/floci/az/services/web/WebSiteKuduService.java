@@ -37,7 +37,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>A deployment is complete when its request is: the package is checked and stored before the response, so an
  * asynchronous deploy answers 202 with a record that already reads {@code status} 4 (Success) or 3 (Failed). The site
- * runs the new package from its next request, which restarts its container.
+ * runs the new package from its next request, which restarts its container. A site whose
+ * {@code WEBSITE_RUN_FROM_PACKAGE} names a URL runs that URL's package, so a deployment to it answers 409, as in Kudu.
  */
 @ApplicationScoped
 public class WebSiteKuduService {
@@ -76,6 +77,13 @@ public class WebSiteKuduService {
         if ("POST".equals(method) && deployPath && site.functionApp()) {
             return kuduError(400, "floci-az deploys a Function App's package through the Functions data plane, not "
                 + "its Kudu host.");
+        }
+        if ("POST".equals(method) && deployPath && WebSiteContainer.runFromPackageUrl(site.appSettings()) != null) {
+            // KuduLite's answer, word for word: the site runs the URL's package, so a deployment would never run.
+            return Response.status(409).type("text/plain; charset=utf-8")
+                .entity("Run-From-Zip is set to a remote URL using WEBSITE_RUN_FROM_PACKAGE or WEBSITE_USE_ZIP app "
+                    + "setting. Deployment is not supported in this configuration.")
+                .build();
         }
         if ("POST".equals(method) && "api/zipdeploy".equals(path)) {
             return deploy(request, site, baseUrl, "ZipDeploy", flag(request, "isAsync"));
