@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -45,7 +45,7 @@ final class SearchVectorizerSecrets {
                 shown.add(vectorizer);
                 continue;
             }
-            Map<String, Object> hidden = new LinkedHashMap<>(SearchVectors.cast(parameters));
+            Map<String, Object> hidden = new LinkedHashMap<>(SearchJson.cast(parameters));
             if (hidden.get("uri") instanceof String uri) {
                 hidden.put("uri", redactedUri(uri));
             }
@@ -54,11 +54,11 @@ final class SearchVectorizerSecrets {
                 headers.forEach((name, value) -> masked.put(String.valueOf(name), value == null ? null : REDACTED));
                 hidden.put("httpHeaders", masked);
             }
-            Map<String, Object> copy = new LinkedHashMap<>(SearchVectors.cast((Map<?, ?>) vectorizer));
+            Map<String, Object> copy = new LinkedHashMap<>(SearchJson.cast((Map<?, ?>) vectorizer));
             copy.put(PARAMETERS, hidden);
             shown.add(copy);
         }
-        Map<String, Object> sectionCopy = new LinkedHashMap<>(SearchVectors.cast(section));
+        Map<String, Object> sectionCopy = new LinkedHashMap<>(SearchJson.cast(section));
         sectionCopy.put("vectorizers", shown);
         Map<String, Object> copy = new LinkedHashMap<>(definition);
         copy.put("vectorSearch", sectionCopy);
@@ -101,12 +101,12 @@ final class SearchVectorizerSecrets {
                 resolved.add(vectorizer);
                 continue;
             }
-            Map<String, Object> copy = new LinkedHashMap<>(SearchVectors.cast((Map<?, ?>) vectorizer));
-            copy.put(PARAMETERS, resolvedParameters(String.valueOf(copy.get("name")), SearchVectors.cast(parameters),
+            Map<String, Object> copy = new LinkedHashMap<>(SearchJson.cast((Map<?, ?>) vectorizer));
+            copy.put(PARAMETERS, resolvedParameters(String.valueOf(copy.get("name")), SearchJson.cast(parameters),
                     storedParameters(stored, String.valueOf(copy.get("name")))));
             resolved.add(copy);
         }
-        Map<String, Object> sectionCopy = new LinkedHashMap<>(SearchVectors.cast(section));
+        Map<String, Object> sectionCopy = new LinkedHashMap<>(SearchJson.cast(section));
         sectionCopy.put("vectorizers", resolved);
         Map<String, Object> copy = new LinkedHashMap<>(sent);
         copy.put("vectorSearch", sectionCopy);
@@ -158,7 +158,7 @@ final class SearchVectorizerSecrets {
         for (Object vectorizer : vectorizers) {
             if (custom(vectorizer) && name.equals(((Map<?, ?>) vectorizer).get("name"))
                     && ((Map<?, ?>) vectorizer).get(PARAMETERS) instanceof Map<?, ?> parameters) {
-                return SearchVectors.cast(parameters);
+                return SearchJson.cast(parameters);
             }
         }
         return null;
@@ -233,9 +233,9 @@ final class SearchVectorizerSecrets {
     }
 
     private static Refused refuse(String name, String property) {
-        return new Refused(SearchErrors.error(400, "InvalidRequestParameter", "The vectorizer '" + name + "' sends a "
+        return Refused.error(400, "InvalidRequestParameter", "The vectorizer '" + name + "' sends a "
                 + REDACTED + " or " + UNCHANGED + " placeholder in '" + property + "', but there is no stored value"
                 + " for the same vectorizer and endpoint to keep. Send the actual secret value.",
-                "InvalidVectorizer", "The vectorizer '" + name + "' needs the actual value of '" + property + "'."));
+                "InvalidVectorizer", "The vectorizer '" + name + "' needs the actual value of '" + property + "'.");
     }
 }

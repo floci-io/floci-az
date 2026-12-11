@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchOData.Cursor;
 import io.floci.az.services.search.SearchOData.Kind;
 import io.floci.az.services.search.SearchOData.Params;
@@ -1173,8 +1173,8 @@ final class SearchFilter {
         }
 
         private static Refused intersectsUnserved() {
-            return new Refused(SearchErrors.error(400, "FeatureNotSupportedInService", "The filter uses"
-                    + " geo.intersects, which floci-az does not serve: its Solr sidecar has no polygon support."));
+            return Refused.error(400, "FeatureNotSupportedInService", "The filter uses"
+                    + " geo.intersects, which floci-az does not serve: its Solr sidecar has no polygon support.");
         }
     }
 

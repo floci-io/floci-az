@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -343,7 +343,7 @@ public class SearchSkills {
             return;
         }
         for (Object item : list) {
-            Map<String, Object> input = SearchDataSources.map(item);
+            Map<String, Object> input = SearchJson.map(item);
             if (input.get("source") instanceof String source) {
                 if (source.startsWith("=")) {
                     Matcher reference = REFERENCE.matcher(source);
@@ -366,7 +366,7 @@ public class SearchSkills {
         List<String> paths = new ArrayList<>();
         if (skill.get("outputs") instanceof List<?> outputs) {
             for (Object item : outputs) {
-                Object target = SearchDataSources.map(item).get("targetName");
+                Object target = SearchJson.map(item).get("targetName");
                 if (target instanceof String name) {
                     paths.add(context.replaceAll("/+$", "") + "/" + name);
                 }
@@ -386,7 +386,7 @@ public class SearchSkills {
             return values;
         }
         for (Object item : list) {
-            Map<String, Object> input = SearchDataSources.map(item);
+            Map<String, Object> input = SearchJson.map(item);
             String name = String.valueOf(input.get("name"));
             if (input.get("source") instanceof String source) {
                 values.put(name, source.startsWith("=") ? new Expression(source.substring(1), instance).evaluate()
@@ -412,7 +412,7 @@ public class SearchSkills {
             return;
         }
         for (Object item : list) {
-            Map<String, Object> output = SearchDataSources.map(item);
+            Map<String, Object> output = SearchJson.map(item);
             String name = String.valueOf(output.get("name"));
             if (outputs.containsKey(name)) {
                 String target = output.get("targetName") instanceof String text ? text : name;
@@ -566,7 +566,7 @@ public class SearchSkills {
             return vectorizer.embedForSkill(skill, text, dimensions);
         } catch (Refused refused) {
             throw new SkillFailed(String.valueOf(skill.get("name")), "Could not execute skill: "
-                    + SearchDocuments.errorMessage(refused.response()));
+                    + refused.getMessage());
         }
     }
 
@@ -585,7 +585,7 @@ public class SearchSkills {
                 ? number.intValue() : DEFAULT_WEB_API_BATCH;
         String method = skill.get("httpMethod") instanceof String text ? text.toUpperCase(Locale.ROOT) : "POST";
         Map<String, String> headers = new LinkedHashMap<>();
-        SearchDataSources.map(skill.get("httpHeaders")).forEach((header, value) -> {
+        SearchJson.map(skill.get("httpHeaders")).forEach((header, value) -> {
             if (value != null) {
                 headers.put(header, String.valueOf(value));
             }
@@ -605,8 +605,7 @@ public class SearchSkills {
                         Map.of("values", records), SearchVectorizer.duration(skill.get("timeout")));
             } catch (Refused refused) {
                 throw new SkillFailed(name, "Could not execute skill because the Web Api request failed: "
-                        + SearchDocuments.errorMessage(refused.response()).replace("Could not complete vectorization"
-                        + " action. ", ""));
+                        + refused.getMessage().replace("Could not complete vectorization action. ", ""));
             }
             if (!answer.path("values").isArray()) {
                 throw new SkillFailed(name, "Could not execute skill because the Web Api response has no 'values'"
@@ -637,7 +636,7 @@ public class SearchSkills {
                             + "' has a 'data' that is not an object.");
                 }
                 Map<String, Object> outputs = data.isObject()
-                        ? SearchDataSources.map(MAPPER.convertValue(data, Map.class)) : Map.of();
+                        ? SearchJson.map(MAPPER.convertValue(data, Map.class)) : Map.of();
                 assign(skill, batch.get(i), outputs);
             }
         }
@@ -656,14 +655,14 @@ public class SearchSkills {
      * indexer appends to the parent's key.
      */
     static List<Projected> project(Map<String, Object> skillset, Node root, String parentKey) {
-        Map<String, Object> projections = SearchDataSources.map(skillset.get("indexProjections"));
+        Map<String, Object> projections = SearchJson.map(skillset.get("indexProjections"));
         List<Projected> projected = new ArrayList<>();
         if (!(projections.get("selectors") instanceof List<?> selectors)) {
             return projected;
         }
         Set<String> labelled = new HashSet<>();
         for (int at = 0; at < selectors.size(); at++) {
-            Map<String, Object> selector = SearchDataSources.map(selectors.get(at));
+            Map<String, Object> selector = SearchJson.map(selectors.get(at));
             String context = String.valueOf(selector.get("sourceContext"));
             List<String> named = segments(context).stream().filter(segment -> !"*".equals(segment)).toList();
             String label = named.isEmpty() ? "item" : named.getLast();
@@ -684,13 +683,13 @@ public class SearchSkills {
 
     /** Whether the skillset projects documents into other indexes. */
     static boolean projects(Map<String, Object> skillset) {
-        return SearchDataSources.map(skillset.get("indexProjections")).get("selectors") instanceof List<?> selectors
+        return SearchJson.map(skillset.get("indexProjections")).get("selectors") instanceof List<?> selectors
                 && !selectors.isEmpty();
     }
 
     /** Whether the projections leave the parent documents out of the indexer's own target index. */
     static boolean skipsParents(Map<String, Object> skillset) {
-        Map<String, Object> parameters = SearchDataSources.map(SearchDataSources.map(
+        Map<String, Object> parameters = SearchJson.map(SearchJson.map(
                 skillset.get("indexProjections")).get("parameters"));
         return "skipIndexingParentDocuments".equals(parameters.get("projectionMode"));
     }

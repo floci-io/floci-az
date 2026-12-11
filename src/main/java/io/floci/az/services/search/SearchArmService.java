@@ -18,6 +18,7 @@ import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenIssuer;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import io.floci.az.services.managedidentity.ManagedIdentityStore;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchModels.QueryKey;
 import io.floci.az.services.search.SearchModels.SearchServiceResource;
 import io.floci.core.storage.StorageFactory;
@@ -246,7 +247,7 @@ public class SearchArmService {
             // cannot change the answer between the check and the write.
             written = services.createOrUpdate(id, existing -> {
                 String sku = skuName(body).or(() -> existing.map(SearchServiceResource::sku))
-                        .orElseThrow(() -> new Refused(
+                        .orElseThrow(() -> Refused.answering(
                                 invalid("The 'sku' of a search service is required when creating it.")));
                 existing.ifPresent(service -> {
                     refuseLocationChange(service, location);
@@ -255,7 +256,7 @@ public class SearchArmService {
                 // A PUT replaces the properties, except the hosting mode, which is fixed at creation.
                 Map<String, Object> base = existing.map(SearchArmService::fixedProperties).orElse(Map.of());
                 capacityBreach(sku, properties, base).ifPresent(refusal -> {
-                    throw new Refused(refusal);
+                    throw Refused.answering(refusal);
                 });
                 // The id keeps the casing of the PUT that created the service.
                 ArmResourceId stored = existing.map(service -> ArmResourceId.parse(service.id()).orElseThrow())
@@ -299,7 +300,7 @@ public class SearchArmService {
                         refuseHostingModeChange(service, properties);
                         String sku = skuName(body).orElse(service.sku());
                         capacityBreach(sku, properties, service.properties()).ifPresent(refusal -> {
-                            throw new Refused(refusal);
+                            throw Refused.answering(refusal);
                         });
                         return new SearchServiceResource(service.id(), service.name(),
                                 service.location(), service.displayLocation(),
@@ -431,7 +432,7 @@ public class SearchArmService {
         try {
             return services.update(id, service -> {
                         if (service.queryKeys().stream().noneMatch(queryKey -> queryKey.key().equals(key))) {
-                            throw new Refused(Response.noContent().build());
+                            throw Refused.answering(Response.noContent().build());
                         }
                         return service.withQueryKeys(service.queryKeys().stream()
                                 .filter(queryKey -> !queryKey.key().equals(key)).toList());
@@ -489,29 +490,12 @@ public class SearchArmService {
     // ── Request validation ───────────────────────────────────────────────────
 
     /**
-     * A write refused by a check that reads the stored service. It is thrown from inside a store change, which
-     * aborts the write, and carries the answer to the request.
-     */
-    private static final class Refused extends RuntimeException {
-        private final transient Response response;
-
-        Refused(Response response) {
-            super(null, null, false, false);
-            this.response = response;
-        }
-
-        Response response() {
-            return response;
-        }
-    }
-
-    /**
      * Refuses a PUT that moves an existing service: ARM fixes a resource's location at creation. The answer is
      * the one ARM gives for any resource type, not one the Microsoft.Search spec states.
      */
     private static void refuseLocationChange(SearchServiceResource service, String location) {
         if (!service.location().equalsIgnoreCase(location)) {
-            throw new Refused(ArmErrors.error(400, "InvalidResourceLocation", "The resource '" + service.name()
+            throw Refused.answering(ArmErrors.error(400, "InvalidResourceLocation", "The resource '" + service.name()
                     + "' already exists in location '" + service.location() + "' in resource group '"
                     + ArmResourceId.parse(service.id()).map(ArmResourceId::resourceGroup).orElse("") + "'. A resource"
                     + " with the same name cannot be created in location '" + location + "'. Please select a new"
@@ -527,7 +511,7 @@ public class SearchArmService {
         Object stored = service.properties().get("hostingMode");
         Object requested = sent.get("hostingMode");
         if (requested != null && stored != null && !String.valueOf(stored).equalsIgnoreCase(String.valueOf(requested))) {
-            throw new Refused(invalid("The 'hostingMode' of search service '" + service.name() + "' is '" + stored
+            throw Refused.answering(invalid("The 'hostingMode' of search service '" + service.name() + "' is '" + stored
                     + "' and cannot be changed after the service is created."));
         }
     }

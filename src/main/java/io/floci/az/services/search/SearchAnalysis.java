@@ -565,8 +565,7 @@ final class SearchAnalysis {
                 return Optional.of("'" + key + "' must be a string.");
             }
             // Azure's options are Int32; a larger number would wrap into range when converted.
-            if (NUMBER_OPTIONS.contains(key) && !(value instanceof Integer
-                    || value instanceof Long number && number == number.intValue())) {
+            if (NUMBER_OPTIONS.contains(key) && SearchJson.int32(value).isEmpty()) {
                 return Optional.of("'" + key + "' must be a whole number from " + Integer.MIN_VALUE + " to "
                         + Integer.MAX_VALUE + ".");
             }

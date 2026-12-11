@@ -8,6 +8,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,7 +182,8 @@ public class SearchDataPlane {
         } else if (INDEXES.equals(operation)) {
             response = indexes.handle(req, cloud, service, name, rest, serviceUrl(req, service));
         } else if (SYNONYM_MAPS.equals(operation)) {
-            response = synonymMaps.handle(req, cloud, service, name, rest, serviceUrl(req, service));
+            // A synonym map is read when an index that names it is built, so it needs nothing of Solr.
+            return synonymMaps.handle(req, cloud, service, name, rest, serviceUrl(req, service));
         } else if (ALIASES.equals(operation)) {
             // An alias needs nothing of Solr: its index is built when it is queried.
             return aliases.handle(req, cloud, service, name, rest, serviceUrl(req, service));
@@ -197,8 +200,8 @@ public class SearchDataPlane {
         } else {
             return SearchErrors.notFound("This Azure AI Search operation is not served yet: " + collection);
         }
-        // Only indexes and their documents use Solr: a synonym map is read when an index that names it is built.
-        if (!SYNONYM_MAPS.equals(operation) && !"GET".equalsIgnoreCase(req.method())
+        // Only indexes, their documents and indexers use Solr.
+        if (!"GET".equalsIgnoreCase(req.method())
                 && response.getStatus() / 100 == 2) {
             if (!onDocuments && "DELETE".equalsIgnoreCase(req.method())) {
                 // The last index of an undeclared service may be gone, and with it the last use of Solr.
@@ -271,9 +274,7 @@ public class SearchDataPlane {
      * answers without it.
      */
     static boolean hasAliasesCounter(String apiVersion) {
-        ApiVersion version = ApiVersion.parse(apiVersion);
-        return version.preview() ? version.date().compareTo("2021-04-30") >= 0
-                : version.date().compareTo("2026-04-01") >= 0;
+        return ApiVersion.since(apiVersion, "2026-04-01", "2021-04-30");
     }
 
     /**
@@ -288,6 +289,10 @@ public class SearchDataPlane {
 
     /** An api-version as its date, {@code yyyy-MM-dd}, and whether it is a preview. */
     record ApiVersion(String date, boolean preview) {
+
+        private static final Pattern WELL_FORMED = Pattern.compile("\\d{4}-\\d{2}-\\d{2}(-preview)?",
+                Pattern.CASE_INSENSITIVE);
+
         static ApiVersion parse(String apiVersion) {
             String version = apiVersion == null ? "" : apiVersion.trim().toLowerCase(Locale.ROOT);
             return new ApiVersion(version.length() >= 10 ? version.substring(0, 10) : version,
@@ -302,6 +307,22 @@ public class SearchDataPlane {
             ApiVersion version = parse(apiVersion);
             String from = version.preview() ? preview : stable;
             return from != null && version.date().compareTo(from) >= 0;
+        }
+
+        /**
+         * Whether {@code apiVersion} is written as Azure writes one: {@code yyyy-MM-dd}, or that with
+         * {@code -preview} in any case, and its date is real.
+         */
+        static boolean wellFormed(String apiVersion) {
+            if (apiVersion == null || !WELL_FORMED.matcher(apiVersion).matches()) {
+                return false;
+            }
+            try {
+                LocalDate.parse(apiVersion.substring(0, 10));
+                return true;
+            } catch (DateTimeParseException e) {
+                return false;
+            }
         }
     }
 
