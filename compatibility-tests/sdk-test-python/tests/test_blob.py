@@ -223,10 +223,13 @@ def test_refused_anonymous_request_carries_a_parsable_challenge(blob_service_cli
         response = requests.get(
             f"{EMULATOR_BASE}/{ACCOUNT_NAME}/{name}?restype=container",
             headers={"x-ms-version": "2025-01-05"},
+            timeout=30,
         )
-        if response.status_code != 401:
+        if 200 <= response.status_code < 300:
             pytest.skip("strict-storage-access is off")
 
+        assert response.status_code == 401
+        assert "WWW-Authenticate" in response.headers
         challenge = StorageHttpChallenge(response.headers["WWW-Authenticate"])
 
         assert challenge.tenant_id == "00000000-0000-0000-0000-000000000002"
