@@ -11,7 +11,7 @@ authentication.
 
 ## Features
 
-- **Tables**: Create (`201` with the table, or `204` under `Prefer: return-no-content`), Delete, List, and Query one table (`GET /Tables('name')`, `404 ResourceNotFound` when it does not exist, which azurerm's `azurerm_storage_table` relies on); duplicate create returns `409 TableAlreadyExists`. Table names are case-insensitive, as on Azure: `MyTable` and `mytable` are one table, listed in the spelling it was created with
+- **Tables**: Create (`201` with the table, or `204` under `Prefer: return-no-content`), Delete, List, and Query one table (`GET /Tables('name')`, `404 ResourceNotFound` when it does not exist, which azurerm's `azurerm_storage_table` relies on); duplicate create returns `409 TableAlreadyExists`. Table names are case-insensitive, as on Azure: `MyTable` and `mytable` are one table, listed in the spelling it was created with. Only `Tables`, `Tables/` and `Tables(...)` address the tables collection, so a table whose name starts with `Tables`, such as `TablesArchive`, is an ordinary table
 - **Entities**: Insert, Update (replace/merge), Upsert, Delete, Get by
   `PartitionKey` + `RowKey`; missing entity returns the Azure `404 ResourceNotFound` shape, and
   any entity operation or `$batch` change against a table that was never created (or was deleted)
@@ -91,20 +91,24 @@ from `parity: strict`) every request needs a credential the service accepts befo
 | Credential | With `parity-overrides.strict-storage-access` |
 |---|---|
 | Shared Key, Shared Key Lite | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
-| Account SAS | Signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties, `c` for Query Tables, Create Table and Delete Table, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`). Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
+| Account SAS | Has permissions (`sp`) and an expiry (`se`) and is signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties, `c` for Query Tables, Create Table and Delete Table, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`). Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
 | Table service SAS | Reaches only the entities of the table its `tn` names (any case), else `403 AuthorizationFailure`; the service, Query Tables, Create and Delete Table and the ACL are always `403 AuthorizationFailure`. Its signature, and its time window with any stored access policy applied, are checked, else `403 AuthenticationFailed`; a policy the table no longer holds revokes it. The operation needs its permission, else `403 AuthorizationPermissionMismatch` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.table.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | `403 AuthorizationFailure`: tables have no public access |
 
-A table service SAS is checked against the string-to-sign of its own `sv`: from 2012-02-12 the resource is
-`/{account}/{table}` with no `sip` or `spr`, from 2015-02-21 it is `/table/{account}/{table}`, and from 2015-04-05
-`sip` and `spr` follow `si`. An older `sv`, or one that is not a date, gets `403 AuthenticationFailed`.
+A table service SAS is signed over `sp`, `st`, `se`, `/table/{account}/{table}`, `si`, `sip`, `spr`, `sv`, `spk`,
+`srk`, `epk` and `erk`, with the table name in lower case. That layout is the one from SAS version 2015-04-05; the
+string-to-sign follows the SAS's own `sv`: from 2012-02-12 the resource is `/{account}/{table}` with no `sip` or
+`spr`, from 2015-02-21 it is `/table/{account}/{table}`, and from 2015-04-05 `sip` and `spr` follow `si`. An older
+`sv`, or one that is not a date, gets `403 AuthenticationFailed`.
 
 A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`. A replace
-or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. When the SAS
-sets a key range (`spk`, `srk`, `epk`, `erk`, inclusive), a point operation, an insert and every write in a
-`$batch` must name keys inside it, else `403 AuthorizationFailure`. A query returns only the entities inside the
-range that match its filter.
+or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. A SAS can set a
+key range: entities are ordered by PartitionKey, then RowKey, and the range runs from (`spk`, `srk`) to (`epk`,
+`erk`), both ends inclusive. `srk` counts only with `spk`, and `erk` only with `epk`; a missing start or end leaves
+that side open. A point operation, an insert and every write in a `$batch` must name keys inside the range, else
+`403 AuthorizationFailure`. A single update or merge is checked twice, with the keys in its path and with the keys
+in its body, and both must be inside. A query returns only the entities inside the range that match its filter.
 
 An account SAS needs the permission Azure's account SAS table gives each operation: Get Table Service Properties
 `r`, Set Table Service Properties `w`, Query Tables `l`, Create Table `c` or `w`, Delete Table `d`, and for
@@ -124,12 +128,14 @@ else the path keys.
 
 A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
 `403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with `X-Forwarded-Proto: https`
-counts as HTTPS. The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
+counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values Learn permits, and any other
+value, `http` included, is refused the same way. The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
 ## Intentional deviations
 
-- **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
-  account SAS signatures; see [Account keys](blob.md#account-keys).
+- **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
+  `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
+  [Account keys](blob.md#account-keys) and [Access checks](#access-checks).
 - **The `$filter` grammar is a practical subset**: equality, numeric comparison, and basic
   boolean composition are supported; full OData functions (`substringof`, `startswith`, datetime
   arithmetic) are not.

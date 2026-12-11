@@ -151,9 +151,11 @@ floci-az:
     #                               # or a data sink another setting of the resource uses for the same category
     #                               # is refused as Azure refuses it
     # strict-storage-access: true   # FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS; default on from strict.
-    #                               # Blob, Queue and Table refuse anonymous requests (Blob serves those its
-    #                               # container's public access level allows) with 403 AuthorizationFailure,
-    #                               # Queue with 403 AuthenticationFailed; also unsigned Shared Key and account SAS, a service SAS whose signature does
+    #                               # Blob, Queue and Table refuse anonymous requests: Blob with
+    #                               # 401 NoAuthenticationInformation (403 AuthorizationFailure when the account
+    #                               # disallows public access) unless the container's public access level
+    #                               # allows the read, Table with 403 AuthorizationFailure, Queue with
+    #                               # 403 AuthenticationFailed; also unsigned Shared Key and account SAS, a service SAS whose signature does
     #                               # not match or that does not grant the operation, and a Bearer token the
     #                               # emulator's Entra did not issue for storage. An ARM storage account that
     #                               # leaves allowBlobPublicAccess unset counts as false (Azure's default)
@@ -445,8 +447,9 @@ floci-az:
 
   auth:
     # Not enforced yet: every value behaves like dev. Storage account key signatures are
-    # checked through parity-overrides.strict-storage-keys; every SAS the Blob service
-    # serves is checked against the account's keys regardless of this setting.
+    # checked through parity-overrides.strict-storage-keys. A Blob operation that checks a SAS's
+    # permissions also checks its signature, whatever this setting says; the others, and Queue and
+    # Table, check SAS and Bearer tokens only with parity-overrides.strict-storage-access.
     mode: dev
     storage-account-keys:           # key1 of each account (the development key otherwise); key2 is random
       devstoreaccount1: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="

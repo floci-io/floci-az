@@ -97,7 +97,7 @@ service accepts before the operation runs:
 | Credential | With `parity-overrides.strict-storage-access` |
 |---|---|
 | Shared Key, Shared Key Lite | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed` |
-| Account SAS | Signed by one of the account's current keys, else `403 AuthenticationFailed`. Its `ss` must include `q`, else `403 AuthorizationServiceMismatch`, and its `srt` must include the level the request addresses, else `403 AuthorizationResourceTypeMismatch`. Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
+| Account SAS | Has permissions (`sp`) and an expiry (`se`) and is signed by one of the account's current keys, else `403 AuthenticationFailed`. Its `ss` must include `q`, else `403 AuthorizationServiceMismatch`, and its `srt` must include the level the request addresses, else `403 AuthorizationResourceTypeMismatch`. Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
 | Service SAS | Accepted for the queue it was signed for, inside its time window, when its permissions cover the operation; see below |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.queue.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | Always `403 AuthenticationFailed`, as Azurite answers it. Queues have no public access |
@@ -146,7 +146,8 @@ a date, gets `403 AuthenticationFailed`. Last, the operation needs its permissio
 
 A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
 `403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with
-`X-Forwarded-Proto: https` counts as HTTPS. The signed IP range (`sip`) is not checked: Docker's port
+`X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values
+Learn permits, and any other value, `http` included, is refused the same way. The signed IP range (`sip`) is not checked: Docker's port
 forwarding hides the client's address.
 
 The 403 codes follow Azurite. Without the switch, Queue refusals stay with `strict-storage-keys`
@@ -154,8 +155,9 @@ The 403 codes follow Azurite. Without the switch, Queue refusals stay with `stri
 
 ## Intentional deviations
 
-- **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
-  account SAS signatures; see [Account keys](blob.md#account-keys).
+- **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
+  `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
+  [Account keys](blob.md#account-keys) and [Access checks](#access-checks).
 - **No SAS permission enforcement by default**: without `parity-overrides.strict-storage-access` a
   SAS's permissions are not checked, and a service SAS's signature is not verified. Its start and
   expiry time are checked only with `parity-overrides.strict-storage-keys`. With the switch, see
