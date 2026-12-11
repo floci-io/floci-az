@@ -1,10 +1,16 @@
-// Azure AI Search compatibility test: index management, documents, queries, synonyms and analysis.
+// Azure AI Search compatibility test: index management, documents, queries, synonyms, analysis and indexers.
 //
 // Creates a search service through the ARM management plane, reads its admin key,
 // manages indexes on the service's data plane with SearchIndexClient, and searches them
 // with SearchClient; the emulator's Solr sidecar runs the queries.
 
-import { AzureKeyCredential, SearchIndex, SearchIndexClient } from "@azure/search-documents";
+import {
+  AzureKeyCredential,
+  SearchIndex,
+  SearchIndexClient,
+  SearchIndexerClient,
+  SearchIndexerStatus,
+} from "@azure/search-documents";
 
 const BASE = process.env.FLOCI_AZ_ENDPOINT ?? "http://localhost:4577";
 const SUB = process.env.FLOCI_AZ_SUBSCRIPTION ?? "00000000-0000-0000-0000-000000000001";
@@ -16,6 +22,7 @@ const ARM_SERVICE =
 const HEADERS = { Authorization: "Bearer fake", "Content-Type": "application/json" };
 
 let client: SearchIndexClient;
+let indexers: SearchIndexerClient;
 
 function hotels(name: string): SearchIndex {
   return {
@@ -80,6 +87,9 @@ beforeAll(async () => {
   const { primaryKey } = (await keys.json()) as { primaryKey: string };
 
   client = new SearchIndexClient(`${BASE}/${SERVICE}-search`, new AzureKeyCredential(primaryKey), {
+    allowInsecureConnection: true,
+  });
+  indexers = new SearchIndexerClient(`${BASE}/${SERVICE}-search`, new AzureKeyCredential(primaryKey), {
     allowInsecureConnection: true,
   });
   for (const name of await indexNames()) await client.deleteIndex(name);
@@ -405,4 +415,75 @@ test("a synonym map expands searches, and analysis breaks a text into tokens", a
   await client.deleteIndex("hotels-synonyms");
   await client.deleteSynonymMap("amenities");
   expect(await statusOf(client.getSynonymMap("amenities"))).toBe(404);
+});
+
+async function finished(name: string): Promise<SearchIndexerStatus> {
+  for (let i = 0; i < 100; i++) {
+    const status = await indexers.getIndexerStatus(name);
+    if (status.lastResult && status.lastResult.status !== "inProgress") return status;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`The indexer ${name} did not finish a run`);
+}
+
+test("a Cosmos DB indexer runs on create and reads newer documents after", async () => {
+  const cosmos = `${BASE}/searchnode-cosmos`;
+  const json = { "Content-Type": "application/json" };
+  await fetch(`${cosmos}/dbs`, { method: "POST", headers: json, body: JSON.stringify({ id: "library" }) });
+  await fetch(`${cosmos}/dbs/library/colls`, {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ id: "books", partitionKey: { paths: ["/id"], kind: "Hash" } }),
+  });
+  for (const id of ["b1", "b2"]) {
+    const put = await fetch(`${cosmos}/dbs/library/colls/books/docs`, {
+      method: "POST",
+      headers: { ...json, "x-ms-documentdb-partitionkey": JSON.stringify([id]), "x-ms-documentdb-is-upsert": "true" },
+      body: JSON.stringify({ id, title: `book ${id}` }),
+    });
+    expect([200, 201]).toContain(put.status);
+  }
+  await client.createOrUpdateIndex({
+    name: "books",
+    fields: [
+      { name: "id", type: "Edm.String", key: true },
+      { name: "title", type: "Edm.String", searchable: true },
+    ],
+  });
+
+  const source = await indexers.createOrUpdateDataSourceConnection({
+    name: "books-ds",
+    type: "cosmosdb",
+    connectionString: `AccountEndpoint=${cosmos}/;AccountKey=a2V5;Database=library`,
+    container: { name: "books" },
+    dataChangeDetectionPolicy: {
+      odatatype: "#Microsoft.Azure.Search.HighWaterMarkChangeDetectionPolicy",
+      highWaterMarkColumnName: "_ts",
+    },
+  });
+  // The connection string is never answered, as Azure's recordings show.
+  expect(source.connectionString).toBeNull();
+  await indexers.createOrUpdateIndexer({ name: "books-indexer", dataSourceName: "books-ds", targetIndexName: "books" });
+  try {
+    const status = await finished("books-indexer");
+    expect(status.status).toBe("running");
+    expect(status.lastResult?.status).toBe("success");
+    expect(status.lastResult?.itemCount).toBe(2);
+    expect(await client.getSearchClient("books").getDocumentsCount()).toBe(2);
+
+    // A document written after the run, even in the same second, is read by the next.
+    const put = await fetch(`${cosmos}/dbs/library/colls/books/docs`, {
+      method: "POST",
+      headers: { ...json, "x-ms-documentdb-partitionkey": JSON.stringify(["b3"]) },
+      body: JSON.stringify({ id: "b3", title: "book b3" }),
+    });
+    expect([200, 201]).toContain(put.status);
+    await indexers.runIndexer("books-indexer");
+    expect((await finished("books-indexer")).lastResult?.itemCount).toBeGreaterThanOrEqual(1);
+    expect(await client.getSearchClient("books").getDocumentsCount()).toBe(3);
+  } finally {
+    await indexers.deleteIndexer("books-indexer");
+    await indexers.deleteDataSourceConnection("books-ds");
+    await client.deleteIndex("books");
+  }
 });

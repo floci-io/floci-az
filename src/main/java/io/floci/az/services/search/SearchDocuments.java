@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -25,6 +26,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -33,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +112,11 @@ public class SearchDocuments {
             "properties", Map.of("name", "EPSG:4326"));
 
     private static final String DOCUMENT_TYPE = "search.documentFields";
+    /** How an error of one action of a request starts, which an indexer's error leaves out. */
+    private static final Pattern ACTION_PREFIX = Pattern.compile(
+            "^(The request is invalid\\. Details: )?(actions : \\d+: )?");
+    /** The api-version an indexer's own writes are read as, for the words of an error. */
+    private static final String INDEXER_API_VERSION = "2026-04-01";
     private static final String SELECT_SUFFIX = "\r\nParameter name: $select";
     private static final String DOCUMENT_NOT_FOUND = "Document not found.";
     private static final String UNSAFE_KEY_ADVICE = " Keys can only contain letters, digits, underscore (_), dash (-),"
@@ -233,29 +241,7 @@ public class SearchDocuments {
                     .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
             // The index may have changed meanwhile (a field added, or the index deleted and created again).
             List<Action> actions = definition.equals(checkedAgainst) ? checked : read(req, definition, parsed);
-            String prefix = indexPrefix(cloud, service, index);
-            Map<String, Optional<Map<String, Object>>> staged = new HashMap<>();
-            List<Outcome> outcomes = new ArrayList<>();
-            for (Action action : actions) {
-                Optional<Map<String, Object>> current = staged.computeIfAbsent(action.key(),
-                        key -> storage.get(prefix + key).map(SearchDocuments::decode));
-                Outcome outcome = apply(action, current, fields(definition), staged);
-                outcomes.add(outcome);
-            }
-            Map<String, StoredObject> puts = new LinkedHashMap<>();
-            Set<String> deletes = new HashSet<>();
-            for (Map.Entry<String, Optional<Map<String, Object>>> entry : staged.entrySet()) {
-                String key = prefix + entry.getKey();
-                if (entry.getValue().isPresent()) {
-                    puts.put(key, encode(key, entry.getValue().get(), fields(definition)));
-                } else if (storage.get(key).isPresent()) {
-                    deletes.add(key);
-                }
-            }
-            if (!puts.isEmpty() || !deletes.isEmpty()) {
-                storage.apply(StorageBatch.of(puts, deletes));
-            }
-            changes.documentsChanged(SearchChanges.indexId(cloud, service, index), staged.keySet());
+            List<Outcome> outcomes = commit(cloud, service, index, definition, actions);
             LOG.debugv("Search: indexed {0} action(s) in index {1} of service {2}", actions.size(), index, service);
             boolean allSucceeded = outcomes.stream().allMatch(Outcome::status);
             Map<String, Object> body = new LinkedHashMap<>();
@@ -263,6 +249,183 @@ public class SearchDocuments {
                     + SearchIndexes.modelType(req.queryParams().get("api-version"), "IndexResult") + ")");
             body.put("value", outcomes.stream().map(Outcome::body).toList());
             return SearchErrors.json(allSucceeded ? 200 : 207, body).build();
+        }
+    }
+
+    /** Runs checked actions on an index and stores the result in one step; the caller holds the write lock. */
+    private List<Outcome> commit(String cloud, String service, String index, Map<String, Object> definition,
+                                 List<Action> actions) {
+        String prefix = indexPrefix(cloud, service, index);
+        List<Map<String, Object>> fields = fields(definition);
+        Map<String, Optional<Map<String, Object>>> staged = new HashMap<>();
+        List<Outcome> outcomes = new ArrayList<>();
+        for (Action action : actions) {
+            Optional<Map<String, Object>> current = staged.computeIfAbsent(action.key(),
+                    key -> storage.get(prefix + key).map(SearchDocuments::decode));
+            outcomes.add(apply(action, current, fields, staged));
+        }
+        Map<String, StoredObject> puts = new LinkedHashMap<>();
+        Set<String> deletes = new HashSet<>();
+        for (Map.Entry<String, Optional<Map<String, Object>>> entry : staged.entrySet()) {
+            String key = prefix + entry.getKey();
+            if (entry.getValue().isPresent()) {
+                puts.put(key, encode(key, entry.getValue().get(), fields));
+            } else if (storage.get(key).isPresent()) {
+                deletes.add(key);
+            }
+        }
+        if (!puts.isEmpty() || !deletes.isEmpty()) {
+            storage.apply(StorageBatch.of(puts, deletes));
+        }
+        changes.documentsChanged(SearchChanges.indexId(cloud, service, index), staged.keySet());
+        return outcomes;
+    }
+
+    /**
+     * What an indexer writes: {@code mergeOrUpload} of a document, or {@code delete} of the document whose key it
+     * holds.
+     */
+    record IndexerAction(boolean delete, Map<String, Object> document) {
+    }
+
+    /**
+     * The outcome of one indexer action.
+     *
+     * @param key          the document key, or null when the document had none
+     * @param errorMessage why it failed, or null when it succeeded
+     */
+    record IndexerOutcome(String key, String errorMessage, int statusCode) {
+
+        boolean succeeded() {
+            return errorMessage == null;
+        }
+    }
+
+    /**
+     * Writes an indexer's batch to an index, as {@code Documents_Index} would, under the same lock. Unlike a request,
+     * a document the index cannot take fails alone: its properties the index has no field for are left out, as an
+     * indexer leaves out source fields nothing maps, and a value of the wrong type or a bad key is an error of that
+     * document only.
+     *
+     * @param wanted checked under the lock: whether the run that sends the batch still stands, as one whose indexer
+     *               was deleted meanwhile does not
+     * @return one outcome per action, in order, or null when the batch is no longer wanted
+     * @throws Refused when the index does not exist
+     */
+    List<IndexerOutcome> indexerBatch(String cloud, String service, String index, List<IndexerAction> sent,
+                                      BooleanSupplier wanted) {
+        // Converted outside the lock, which every index and batch of the emulator shares, as a request's batch is.
+        Map<String, Object> checkedAgainst = indexes.find(cloud, service, index)
+                .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+        Converted checked = convert(checkedAgainst, sent);
+        synchronized (indexes.writeLock()) {
+            if (!wanted.getAsBoolean()) {
+                return null;
+            }
+            Map<String, Object> definition = indexes.find(cloud, service, index)
+                    .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+            // The index may have changed meanwhile (a field added, or the index deleted and created again).
+            Converted converted = definition.equals(checkedAgainst) ? checked : convert(definition, sent);
+            List<IndexerOutcome> outcomes = new ArrayList<>(converted.outcomes());
+            List<Outcome> applied = commit(cloud, service, index, definition, converted.actions());
+            for (int j = 0; j < applied.size(); j++) {
+                Outcome outcome = applied.get(j);
+                outcomes.set(converted.positions().get(j), new IndexerOutcome(outcome.key(),
+                        outcome.status() ? null : outcome.errorMessage(), outcome.statusCode()));
+            }
+            return outcomes;
+        }
+    }
+
+    /** An indexer's batch as actions to commit, with where each came from and the outcomes of those that failed. */
+    private record Converted(List<Action> actions, List<Integer> positions, List<IndexerOutcome> outcomes) {
+    }
+
+    private static Converted convert(Map<String, Object> definition, List<IndexerAction> sent) {
+        List<Map<String, Object>> fields = fields(definition);
+        Map<String, Map<String, Object>> byName = new HashMap<>();
+        fields.forEach(field -> byName.put((String) field.get("name"), field));
+        String keyField = keyField(fields);
+        List<IndexerOutcome> outcomes = new ArrayList<>(Collections.nCopies(sent.size(), null));
+        List<Action> actions = new ArrayList<>();
+        List<Integer> positions = new ArrayList<>();
+        for (int i = 0; i < sent.size(); i++) {
+            IndexerAction action = sent.get(i);
+            Object rawKey = action.document().get(keyField);
+            try {
+                Map<String, Object> known = new LinkedHashMap<>();
+                action.document().forEach((name, value) -> {
+                    Map<String, Object> field = byName.get(name);
+                    if (field != null) {
+                        known.put(name, coerce(value, field));
+                    }
+                });
+                Map<String, Object> document = convertObject(known, fields, INDEXER_API_VERSION, true);
+                String key = checkKey(i, document.get(keyField), false);
+                if (!action.delete()) {
+                    checkVectors(i, document, fields);
+                }
+                actions.add(new Action(action.delete() ? DELETE : MERGE_OR_UPLOAD, key, document));
+                positions.add(i);
+            } catch (Refused refused) {
+                String message = ACTION_PREFIX.matcher(errorMessage(refused.response())).replaceFirst("");
+                outcomes.set(i, new IndexerOutcome(rawKey instanceof String text ? text : null, message, 400));
+            }
+        }
+        return new Converted(actions, positions, outcomes);
+    }
+
+    /**
+     * A source value as an indexer converts it for its field: a string that reads as the field's number or boolean
+     * type becomes one, as text sources (CSV, table and blob metadata) give every value as a string. Anything else is
+     * left for the field's own check.
+     */
+    private static Object coerce(Object value, Map<String, Object> field) {
+        if (field == null) {
+            return value;
+        }
+        String type = String.valueOf(field.get("type"));
+        Matcher collection = COLLECTION.matcher(type);
+        if (collection.matches() && value instanceof List<?> list) {
+            return list.stream().map(element -> coerceSimple(element, collection.group(1))).toList();
+        }
+        return coerceSimple(value, type);
+    }
+
+    private static Object coerceSimple(Object value, String type) {
+        if ("Edm.String".equals(type) && (value instanceof Number || value instanceof Boolean)) {
+            // A source's number or boolean fills a string field as its text, as a blob's size does.
+            return value instanceof Double || value instanceof Float
+                    ? BigDecimal.valueOf(((Number) value).doubleValue()).stripTrailingZeros().toPlainString()
+                    : String.valueOf(value);
+        }
+        if (!(value instanceof String text)) {
+            return value;
+        }
+        String trimmed = text.trim();
+        try {
+            return switch (type) {
+                case "Edm.Int32" -> Integer.parseInt(trimmed);
+                // The narrow types are read wide, so the field's own check refuses a value out of its range.
+                case "Edm.Int64", "Edm.Int16", "Edm.SByte", "Edm.Byte" -> Long.parseLong(trimmed);
+                case "Edm.Double", "Edm.Single", "Edm.Half" -> Double.parseDouble(trimmed);
+                case "Edm.Boolean" -> "true".equalsIgnoreCase(trimmed) || "false".equalsIgnoreCase(trimmed)
+                        ? Boolean.parseBoolean(trimmed) : value;
+                default -> value;
+            };
+        } catch (NumberFormatException e) {
+            return value;
+        }
+    }
+
+    /** The {@code error.message} of an answer {@link SearchErrors} built. */
+    static String errorMessage(Response response) {
+        try {
+            Map<?, ?> body = MAPPER.readValue(String.valueOf(response.getEntity()), Map.class);
+            return body.get("error") instanceof Map<?, ?> error ? String.valueOf(error.get("message"))
+                    : String.valueOf(response.getEntity());
+        } catch (JacksonException e) {
+            return String.valueOf(response.getEntity());
         }
     }
 
@@ -423,6 +586,13 @@ public class SearchDocuments {
     }
 
     /** The key prefix of every document of {@code index}; index names are case-insensitive, document keys not. */
+    /** The keys of an index's documents that start with {@code keyPrefix}, in key order. */
+    List<String> keysStartingWith(String cloud, String service, String index, String keyPrefix) {
+        String prefix = indexPrefix(cloud, service, index);
+        return storage.keys().stream().filter(key -> key.startsWith(prefix + keyPrefix))
+                .map(key -> key.substring(prefix.length())).sorted().toList();
+    }
+
     static String indexPrefix(String cloud, String service, String index) {
         return servicePrefix(cloud, service) + index.toLowerCase(Locale.ROOT) + SEP;
     }

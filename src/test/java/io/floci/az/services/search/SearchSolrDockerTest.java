@@ -1328,6 +1328,66 @@ class SearchSolrDockerTest {
         vectorSearch(hybrid + ", \"top\": 1, \"skip\": 1}").then().statusCode(200).body("value.id", contains("b"));
     }
 
+    /**
+     * An indexer reads a blob, splits and embeds it with a skillset, and projects the chunks into an index whose
+     * vectorizer embeds a text query the same way, so the query finds the chunk with its words.
+     */
+    @Test
+    void anIndexersProjectedChunksAreFoundByATextVectorQuery() throws InterruptedException {
+        createIndex("""
+                {"name": "chunks", "fields": [
+                  {"name": "chunk_id", "type": "Edm.String", "key": true, "analyzer": "keyword"},
+                  {"name": "parent_id", "type": "Edm.String", "filterable": true},
+                  {"name": "chunk", "type": "Edm.String"},
+                  {"name": "vector", "type": "Collection(Edm.Single)", "searchable": true, "dimensions": 16,
+                   "vectorSearchProfile": "p"}],
+                 "vectorSearch": {
+                   "profiles": [{"name": "p", "algorithm": "a", "vectorizer": "openai"}],
+                   "algorithms": [{"name": "a", "kind": "hnsw"}],
+                   "vectorizers": [{"name": "openai", "kind": "azureOpenAI", "azureOpenAIParameters": {
+                     "resourceUri": "https://example.openai.azure.com", "deploymentId": "embed",
+                     "modelName": "text-embedding-3-small"}}]}}""");
+        given().put("/devstoreaccount1/chunkdocs?restype=container").then().statusCode(201);
+        given().header("x-ms-blob-type", "BlockBlob").header("x-ms-blob-content-type", "text/plain")
+            .body("Green pears ripen slowly. A red apple fell down. Blue plums taste sweet.")
+            .put("/devstoreaccount1/chunkdocs/fruit.txt").then().statusCode(201);
+        given().contentType("application/json").body("""
+                {"name": "fruitblobs", "type": "azureblob", "container": {"name": "chunkdocs"},
+                 "credentials": {"connectionString": "UseDevelopmentStorage=true"}}""")
+            .post(BASE + "/datasources" + API).then().statusCode(201);
+        given().contentType("application/json").body("""
+                {"name": "chunker", "skills": [
+                  {"@odata.type": "#Microsoft.Skills.Text.SplitSkill", "textSplitMode": "sentences",
+                   "inputs": [{"name": "text", "source": "/document/content"}],
+                   "outputs": [{"name": "textItems", "targetName": "pages"}]},
+                  {"@odata.type": "#Microsoft.Skills.Text.AzureOpenAIEmbeddingSkill", "context": "/document/pages/*",
+                   "dimensions": 16, "inputs": [{"name": "text", "source": "/document/pages/*"}],
+                   "outputs": [{"name": "embedding", "targetName": "vector"}]}],
+                 "indexProjections": {"selectors": [{"targetIndexName": "chunks", "parentKeyFieldName": "parent_id",
+                   "sourceContext": "/document/pages/*",
+                   "mappings": [{"name": "chunk", "source": "/document/pages/*"},
+                                {"name": "vector", "source": "/document/pages/*/vector"}]}],
+                   "parameters": {"projectionMode": "skipIndexingParentDocuments"}}}""")
+            .post(BASE + "/skillsets" + API).then().statusCode(201);
+        given().contentType("application/json").body("""
+                {"name": "fruitindexer", "dataSourceName": "fruitblobs", "targetIndexName": "chunks",
+                 "skillsetName": "chunker",
+                 "fieldMappings": [{"sourceFieldName": "metadata_storage_path", "targetFieldName": "chunk_id",
+                                    "mappingFunction": {"name": "base64Encode"}}]}""")
+            .post(BASE + "/indexers" + API).then().statusCode(201);
+
+        String status = null;
+        for (int i = 0; i < 200 && (status == null || "inProgress".equals(status)); i++) {
+            Thread.sleep(25);
+            status = given().get(BASE + "/indexers('fruitindexer')/search.status" + API).then().statusCode(200)
+                .extract().jsonPath().getString("lastResult.status");
+        }
+        assertThat(status, equalTo("success"));
+        search("chunks", "{\"vectorQueries\": [{\"kind\": \"text\", \"text\": \"a red apple fell down\","
+                + " \"fields\": \"vector\", \"k\": 1}], \"select\": \"chunk\"}").then().statusCode(200)
+            .body("value.chunk", contains("A red apple fell down."));
+    }
+
     @Test
     void textAndImageQueriesAreVectorizedByTheFieldsVectorizer() {
         String text = "{\"vectorQueries\": [{\"kind\": \"text\", \"text\": \"a red apple\", \"fields\": \"text\","

@@ -48,16 +48,23 @@ public class SearchHandler implements AzureServiceHandler, Resettable, StoreInde
     private final SearchDataPlane dataPlane;
     private final SearchIndexes indexes;
     private final SearchSynonymMaps synonymMaps;
+    private final SearchDataSources dataSources;
+    private final SearchIndexers indexers;
+    private final SearchSkillsets skillsets;
     private final SearchSolrManager engine;
 
     @Inject
     public SearchHandler(EmulatorConfig config, SearchArmService arm, SearchDataPlane dataPlane,
-                         SearchIndexes indexes, SearchSynonymMaps synonymMaps, SearchSolrManager engine) {
+                         SearchIndexes indexes, SearchSynonymMaps synonymMaps, SearchDataSources dataSources,
+                         SearchIndexers indexers, SearchSkillsets skillsets, SearchSolrManager engine) {
         this.config = config;
         this.arm = arm;
         this.dataPlane = dataPlane;
         this.indexes = indexes;
         this.synonymMaps = synonymMaps;
+        this.dataSources = dataSources;
+        this.indexers = indexers;
+        this.skillsets = skillsets;
         this.engine = engine;
     }
 
@@ -122,10 +129,16 @@ public class SearchHandler implements AzureServiceHandler, Resettable, StoreInde
         return suffix == CloudSuffix.SEARCH && arm.holds(name, owner);
     }
 
-    /** Wipes the search services, their indexes and their synonym maps: {@code POST /_floci/state/reset}. */
+    /**
+     * Wipes the search services and everything they hold, indexers first so no run writes on:
+     * {@code POST /_floci/state/reset}.
+     */
     @Override
     public void clear() {
+        indexers.clear();
         arm.clear();
+        dataSources.clear();
+        skillsets.clear();
         indexes.clear();
         synonymMaps.clear();
     }

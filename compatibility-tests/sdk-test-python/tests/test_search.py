@@ -1,11 +1,12 @@
 """Azure AI Search compatibility test: index management, documents, queries, vector and semantic queries,
-suggestions, synonyms and analysis.
+suggestions, synonyms, analysis and indexers.
 
 Creates a search service through the ARM management plane, reads its admin key, manages
 indexes on the service's data plane with ``SearchIndexClient``, and searches them with
 ``SearchClient``; the emulator's Solr sidecar runs the queries.
 """
 import os
+import time
 
 import pytest
 import requests
@@ -18,7 +19,7 @@ from azure.core.exceptions import (
 )
 from azure.search.documents import SearchIndexingBufferedSender
 from azure.search.documents.models import VectorizableTextQuery, VectorizedQuery
-from azure.search.documents.indexes import SearchIndexClient
+from azure.search.documents.indexes import SearchIndexClient, SearchIndexerClient
 from azure.search.documents.indexes.models import (
     AnalyzeTextOptions,
     AzureOpenAIVectorizer,
@@ -26,21 +27,30 @@ from azure.search.documents.indexes.models import (
     ComplexField,
     CorsOptions,
     HnswAlgorithmConfiguration,
+    FieldMapping,
+    FieldMappingFunction,
     ScoringProfile,
     SearchableField,
     SearchField,
     SearchFieldDataType,
     SearchIndex,
+    SearchIndexer,
+    SearchIndexerDataContainer,
+    SearchIndexerDataSourceConnection,
+    SearchIndexerSkillset,
     SearchSuggester,
     SemanticConfiguration,
     SemanticField,
     SemanticPrioritizedFields,
     SemanticSearch,
     SimpleField,
+    SplitSkill,
     SynonymMap,
     TextWeights,
     VectorSearch,
     VectorSearchProfile,
+    InputFieldMappingEntry,
+    OutputFieldMappingEntry,
 )
 
 EMULATOR_BASE = os.environ.get("FLOCI_AZ_ENDPOINT", "http://localhost:4577")
@@ -440,3 +450,63 @@ def test_synonym_maps_expand_searches_and_analyze_breaks_text_into_tokens(index_
     index_client.delete_synonym_map("amenities")
     with pytest.raises(ResourceNotFoundError):
         index_client.get_synonym_map("amenities")
+
+
+def test_a_blob_indexer_fills_an_index_that_a_search_then_finds(index_client, blob_service_client):
+    """The recorded flow: a data source on a blob container, an indexer that runs on create, its status, a search."""
+    container = blob_service_client.get_container_client("search-indexer-docs")
+    if not container.exists():
+        container.create_container()
+    container.upload_blob("first.txt", b"the quick brown fox", overwrite=True)
+    container.upload_blob("second.txt", b"a lazy dog sleeps", overwrite=True)
+
+    index_client.create_or_update_index(SearchIndex(name="indexed-blobs", fields=[
+        SimpleField(name="id", type=SearchFieldDataType.STRING, key=True),
+        SearchableField(name="content", type=SearchFieldDataType.STRING),
+        SimpleField(name="metadata_storage_name", type=SearchFieldDataType.STRING, filterable=True),
+    ]))
+    keys = requests.post(f"{ARM_SERVICE}/listAdminKeys?api-version={ARM_API}", headers=HEADERS, timeout=30)
+    assert keys.status_code == 200, keys.text
+    indexers = SearchIndexerClient(f"{EMULATOR_BASE}/{SERVICE}-search",
+                                   AzureKeyCredential(keys.json()["primaryKey"]))
+    try:
+        source = indexers.create_or_update_data_source_connection(SearchIndexerDataSourceConnection(
+            name="blob-ds", type="azureblob", connection_string="UseDevelopmentStorage=true",
+            container=SearchIndexerDataContainer(name="search-indexer-docs")))
+        # As recorded: the connection string is never answered.
+        assert source.connection_string is None
+        indexers.create_or_update_skillset(SearchIndexerSkillset(name="blob-skills", skills=[SplitSkill(
+            inputs=[InputFieldMappingEntry(name="text", source="/document/content")],
+            outputs=[OutputFieldMappingEntry(name="textItems", target_name="pages")])]))
+        assert indexers.get_skillset("blob-skills").skills[0].name == "#1"
+
+        indexers.create_or_update_indexer(SearchIndexer(
+            name="blob-indexer", data_source_name="blob-ds", target_index_name="indexed-blobs",
+            skillset_name="blob-skills",
+            field_mappings=[FieldMapping(source_field_name="metadata_storage_path", target_field_name="id",
+                                         mapping_function=FieldMappingFunction(name="base64Encode"))]))
+        status = None
+        for _ in range(100):
+            status = indexers.get_indexer_status("blob-indexer")
+            if status.last_result is not None and status.last_result.status != "inProgress":
+                break
+            time.sleep(0.1)
+        assert status.status == "running"
+        assert status.last_result.status == "success"
+        assert status.last_result.item_count == 2
+        assert [indexer.name for indexer in indexers.get_indexers()] == ["blob-indexer"]
+
+        found = index_client.get_search_client("indexed-blobs").search("fox", select=["metadata_storage_name"])
+        assert [hit["metadata_storage_name"] for hit in found] == ["first.txt"]
+
+        indexers.reset_indexer("blob-indexer")
+        assert indexers.get_indexer_status("blob-indexer").last_result.status == "reset"
+    finally:
+        for indexer in indexers.get_indexer_names():
+            indexers.delete_indexer(indexer)
+        for skillset in indexers.get_skillset_names():
+            indexers.delete_skillset(skillset)
+        for name in indexers.get_data_source_connection_names():
+            indexers.delete_data_source_connection(name)
+        indexers.close()
+        index_client.delete_index("indexed-blobs")

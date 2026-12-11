@@ -126,9 +126,10 @@ public class SearchVectorizer {
                 requireText(input, name, kind, field);
                 Map<String, Object> parameters = parameters(vectorizer, "openAICompatibleParameters");
                 yield openAi(String.valueOf(parameters.get("uri")), headers(parameters.get("headers")),
-                        string(parameters.get("modelName")), input.value(), timeout());
+                        string(parameters.get("modelName")), input.value(), null, timeout());
             }
-            case "azureOpenAI" -> proxied() ? proxy(parameters(vectorizer, "azureOpenAIParameters"), input.value())
+            case "azureOpenAI" -> proxied()
+                    ? proxy(parameters(vectorizer, "azureOpenAIParameters"), input.value(), null)
                     : mock(input, field.dimensions());
             default -> mock(input, field.dimensions());
         };
@@ -139,6 +140,35 @@ public class SearchVectorizer {
                     + field.dimensions() + "."));
         }
         return elements(vector, field.element());
+    }
+
+    /**
+     * The embedding of {@code text} for an {@code AzureOpenAIEmbeddingSkill}: from the configured endpoint in
+     * {@code proxy} mode, else from the mock, as an {@code azureOpenAI} vectorizer embeds a query.
+     *
+     * @param skill the skill, whose {@code deploymentId} and {@code modelName} name the model
+     * @throws Refused when the endpoint fails
+     */
+    List<Double> embedForSkill(Map<String, Object> skill, String text, int dimensions) {
+        // A skill's own dimensions go to the endpoint, as the text-embedding-3 models take them.
+        Integer asked = skill.get("dimensions") instanceof Number number ? number.intValue() : null;
+        List<Double> vector = proxied() ? proxy(skill, text, asked) : mock(new Input(TEXT, text), dimensions);
+        if (vector.size() != dimensions) {
+            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "The embedding endpoint answered a"
+                    + " vector of " + vector.size() + " dimensions, not " + dimensions + "."));
+        }
+        return vector;
+    }
+
+    /**
+     * A custom Web API skill's call, as Learn describes it: {@code {"values": [{"recordId", "data"}]}} out, the same
+     * shape back, through the same bounded client as the vectorizers.
+     *
+     * @throws Refused when the endpoint cannot be reached or answers an error
+     */
+    JsonNode webApiSkill(String uri, String method, Map<String, String> headers, Map<String, Object> body,
+                         Duration timeout) {
+        return call(uri, method, headers, body, timeout);
     }
 
     private boolean proxied() {
@@ -414,7 +444,7 @@ public class SearchVectorizer {
     // ── Endpoints ────────────────────────────────────────────────────────────
 
     /** Text to the configured OpenAI-compatible endpoint, for the model the configuration or vectorizer names. */
-    private List<Double> proxy(Map<String, Object> parameters, String text) {
+    private List<Double> proxy(Map<String, Object> parameters, String text, Integer dimensions) {
         EmulatorConfig.SearchVectorizerConfig settings = config.services().search().vectorizer();
         String base = settings.proxyUrl().orElseThrow(() -> new Refused(SearchErrors.error(502, SearchErrors.NO_CODE,
                 "Could not complete vectorization action. floci-az's vectorizer proxy has no proxy-url.")));
@@ -422,16 +452,22 @@ public class SearchVectorizer {
         settings.proxyApiKey().ifPresent(key -> headers.put("Authorization", "Bearer " + key));
         String model = settings.proxyModel().orElse(parameters.get("modelName") instanceof String named ? named
                 : string(parameters.get("deploymentId")));
-        return openAi(base.replaceAll("/+$", "") + "/embeddings", headers, model, text, timeout());
+        return openAi(base.replaceAll("/+$", "") + "/embeddings", headers, model, text, dimensions, timeout());
     }
 
-    /** An OpenAI embeddings call: {@code {"input", "model"}} in, {@code data[0].embedding} out. */
+    /**
+     * An OpenAI embeddings call: {@code {"input", "model", "dimensions"}} in, {@code data[0].embedding} out.
+     * {@code dimensions} is sent only when given.
+     */
     private List<Double> openAi(String uri, Map<String, String> headers, String model, String text,
-                                Duration timeout) {
+                                Integer dimensions, Duration timeout) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("input", text);
         if (model != null) {
             body.put("model", model);
+        }
+        if (dimensions != null) {
+            body.put("dimensions", dimensions);
         }
         JsonNode answer = call(uri, "POST", headers, body, timeout);
         return numbers(answer.path("data").path(0).path("embedding"));

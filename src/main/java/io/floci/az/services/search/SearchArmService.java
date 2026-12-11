@@ -136,11 +136,15 @@ public class SearchArmService {
     private final ManagedIdentityStore identities;
     private final SearchIndexes indexes;
     private final SearchSynonymMaps synonymMaps;
+    private final SearchDataSources dataSources;
+    private final SearchIndexers indexers;
+    private final SearchSkillsets skillsets;
     private final SearchSolrManager engine;
 
     @Inject
     public SearchArmService(StorageFactory storageFactory, GlobalNameRegistry names, CloudDefaults defaults,
                             ManagedIdentityStore identities, SearchIndexes indexes, SearchSynonymMaps synonymMaps,
+                            SearchDataSources dataSources, SearchIndexers indexers, SearchSkillsets skillsets,
                             SearchSolrManager engine) {
         this.services = ArmResourceStore.create(storageFactory, STORE, SearchModels.SEARCH_SERVICES,
                 SearchServiceResource.class, SearchServiceResource::id, key -> false);
@@ -149,6 +153,9 @@ public class SearchArmService {
         this.identities = identities;
         this.indexes = indexes;
         this.synonymMaps = synonymMaps;
+        this.dataSources = dataSources;
+        this.indexers = indexers;
+        this.skillsets = skillsets;
         this.engine = engine;
     }
 
@@ -313,15 +320,21 @@ public class SearchArmService {
 
     /**
      * {@code Services_Delete}: {@code 200} for a service that existed, {@code 204} for one that did not. The
-     * indexes and synonym maps of the service go with it.
+     * indexes, synonym maps, data sources, indexers and skillsets of the service go with it.
      */
     private Response delete(AzureRequest req, ArmResourceId id) {
         Optional<ArmResourceStore.Stored<SearchServiceResource>> removed = services.delete(id);
         if (removed.isEmpty()) {
             return Response.noContent().build();
         }
-        indexes.deleteAll(cloud(req).name(), removed.get().value().name());
-        synonymMaps.deleteAll(cloud(req).name(), removed.get().value().name());
+        String cloud = cloud(req).name();
+        String service = removed.get().value().name();
+        // The indexers go first, so no run of theirs writes to an index that is being deleted.
+        indexers.deleteAll(cloud, service);
+        dataSources.deleteAll(cloud, service);
+        skillsets.deleteAll(cloud, service);
+        indexes.deleteAll(cloud, service);
+        synonymMaps.deleteAll(cloud, service);
         LOG.infov("ARM: deleted search service {0}", removed.get().value().id());
         // A service used on the data plane only, without an ARM resource, still needs Solr for its indexes.
         if (!hasServices() && !indexes.any()) {

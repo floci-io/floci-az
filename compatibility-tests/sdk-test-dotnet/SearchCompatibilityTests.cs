@@ -11,8 +11,8 @@ using Azure.Search.Documents.Models;
 namespace FlociAz.Compatibility;
 
 /// <summary>
-/// Index management, documents, queries, synonym maps and analysis on the Azure AI Search data plane, through SearchIndexClient and
-/// SearchClient. Each test creates its own search service through ARM and signs in with that service's admin key.
+/// Index management, documents, queries, synonym maps, analysis and indexers on the Azure AI Search data plane, through
+/// SearchIndexClient, SearchIndexerClient and SearchClient. Each test creates its own search service through ARM and signs in with that service's admin key.
 /// </summary>
 public sealed class SearchCompatibilityTests
 {
@@ -549,18 +549,99 @@ public sealed class SearchCompatibilityTests
     }
 
     /// <summary>A search service created through ARM, deleted again when the test is done.</summary>
+    [Test]
+    [Timeout(60_000)]
+    public async Task RunsABlobIndexerOnCreateAndAgainOnDemand(CancellationToken cancellationToken)
+    {
+        // The recorded CreateAzureBlobIndexer flow, on a container of the emulator's own blob service.
+        await using var service = await SearchService.CreateAsync(cancellationToken);
+        string container = $"idx{Guid.NewGuid():N}"[..20];
+        using var http = new HttpClient();
+        var blobBase = new Uri(EmulatorEndpoint, $"/devstoreaccount1/{container}");
+        (await http.PutAsync(blobBase + "?restype=container", new StringContent(""), cancellationToken))
+            .EnsureSuccessStatusCode();
+        foreach (var (name, text) in new[] { ("one.txt", "first note"), ("two.txt", "second note") })
+        {
+            var upload = new HttpRequestMessage(HttpMethod.Put, blobBase + "/" + name)
+            {
+                Content = new StringContent(text, Encoding.UTF8, "text/plain")
+            };
+            upload.Headers.Add("x-ms-blob-type", "BlockBlob");
+            (await http.SendAsync(upload, cancellationToken)).EnsureSuccessStatusCode();
+        }
+
+        var indexers = service.Indexers;
+        SearchIndexerDataSourceConnection source = await indexers.CreateDataSourceConnectionAsync(
+            new SearchIndexerDataSourceConnection("blob-ds", SearchIndexerDataSourceType.AzureBlob,
+                "UseDevelopmentStorage=true", new SearchIndexerDataContainer(container)), cancellationToken);
+        await Assert.That(source.ConnectionString).IsNull();
+        await service.Client.CreateIndexAsync(new SearchIndex("notes")
+        {
+            Fields =
+            {
+                new SimpleField("id", SearchFieldDataType.String) { IsKey = true },
+                new SearchableField("content"),
+            }
+        }, cancellationToken);
+        var indexer = new SearchIndexer("blob-indexer", "blob-ds", "notes");
+        indexer.FieldMappings.Add(new FieldMapping("metadata_storage_path")
+        {
+            TargetFieldName = "id",
+            MappingFunction = new FieldMappingFunction("base64Encode")
+        });
+        await indexers.CreateIndexerAsync(indexer, cancellationToken);
+
+        SearchIndexerStatus status = await Finished(indexers, "blob-indexer", cancellationToken);
+        await Assert.That(status.Status).IsEqualTo(IndexerStatus.Running);
+        await Assert.That(status.LastResult.Status).IsEqualTo(IndexerExecutionStatus.Success);
+        await Assert.That(status.LastResult.ItemCount).IsEqualTo(2);
+        await Assert.That(status.Limits.MaxRunTime).IsEqualTo(TimeSpan.FromDays(1));
+
+        SearchIndexer fetched = await indexers.GetIndexerAsync("blob-indexer", cancellationToken);
+        fetched.Description = "Updated description";
+        SearchIndexer updated = await indexers.CreateOrUpdateIndexerAsync(fetched, onlyIfUnchanged: true,
+            cancellationToken: cancellationToken);
+        await Assert.That(updated.Description).IsEqualTo("Updated description");
+        await Finished(indexers, "blob-indexer", cancellationToken);
+        await indexers.RunIndexerAsync("blob-indexer", cancellationToken);
+        status = await Finished(indexers, "blob-indexer", cancellationToken);
+        // Nothing changed since the last run, so it reads nothing.
+        await Assert.That(status.LastResult.ItemCount).IsEqualTo(0);
+
+        long count = await service.Client.GetSearchClient("notes").GetDocumentCountAsync(cancellationToken);
+        await Assert.That(count).IsEqualTo(2);
+    }
+
+    private static async Task<SearchIndexerStatus> Finished(
+        SearchIndexerClient indexers, string name, CancellationToken cancellationToken)
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            SearchIndexerStatus status = await indexers.GetIndexerStatusAsync(name, cancellationToken);
+            if (status.LastResult is not null && status.LastResult.Status != IndexerExecutionStatus.InProgress)
+            {
+                return status;
+            }
+            await Task.Delay(100, cancellationToken);
+        }
+        throw new TimeoutException($"The indexer {name} did not finish a run");
+    }
+
     private sealed class SearchService : IAsyncDisposable
     {
         private static readonly HttpClient Http = new();
         private readonly string armPath;
 
-        private SearchService(string armPath, SearchIndexClient client)
+        private SearchService(string armPath, SearchIndexClient client, SearchIndexerClient indexers)
         {
             this.armPath = armPath;
             Client = client;
+            Indexers = indexers;
         }
 
         public SearchIndexClient Client { get; }
+
+        public SearchIndexerClient Indexers { get; }
 
         public static async Task<SearchService> CreateAsync(CancellationToken cancellationToken)
         {
@@ -584,7 +665,8 @@ public sealed class SearchCompatibilityTests
                 Transport = new HttpClientTransport(new HttpClient(new EmulatorHandler()))
             };
             return new SearchService(armPath,
-                new SearchIndexClient(endpoint, new AzureKeyCredential(adminKey), options));
+                new SearchIndexClient(endpoint, new AzureKeyCredential(adminKey), options),
+                new SearchIndexerClient(endpoint, new AzureKeyCredential(adminKey), options));
         }
 
         public async ValueTask DisposeAsync()
