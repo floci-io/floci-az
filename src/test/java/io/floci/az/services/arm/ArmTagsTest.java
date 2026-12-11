@@ -5,7 +5,15 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.emptyString;
@@ -225,6 +233,54 @@ class ArmTagsTest {
         given().when().delete(SUB_SCOPE + "/tagNames/release/tagValues/v1" + API).then().statusCode(204);
         given().when().delete(SUB_SCOPE + "/tagNames/release" + API).then().statusCode(200);
         given().when().delete(SUB_SCOPE + "/tagNames/release" + API).then().statusCode(204);
+    }
+
+    @Test
+    void mergesAtOneScopeAtOnceKeepEveryChange() throws Exception {
+        int writers = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(writers);
+        try {
+            List<Future<Integer>> statuses = new ArrayList<>();
+            for (int i = 0; i < writers; i++) {
+                String body = "{\"operation\":\"Merge\",\"properties\":{\"tags\":{\"k" + i + "\":\"v\"}}}";
+                statuses.add(pool.submit(() -> given().contentType("application/json").body(body)
+                    .when().patch(SUB_SCOPE + TAGS + API).then().extract().statusCode()));
+            }
+            for (Future<Integer> status : statuses) {
+                assertEquals(200, status.get(60, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        given().when().get(SUB_SCOPE + TAGS + API)
+            .then().statusCode(200)
+            .body("properties.tags.size()", equalTo(writers));
+    }
+
+    @Test
+    void aNameSpelledTwiceOnOneScopeCountsOnce() {
+        given().contentType("application/json").body("{\"properties\":{\"tags\":{\"Team\":\"a\",\"team\":\"a\"}}}")
+            .when().put(SUB_SCOPE + TAGS + API)
+            .then().statusCode(200);
+
+        given().when().get(SUB_SCOPE + "/tagNames" + API)
+            .then().statusCode(200)
+            .body("value.find { it.tagName.toLowerCase() == 'team' }.count.value", equalTo(1))
+            .body("value.find { it.tagName.toLowerCase() == 'team' }.values[0].count.value", equalTo(1));
+    }
+
+    /** An Event Grid topic is left out of the default resource listings, but its tags are in use all the same. */
+    @Test
+    void theTagsOfAResourceLeftOutOfTheDefaultListingsCount() {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"tags\":{\"eg-only\":\"yes\"},\"properties\":{}}")
+            .when().put(RG_SCOPE + "/providers/Microsoft.EventGrid/topics/topic-tags?api-version=2025-02-15")
+            .then().statusCode(anyOf(equalTo(200), equalTo(201)));
+
+        given().when().get(SUB_SCOPE + "/tagNames" + API)
+            .then().statusCode(200)
+            .body("value.find { it.tagName == 'eg-only' }.count.value", equalTo(1));
     }
 
     private static ValidatableResponse patch(String scope, String operation, String tags) {

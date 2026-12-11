@@ -184,8 +184,8 @@ public class ArmHandler implements AzureServiceHandler {
             return tags.handleAtScope(req, method);
         }
         if (TagsService.isTagNamesPath(path)) {
-            return tags.handleTagNames(req, method,
-                () -> indexedResources(extractSub(path), null, config.resourceGroupDelete()));
+            // Every contributor, whatever the listings show by default: a tag counts wherever it is used.
+            return tags.handleTagNames(req, method, () -> indexedResources(extractSub(path), null, true));
         }
 
         // ── Template deployments without a provider segment ───────────────────

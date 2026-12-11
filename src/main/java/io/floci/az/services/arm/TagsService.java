@@ -23,11 +23,14 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -70,6 +73,12 @@ public class TagsService implements Resettable {
 
     /** Predefined tag names and their predefined values, keyed by the lowercased subscription id. */
     private final Map<String, PredefinedTags> predefined = new ConcurrentHashMap<>();
+
+    /**
+     * Locks that make a tags write one read, change and write: two merges at one scope at once must not both start
+     * from the same tags and lose one another's change. A scope takes the stripe its lowercased path hashes to.
+     */
+    private final Object[] writeLocks = newLocks(64);
 
     @Inject
     public TagsService(ResourceGroups groups, AzureDirectory directory, ArmTypeRegistry types,
@@ -145,13 +154,23 @@ public class TagsService implements Resettable {
     }
 
     private Response write(Scope target, String scope, TagChange change) {
-        Optional<Map<String, String>> current = target.read();
-        if (current.isEmpty()) {
-            return target.missing();
+        synchronized (writeLocks[Math.floorMod(scope.toLowerCase(Locale.ROOT).hashCode(), writeLocks.length)]) {
+            Optional<Map<String, String>> current = target.read();
+            if (current.isEmpty()) {
+                return target.missing();
+            }
+            Map<String, String> next = change.apply(current.get());
+            return target.write(next)
+                .orElseGet(() -> target.read().map(tags -> answer(scope, tags)).orElseGet(target::missing));
         }
-        Map<String, String> next = change.apply(current.get());
-        return target.write(next)
-            .orElseGet(() -> target.read().map(tags -> answer(scope, tags)).orElseGet(target::missing));
+    }
+
+    private static Object[] newLocks(int count) {
+        Object[] locks = new Object[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
     }
 
     static Map<String, String> merge(Map<String, String> current, Map<String, String> given) {
@@ -472,18 +491,29 @@ public class TagsService implements Resettable {
         return usage;
     }
 
-    /** Tag usage counts; names compare case-insensitively, values exactly. */
+    /**
+     * Tag usage counts; names compare case-insensitively, values exactly. A count is of tagged objects: one whose
+     * tags spell a name twice ({@code Env} and {@code env}) uses that name, and each of its values, once.
+     */
     private static final class Usage {
         private final Map<String, String> spellings = new LinkedHashMap<>();
         private final Map<String, Integer> nameCounts = new LinkedHashMap<>();
         private final Map<String, Map<String, Integer>> valueCounts = new LinkedHashMap<>();
 
         void add(Map<String, String> tags) {
+            Map<String, Set<String>> seen = new HashMap<>();
             tags.forEach((name, value) -> {
                 String key = name.toLowerCase(Locale.ROOT);
                 spellings.putIfAbsent(key, name);
-                nameCounts.merge(key, 1, Integer::sum);
-                valueCounts.computeIfAbsent(key, ignored -> new LinkedHashMap<>()).merge(value, 1, Integer::sum);
+                Set<String> values = seen.get(key);
+                if (values == null) {
+                    values = new HashSet<>();
+                    seen.put(key, values);
+                    nameCounts.merge(key, 1, Integer::sum);
+                }
+                if (values.add(value)) {
+                    valueCounts.computeIfAbsent(key, ignored -> new LinkedHashMap<>()).merge(value, 1, Integer::sum);
+                }
             });
         }
 
