@@ -3,6 +3,7 @@ package io.floci.az.core.auth;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.RequestUrls;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 
 import java.time.Instant;
@@ -14,8 +15,10 @@ import java.util.function.Predicate;
  * answers it as XML, Table as OData JSON.
  *
  * @param detail for {@code AuthenticationFailed}, Azure's {@code AuthenticationErrorDetail} (XML only)
+ * @param challenge the {@code WWW-Authenticate} value a {@code 401} carries, see {@link StorageChallenge}
  */
-public record StorageAccessRefusal(int status, String code, String message, Optional<String> detail) {
+public record StorageAccessRefusal(
+        int status, String code, String message, Optional<String> detail, Optional<String> challenge) {
 
     private static final String AUTHENTICATION_FAILED = "AuthenticationFailed";
 
@@ -26,30 +29,30 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
      */
     public static StorageAccessRefusal authorizationFailure() {
         return new StorageAccessRefusal(Response.Status.FORBIDDEN.getStatusCode(), "AuthorizationFailure",
-                "This request is not authorized to perform this operation.", Optional.empty());
+                "This request is not authorized to perform this operation.", Optional.empty(), Optional.empty());
     }
 
     /**
      * An anonymous Blob request refused on an account that allows public access: a write, a private container, or a
      * read the container's level does not cover. Azure answers it {@code 401} from service version 2019-12-12.
      */
-    public static StorageAccessRefusal noAuthenticationInformation() {
+    public static StorageAccessRefusal noAuthenticationInformation(String challenge) {
         return new StorageAccessRefusal(Response.Status.UNAUTHORIZED.getStatusCode(), "NoAuthenticationInformation",
                 "Server failed to authenticate the request. Please refer to the information in the www-authenticate "
-                        + "header.", Optional.empty());
+                        + "header.", Optional.empty(), Optional.of(challenge));
     }
 
     /** The credential could not be verified: a key or SAS signature no account key made, or a SAS out of time. */
     public static StorageAccessRefusal authenticationFailed(Optional<String> detail) {
         return new StorageAccessRefusal(Response.Status.FORBIDDEN.getStatusCode(), AUTHENTICATION_FAILED,
-                "Server failed to authenticate the request.", detail);
+                "Server failed to authenticate the request.", detail, Optional.empty());
     }
 
     /** A SAS that does not grant the permission, service or resource type the operation needs. */
     public static StorageAccessRefusal mismatch(String code, String what) {
         return new StorageAccessRefusal(Response.Status.FORBIDDEN.getStatusCode(), code,
                 "This request is not authorized to perform this operation using this " + what + ".",
-                Optional.empty());
+                Optional.empty(), Optional.empty());
     }
 
     /** The SAS does not grant the operation's permission. */
@@ -102,9 +105,9 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
     }
 
     /** A Bearer token this emulator's Entra did not issue for storage, or one out of its lifetime. */
-    public static StorageAccessRefusal invalidAuthenticationInfo(String message) {
+    public static StorageAccessRefusal invalidAuthenticationInfo(String message, String challenge) {
         return new StorageAccessRefusal(Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
-                message, Optional.empty());
+                message, Optional.empty(), Optional.of(challenge));
     }
 
     /** The Blob and Queue services' XML error. */
@@ -112,7 +115,7 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
         if (AUTHENTICATION_FAILED.equals(code)) {
             return AuthenticationFailed.xml(detail);
         }
-        return new AzureErrorResponse(code, message).toXmlResponse(status);
+        return withChallenge(new AzureErrorResponse(code, message).toXmlResponse(status));
     }
 
     /** The Table service's OData JSON error. */
@@ -120,6 +123,13 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
         if (AUTHENTICATION_FAILED.equals(code)) {
             return AuthenticationFailed.odata();
         }
-        return new AzureErrorResponse(code, message).toODataResponse(status);
+        return withChallenge(new AzureErrorResponse(code, message).toODataResponse(status));
+    }
+
+    private Response withChallenge(Response response) {
+        if (challenge.isEmpty()) {
+            return response;
+        }
+        return Response.fromResponse(response).header(HttpHeaders.WWW_AUTHENTICATE, challenge.get()).build();
     }
 }

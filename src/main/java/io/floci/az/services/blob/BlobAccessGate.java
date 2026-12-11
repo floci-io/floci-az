@@ -8,6 +8,7 @@ import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAudiences;
+import io.floci.az.core.auth.StorageChallenge;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudSuffix;
@@ -83,7 +84,7 @@ public class BlobAccessGate {
         if (auth.type() == AuthType.BEARER) {
             return bearerRefusal(request);
         }
-        Response refused = publicAccessAllowed ? noAuthenticationInformation() : authorizationFailure();
+        Response refused = publicAccessAllowed ? noAuthenticationInformation(request) : authorizationFailure();
         return anonymousRefusal(request, container, blob, publicLevel, refused);
     }
 
@@ -343,7 +344,8 @@ public class BlobAccessGate {
         Set<String> audiences =
                 StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.BLOB, CloudSuffix.DFS);
         return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
-                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()).toXml());
+                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
+                        rejection.message(), StorageChallenge.header(request, config)).toXml());
     }
 
     /**
@@ -428,7 +430,7 @@ public class BlobAccessGate {
      * service version 2019-12-12, the first that supports the bearer challenge. Learn's "Prevent anonymous read access"
      * page gives the status; the Java SDK's recorded tests give the code and message.
      */
-    static Response noAuthenticationInformation() {
-        return StorageAccessRefusal.noAuthenticationInformation().toXml();
+    Response noAuthenticationInformation(AzureRequest request) {
+        return StorageAccessRefusal.noAuthenticationInformation(StorageChallenge.header(request, config)).toXml();
     }
 }

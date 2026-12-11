@@ -9,6 +9,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class StorageAccessRefusalTest {
 
@@ -23,13 +24,27 @@ class StorageAccessRefusalTest {
 
     @Test
     void noAuthenticationInformationIsA401() {
-        StorageAccessRefusal refusal = StorageAccessRefusal.noAuthenticationInformation();
+        StorageAccessRefusal refusal = StorageAccessRefusal.noAuthenticationInformation("Bearer c");
 
         assertEquals(401, refusal.status());
         assertEquals("NoAuthenticationInformation", refusal.code());
         assertEquals("Server failed to authenticate the request. Please refer to the information in the "
                 + "www-authenticate header.", refusal.message());
         assertEquals(Optional.empty(), refusal.detail());
+        assertEquals(Optional.of("Bearer c"), refusal.challenge());
+    }
+
+    @Test
+    void a401CarriesItsChallengeInXmlAndOData() {
+        StorageAccessRefusal refusal = StorageAccessRefusal.invalidAuthenticationInfo("expired", "Bearer x");
+
+        assertEquals("Bearer x", refusal.toXml().getHeaderString("WWW-Authenticate"));
+        assertEquals("Bearer x", refusal.toOData().getHeaderString("WWW-Authenticate"));
+    }
+
+    @Test
+    void a403CarriesNoChallenge() {
+        assertNull(StorageAccessRefusal.authorizationFailure().toXml().getHeaderString("WWW-Authenticate"));
     }
 
     @Test
@@ -44,11 +59,12 @@ class StorageAccessRefusalTest {
 
     @Test
     void invalidAuthenticationInfoIsA401WithTheGivenMessage() {
-        StorageAccessRefusal refusal = StorageAccessRefusal.invalidAuthenticationInfo("token expired");
+        StorageAccessRefusal refusal = StorageAccessRefusal.invalidAuthenticationInfo("token expired", "Bearer c");
 
         assertEquals(401, refusal.status());
         assertEquals("InvalidAuthenticationInfo", refusal.code());
         assertEquals("token expired", refusal.message());
+        assertEquals(Optional.of("Bearer c"), refusal.challenge());
     }
 
     @Test
@@ -71,7 +87,7 @@ class StorageAccessRefusalTest {
             assertEquals("AuthorizationServiceMismatch", response.getHeaderString("x-ms-error-code"));
             assertThat(response.getEntity().toString(), containsString("using this service."));
         }
-        try (Response response = StorageAccessRefusal.invalidAuthenticationInfo("nope").toXml()) {
+        try (Response response = StorageAccessRefusal.invalidAuthenticationInfo("nope", "Bearer c").toXml()) {
             assertEquals(401, response.getStatus());
         }
     }
