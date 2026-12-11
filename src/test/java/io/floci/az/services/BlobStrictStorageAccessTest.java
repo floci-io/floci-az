@@ -9,6 +9,7 @@ import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +34,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
@@ -44,6 +46,10 @@ import static org.hamcrest.Matchers.nullValue;
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
 class BlobStrictStorageAccessTest {
+
+    private static final Matcher<String> CHALLENGE = matchesPattern(
+            "Bearer authorization_uri=http://[^ ]+/00000000-0000-0000-0000-000000000002/oauth2/authorize "
+                    + "resource_id=https://storage\\.azure\\.com");
 
     private static final String VERSION = "2025-01-05";
     private static final String ARM_ACCOUNT = "/subscriptions/sub-strict/resourceGroups/rg-strict"
@@ -70,8 +76,10 @@ class BlobStrictStorageAccessTest {
 
         given().header("x-ms-version", VERSION).get("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(401)
                 .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE)
                 .body(containsString("Server failed to authenticate the request."));
-        given().head("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(401);
+        given().head("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(401)
+                .header("WWW-Authenticate", CHALLENGE);
         given().get("/" + ACCOUNT + "/private-c?restype=container&comp=list").then().statusCode(401);
         given().get("/" + ACCOUNT + "?comp=list").then().statusCode(401);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
@@ -178,10 +186,20 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
+    void aRefusedBearerTokenCarriesTheChallenge() {
+        createContainer("bearer-c", null);
+        putBlob("bearer-c", "a.txt", "secret");
+
+        given().auth().oauth2("anything").get("/" + ACCOUNT + "/bearer-c/a.txt").then().statusCode(401)
+                .header("WWW-Authenticate", CHALLENGE);
+    }
+
+    @Test
     void anonymousDataLakeRequestsAreRefusedToo() {
         createContainer("dfs-c", null);
         given().header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .head("/dfs-c?resource=filesystem").then().statusCode(401);
+                .head("/dfs-c?resource=filesystem").then().statusCode(401)
+                .header("WWW-Authenticate", CHALLENGE);
         given().header("Host", ACCOUNT + ".dfs.core.windows.net")
                 .put("/dfs-c/new-dir?resource=directory").then().statusCode(401);
     }
@@ -372,6 +390,7 @@ class BlobStrictStorageAccessTest {
         assertThat(response, containsString("Content-ID: 2\r\n\r\nHTTP/1.1 403"));
         assertThat(response, containsString("Content-ID: 3\r\n\r\nHTTP/1.1 401"));
         assertThat(response, containsString("NoAuthenticationInformation"));
+        assertThat(response, containsString("WWW-Authenticate: Bearer authorization_uri="));
         signed("GET", "/batch-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/a.txt")
                 .then().statusCode(404);
         signed("GET", "/batch-c/b.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/b.txt")
@@ -982,7 +1001,8 @@ class BlobStrictStorageAccessTest {
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
         given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure");
+                .header("x-ms-error-code", "AuthorizationFailure")
+                .header("WWW-Authenticate", nullValue());
         given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
         given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())

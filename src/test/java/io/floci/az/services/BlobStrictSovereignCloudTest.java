@@ -13,6 +13,7 @@ import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
 
 /**
  * {@code parity-overrides.strict-storage-access} with the China cloud as the default: a Bearer token for the
@@ -42,6 +43,16 @@ class BlobStrictSovereignCloudTest {
         given().auth().oauth2(tokenFor("https://" + ACCOUNT + ".blob.core.windows.net"))
                 .put("/" + ACCOUNT + "/public-blob?restype=container").then().statusCode(401)
                 .body(containsString("InvalidAuthenticationInfo"));
+    }
+
+    @Test
+    void aRefusedBearerOnASovereignCloudHostCarriesTheEmulatorsOwnChallenge() {
+        given().header("Host", ACCOUNT + ".blob.core.usgovcloudapi.net").auth().oauth2("anything")
+                .put("/gov-c?restype=container").then().statusCode(401)
+                .header("WWW-Authenticate", matchesPattern(
+                        "Bearer authorization_uri=http://" + ACCOUNT + "\\.blob\\.core\\.usgovcloudapi\\.net"
+                                + "/00000000-0000-0000-0000-000000000002/oauth2/authorize "
+                                + "resource_id=https://storage\\.azure\\.com"));
     }
 
     @Test
