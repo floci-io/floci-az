@@ -24,7 +24,12 @@ public final class CosmosEndpoints {
 
     /** A Cosmos DB account name: Azure allows lower-case letters, digits and hyphens. */
     private static final Pattern ACCOUNT = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?");
-    private static final Pattern FLOCI_PATH = Pattern.compile("/(" + ACCOUNT.pattern() + ")-cosmos/?");
+    /**
+     * floci-az's own data-plane path: any account name floci-az's Cosmos DB accepts, 3 to 50 letters, digits and
+     * hyphens ({@code CosmosArmSurface.ACCOUNT_NAME}), a leading or trailing hyphen included where an Azure host name,
+     * a DNS label, allows none.
+     */
+    private static final Pattern FLOCI_PATH = Pattern.compile("/([A-Za-z0-9-]{3,50})-cosmos/?");
     private static final int HTTPS_PORT = 443;
 
     private CosmosEndpoints() {

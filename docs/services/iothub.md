@@ -340,8 +340,8 @@ plain MQTT clients do. floci-az listens on port `8883` (`mqtt.port`) with TLS. E
 in its own container, started in the background when the hub is created (or at boot, for a hub persistence
 kept) and removed when it is deleted. A broker that fails to start makes `/health` report it down; the hub
 itself keeps working. So does the container of a deleted hub's broker that Docker did not confirm removed: its
-removal is tried again whenever a broker starts or stops, and at shutdown, and `/health` reports it until it is
-gone.
+removal is tried again every 30 seconds while it remains, whenever a broker starts or stops, and at shutdown,
+and `/health` reports it until it is gone.
 
 **Setting it up**
 
@@ -582,7 +582,7 @@ page names:
   [routing keywords](#message-routing).
 - `body` is the body's JSON value when `contentType` is `application/json` (parameters ignored) and
   `contentEncoding` is `utf-8` (both ignoring case), and a base64 string otherwise, or when the body is not one
-  JSON document.
+  JSON document or holds bytes that are not valid UTF-8.
 - With a `partitionKeyName`, the document gets that property set to the `partitionKeyTemplate`, expanded with the
   hub's name (`{iothub}`), the device ID (`{deviceid}`) and the UTC day, month and year of the enqueued time
   (`{DD}`, `{MM}`, `{YYYY}`; two, two and four digits). The spec does not say which time the date reads. The
@@ -592,10 +592,10 @@ page names:
 
 A message that can never be written is dropped for that endpoint, as Azure drops a message to a dead endpoint, and
 logged at WARN by `io.floci.az.services.iothub.routing.CosmosRouteDestination` once per endpoint and cause (never
-with the payload or keys), and again after the hub's routing changes. That covers an `endpointUri` that names no
-local account, a missing database or container, a `partitionKeyName` that is not the container's partition key
-(or is `id`, `body`, `systemProperties`, `applicationProperties` or starts with `_`), and a document Cosmos DB
-refuses, such as one over its 2 MB item limit. Such endpoints are accepted when the routing is saved, as Azure
+with the payload or keys), and again after the hub's routing changes. That covers Cosmos DB being disabled in
+floci-az, an `endpointUri` that names no local account, a missing database or container, a `partitionKeyName` that
+is not the container's partition key (or is `id`, `body`, `systemProperties`, `applicationProperties` or starts
+with `_`), and a document Cosmos DB refuses, such as one over its 2 MB item limit. Such endpoints are accepted when the routing is saved, as Azure
 checks only the `endpointUri`'s protocol, so they show up at delivery. Any other failure is thrown, so the message
 is offered again: over MQTT a second later, up to 30 times, and over HTTPS as a `500` the device resends. A failure
 at one endpoint does not keep the message from the hub's other endpoints, which are still written; when it is

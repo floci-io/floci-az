@@ -7,7 +7,10 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectReader;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Locale;
@@ -142,9 +145,15 @@ public final class RoutingMessage {
         }
         try {
             Charset decoding = "utf-8".equals(charset) ? StandardCharsets.UTF_8 : Charset.forName(charset);
-            JsonNode node = JSON.readTree(new String(body, decoding));
+            // Strict: bytes that are not valid in the encoding make the body not JSON, rather than becoming U+FFFD.
+            String text = decoding.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(body))
+                    .toString();
+            JsonNode node = JSON.readTree(text);
             return node == null || node.isMissingNode() ? Optional.empty() : Optional.of(node);
-        } catch (JacksonException e) {
+        } catch (JacksonException | CharacterCodingException e) {
             return Optional.empty();
         }
     }

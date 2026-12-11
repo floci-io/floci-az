@@ -13,6 +13,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -223,6 +225,47 @@ class IotHubRouterTest {
                 fallback(true));
         router.accept(telemetry("d1", Map.of()));
         assertSame(events.messages.getFirst(), cosmos.messages.getFirst());
+    }
+
+    @Test
+    void aResetWaitsForTheDeliveryUnderWay() throws Exception {
+        CountDownLatch delivering = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Recording slow = new Recording(RoutingRules.EVENTS_ENDPOINT, delivered) {
+            @Override
+            public void deliver(String endpointType, Map<String, Object> endpoint, IotHubTelemetry telemetry,
+                                RoutingMessage message) {
+                delivering.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                super.deliver(endpointType, endpoint, telemetry, message);
+            }
+        };
+        IotHubRouter slowRouter = new IotHubRouter(ref -> Optional.ofNullable(hubs.get(ref)), List.of(slow));
+        routing(1, List.of(), fallback(true));
+        Thread sender = new Thread(() -> {
+            try {
+                slowRouter.accept(telemetry("d1", Map.of()));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        sender.start();
+        assertTrue(delivering.await(10, TimeUnit.SECONDS), "the delivery did not begin");
+
+        Thread reset = new Thread(slowRouter::forgetAll);
+        reset.start();
+        reset.join(300);
+        assertTrue(reset.isAlive(), "the reset returned while a delivery was under way");
+        release.countDown();
+        reset.join(10_000);
+        sender.join(10_000);
+        assertFalse(reset.isAlive());
+        assertEquals(List.of("events:events:d1"), delivered, "the delivery finished before the reset");
+        assertEquals(List.of("forgetAll"), slow.forgotten);
     }
 
     @Test

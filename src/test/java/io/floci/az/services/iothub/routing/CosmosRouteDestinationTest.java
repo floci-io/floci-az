@@ -20,8 +20,14 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Messages routed to a Cosmos DB endpoint, written into floci-az's own Cosmos DB for NoSQL. */
 @QuarkusTest
@@ -112,6 +118,38 @@ class CosmosRouteDestinationTest {
         deliver(endpoint("plain", Map.of()), message("m1", "{\"t\": 1}", system));
         assertEquals(Base64.getEncoder().encodeToString("{\"t\": 1}".getBytes(StandardCharsets.UTF_8)),
                 documents("plain").getFirst().get("body"));
+    }
+
+    @Test
+    void aJsonMessageWithBytesThatAreNotUtf8KeepsThemInBase64() {
+        byte[] body = {'{', '"', 't', '"', ':', '"', (byte) 0xC3, (byte) 0x28, '"', '}'};
+        IotHubTelemetry malformed = new IotHubTelemetry(HUB, "d1", "638700000000000001", body,
+                Map.of("ct", "application/json", "ce", "utf-8"), Map.of(), ENQUEUED, "m1");
+        deliver(endpoint("plain", Map.of()), malformed);
+        assertArrayEquals(body, Base64.getDecoder().decode((String) documents("plain").getFirst().get("body")),
+                "the original bytes, not U+FFFD in their place");
+    }
+
+    @Test
+    void aPartitionKeyNameWithATildeMatchesItsEscapedPath() {
+        container("tilde", "/site~0id");
+        deliver(endpoint("tilde", Map.of("partitionKeyName", "site~id", "partitionKeyTemplate", "{deviceid}")),
+                json("m1", "{}"));
+        deliver(endpoint("tilde", Map.of("partitionKeyName", "site~0id", "partitionKeyTemplate", "{deviceid}")),
+                json("m2", "{}"));
+        List<Map<String, Object>> written = documents("tilde");
+        assertEquals(1, written.size(), "the escaped name is not the property the path selects");
+        assertEquals("d1", written.getFirst().get("site~id"));
+    }
+
+    @Test
+    void aDisabledCosmosDbTakesNothing() {
+        CosmosHandler disabled = mock(CosmosHandler.class);
+        when(disabled.getServiceType()).thenReturn("cosmos");
+        when(disabled.enabled("cosmos")).thenReturn(false);
+        new CosmosRouteDestination(disabled).deliver("cosmosDBSqlContainers", endpoint("plain", Map.of()),
+                json("m1", "{}"), RoutingMessage.of(json("m1", "{}")));
+        verify(disabled, never()).upsertDocument(any(), any(), any(), any());
     }
 
     @Test

@@ -752,8 +752,10 @@ public class IotHubArmService {
             hubs.clear();
             hubsWritten();
             brokers.allHubsDeleted();
-            router.forgetAll();
         }
+        // Outside the store's lock: it waits for the deliveries under way, which read the store. A message routed from
+        // now on finds no hub.
+        router.forgetAll();
         devices.clear();
     }
 

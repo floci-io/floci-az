@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * A Cosmos DB routing endpoint's {@code partitionKeyTemplate}: "a synthetic partition key value" built from "the
@@ -44,9 +45,9 @@ public final class PartitionKeyTemplate {
             out.append(switch (placeholder) {
                 case IOTHUB -> hubName;
                 case DEVICE_ID -> deviceId;
-                case DAY -> String.format("%02d", utc.getDayOfMonth());
-                case MONTH -> String.format("%02d", utc.getMonthValue());
-                default -> String.format("%04d", utc.getYear());
+                case DAY -> String.format(Locale.ROOT, "%02d", utc.getDayOfMonth());
+                case MONTH -> String.format(Locale.ROOT, "%02d", utc.getMonthValue());
+                default -> String.format(Locale.ROOT, "%04d", utc.getYear());
             });
             at += placeholder.length();
         }

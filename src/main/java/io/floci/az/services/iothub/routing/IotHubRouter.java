@@ -20,6 +20,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 
 /**
@@ -45,6 +48,12 @@ public class IotHubRouter implements IotHubIngress {
     private final Map<String, IotHubRouteDestination> destinations = new HashMap<>();
     /** Each hub's compiled routes, by hub name: one entry per hub, whatever its incarnations and versions. */
     private final Map<String, Compiled> compiled = new ConcurrentHashMap<>();
+    /**
+     * Held for reading while a message is routed and delivered, and for writing by {@link #forgetAll()}: a reset waits
+     * for the deliveries under way, so none writes into a destination a test recreates once the reset has returned.
+     * A delivery reads the hub store, so the write lock must not be taken while holding the store's lock.
+     */
+    private final ReadWriteLock deliveries = new ReentrantReadWriteLock();
 
     @Inject
     public IotHubRouter(IotHubArmService arm, @Any Instance<IotHubRouteDestination> destinations) {
@@ -67,6 +76,16 @@ public class IotHubRouter implements IotHubIngress {
 
     @Override
     public void accept(IotHubTelemetry telemetry) throws Exception {
+        Lock delivering = deliveries.readLock();
+        delivering.lock();
+        try {
+            route(telemetry);
+        } finally {
+            delivering.unlock();
+        }
+    }
+
+    private void route(IotHubTelemetry telemetry) throws Exception {
         IotHubRef hub = telemetry.hub();
         Optional<StoredRouting> stored = lookup.apply(hub);
         if (stored.isEmpty()) {
@@ -135,10 +154,19 @@ public class IotHubRouter implements IotHubIngress {
         destinations.values().stream().distinct().forEach(destination -> destination.forget(hubName));
     }
 
-    /** Forgets every hub's compiled routes, and what the destinations keep: {@code POST /_floci/state/reset}. */
+    /**
+     * Forgets every hub's compiled routes, and what the destinations keep: {@code POST /_floci/state/reset}. Waits for
+     * the deliveries under way; call it after the hubs are gone and without holding the hub store's lock.
+     */
     public void forgetAll() {
-        compiled.clear();
-        destinations.values().stream().distinct().forEach(IotHubRouteDestination::forgetAll);
+        Lock resetting = deliveries.writeLock();
+        resetting.lock();
+        try {
+            compiled.clear();
+            destinations.values().stream().distinct().forEach(IotHubRouteDestination::forgetAll);
+        } finally {
+            resetting.unlock();
+        }
     }
 
     /** How many hubs' routes are compiled; for tests. */

@@ -104,6 +104,9 @@ public class CosmosRouteDestination implements IotHubRouteDestination {
 
     private void write(String endpointType, Map<String, Object> endpoint, String name, IotHubTelemetry telemetry,
                        RoutingMessage message) throws Undeliverable {
+        if (!cosmos.enabled(cosmos.getServiceType())) {
+            throw new Undeliverable("Cosmos DB is disabled in floci-az");
+        }
         String uri = endpoint.get("endpointUri") instanceof String text ? text : null;
         Optional<String> suffix = CloudCatalog.forName(telemetry.hub().cloud())
                 .flatMap(cloud -> cloud.suffix(CloudSuffix.COSMOS));
@@ -152,7 +155,8 @@ public class CosmosRouteDestination implements IotHubRouteDestination {
                     + "' does not exist in account '" + account + "'");
         }
         Object paths = definition.get().get("partitionKey") instanceof Map<?, ?> key ? key.get("paths") : null;
-        if (!List.of("/" + name).equals(paths)) {
+        // The container's path is a JSON Pointer: a '~' in the property name is written '~0' there ('/' is refused).
+        if (!List.of("/" + name.replace("~", "~0")).equals(paths)) {
             throw new Undeliverable("its partitionKeyName '" + name + "' is not the partition key of container '"
                     + container + "' (" + paths + ")");
         }

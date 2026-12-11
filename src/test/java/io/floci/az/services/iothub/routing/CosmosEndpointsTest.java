@@ -24,7 +24,8 @@ class CosmosEndpointsTest {
             "http://localhost:4577/telemetry-cosmos/, telemetry",
             "https://floci-az:4577/telemetry-cosmos, telemetry",
             "http://127.0.0.1:4577/Telemetry-cosmos/, telemetry",
-            "http://localhost:4577/my-acct-cosmos/, my-acct"})
+            "http://localhost:4577/my-acct-cosmos/, my-acct",
+            "http://localhost:4577/-acct--cosmos/, -acct-"})
     void aLocalAccountIsNamedByAzuresFormOrFlociAzsOwn(String uri, String account) {
         assertEquals(Optional.of(account), CosmosEndpoints.account(uri, PUBLIC));
     }
@@ -41,6 +42,8 @@ class CosmosEndpointsTest {
             "http://localhost:4577/telemetry/",
             "http://localhost:4577/dbs/telemetry-cosmos/",
             "http://localhost:4577/-cosmos/",
+            "http://localhost:4577/--cosmos/",
+            "https://-acct.documents.azure.com/",
             "ftp://localhost/telemetry-cosmos/",
             "not a url"})
     void anythingElseNamesNoAccount(String uri) {

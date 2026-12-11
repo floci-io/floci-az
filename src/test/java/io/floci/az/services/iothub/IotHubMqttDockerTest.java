@@ -358,12 +358,14 @@ class IotHubMqttDockerTest {
         device.publish(events("d1"), bytes("next"), 1, false);
 
         IotHubTelemetry next = ingress.next();
-        Instant nextAt = Instant.now();
         IotHubTelemetry retried = ingress.next();
         assertArrayEquals(bytes("next"), next.body(), "the message after the refused one does not wait for it");
         assertArrayEquals(bytes("refused once"), retried.body());
-        assertTrue(Duration.between(nextAt, Instant.now()).toMillis() >= 500,
-                "the broker holds a refused message for its redelivery delay");
+        // Timed between the broker's two offers of the refused message, as the ingress saw them arrive.
+        int retry = ingress.offers.indexOf(retried);
+        long heldMillis = TimeUnit.NANOSECONDS.toMillis(ingress.offeredAt.get(retry) - ingress.offeredAt.getFirst());
+        assertTrue(heldMillis >= 500, "the broker holds a refused message for its redelivery delay, not "
+                + heldMillis + " ms");
         assertEquals(ingress.offers.getFirst().id(), retried.id(), "a message offered again keeps its id");
         assertNotEquals(next.id(), retried.id(), "each publish has an id of its own");
     }

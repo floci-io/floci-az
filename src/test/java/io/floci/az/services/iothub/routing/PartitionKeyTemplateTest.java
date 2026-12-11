@@ -3,6 +3,7 @@ package io.floci.az.services.iothub.routing;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -31,6 +32,17 @@ class PartitionKeyTemplateTest {
     @Test
     void placeholdersAreMatchedAsTheSpecWritesThem() {
         assertEquals("{DeviceId}-{dd}", PartitionKeyTemplate.expand("{DeviceId}-{dd}", "hub1", "d1", ENQUEUED));
+    }
+
+    @Test
+    void theDateIsInAsciiDigitsWhateverTheDefaultLocale() {
+        Locale before = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.Category.FORMAT, Locale.forLanguageTag("th-TH-u-nu-thai"));
+            assertEquals("2026-03-07", PartitionKeyTemplate.expand("{YYYY}-{MM}-{DD}", "hub1", "d1", ENQUEUED));
+        } finally {
+            Locale.setDefault(Locale.Category.FORMAT, before);
+        }
     }
 
     @Test

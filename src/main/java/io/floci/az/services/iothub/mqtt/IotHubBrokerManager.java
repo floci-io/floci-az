@@ -32,7 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Runs one Artemis broker per IoT hub when MQTT ingress is on, and the consumer that takes its telemetry.
@@ -51,6 +53,8 @@ import java.util.concurrent.TimeUnit;
 public class IotHubBrokerManager implements ServiceHealth {
 
     private static final Logger LOG = Logger.getLogger(IotHubBrokerManager.class);
+    /** How long a container Docker did not confirm removed waits before its removal is tried again. */
+    static final long REMOVAL_RETRY_SECONDS = 30;
     private static final String SERVICE_TOKEN = "iothub";
     private static final String OWNER_CONTAINER_LABEL = "floci_owner_container";
     private static final int READINESS_TIMEOUT_SECONDS = 90;
@@ -98,11 +102,14 @@ public class IotHubBrokerManager implements ServiceHealth {
      */
     private volatile String startingContainer;
     /**
-     * The containers of stopped brokers that Docker did not confirm removed, by hub name. Each later start, stop and
-     * shutdown tries them again, and {@link #problems()} lists them until they are gone, so a failed removal does not
-     * lose the only record of the container.
+     * The containers of stopped brokers that Docker did not confirm removed: the hub name by container ID, so two of
+     * one hub name are both kept. Each later start, stop and shutdown tries them again, and so does a retry every
+     * {@link #REMOVAL_RETRY_SECONDS} seconds while any remain; {@link #problems()} lists them until they are gone, so a
+     * failed removal does not lose the only record of the container.
      */
     private final Map<String, String> unremoved = new ConcurrentHashMap<>();
+    /** Whether a retry of {@link #unremoved} is queued, so at most one is. */
+    private final AtomicBoolean removalRetryQueued = new AtomicBoolean();
     private final ExecutorService lifecycle = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "iothub-broker-lifecycle");
         thread.setDaemon(true);
@@ -203,7 +210,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         Map<String, String> problems = new TreeMap<>();
         startFailures.forEach((hub, message) -> problems.put("iothub/" + hub,
                 "The MQTT broker of IoT hub '" + hub + "' failed to start: " + message));
-        unremoved.forEach((hub, container) -> problems.putIfAbsent("iothub/" + hub,
+        unremoved.forEach((container, hub) -> problems.put("iothub/" + hub + "/" + container,
                 "The container " + container + " of the stopped MQTT broker of IoT hub '" + hub
                         + "' could not be removed"));
         return problems;
@@ -307,6 +314,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         startFailures.remove(hubName);
         Running running = brokers.remove(hubName);
         if (running == null) {
+            removeUnremoved();
             return;
         }
         running.consumer().stop();
@@ -315,16 +323,40 @@ public class IotHubBrokerManager implements ServiceHealth {
         if (removeQuietly(containerId)) {
             LOG.infov("Stopped the MQTT broker of IoT hub ''{0}''", hubName);
         } else {
-            unremoved.put(hubName, containerId);
+            unremoved.put(containerId, hubName);
             LOG.warnv("Stopped the MQTT broker of IoT hub ''{0}'', but could not remove its container {1}; removal"
-                    + " is tried again on the next broker start or stop", hubName, containerId);
+                    + " is tried again every {2} seconds and on each broker start or stop", hubName, containerId,
+                    REMOVAL_RETRY_SECONDS);
         }
         removeUnremoved();
     }
 
     /** Tries again to remove the containers of stopped brokers that Docker did not confirm removed. */
     private void removeUnremoved() {
-        unremoved.entrySet().removeIf(entry -> removeQuietly(entry.getValue()));
+        unremoved.keySet().removeIf(this::removeQuietly);
+        queueRemovalRetry();
+    }
+
+    /**
+     * Queues one more {@link #removeUnremoved()} on the lifecycle thread in {@link #REMOVAL_RETRY_SECONDS} seconds
+     * while containers remain, so a container that becomes removable later is removed, and {@code /health} recovers,
+     * with no hub write to prompt it. Docker is never called from {@link #problems()}.
+     */
+    private void queueRemovalRetry() {
+        if (unremoved.isEmpty() || lifecycle.isShutdown() || !removalRetryQueued.compareAndSet(false, true)) {
+            return;
+        }
+        CompletableFuture.delayedExecutor(REMOVAL_RETRY_SECONDS, TimeUnit.SECONDS).execute(() -> {
+            try {
+                lifecycle.execute(() -> {
+                    removalRetryQueued.set(false);
+                    removeUnremoved();
+                });
+            } catch (RejectedExecutionException shutDown) {
+                // floci-az is stopping: shutdown removes what it can itself.
+                removalRetryQueued.set(false);
+            }
+        });
     }
 
     private void stopAll() {

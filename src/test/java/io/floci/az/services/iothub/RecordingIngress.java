@@ -24,6 +24,8 @@ final class RecordingIngress extends IotHubRouter {
     final AtomicInteger offered = new AtomicInteger();
     /** Every message offered, refused or not, in the order offered. */
     final List<IotHubTelemetry> offers = new CopyOnWriteArrayList<>();
+    /** When each of {@link #offers} arrived, by {@link System#nanoTime()}: timed where the broker offers, not read. */
+    final List<Long> offeredAt = new CopyOnWriteArrayList<>();
     final AtomicInteger refuseNext = new AtomicInteger();
     volatile boolean refuseAll;
     /** Where an accepted message also goes, such as a real router; none when null. */
@@ -38,6 +40,7 @@ final class RecordingIngress extends IotHubRouter {
     @Override
     public void accept(IotHubTelemetry telemetry) throws Exception {
         offered.incrementAndGet();
+        offeredAt.add(System.nanoTime());
         offers.add(telemetry);
         if (refuseAll || refuseNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
             throw new IllegalStateException("refused by the test");
