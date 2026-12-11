@@ -19,6 +19,7 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -5709,6 +5710,220 @@ public class BlobServiceTest {
                 .map(BlobServiceHandler.ListedBlob::name).toList(), contains("dir"));
         assertThat(listed.stream().filter(blob -> !blob.directory())
                 .map(BlobServiceHandler.ListedBlob::name).toList(), contains("dir/file.txt"));
+    }
+
+    @Test
+    void listBlobsWithSnapshotsIncludesSnapshotsOrderedOldestToNewestBeforeBaseBlob() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        given()
+            .header("x-ms-blob-type", "BlockBlob")
+            .header("x-ms-meta-version", "1.0")
+            .body("first")
+            .put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201);
+
+        String snap1 = given()
+            .when().put("/{account}/{container}/{blob}?comp=snapshot", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201)
+            .extract().header("x-ms-snapshot");
+
+        given()
+            .header("x-ms-blob-type", "BlockBlob")
+            .header("x-ms-meta-version", "2.0")
+            .body("second-body")
+            .put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201);
+
+        String snap2 = given()
+            .when().put("/{account}/{container}/{blob}?comp=snapshot", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201)
+            .extract().header("x-ms-snapshot");
+
+        given()
+            .header("x-ms-blob-type", "BlockBlob")
+            .header("x-ms-meta-version", "3.0")
+            .body("live-body-latest")
+            .put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
+            .then().statusCode(201);
+
+        // Default listing omits snapshots.
+        String defaultXml = given()
+            .when().get("/{account}/{container}?restype=container&comp=list", ACCOUNT, CONTAINER)
+            .then().statusCode(200)
+            .extract().asString();
+        assertThat(defaultXml, not(containsString("<Snapshot>")));
+
+        // Comma-separated include=snapshots,metadata returns oldest snapshot, newer snapshot, then base blob.
+        String xml = given()
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots,metadata",
+                ACCOUNT, CONTAINER)
+            .then().statusCode(200)
+            .extract().asString();
+
+        String snap1Tag = "<Blob><Name>" + BLOB + "</Name><Snapshot>" + snap1 + "</Snapshot>";
+        String snap2Tag = "<Blob><Name>" + BLOB + "</Name><Snapshot>" + snap2 + "</Snapshot>";
+        String baseTag = "<Blob><Name>" + BLOB + "</Name><Properties>";
+        int idxSnap1 = xml.indexOf(snap1Tag);
+        int idxSnap2 = xml.indexOf(snap2Tag);
+        int idxBase = xml.indexOf(baseTag);
+        assertThat(idxSnap1, greaterThan(0));
+        assertThat(idxSnap2, greaterThan(idxSnap1));
+        assertThat(idxBase, greaterThan(idxSnap2));
+        assertThat(xml.substring(idxSnap1, idxSnap2), allOf(
+                containsString("<Content-Length>5</Content-Length>"),
+                containsString("<version>1.0</version>")));
+        assertThat(xml.substring(idxSnap2, idxBase), allOf(
+                containsString("<Content-Length>11</Content-Length>"),
+                containsString("<version>2.0</version>")));
+        assertThat(xml.substring(idxBase), allOf(
+                containsString("<Content-Length>16</Content-Length>"),
+                containsString("<version>3.0</version>")));
+
+        // Repeated include query parameters are also accepted.
+        String repeatedXml = given()
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots&include=metadata",
+                ACCOUNT, CONTAINER)
+            .then().statusCode(200)
+            .extract().asString();
+        assertThat(repeatedXml, allOf(
+                containsString(snap1Tag),
+                containsString(snap2Tag),
+                containsString("<version>1.0</version>")));
+    }
+
+    @Test
+    void listBlobsWithSnapshotsHonorsPrefixDelimiterAndDeletions() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("docs/a.txt", "one", "text/plain");
+        String docsSnap = given()
+            .when().put("/{account}/{container}/docs/a.txt?comp=snapshot", ACCOUNT, CONTAINER)
+            .then().statusCode(201)
+            .extract().header("x-ms-snapshot");
+        putBlob("root:colon.txt", "two", "text/plain");
+        String colonSnap = given()
+            .when().put("/{account}/{container}/root:colon.txt?comp=snapshot", ACCOUNT, CONTAINER)
+            .then().statusCode(201)
+            .extract().header("x-ms-snapshot");
+        putBlob("other.txt", "three", "text/plain");
+        given().when().put("/{account}/{container}/other.txt?comp=snapshot", ACCOUNT, CONTAINER)
+            .then().statusCode(201);
+
+        // Prefix filters snapshots cleanly, including blob names containing colons.
+        String prefixed = given()
+            .queryParam("prefix", "root:")
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots", ACCOUNT, CONTAINER)
+            .then().statusCode(200)
+            .extract().asString();
+        assertThat(prefixed, containsString("<Name>root:colon.txt</Name><Snapshot>" + colonSnap + "</Snapshot>"));
+        assertThat(prefixed, not(containsString("docs/a.txt")));
+        assertThat(prefixed, not(containsString("other.txt")));
+
+        // Delimiter collapses nested snapshots into a single BlobPrefix while keeping top-level snapshots.
+        String delimited = given()
+            .queryParam("delimiter", "/")
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots", ACCOUNT, CONTAINER)
+            .then().statusCode(200)
+            .extract().asString();
+        assertThat(delimited, containsString("<BlobPrefix><Name>docs/</Name></BlobPrefix>"));
+        assertThat(delimited, not(containsString(docsSnap)));
+        assertThat(delimited, containsString("<Name>root:colon.txt</Name><Snapshot>" + colonSnap + "</Snapshot>"));
+
+        // Deleted snapshots no longer appear in the listing.
+        given().when().delete("/{account}/{container}/docs/a.txt?snapshot={snap}", ACCOUNT, CONTAINER, docsSnap)
+            .then().statusCode(202);
+        String afterDelete = given()
+            .queryParam("prefix", "docs/")
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots", ACCOUNT, CONTAINER)
+            .then().statusCode(200)
+            .extract().asString();
+        assertThat(afterDelete, not(containsString("<Snapshot>")));
+        assertThat(afterDelete, containsString("<Name>docs/a.txt</Name>"));
+    }
+
+    @Test
+    void listBlobsWithSnapshotsPaginatesAcrossSnapshotsAndBaseBlob() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("a.txt", "v1", "text/plain");
+        String snap1 = given()
+            .when().put("/{account}/{container}/a.txt?comp=snapshot", ACCOUNT, CONTAINER)
+            .then().statusCode(201)
+            .extract().header("x-ms-snapshot");
+        String snap2 = given()
+            .when().put("/{account}/{container}/a.txt?comp=snapshot", ACCOUNT, CONTAINER)
+            .then().statusCode(201)
+            .extract().header("x-ms-snapshot");
+        putBlob("b.txt", "v1", "text/plain");
+
+        List<String> pages = new ArrayList<>();
+        String marker = "";
+        for (int i = 0; i < 6; i++) {
+            String page = given()
+                .queryParam("maxresults", "1")
+                .queryParam("marker", marker)
+                .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots", ACCOUNT, CONTAINER)
+                .then().statusCode(200)
+                .extract().asString();
+            pages.add(page);
+            marker = nextMarker(page);
+            if (marker.isEmpty()) {
+                break;
+            }
+        }
+
+        assertThat(pages, hasSize(4));
+        assertThat(pages.get(0), containsString("<Blob><Name>a.txt</Name><Snapshot>" + snap1 + "</Snapshot>"));
+        assertThat(pages.get(1), containsString("<Blob><Name>a.txt</Name><Snapshot>" + snap2 + "</Snapshot>"));
+        assertThat(pages.get(2), containsString("<Blob><Name>a.txt</Name><Properties>"));
+        assertThat(pages.get(3), containsString("<Blob><Name>b.txt</Name><Properties>"));
+    }
+
+    @Test
+    void listBlobsRejectsDelimiterWithSnapshotsBefore20210608() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        putBlob("dir/a.txt", "v1", "text/plain");
+        given().when().put("/{account}/{container}/dir/a.txt?comp=snapshot", ACCOUNT, CONTAINER)
+            .then().statusCode(201);
+
+        given()
+            .header("x-ms-version", "2020-10-02")
+            .queryParam("delimiter", "/")
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots", ACCOUNT, CONTAINER)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidQueryParameterValue");
+
+        given()
+            .header("x-ms-version", "2021-06-08")
+            .queryParam("delimiter", "/")
+            .when().get("/{account}/{container}?restype=container&comp=list&include=snapshots", ACCOUNT, CONTAINER)
+            .then()
+            .statusCode(200)
+            .body(containsString("<BlobPrefix><Name>dir/</Name></BlobPrefix>"));
+    }
+
+    @Test
+    void listBlobsPaginatesBlobWithCursorShapedName() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        String cursorShapedName = "2!" + Base64.getEncoder().encodeToString("0\0".getBytes(StandardCharsets.UTF_8));
+        putBlob("1.txt", "first", "text/plain");
+        putBlob(cursorShapedName, "second", "text/plain");
+
+        for (String include : new String[] {"", "snapshots"}) {
+            String query = include.isEmpty() ? "" : "&include=" + include;
+            String page1 = given()
+                .queryParam("maxresults", "1")
+                .when().get("/{account}/{container}?restype=container&comp=list" + query, ACCOUNT, CONTAINER)
+                .then().statusCode(200)
+                .extract().asString();
+            String page2 = given()
+                .queryParam("maxresults", "1")
+                .queryParam("marker", nextMarker(page1))
+                .when().get("/{account}/{container}?restype=container&comp=list" + query, ACCOUNT, CONTAINER)
+                .then().statusCode(200)
+                .extract().asString();
+            assertThat(page2, containsString("<Name>" + cursorShapedName + "</Name>"));
+            assertThat(nextMarker(page2), is(""));
+        }
     }
 
     private static void putBlob(String name, String content, String contentType) {

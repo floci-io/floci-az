@@ -292,8 +292,9 @@ as for the Azure storage emulators. Queue and Table service SAS are not verified
   request, since the emulator enforces only SAS tokens. Append Block From URL (`?comp=appendblock` with
   `x-ms-copy-source`) answers `501`, as does a copy source with any `x-ms-blob-type` other than `BlockBlob`.
 - **Blob snapshots are modeled.** They capture immutable blob state and support creation, reads,
-  and deletion. Listing snapshots with `include=snapshots` on List Blobs is not modeled. Deleting a
-  base blob with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
+  listing with `include=snapshots` on List Blobs (ordered oldest to newest before the base blob,
+  with snapshot metadata when `include=metadata` is also set), and deletion. Deleting a base blob
+  with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
   deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
   versioning is not modeled.
 - **Blob leases and ADLS Path leases** share the emulator's in-memory lease state and support
