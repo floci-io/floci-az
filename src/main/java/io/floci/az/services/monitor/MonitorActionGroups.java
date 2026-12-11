@@ -30,6 +30,12 @@ class MonitorActionGroups {
     static final String TYPE = "Microsoft.Insights/actionGroups";
 
     /**
+     * The {@code type} a group answers, as the 2023-01-01 spec examples spell it. {@link #TYPE} stays the registered
+     * type the store keys on; ARM compares types case-insensitively, so the two name the same resource type.
+     */
+    static final String WIRE_TYPE = "Microsoft.Insights/ActionGroups";
+
+    /**
      * An action group ({@code ActionGroups_*}). Its {@code createNotifications}, {@code notificationStatus} and
      * {@code subscribe} children are not served and answer 404.
      */
@@ -236,7 +242,7 @@ class MonitorActionGroups {
         Map<String, Object> group = new LinkedHashMap<>();
         group.put("id", id);
         group.put("name", name);
-        group.put("type", TYPE);
+        group.put("type", WIRE_TYPE);
         group.put("location", location);
         if (tags != null) {
             group.put("tags", tags);
