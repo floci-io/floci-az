@@ -10,6 +10,7 @@ import static io.floci.az.testing.StorageSigning.ACCOUNT;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * {@code parity-overrides.strict-storage-access}: in a container with a public access level an anonymous caller
@@ -43,7 +44,10 @@ class BlobStrictAnonymousReadTest {
         given().get(BLOB + "?comp=blocklist").then().statusCode(200);
         given().get(BLOB + "?comp=blocklist&blocklisttype=committed").then().statusCode(200);
         given().get(BLOB + "?comp=blocklist&blocklisttype=all").then().statusCode(401)
+                .header("WWW-Authenticate", startsWith("Bearer authorization_uri="))
                 .body(containsString("NoAuthenticationInformation"));
-        given().get(BLOB + "?comp=tags").then().statusCode(401).body(containsString("NoAuthenticationInformation"));
+        given().get(BLOB + "?comp=tags").then().statusCode(401)
+                .header("WWW-Authenticate", startsWith("Bearer authorization_uri="))
+                .body(containsString("NoAuthenticationInformation"));
     }
 }
