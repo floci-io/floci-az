@@ -67,6 +67,11 @@ class IotHubBrokerConfigGeneratorTest {
     }
 
     @Test
+    void usesTheNioJournalSoTheBrokerStartsWhereNativeAioIsRefused() throws Exception {
+        assertEquals("NIO", text(broker(), "journal-type"));
+    }
+
+    @Test
     void aNearlyFullDiskDoesNotDisconnectDevicesAndThePluginIsLoaded() throws Exception {
         Document doc = broker();
         assertEquals("-1", text(doc, "max-disk-usage"));

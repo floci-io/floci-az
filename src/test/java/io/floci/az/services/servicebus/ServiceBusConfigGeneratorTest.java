@@ -61,6 +61,20 @@ class ServiceBusConfigGeneratorTest {
     }
 
     @Test
+    void usesTheNioJournalSoTheBrokerStartsWhereNativeAioIsRefused() {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ServiceBusConfig serviceBus = mock(EmulatorConfig.ServiceBusConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.serviceBus()).thenReturn(serviceBus);
+        when(serviceBus.maxDeliveryCount()).thenReturn(10);
+
+        String brokerXml = new ServiceBusConfigGenerator(config).generate("default");
+
+        assertTrue(brokerXml.contains("<journal-type>NIO</journal-type>"), brokerXml);
+    }
+
+    @Test
     void routesAllCbsRequestsExclusivelyToTheResponder() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
