@@ -1,7 +1,13 @@
+import os
 import pytest
+import requests
 import uuid
 from azure.core import MatchConditions
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError, ResourceExistsError
+from azure.storage.blob._shared.authentication import StorageHttpChallenge
+
+ACCOUNT_NAME = "devstoreaccount1"
+EMULATOR_BASE = os.environ.get("FLOCI_AZ_ENDPOINT", "http://localhost:4577")
 
 
 def make_container_name():
@@ -208,3 +214,22 @@ def test_large_blob_block_upload(blob_service_client):
     assert props.size == size
 
     blob_service_client.delete_container(container_name)
+
+
+def test_refused_anonymous_request_carries_a_parsable_challenge(blob_service_client):
+    name = make_container_name()
+    blob_service_client.create_container(name)
+    try:
+        response = requests.get(
+            f"{EMULATOR_BASE}/{ACCOUNT_NAME}/{name}?restype=container",
+            headers={"x-ms-version": "2025-01-05"},
+        )
+        if response.status_code != 401:
+            pytest.skip("strict-storage-access is off")
+
+        challenge = StorageHttpChallenge(response.headers["WWW-Authenticate"])
+
+        assert challenge.tenant_id == "00000000-0000-0000-0000-000000000002"
+        assert challenge.resource_id == "https://storage.azure.com"
+    finally:
+        blob_service_client.delete_container(name)
