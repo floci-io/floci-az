@@ -97,6 +97,12 @@ public class IotHubBrokerManager implements ServiceHealth {
      * cleanup failed leaves it set, so shutdown tries again.
      */
     private volatile String startingContainer;
+    /**
+     * The containers of stopped brokers that Docker did not confirm removed, by hub name. Each later start, stop and
+     * shutdown tries them again, and {@link #problems()} lists them until they are gone, so a failed removal does not
+     * lose the only record of the container.
+     */
+    private final Map<String, String> unremoved = new ConcurrentHashMap<>();
     private final ExecutorService lifecycle = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "iothub-broker-lifecycle");
         thread.setDaemon(true);
@@ -197,6 +203,9 @@ public class IotHubBrokerManager implements ServiceHealth {
         Map<String, String> problems = new TreeMap<>();
         startFailures.forEach((hub, message) -> problems.put("iothub/" + hub,
                 "The MQTT broker of IoT hub '" + hub + "' failed to start: " + message));
+        unremoved.forEach((hub, container) -> problems.putIfAbsent("iothub/" + hub,
+                "The container " + container + " of the stopped MQTT broker of IoT hub '" + hub
+                        + "' could not be removed"));
         return problems;
     }
 
@@ -210,6 +219,7 @@ public class IotHubBrokerManager implements ServiceHealth {
     }
 
     private void start(IotHubRef hub) {
+        removeUnremoved();
         Running existing = brokers.get(hub.name());
         if (existing != null) {
             if (existing.broker().hub().equals(hub)) {
@@ -300,8 +310,21 @@ public class IotHubBrokerManager implements ServiceHealth {
             return;
         }
         running.consumer().stop();
-        lifecycleManager.stopAndRemove(running.broker().containerId(), null);
-        LOG.infov("Stopped the MQTT broker of IoT hub ''{0}''", hubName);
+        String containerId = running.broker().containerId();
+        lifecycleManager.stopAndRemove(containerId, null);
+        if (removeQuietly(containerId)) {
+            LOG.infov("Stopped the MQTT broker of IoT hub ''{0}''", hubName);
+        } else {
+            unremoved.put(hubName, containerId);
+            LOG.warnv("Stopped the MQTT broker of IoT hub ''{0}'', but could not remove its container {1}; removal"
+                    + " is tried again on the next broker start or stop", hubName, containerId);
+        }
+        removeUnremoved();
+    }
+
+    /** Tries again to remove the containers of stopped brokers that Docker did not confirm removed. */
+    private void removeUnremoved() {
+        unremoved.entrySet().removeIf(entry -> removeQuietly(entry.getValue()));
     }
 
     private void stopAll() {
@@ -313,6 +336,7 @@ public class IotHubBrokerManager implements ServiceHealth {
             }
         }
         startFailures.clear();
+        removeUnremoved();
     }
 
     @PreDestroy
@@ -335,7 +359,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         try {
             return lifecycleManager.removeIfExistsAndConfirm(containerIdOrName);
         } catch (RuntimeException cleanupFailure) {
-            LOG.warnv("Could not remove the failed IoT Hub broker container {0}: {1}", containerIdOrName,
+            LOG.warnv("Could not remove the IoT Hub broker container {0}: {1}", containerIdOrName,
                     cleanupFailure.getMessage());
             return false;
         }

@@ -25,6 +25,11 @@ public class IotHubBrokerConfigGenerator {
     public static final String TELEMETRY_QUEUE = "iothub.telemetry";
     /** How many times floci-az is offered a telemetry message before the broker drops it. */
     static final int MAX_DELIVERY_ATTEMPTS = 30;
+    /**
+     * How long the broker holds a telemetry message floci-az refused before offering it again. The broker delays
+     * that message alone: the consumer goes on with the rest of the queue meanwhile.
+     */
+    static final long REDELIVERY_DELAY_MS = 1_000;
 
     static final String PLUGIN_CLASS = "io.floci.az.artemis.IotHubTelemetryPlugin";
     /** Stops a subscription that would read a queue the device did not make; the plugin checks the rest. */
@@ -99,8 +104,9 @@ public class IotHubBrokerConfigGenerator {
                   .startAttr("address-setting", "match", TELEMETRY_QUEUE)
                     .elem("max-size-bytes", maxPendingBytes)
                     .elem("address-full-policy", "FAIL")
-                    // floci-az offers a refused message again a second later: after this many tries it is dropped
-                    // (with a broker WARN), so one message the ingress cannot take does not hold up the rest.
+                    // A message the ingress refused is offered again a second later, while the rest of the queue
+                    // goes on; after this many tries it is dropped (with a broker WARN).
+                    .elem("redelivery-delay", REDELIVERY_DELAY_MS)
                     .elem("max-delivery-attempts", MAX_DELIVERY_ATTEMPTS)
                     .elem("auto-create-addresses", false)
                     .elem("auto-create-queues", false)

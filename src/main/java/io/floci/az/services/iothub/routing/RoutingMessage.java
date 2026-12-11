@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectReader;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -83,6 +84,14 @@ public final class RoutingMessage {
         system.put("connectionAuthMethod", DEVICE_SAS_AUTH_METHOD);
         system.put("enqueuedTime", telemetry.enqueuedTime().toString());
         return new RoutingMessage(system, telemetry.applicationProperties(), telemetry.body());
+    }
+
+    /**
+     * Every system property by its routing keyword, without the {@code $}: those the device sent and those the hub
+     * stamps, in the order of their names.
+     */
+    public Map<String, String> systemProperties() {
+        return Collections.unmodifiableMap(system);
     }
 
     /** The system property named by its routing keyword, without the {@code $}; null when the message has none. */

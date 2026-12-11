@@ -36,6 +36,7 @@ class IotHubTelemetryConsumerTest {
         byte[] payload = "{\"t\":21.5}".getBytes(StandardCharsets.UTF_8);
         IotHubTelemetry telemetry = IotHubTelemetryConsumer.telemetry(HUB, message(Map.of(
                 IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
+                IotHubTelemetryConsumer.MESSAGE_ID_PROPERTY, "m1",
                 IotHubTelemetryConsumer.PROPERTIES_PROPERTY, "$.ct=application%2Fjson&$.ce=utf-8&room=lab",
                 IotHubTelemetryConsumer.RETAIN_PROPERTY, false,
                 IotHubTelemetryConsumer.GENERATION_ID_PROPERTY, "638700000000000001",
@@ -49,11 +50,13 @@ class IotHubTelemetryConsumerTest {
         assertEquals("utf-8", telemetry.contentEncoding());
         assertEquals(Map.of("room", "lab"), telemetry.applicationProperties());
         assertEquals(NOW, telemetry.enqueuedTime());
+        assertEquals("m1", telemetry.id());
     }
 
     @Test
     void theEnqueuedTimeIsWhenTheBrokerTookTheMessage() {
         Message message = message(Map.of(IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
+                IotHubTelemetryConsumer.MESSAGE_ID_PROPERTY, "m1",
                 IotHubTelemetryConsumer.PROPERTIES_PROPERTY, ""), new byte[0]);
         Instant received = NOW.minusSeconds(90);
         message.setMessageAnnotations(new MessageAnnotations(new HashMap<>(Map.of(
@@ -65,6 +68,7 @@ class IotHubTelemetryConsumerTest {
     @Test
     void bytesThatAreNotAMessageAreReadAsNone() {
         Message message = message(Map.of(IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
+                IotHubTelemetryConsumer.MESSAGE_ID_PROPERTY, "m1",
                 IotHubTelemetryConsumer.PROPERTIES_PROPERTY, ""), new byte[]{1, 2});
         byte[] encoded = new byte[1024];
         int length = message.encode(encoded, 0, encoded.length);
@@ -81,9 +85,17 @@ class IotHubTelemetryConsumerTest {
     void aRetainedPublishGetsTheMqttRetainProperty() {
         IotHubTelemetry telemetry = IotHubTelemetryConsumer.telemetry(HUB, message(Map.of(
                 IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
+                IotHubTelemetryConsumer.MESSAGE_ID_PROPERTY, "m1",
                 IotHubTelemetryConsumer.PROPERTIES_PROPERTY, "",
                 IotHubTelemetryConsumer.RETAIN_PROPERTY, true), new byte[0]), NOW).orElseThrow();
         assertEquals(Map.of("mqtt-retain", "true"), telemetry.applicationProperties());
+    }
+
+    @Test
+    void aMessageWithoutTheBrokersIdIsNotTelemetry() {
+        assertTrue(IotHubTelemetryConsumer.telemetry(HUB, message(Map.of(
+                IotHubTelemetryConsumer.DEVICE_ID_PROPERTY, "d1",
+                IotHubTelemetryConsumer.PROPERTIES_PROPERTY, ""), new byte[1]), NOW).isEmpty());
     }
 
     @Test

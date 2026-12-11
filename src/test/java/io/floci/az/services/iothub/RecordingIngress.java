@@ -1,11 +1,13 @@
 package io.floci.az.services.iothub;
 
+import io.floci.az.services.iothub.mqtt.IotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
 import io.floci.az.services.iothub.routing.IotHubRouter;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,18 +22,32 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 final class RecordingIngress extends IotHubRouter {
     final BlockingQueue<IotHubTelemetry> received = new LinkedBlockingQueue<>();
     final AtomicInteger offered = new AtomicInteger();
+    /** Every message offered, refused or not, in the order offered. */
+    final List<IotHubTelemetry> offers = new CopyOnWriteArrayList<>();
     final AtomicInteger refuseNext = new AtomicInteger();
     volatile boolean refuseAll;
+    /** Where an accepted message also goes, such as a real router; none when null. */
+    volatile IotHubIngress forward;
+    /** How many of the next messages to refuse after forwarding them, as a destination that fails late would. */
+    final AtomicInteger refuseNextAfterForward = new AtomicInteger();
 
     RecordingIngress() {
         super(hub -> Optional.empty(), List.of());
     }
 
     @Override
-    public void accept(IotHubTelemetry telemetry) {
+    public void accept(IotHubTelemetry telemetry) throws Exception {
         offered.incrementAndGet();
+        offers.add(telemetry);
         if (refuseAll || refuseNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
             throw new IllegalStateException("refused by the test");
+        }
+        IotHubIngress next = forward;
+        if (next != null) {
+            next.accept(telemetry);
+            if (refuseNextAfterForward.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                throw new IllegalStateException("refused by the test after it was routed");
+            }
         }
         received.add(telemetry);
     }

@@ -24,10 +24,15 @@ class IotHubRouterTest {
             "https://acct.documents.azure.com:443/", "databaseName", "db", "containerName", "c");
     private static final Map<String, Object> QUEUE = Map.of("name", "alerts");
 
-    /** Records each delivery as {@code type:endpoint:device}; told to, it refuses instead. */
-    private static final class Recording implements IotHubRouteDestination {
+    /**
+     * Records each delivery as {@code type:endpoint:device}, and the type the router named; told to, it refuses
+     * instead. What it is told to forget goes to {@link #forgotten}.
+     */
+    private static class Recording implements IotHubRouteDestination {
         private final String type;
         private final List<String> delivered;
+        private final List<String> forgotten = new ArrayList<>();
+        private final List<RoutingMessage> messages = new ArrayList<>();
         private boolean refuse;
 
         Recording(String type, List<String> delivered) {
@@ -36,12 +41,25 @@ class IotHubRouterTest {
         }
 
         @Override
-        public String endpointType() {
-            return type;
+        public List<String> endpointTypes() {
+            return List.of(type);
         }
 
         @Override
-        public void deliver(Map<String, Object> endpoint, IotHubTelemetry telemetry) {
+        public void forget(String hubName) {
+            forgotten.add("forget:" + hubName);
+        }
+
+        @Override
+        public void forgetAll() {
+            forgotten.add("forgetAll");
+        }
+
+        @Override
+        public void deliver(String endpointType, Map<String, Object> endpoint, IotHubTelemetry telemetry,
+                            RoutingMessage message) {
+            assertTrue(endpointTypes().contains(endpointType), "the router names the endpoint's type");
+            messages.add(message);
             if (refuse) {
                 throw new IllegalStateException("refused by the test");
             }
@@ -82,7 +100,7 @@ class IotHubRouterTest {
 
     private static IotHubTelemetry telemetry(String device, Map<String, String> properties) {
         return new IotHubTelemetry(HUB, device, "gen-" + device, "{\"t\": 40}".getBytes(StandardCharsets.UTF_8),
-                Map.of("ct", "application/json", "ce", "utf-8"), properties, Instant.now());
+                Map.of("ct", "application/json", "ce", "utf-8"), properties, Instant.now(), "m-" + device);
     }
 
     @Test
@@ -165,6 +183,60 @@ class IotHubRouterTest {
     }
 
     @Test
+    void forgettingAHubTellsEachDestinationOnce() {
+        Recording both = new Recording("both", delivered) {
+            @Override
+            public List<String> endpointTypes() {
+                return List.of("cosmosDBSqlContainers", "cosmosDBSqlCollections");
+            }
+        };
+        IotHubRouter forgetting = new IotHubRouter(ref -> Optional.empty(), List.of(both));
+        forgetting.forget("hub1");
+        forgetting.forgetAll();
+        assertEquals(List.of("forget:hub1", "forgetAll"), both.forgotten);
+    }
+
+    @Test
+    void aFailingEndpointDoesNotKeepTheMessageFromTheOthers() {
+        routing(1, List.of(route("lab", "true", "events", true), route("hot", "true", "store", true)),
+                fallback(true));
+        events.refuse = true;
+        assertThrows(IllegalStateException.class, () -> router.accept(telemetry("d1", Map.of())));
+        assertEquals(List.of("cosmosDBSqlContainers:store:d1"), delivered,
+                "the endpoint after the failing one still gets the message");
+    }
+
+    @Test
+    void everyFailureIsThrownTheFirstWithTheRestSuppressed() {
+        routing(1, List.of(route("lab", "true", "events", true), route("hot", "true", "store", true)),
+                fallback(true));
+        events.refuse = true;
+        cosmos.refuse = true;
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> router.accept(telemetry("d1", Map.of())));
+        assertEquals(1, thrown.getSuppressed().length);
+    }
+
+    @Test
+    void theEndpointsOfOneMessageShareItsRoutingMessage() throws Exception {
+        routing(1, List.of(route("lab", "true", "events", true), route("hot", "true", "store", true)),
+                fallback(true));
+        router.accept(telemetry("d1", Map.of()));
+        assertSame(events.messages.getFirst(), cosmos.messages.getFirst());
+    }
+
+    @Test
+    void changedRoutesHaveTheDestinationsForgetTheHub() throws Exception {
+        routing(1, List.of(), fallback(true));
+        router.accept(telemetry("d1", Map.of()));
+        router.accept(telemetry("d1", Map.of()));
+        assertEquals(List.of(), cosmos.forgotten, "the first compile and a repeat forget nothing");
+        routing(2, List.of(), fallback(true));
+        router.accept(telemetry("d1", Map.of()));
+        assertEquals(List.of("forget:" + HUB.name()), cosmos.forgotten);
+    }
+
+    @Test
     void aDeletedOrResetHubsCompiledRoutesAreForgotten() throws Exception {
         routing(1, List.of(), fallback(true));
         router.accept(telemetry("d1", Map.of()));
@@ -188,7 +260,7 @@ class IotHubRouterTest {
 
         IotHubRef again = new IotHubRef(HUB.cloud(), HUB.name(), HUB.incarnation() + 1);
         hubs.put(again, new StoredRouting(1, Map.of("fallbackRoute", fallback(true))));
-        router.accept(new IotHubTelemetry(again, "d3", null, new byte[0], Map.of(), Map.of(), Instant.now()));
+        router.accept(new IotHubTelemetry(again, "d3", null, new byte[0], Map.of(), Map.of(), Instant.now(), "m-d3"));
         assertEquals(1, router.compiledHubs(), "a hub created again under the name replaces the old entry");
         assertEquals(List.of("cosmosDBSqlContainers:store:d1", "events:events:d2", "events:events:d3"), delivered);
     }

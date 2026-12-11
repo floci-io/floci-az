@@ -26,10 +26,13 @@ import java.util.function.Function;
  * Message routing: the ingress of every hub's telemetry. Each enabled {@code DeviceMessages} route whose condition
  * holds sends the message to its endpoint; the fallback route, when it is enabled, takes a message no route took.
  * Several routes to one endpoint deliver the message there once. Each endpoint's delivery is its type's
- * {@link IotHubRouteDestination}; a type without one drops the message, which is logged at DEBUG.
+ * {@link IotHubRouteDestination}; a type without one drops the message, which is logged at DEBUG. A delivery that
+ * throws does not keep the message from the other endpoints: each is tried, and the first failure is then thrown, so
+ * the message is offered again.
  *
- * <p>A hub's routes are compiled once per version of the hub, so a PUT that changes them applies to the next message.
- * Deleting a hub, or resetting floci-az, forgets its compiled routes.
+ * <p>A hub's routes are compiled once per version of the hub, so a PUT that changes them applies to the next message,
+ * and the destinations forget what they kept about the hub's old routes. Deleting a hub, or resetting floci-az,
+ * forgets its compiled routes.
  */
 @ApplicationScoped
 public class IotHubRouter implements IotHubIngress {
@@ -53,7 +56,8 @@ public class IotHubRouter implements IotHubIngress {
                            Iterable<IotHubRouteDestination> destinations) {
         this.lookup = lookup;
         if (destinations != null) {
-            destinations.forEach(destination -> this.destinations.put(destination.endpointType(), destination));
+            destinations.forEach(destination -> destination.endpointTypes()
+                    .forEach(type -> this.destinations.put(type, destination)));
         }
     }
 
@@ -80,6 +84,9 @@ public class IotHubRouter implements IotHubIngress {
             // newer of two versions stays, whichever is put last.
             routes = compile(hub, stored.get());
             compiled.merge(hub.name(), routes, IotHubRouter::newer);
+            if (had != null) {
+                forgetDestinations(hub.name());
+            }
         }
         RoutingMessage message = RoutingMessage.of(telemetry);
         Set<String> matched = new LinkedHashSet<>();
@@ -91,8 +98,20 @@ public class IotHubRouter implements IotHubIngress {
         if (matched.isEmpty() && routes.fallback() != null && routes.fallback().condition().matches(message)) {
             matched.add(routes.fallback().endpoint().toLowerCase(Locale.ROOT));
         }
+        Exception failure = null;
         for (String endpointName : matched) {
-            deliver(hub, routes.endpoints().get(endpointName), endpointName, telemetry);
+            try {
+                deliver(hub, routes.endpoints().get(endpointName), endpointName, telemetry, message);
+            } catch (Exception e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (e != failure) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
@@ -109,11 +128,17 @@ public class IotHubRouter implements IotHubIngress {
      */
     public void forget(String hubName) {
         compiled.remove(hubName);
+        forgetDestinations(hubName);
     }
 
-    /** Forgets every hub's compiled routes: {@code POST /_floci/state/reset}. */
+    private void forgetDestinations(String hubName) {
+        destinations.values().stream().distinct().forEach(destination -> destination.forget(hubName));
+    }
+
+    /** Forgets every hub's compiled routes, and what the destinations keep: {@code POST /_floci/state/reset}. */
     public void forgetAll() {
         compiled.clear();
+        destinations.values().stream().distinct().forEach(IotHubRouteDestination::forgetAll);
     }
 
     /** How many hubs' routes are compiled; for tests. */
@@ -121,14 +146,15 @@ public class IotHubRouter implements IotHubIngress {
         return compiled.size();
     }
 
-    private void deliver(IotHubRef hub, Endpoint endpoint, String name, IotHubTelemetry telemetry) throws Exception {
+    private void deliver(IotHubRef hub, Endpoint endpoint, String name, IotHubTelemetry telemetry,
+                         RoutingMessage message) throws Exception {
         IotHubRouteDestination destination = endpoint == null ? null : destinations.get(endpoint.type());
         if (destination == null) {
             LOG.debugv("IoT hub {0}: took a {1}-byte message from device {2} for endpoint {3}; no destination"
                     + " delivers there", hub.name(), telemetry.body().length, telemetry.deviceId(), name);
             return;
         }
-        destination.deliver(endpoint.properties(), telemetry);
+        destination.deliver(endpoint.type(), endpoint.properties(), telemetry, message);
     }
 
     // ── Compiling ────────────────────────────────────────────────────────────

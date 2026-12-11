@@ -30,7 +30,12 @@ import java.util.regex.Pattern;
  *       {@code identityBased}. Key-based needs the {@code connectionString}, or a Cosmos DB key; identity-based needs
  *       the {@code endpointUri}, and for Service Bus and Event Hubs the {@code entityPath}. An {@code endpointUri}
  *       "must include the protocol": {@code sb://} for Service Bus and Event Hubs, {@code https://} for storage and
- *       Cosmos DB. Whether the target exists, or the credentials open it, is not checked.</li>
+ *       Cosmos DB. Whether the target exists, or the credentials open it, is not checked. A Cosmos DB endpoint may
+ *       also name floci-az's own data-plane URL, {@code http(s)://{host}/{account}-cosmos/}, the
+ *       {@code documentEndpoint} its Cosmos DB accounts answer ({@link CosmosEndpoints}).</li>
+ *   <li>A Cosmos DB endpoint's {@code partitionKeyTemplate} "must include at least one of the following placeholders:
+ *       {iothub}, {deviceid}, {DD}, {MM}, and {YYYY}. Any one placeholder may be specified at most once", and is
+ *       "required if PartitionKeyName is specified". Placeholders are matched as the spec writes them.</li>
  *   <li>A condition must parse: "The query syntax must be correct for the route to be saved" (Learn).</li>
  *   <li>An enabled route must name an endpoint the hub has: a custom one, or the built-in {@code events}.</li>
  * </ul>
@@ -181,9 +186,17 @@ public final class RoutingRules {
         }
         if (present(endpoint, "endpointUri")) {
             String scheme = URI_SCHEMES.get(type);
-            if (!hasScheme((String) endpoint.get("endpointUri"), scheme)) {
+            String uri = (String) endpoint.get("endpointUri");
+            boolean flociCosmos = COSMOS_ENDPOINT_TYPES.contains(type) && CosmosEndpoints.isFlociForm(uri);
+            if (!flociCosmos && !hasScheme(uri, scheme)) {
                 return Optional.of("The 'endpointUri' of the endpoint '" + name + "' in 'routing.endpoints." + type
                         + "' must be a URL that includes the protocol " + scheme + "://.");
+            }
+        }
+        if (COSMOS_ENDPOINT_TYPES.contains(type)) {
+            Optional<String> problem = partitionKeyProblem(type, name, endpoint);
+            if (problem.isPresent()) {
+                return problem;
             }
         }
         if (identityBased) {
@@ -202,6 +215,32 @@ public final class RoutingRules {
             return Optional.of("The endpoint '" + name + "' in 'routing.endpoints." + type + "' is key-based, so it"
                     + " needs a 'connectionString'; or set 'authenticationType' to identityBased with an"
                     + " 'endpointUri'.");
+        }
+        return Optional.empty();
+    }
+
+    /** What is wrong with a Cosmos DB endpoint's synthetic partition key; empty when nothing is. */
+    private static Optional<String> partitionKeyProblem(String type, String name, Map<?, ?> endpoint) {
+        boolean named = present(endpoint, "partitionKeyName");
+        if (!present(endpoint, "partitionKeyTemplate")) {
+            return named ? missing(type, name, "partitionKeyTemplate") : Optional.empty();
+        }
+        String template = (String) endpoint.get("partitionKeyTemplate");
+        int placeholders = 0;
+        for (String placeholder : PartitionKeyTemplate.PLACEHOLDERS) {
+            int first = template.indexOf(placeholder);
+            if (first < 0) {
+                continue;
+            }
+            if (template.indexOf(placeholder, first + 1) >= 0) {
+                return Optional.of("The 'partitionKeyTemplate' of the endpoint '" + name + "' uses " + placeholder
+                        + " twice: each placeholder may be used at most once.");
+            }
+            placeholders++;
+        }
+        if (placeholders == 0) {
+            return Optional.of("The 'partitionKeyTemplate' of the endpoint '" + name + "' must include at least one"
+                    + " of the placeholders " + String.join(", ", PartitionKeyTemplate.PLACEHOLDERS) + ".");
         }
         return Optional.empty();
     }

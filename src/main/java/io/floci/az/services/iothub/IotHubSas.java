@@ -93,49 +93,34 @@ public final class IotHubSas {
         if (token == null || !token.regionMatches(true, 0, SCHEME, 0, SCHEME.length())) {
             return DeviceCheck.refused("The password is not a shared access signature.");
         }
-        Map<String, String> raw = fields(token.substring(SCHEME.length()));
-        Map<String, String> fields = new HashMap<>();
-        for (Map.Entry<String, String> field : raw.entrySet()) {
-            Optional<String> decoded = decode(field.getValue());
-            if (decoded.isEmpty()) {
-                return DeviceCheck.refused("The shared access signature is malformed.");
-            }
-            fields.put(field.getKey(), decoded.get());
+        Optional<Token> parsed = Token.parse(token.substring(SCHEME.length()));
+        if (parsed.isEmpty()) {
+            return DeviceCheck.refused(MALFORMED);
         }
-        String resource = fields.get("sr");
-        String signature = fields.get("sig");
-        String expiry = fields.get("se");
-        if (resource == null || signature == null || expiry == null) {
-            return DeviceCheck.refused("The shared access signature is malformed.");
-        }
-        if (fields.containsKey("skn")) {
+        Token sas = parsed.get();
+        if (sas.keyName() != null) {
             return DeviceCheck.refused("A token signed with a shared access policy cannot connect a device:"
                     + " sign it with the device's own key.");
         }
-        if (!namesDevice(resource, hostName, device.deviceId())) {
-            return DeviceCheck.refused("The shared access signature is for another resource.");
+        if (!namesDevice(sas.resource(), hostName, device.deviceId())) {
+            return DeviceCheck.refused(OTHER_RESOURCE);
         }
-        long expiresAt;
-        try {
-            expiresAt = Long.parseLong(expiry);
-        } catch (NumberFormatException malformed) {
-            return DeviceCheck.refused("The shared access signature's expiry is malformed.");
-        }
-        if (expiresAt <= now.getEpochSecond()) {
-            return DeviceCheck.refused("The shared access signature has expired.");
+        Optional<String> unusable = sas.expiryProblem(now);
+        if (unusable.isPresent()) {
+            return DeviceCheck.refused(unusable.get());
         }
         if (!"sas".equals(device.authType())) {
             return DeviceCheck.refused("The device does not authenticate with symmetric keys.");
         }
-        Optional<DeviceKey> key = signedBy(device.primaryKey(), device.secondaryKey(), raw.get("sr"), expiry,
-                signature).map(primary -> primary ? DeviceKey.PRIMARY : DeviceKey.SECONDARY);
+        Optional<DeviceKey> key = signedBy(device.primaryKey(), device.secondaryKey(), sas.signedResource(),
+                sas.expiry(), sas.signature()).map(primary -> primary ? DeviceKey.PRIMARY : DeviceKey.SECONDARY);
         if (key.isEmpty()) {
             return DeviceCheck.refused("The shared access signature is not valid for this device.");
         }
         if (!device.enabled()) {
             return DeviceCheck.refused("The device is disabled.");
         }
-        return new DeviceCheck(Optional.empty(), expiresAt, key.get());
+        return new DeviceCheck(Optional.empty(), sas.expiresAt(), key.get());
     }
 
     /** Whether {@code resource} is exactly {@code {hostName}/devices/{deviceId}}, the host ignoring case. */
@@ -166,43 +151,28 @@ public final class IotHubSas {
         if (header == null || !header.regionMatches(true, 0, SCHEME, 0, SCHEME.length())) {
             return Optional.of("The request carries no shared access signature.");
         }
-        Map<String, String> raw = fields(header.substring(SCHEME.length()));
-        Map<String, String> fields = new HashMap<>();
-        for (Map.Entry<String, String> field : raw.entrySet()) {
-            Optional<String> decoded = decode(field.getValue());
-            if (decoded.isEmpty()) {
-                return Optional.of("The shared access signature is malformed.");
-            }
-            fields.put(field.getKey(), decoded.get());
+        Optional<Token> parsed = Token.parse(header.substring(SCHEME.length()));
+        if (parsed.isEmpty()) {
+            return Optional.of(MALFORMED);
         }
-        String resource = fields.get("sr");
-        String signature = fields.get("sig");
-        String expiry = fields.get("se");
-        String keyName = fields.get("skn");
-        if (resource == null || signature == null || expiry == null) {
-            return Optional.of("The shared access signature is malformed.");
-        }
+        Token sas = parsed.get();
+        String keyName = sas.keyName();
         if (keyName == null) {
             return Optional.of("A device's token cannot manage the identity registry.");
         }
-        if (!addressesHub(resource, hostName, requestHost(req))) {
-            return Optional.of("The shared access signature is for another resource.");
+        if (!addressesHub(sas.resource(), hostName, requestHost(req))) {
+            return Optional.of(OTHER_RESOURCE);
         }
-        long expiresAt;
-        try {
-            expiresAt = Long.parseLong(expiry);
-        } catch (NumberFormatException malformed) {
-            return Optional.of("The shared access signature's expiry is malformed.");
-        }
-        if (expiresAt <= now.getEpochSecond()) {
-            return Optional.of("The shared access signature has expired.");
+        Optional<String> unusable = sas.expiryProblem(now);
+        if (unusable.isPresent()) {
+            return unusable;
         }
         Optional<AccessPolicy> policy = hub.policies().stream()
                 // Policy names match ignoring case, as the ARM side matches them.
                 .filter(candidate -> candidate.keyName().equalsIgnoreCase(keyName))
                 .findFirst();
-        if (policy.isEmpty() || signedBy(policy.get().primaryKey(), policy.get().secondaryKey(), raw.get("sr"),
-                expiry, signature).isEmpty()) {
+        if (policy.isEmpty() || signedBy(policy.get().primaryKey(), policy.get().secondaryKey(),
+                sas.signedResource(), sas.expiry(), sas.signature()).isEmpty()) {
             return Optional.of("The shared access signature is not valid for this hub.");
         }
         if (!permits(policy.get().rights(), access)) {
@@ -218,6 +188,57 @@ public final class IotHubSas {
                 .collect(Collectors.toSet());
         boolean write = granted.contains("RegistryWrite");
         return access == Access.WRITE ? write : write || granted.contains("RegistryRead");
+    }
+
+    private static final String MALFORMED = "The shared access signature is malformed.";
+    private static final String OTHER_RESOURCE = "The shared access signature is for another resource.";
+
+    /**
+     * A token's fields, after its scheme. {@code sr} is kept as sent as well, since it is signed in that form.
+     *
+     * @param signedResource {@code sr} as sent
+     * @param resource       {@code sr} decoded
+     * @param signature      {@code sig} decoded
+     * @param expiry         {@code se} decoded, not yet checked to be a number
+     * @param keyName        {@code skn} decoded; null when the token has none
+     */
+    private record Token(String signedResource, String resource, String signature, String expiry, String keyName) {
+
+        /**
+         * The token's fields; empty when one is not well percent-encoded, or {@code sr}, {@code sig} or {@code se}
+         * is missing.
+         */
+        static Optional<Token> parse(String afterScheme) {
+            Map<String, String> raw = fields(afterScheme);
+            Map<String, String> decoded = new HashMap<>();
+            for (Map.Entry<String, String> field : raw.entrySet()) {
+                Optional<String> value = decode(field.getValue());
+                if (value.isEmpty()) {
+                    return Optional.empty();
+                }
+                decoded.put(field.getKey(), value.get());
+            }
+            if (decoded.get("sr") == null || decoded.get("sig") == null || decoded.get("se") == null) {
+                return Optional.empty();
+            }
+            return Optional.of(new Token(raw.get("sr"), decoded.get("sr"), decoded.get("sig"), decoded.get("se"),
+                    decoded.get("skn")));
+        }
+
+        /** Why the token cannot be used at {@code now}: its expiry is not a number, or has passed; else empty. */
+        Optional<String> expiryProblem(Instant now) {
+            try {
+                return Long.parseLong(expiry) <= now.getEpochSecond()
+                        ? Optional.of("The shared access signature has expired.") : Optional.empty();
+            } catch (NumberFormatException malformed) {
+                return Optional.of("The shared access signature's expiry is malformed.");
+            }
+        }
+
+        /** The expiry, in seconds since the epoch; only once {@link #expiryProblem} has found none. */
+        long expiresAt() {
+            return Long.parseLong(expiry);
+        }
     }
 
     /**
