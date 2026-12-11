@@ -96,6 +96,10 @@ from `parity: strict`) every request needs a credential the service accepts befo
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.table.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
 | None (anonymous) | `403 AuthorizationFailure`: tables have no public access |
 
+A table service SAS is checked against the string-to-sign of its own `sv`: from 2012-02-12 the resource is
+`/{account}/{table}` with no `sip` or `spr`, from 2015-02-21 it is `/table/{account}/{table}`, and from 2015-04-05
+`sip` and `spr` follow `si`. An older `sv`, or one that is not a date, gets `403 AuthenticationFailed`.
+
 A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`. A replace
 or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. When the SAS
 sets a key range (`spk`, `srk`, `epk`, `erk`, inclusive), a point operation, an insert and every write in a

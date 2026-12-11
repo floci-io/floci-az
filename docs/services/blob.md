@@ -287,7 +287,7 @@ Requests signed with an account key are checked against the current keys:
 
 | Credential | Default | With `parity-overrides.strict-storage-keys` |
 |---|---|---|
-| Blob service SAS, Blob account SAS | Verified | Verified |
+| Blob service SAS, Blob account SAS | Verified by the operations that check SAS permissions; the others check it only with `strict-storage-access` ([Access checks](#access-checks)) | As default |
 | Shared Key and Shared Key Lite (Blob, Queue, Table) | Accepted; the key that signed is recorded | Verified; the request date must also be at most 15 minutes old |
 | Queue and Table account SAS | Accepted; the key that signed is recorded | Verified |
 | Queue and Table SAS start and expiry (`st`, `se`) | Not checked | A SAS outside them is refused |
@@ -365,7 +365,7 @@ container's public access level allows it; else the copy gets `403 CannotVerifyC
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
 Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d` from SAS version
-2017-07-29, as Learn's account SAS footnote and Azurite's account SAS table give it), and a Data Lake rename
+2017-07-29, as Learn's account SAS footnote gives it), and a Data Lake rename
 `c` or `w` together with `d`.
 
 A service or user delegation SAS never reaches a container's own operations. Learn's Create a service SAS and Create a
@@ -377,7 +377,7 @@ refused there as well. List Blobs, List Paths, Find Blobs by Tags and Blob Batch
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
 permission table: Lease Blob needs `w`, except a break, which `w` or, from SAS version 2017-07-29, `d` allows.
 Data Lake Lease Path checks any SAS the same way, account SAS included, with or without the switch, so an
-older account SAS with only `d` cannot break a path's lease. A Data Lake rename needs Move
+account SAS older than 2017-07-29 with only `d` cannot break a path's lease. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) or Write (`w`) on the destination, and Move or Read and Delete (`r` and `d`)
 on the source, so a container SAS of `rdw` renames, as in Learn's `Move-AzDataLakeGen2Item` example and Hadoop
 ABFS's tests. The source is checked with the SAS

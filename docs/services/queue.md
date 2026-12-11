@@ -132,7 +132,10 @@ or a field set in both, gets `403 AuthenticationFailed`, so removing a policy re
 against it. The SAS must then have permissions and an expiry and be inside its time window, and its
 signature over `sp`, `st`, `se`, `/queue/{account}/{queue}`, `si`, `sip`, `spr` and `sv` must match one
 of the account's keys, else `403 AuthenticationFailed`. A SAS signed for one queue therefore fails on
-any other. Last, the operation needs its permission, else `403 AuthorizationPermissionMismatch`:
+any other. That layout is the one from SAS version 2015-04-05; the string-to-sign follows the SAS's own `sv`:
+from 2012-02-12 the resource is `/{account}/{queue}` with no `sip` or `spr`, from 2015-02-21 it is
+`/queue/{account}/{queue}`, and from 2015-04-05 `sip` and `spr` follow `si`. An older `sv`, or one that is not
+a date, gets `403 AuthenticationFailed`. Last, the operation needs its permission, else `403 AuthorizationPermissionMismatch`:
 
 | Operation | Permission |
 |---|---|
