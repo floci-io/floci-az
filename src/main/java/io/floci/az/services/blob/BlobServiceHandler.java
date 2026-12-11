@@ -33,8 +33,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.temporal.ChronoField;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,6 +69,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final Logger LOGGER = Logger.getLogger(BlobServiceHandler.class);
     private static final DateTimeFormatter RFC1123_DATE_TIME = DateTimeFormatter
             .ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+            .withZone(ZoneId.of("GMT"));
+    /**
+     * RFC 850's obsolete HTTP-date, {@code Sunday, 06-Nov-94 08:49:37 GMT}, which a recipient must accept
+     * (RFC 9110 5.6.7). A two-digit year more than 50 years ahead is the most recent past year with those digits.
+     */
+    private static final DateTimeFormatter RFC850_DATE_TIME = new DateTimeFormatterBuilder()
+            .appendPattern("EEEE, dd-MMM-")
+            .appendValueReduced(ChronoField.YEAR, 2, 2, LocalDate.now(ZoneOffset.UTC).minusYears(49))
+            .appendPattern(" HH:mm:ss 'GMT'")
+            .toFormatter(Locale.US)
+            .withZone(ZoneId.of("GMT"));
+    /** ANSI C's {@code asctime()} HTTP-date, {@code Sun Nov  6 08:49:37 1994}, also obsolete and also accepted. */
+    private static final DateTimeFormatter ASCTIME_DATE_TIME = DateTimeFormatter
+            .ofPattern("EEE MMM ppd HH:mm:ss yyyy", Locale.US)
             .withZone(ZoneId.of("GMT"));
 
     private static final String NS_PREFIX  = "__ns__:";
@@ -1120,16 +1138,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
     }
 
+    /** A conditional date in any of the three HTTP-date forms (RFC 9110 5.6.7), empty when it is in none. */
     private static Optional<Instant> httpDate(String value) {
         if (value == null) {
             return Optional.empty();
         }
-        try {
-            return Optional.of(Instant.from(RFC1123_DATE_TIME.parse(value.trim())));
-        } catch (DateTimeException ignored) {
-            // An unparseable conditional date is not a condition (RFC 9110 13.1.3), so the request proceeds.
-            return Optional.empty();
+        String trimmed = value.trim();
+        for (DateTimeFormatter format : List.of(RFC1123_DATE_TIME, RFC850_DATE_TIME, ASCTIME_DATE_TIME)) {
+            try {
+                return Optional.of(Instant.from(format.parse(trimmed)));
+            } catch (DateTimeException ignored) {
+                // Not this form; the next one is tried.
+            }
         }
+        // An unparseable conditional date is not a condition (RFC 9110 13.1.3), so the request proceeds.
+        return Optional.empty();
     }
 
     private static Response cannotVerifyCopySource(int status, String message) {
@@ -2353,7 +2376,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     }
                 }
 
-                Response conditionFailure = validateBlobConditions(request, existing);
+                // Path_AppendData declares no conditional header, so it keeps the ETag and tag checks it had and
+                // takes on none of the write date and combination rules.
+                Response conditionFailure = validateEtagAndTagConditions(request, existing);
                 if (conditionFailure != null) {
                     return conditionFailure;
                 }
@@ -2639,7 +2664,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateReadConditions(request, object);
+        Response conditionFailure = validateEtagAndTagConditions(request, object);
         if (conditionFailure != null) {
             return conditionFailure;
         }
@@ -3204,7 +3229,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateReadConditions(request, object);
+        Response conditionFailure = validateEtagAndTagConditions(request, object);
         if (conditionFailure != null) {
             return conditionFailure;
         }
@@ -4689,11 +4714,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The conditions Get Blob and Get Blob Properties evaluate today: the ETags and {@code x-ms-if-tags}. The date
-     * conditions are left out because a read answers a failed {@code If-Modified-Since} with 304, not the 412 of a
-     * write.
+     * The ETags and {@code x-ms-if-tags}, without the dates: what Get Blob and Get Blob Properties evaluate today (a
+     * read answers a failed {@code If-Modified-Since} with 304, not the 412 of a write), and Data Lake Append Data,
+     * whose operation declares no conditional header.
      */
-    private static Response validateReadConditions(AzureRequest request, Optional<StoredObject> object) {
+    private static Response validateEtagAndTagConditions(AzureRequest request, Optional<StoredObject> object) {
         Response etagFailure = validateEtagConditions(request, object);
         return etagFailure != null ? etagFailure : validateIfTags(request, object);
     }

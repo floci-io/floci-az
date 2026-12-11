@@ -3,6 +3,8 @@ package io.floci.az.services;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -166,6 +168,22 @@ class BlobConditionalWritesTest {
             .header("x-ms-error-code", "ConditionNotMet");
 
         assertContent("keep.txt", "content");
+    }
+
+    /** RFC 9110 5.6.7 has a recipient accept the two obsolete HTTP-date forms too: RFC 850 and asctime. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"})
+    void anOlderIfUnmodifiedSinceInALegacyDateFormIsConditionNotMetToo(String legacyDate) {
+        putBlob("legacy.txt", "content");
+
+        given()
+            .header("If-Unmodified-Since", legacyDate)
+            .when().delete("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, "legacy.txt")
+            .then()
+            .statusCode(412)
+            .header("x-ms-error-code", "ConditionNotMet");
+
+        assertContent("legacy.txt", "content");
     }
 
     @Test
