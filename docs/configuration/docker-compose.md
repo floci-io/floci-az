@@ -224,13 +224,15 @@ All variables are optional; the default applies when unset.
 | `FLOCI_AZ_PORT` | `4577` | Port the emulator listens on |
 | `FLOCI_AZ_BASE_URL` | `http://localhost:4577` | Base URL embedded in API responses |
 | `FLOCI_AZ_HOSTNAME` | _(unset)_ | Override the hostname in SAS and invoke URLs (useful behind a reverse proxy) |
-| `FLOCI_AZ_AUTH_MODE` | `dev` | Not enforced yet: every value behaves like `dev`. Shared Key signatures are checked with `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS`; every Blob SAS is checked against the account's keys regardless |
+| `FLOCI_AZ_AUTH_MODE` | `dev` | Not enforced yet: every value behaves like `dev`. Shared Key signatures are checked with `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS`. A Blob operation that checks a SAS's permissions checks its signature too; anonymous requests and every SAS or Bearer token on every Blob, Queue and Table operation are checked with `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` |
 | `FLOCI_AZ_PARITY` | `compat` | Azure parity level. `compat`: responses stay as floci-az has always answered them. `azure`: every parity override on. `strict`: `azure` plus Azure's refusals. See the [ARM page](../services/arm.md#parity-levels) |
 | `FLOCI_AZ_PARITY_OVERRIDES_SUBSCRIPTION_LISTING` | _(on from `azure`)_ | `true`: `GET /subscriptions` also lists subscriptions registered on first use, and a subscription is echoed with the directory's id |
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_SUBSCRIPTIONS` | _(on from `strict`)_ | `true`: an unknown subscription is `404 SubscriptionNotFound`; `false`: it is registered on first use |
 | `FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_SEMANTICS` | _(on from `azure`)_ | `true`: a resource-group re-PUT answers `200`, a resource PUT under a missing group creates the group, and groups persist in the directory store |
 | `FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE` | _(on from `azure`)_ | `true`: a resource-group `DELETE` deletes every resource in the group and answers `202` with a `Location` to poll; `false`: `200`, only the group is removed |
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_RESOURCE_GROUPS` | _(on from `strict`)_ | `true`: a request for a resource under a group that does not exist is `404 ResourceGroupNotFound`, and groups persist in the directory store |
+| `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | _(on from `strict`)_ | `true`: Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS that none of the account's current keys signed, and a Shared Key request dated more than 15 minutes ago. See [Account keys](../services/blob.md#account-keys) |
+| `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` | _(on from `strict`)_ | `true`: Blob, Queue and Table refuse anonymous requests (Blob serves what the container's public access level allows), check every SAS's signature, permissions, time window and protocol, and accept only Bearer tokens the emulator's Entra issued for storage. See Access checks in [Blob](../services/blob.md#access-checks), [Queue](../services/queue.md#access-checks) and [Table](../services/table.md#access-checks) |
 | `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | Cloud of the default tenant: `AzureCloud`, `AzureUSGovernment` or `AzureChinaCloud` |
 
 ### Storage

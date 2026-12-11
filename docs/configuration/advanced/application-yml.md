@@ -191,9 +191,10 @@ floci-az:
 | `FLOCI_AZ_DOCKER_RESOURCE_NAMESPACE` | _(unset)_ | Namespace inserted into the name of every container and volume floci-az creates (`floci-az-<ns>-...`) and added as the `floci_namespace` label, so parallel emulator instances on one Docker host don't collide |
 
 `auth.mode` is not read by any service today. Setting it to `strict` does not turn on Shared Key
-signature validation: `parity-overrides.strict-storage-keys` does. Every SAS the Blob service serves
-is validated against the account's keys whatever either setting says
-([Account keys](../../services/blob.md#account-keys)). Refusing anonymous Blob, Queue and Table requests,
+signature validation: `parity-overrides.strict-storage-keys` does. A Blob operation that checks a SAS's
+permissions also checks its signature against the account's keys, whatever either setting says
+([Account keys](../../services/blob.md#account-keys)); the others, such as Get and Set Blob Service
+Properties, check a service or user delegation SAS only with `parity-overrides.strict-storage-access`. Refusing anonymous Blob, Queue and Table requests,
 and checking a SAS or Bearer token on every one of their operations, is
 `parity-overrides.strict-storage-access` (Access checks in [Blob](../../services/blob.md#access-checks),
 [Queue](../../services/queue.md#access-checks) and [Table](../../services/table.md#access-checks)).

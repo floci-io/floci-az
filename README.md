@@ -311,7 +311,7 @@ flowchart LR
 
 | Service                 | Routing                      | Notable operations                                                                                                                                                                                                    |
 |-------------------------|------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Blob Storage**        | `/{account}/`                | Create/delete containers, upload/download/delete blobs, list blobs; ADLS Gen2 DFS filesystem/path operations with Hadoop ABFS 3.3.4 compatibility; user delegation key/SAS |
+| **Blob Storage**        | `/{account}/`                | Create/delete containers, container metadata, ACL with stored access policies and leases, upload/download/delete blobs, list blobs; ADLS Gen2 DFS filesystem/path operations with Hadoop ABFS 3.3.4 compatibility; user delegation key/SAS |
 | **Azure SignalR Service** | `/server/`, `/client/`, `*.service.signalr.net` | Default mode over WebSockets; ASP.NET Core hubs, JSON/MessagePack, groups, users, and broadcasts. Per-account isolation through `{account}.service.signalr.net` hostnames |
 | **Queue Storage**       | `/{account}-queue/`          | Create/delete queues, send/receive/peek/delete messages, visibility timeout                                                                                                                                           |
 | **Table Storage**       | `/{account}-table/`          | Create/delete tables, insert/get/update/upsert/delete entities; OData `$filter` / `$select` / `$top`; server-side pagination (continuation tokens); ETag optimistic concurrency; Entity Group Transactions (`$batch`) |
@@ -747,7 +747,7 @@ All settings are overridable via environment variables (`FLOCI_AZ_` prefix).
 | `FLOCI_AZ_BASE_URL` | `http://localhost:4577` | Base URL used when the emulator returns service URLs |
 | `FLOCI_AZ_HOSTNAME` | Unset | Hostname added to returned URLs and TLS cert SANs when running inside Docker Compose |
 | `FLOCI_AZ_TLS_ENABLED` | `false` | Enable HTTP+HTTPS on the same port via protocol-sniffing proxy |
-| `FLOCI_AZ_PARITY` | `compat` | How closely the ARM platform answers follow Azure: `compat` keeps every response as floci-az has always given it, `azure` gives Azure's answers (resource-group update and cascading delete, listed subscriptions), `strict` adds Azure's refusals (unknown subscription or resource group). See the [ARM docs](docs/services/arm.md#parity-levels) |
+| `FLOCI_AZ_PARITY` | `compat` | How closely the ARM platform answers follow Azure: `compat` keeps every response as floci-az has always given it, `azure` gives Azure's answers (resource-group update and cascading delete, listed subscriptions), `strict` adds Azure's refusals (unknown subscription or resource group, and Blob, Queue and Table requests without a credential they accept). See the [ARM docs](docs/services/arm.md#parity-levels) |
 | `FLOCI_AZ_STORAGE_MODE` | `memory` | Storage mode: `memory`, `persistent`, `hybrid`, or `wal` |
 | `FLOCI_AZ_STORAGE_PATH` | `/app/data` | Directory used for persisted state |
 | `FLOCI_AZ_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker socket used to spawn function and sidecar containers |

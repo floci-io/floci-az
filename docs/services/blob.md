@@ -51,7 +51,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   (`412 LeaseIdMismatchWithContainerOperation`, or `412 LeaseNotPresentWithContainerOperation` when
   there is none). A container lease and the leases of its blobs are independent. A Data Lake
   filesystem delete (`DELETE ?resource=filesystem`) sends no lease ID, so it gets `412 LeaseIdMissing`
-  while the container's lease is active.
+  while the container's lease is active. Lease Container and Delete Container take `If-Modified-Since` and
+  `If-Unmodified-Since`, compared with the container's Last-Modified to the second: a failed condition is
+  `412 ConditionNotMet`, and a date that does not parse is ignored.
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
 - **Block blobs**: staged block upload (`?comp=block`) followed by commit (`?comp=blocklist`) for
   large payloads, in addition to single-request `Put Blob`
@@ -82,7 +84,10 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   property keeps the current setting.
 - **ADLS filesystem operations** - create/delete a filesystem and get/set filesystem properties via
   `?resource=filesystem`. Root `getAccessControl` is supported so Hadoop can auto-detect HNS and
-  resolve `getFileStatus("/")` without forcing `fs.azure.account.hns.enabled=true`.
+  resolve `getFileStatus("/")` without forcing `fs.azure.account.hns.enabled=true`. Deleting a
+  filesystem removes what Delete Container removes, blob snapshots included.
+- **ADLS rename source** - the `x-ms-rename-source` header (`/{filesystem}/{path}`, with an optional query)
+  must percent-decode and name a filesystem and a path, else the rename is `400 InvalidSourceUri`.
 - **ADLS Path - List** - supports Java DataLake SDK `listPaths` and Hadoop `listStatus`, including
   recursive/non-recursive listing, directory filters, exact-file singleton results, server pagination,
   and Hadoop 3.3.4's Base64 HNS `startFrom` continuation token. Each file and explicit directory carries
@@ -359,8 +364,9 @@ container's public access level allows it; else the copy gets `403 CannotVerifyC
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
-Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d`, as in Azurite's
-account SAS table), and a Data Lake rename `c` or `w` together with `d`.
+Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d` from SAS version
+2017-07-29, as Learn's account SAS footnote and Azurite's account SAS table give it), and a Data Lake rename
+`c` or `w` together with `d`.
 
 A service or user delegation SAS never reaches a container's own operations. Learn's Create a service SAS and Create a
 user delegation SAS pages give the same list: neither SAS can create, delete or lease a container, or read or write
@@ -369,8 +375,9 @@ Delete and Get Container Properties, container metadata, Lease Container, and th
 delete, get and set properties answer `403 AuthorizationFailure` whatever the SAS grants; a blob SAS (`sr=b`) is
 refused there as well. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
-permission table: Lease Blob needs `w`, except a break, which `w` or `d` allows. Data Lake Lease Path checks any
-SAS the same way, with or without the switch. A Data Lake rename needs Move
+permission table: Lease Blob needs `w`, except a break, which `w` or, from SAS version 2017-07-29, `d` allows.
+Data Lake Lease Path checks any SAS the same way, account SAS included, with or without the switch, so an
+older account SAS with only `d` cannot break a path's lease. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) or Write (`w`) on the destination, and Move or Read and Delete (`r` and `d`)
 on the source, so a container SAS of `rdw` renames, as in Learn's `Move-AzDataLakeGen2Item` example and Hadoop
 ABFS's tests. The source is checked with the SAS
@@ -446,7 +453,8 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
   versioning is not modeled.
 - **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
-  and support acquire/renew/change/release/break. Deleting a container drops its own lease and its
+  and support acquire/renew/change/release/break. Acquire needs `x-ms-lease-duration` (15-60, or `-1`
+  for infinite), else `400 MissingRequiredHeader`. Deleting a container drops its own lease and its
   blobs' leases, so a container created again under the same name starts unleased. Lease state is
   intentionally process-local and is lost when the emulator restarts.
 - **`x-ms-server-encrypted: true` is reported although no encryption is performed**: blob data is
