@@ -22,6 +22,17 @@ class StorageAccessRefusalTest {
     }
 
     @Test
+    void noAuthenticationInformationIsA401() {
+        StorageAccessRefusal refusal = StorageAccessRefusal.noAuthenticationInformation();
+
+        assertEquals(401, refusal.status());
+        assertEquals("NoAuthenticationInformation", refusal.code());
+        assertEquals("Server failed to authenticate the request. Please refer to the information in the "
+                + "www-authenticate header.", refusal.message());
+        assertEquals(Optional.empty(), refusal.detail());
+    }
+
+    @Test
     void permissionMismatchNamesThePermission() {
         StorageAccessRefusal refusal = StorageAccessRefusal.permissionMismatch();
 

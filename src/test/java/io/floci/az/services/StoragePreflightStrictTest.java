@@ -21,9 +21,9 @@ class StoragePreflightStrictTest extends StoragePreflightContract {
     @Test
     void aRefusedAnonymousBlobWriteCarriesTheAllowOrigin() {
         given().header("Origin", ORIGIN).header("x-ms-blob-type", "BlockBlob").body("y".getBytes())
-                .put(BLOB).then().statusCode(403)
+                .put(BLOB).then().statusCode(401)
                 .header("Access-Control-Allow-Origin", equalTo(ORIGIN))
-                .body(containsString("AuthorizationFailure"));
+                .body(containsString("NoAuthenticationInformation"));
     }
 
     @Test

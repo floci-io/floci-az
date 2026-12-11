@@ -20,12 +20,23 @@ public record StorageAccessRefusal(int status, String code, String message, Opti
     private static final String AUTHENTICATION_FAILED = "AuthenticationFailed";
 
     /**
-     * No credential authorizes the request: an anonymous Blob or Table request, or a service SAS where none is
-     * accepted. Queue answers an anonymous request {@code AuthenticationFailed}, as Azurite does.
+     * No credential authorizes the request: an anonymous Table request, an anonymous Blob request on an account that
+     * disallows public access, or a service SAS where none is accepted. Queue answers an anonymous request
+     * {@code AuthenticationFailed}, as Azurite does.
      */
     public static StorageAccessRefusal authorizationFailure() {
         return new StorageAccessRefusal(Response.Status.FORBIDDEN.getStatusCode(), "AuthorizationFailure",
                 "This request is not authorized to perform this operation.", Optional.empty());
+    }
+
+    /**
+     * An anonymous Blob request refused on an account that allows public access: a write, a private container, or a
+     * read the container's level does not cover. Azure answers it {@code 401} from service version 2019-12-12.
+     */
+    public static StorageAccessRefusal noAuthenticationInformation() {
+        return new StorageAccessRefusal(Response.Status.UNAUTHORIZED.getStatusCode(), "NoAuthenticationInformation",
+                "Server failed to authenticate the request. Please refer to the information in the www-authenticate "
+                        + "header.", Optional.empty());
     }
 
     /** The credential could not be verified: a key or SAS signature no account key made, or a SAS out of time. */

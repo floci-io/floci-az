@@ -307,7 +307,7 @@ runs:
 | Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed`. An account SAS must also grant the Blob service (`ss`), the level (`srt`) and the operation's permission (`sp`) as Azure's account SAS table lists it, else `403 AuthorizationServiceMismatch`, `AuthorizationResourceTypeMismatch` or `AuthorizationPermissionMismatch` |
 | Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container), or on a container's creation, deletion, lease, properties or metadata, is `403 AuthorizationFailure` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.{suffix}` or `https://{account}.dfs.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo`. Role assignments are not checked |
-| None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `403 AuthorizationFailure` |
+| None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `401 NoAuthenticationInformation`, or `403 AuthorizationFailure` when the account's `allowBlobPublicAccess` is `false` |
 
 A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;
 a request a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https`
@@ -398,10 +398,11 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   default any well-formed `Authorization` header is honored, and floci-az only records which
   account key signed it. See [Account keys](#account-keys).
 - **Anonymous requests are served by default**, private container or not. `parity-overrides.strict-storage-access`
-  turns the [access checks](#access-checks) on. Under an account whose `allowBlobPublicAccess` is `false`, an
-  anonymous request gets the private container's `403 AuthorizationFailure`, where Azure answers `401`, `409` or
-  `404` depending on the request's version. Azure's default for a new account (public access off) applies only
-  with that switch and only to ARM accounts; otherwise unset means allowed.
+  turns the [access checks](#access-checks) on. A refused anonymous request gets Azure's answer from service
+  version 2019-12-12, `401 NoAuthenticationInformation`, whatever its `x-ms-version`; older versions get `409` or
+  `404` from Azure. Under an account whose `allowBlobPublicAccess` is `false` it gets `403 AuthorizationFailure`
+  instead. That `401` does not carry the `WWW-Authenticate` bearer challenge yet. Azure's default for a new account
+  (public access off) applies only with that switch and only to ARM accounts; otherwise unset means allowed.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for

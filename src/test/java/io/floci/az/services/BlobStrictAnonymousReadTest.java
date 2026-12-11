@@ -42,8 +42,8 @@ class BlobStrictAnonymousReadTest {
     void anAnonymousCallerReadsOnlyTheCommittedBlockList() {
         given().get(BLOB + "?comp=blocklist").then().statusCode(200);
         given().get(BLOB + "?comp=blocklist&blocklisttype=committed").then().statusCode(200);
-        given().get(BLOB + "?comp=blocklist&blocklisttype=all").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
-        given().get(BLOB + "?comp=tags").then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().get(BLOB + "?comp=blocklist&blocklisttype=all").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
+        given().get(BLOB + "?comp=tags").then().statusCode(401).body(containsString("NoAuthenticationInformation"));
     }
 }

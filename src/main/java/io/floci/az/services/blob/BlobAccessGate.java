@@ -59,8 +59,10 @@ public class BlobAccessGate {
      *
      * @param path        the resource path after the account ({@code container/blob}, or empty at the service)
      * @param publicLevel the public access level of a container in this account, empty when private or missing
+     * @param publicAccessAllowed whether the account's {@code allowBlobPublicAccess} lets any container be public
      */
-    public Optional<Response> refusal(AzureRequest request, String path, Function<String, Optional<String>> publicLevel) {
+    public Optional<Response> refusal(AzureRequest request, String path, Function<String, Optional<String>> publicLevel,
+                                      boolean publicAccessAllowed) {
         if (!config.strictStorageAccess()) {
             return Optional.empty();
         }
@@ -81,7 +83,8 @@ public class BlobAccessGate {
         if (auth.type() == AuthType.BEARER) {
             return bearerRefusal(request);
         }
-        return anonymousRefusal(request, container, blob, publicLevel);
+        Response refused = publicAccessAllowed ? noAuthenticationInformation() : authorizationFailure();
+        return anonymousRefusal(request, container, blob, publicLevel, refused);
     }
 
     private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob) {
@@ -363,32 +366,33 @@ public class BlobAccessGate {
      * Azure lets an anonymous caller read a blob in a container whose level is {@code blob} or {@code container},
      * and read the container's properties or list its blobs only at {@code container}. Everything else, including
      * any write and a blob's sub-resources ({@code comp}) other than its metadata and committed block list, is
-     * refused.
+     * refused with {@code refused}.
      */
     private static Optional<Response> anonymousRefusal(AzureRequest request, String container, String blob,
-                                                       Function<String, Optional<String>> publicLevel) {
+                                                       Function<String, Optional<String>> publicLevel,
+                                                       Response refused) {
         if (!"GET".equalsIgnoreCase(request.method()) && !"HEAD".equalsIgnoreCase(request.method())) {
-            return Optional.of(authorizationFailure());
+            return Optional.of(refused);
         }
         if (container.isEmpty()) {
-            return Optional.of(authorizationFailure());
+            return Optional.of(refused);
         }
         Optional<String> level = publicLevel.apply(container);
         if (level.isEmpty()) {
-            return Optional.of(authorizationFailure());
+            return Optional.of(refused);
         }
         Map<String, String> query = request.queryParams();
         if (blob != null) {
-            return anonymousBlobReadRefusal(query);
+            return anonymousBlobReadRefusal(query, refused);
         }
         if (!"container".equals(level.get()) || !"container".equals(query.get("restype"))) {
-            return Optional.of(authorizationFailure());
+            return Optional.of(refused);
         }
         String comp = query.get("comp");
         if (comp == null || "list".equals(comp)) {
             return Optional.empty();
         }
-        return Optional.of(authorizationFailure());
+        return Optional.of(refused);
     }
 
     /**
@@ -396,23 +400,35 @@ public class BlobAccessGate {
      * {@code comp}), Get Blob Metadata, and Get Block List for the committed list only, which is all Learn's Get Block
      * List page lets an anonymous request return. Tags and every other sub-resource stay refused.
      */
-    private static Optional<Response> anonymousBlobReadRefusal(Map<String, String> query) {
+    private static Optional<Response> anonymousBlobReadRefusal(Map<String, String> query, Response refused) {
         String comp = query.get("comp");
         if (comp == null || "metadata".equals(comp)) {
             return Optional.empty();
         }
         if (!"blocklist".equals(comp)) {
-            return Optional.of(authorizationFailure());
+            return Optional.of(refused);
         }
         String listType = query.get("blocklisttype");
         if (listType == null || "committed".equalsIgnoreCase(listType)) {
             return Optional.empty();
         }
-        return Optional.of(authorizationFailure());
+        return Optional.of(refused);
     }
 
-    /** What Azure and Azurite answer a request no credential authorizes. */
+    /**
+     * What Azure and Azurite answer a request no credential authorizes, and what Azure answers an anonymous request on
+     * an account whose {@code allowBlobPublicAccess} is false.
+     */
     static Response authorizationFailure() {
         return StorageAccessRefusal.authorizationFailure().toXml();
+    }
+
+    /**
+     * What Azure answers an anonymous request it refuses on an account that allows public access: {@code 401}, from
+     * service version 2019-12-12, the first that supports the bearer challenge. Learn's "Prevent anonymous read access"
+     * page gives the status; the Java SDK's recorded tests give the code and message.
+     */
+    static Response noAuthenticationInformation() {
+        return StorageAccessRefusal.noAuthenticationInformation().toXml();
     }
 }

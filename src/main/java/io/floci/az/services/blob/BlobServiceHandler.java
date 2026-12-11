@@ -200,7 +200,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         LOGGER.infof("BlobService handling: %s %s", method, path);
 
         Optional<Response> refusal = accessGate.refusal(request, path,
-                container -> publicAccessLevel(request.accountName(), container));
+                container -> publicAccessLevel(request.accountName(), container),
+                publicAccessAllowed(request.accountName()));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
@@ -3554,7 +3555,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return Optional.of(AuthenticationFailed.xml(auth.failureDetail()));
         }
         return accessGate.refusal(subRequest, path,
-                container -> publicAccessLevel(subRequest.accountName(), container));
+                container -> publicAccessLevel(subRequest.accountName(), container),
+                publicAccessAllowed(subRequest.accountName()));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {

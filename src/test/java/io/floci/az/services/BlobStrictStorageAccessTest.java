@@ -59,19 +59,24 @@ class BlobStrictStorageAccessTest {
         given().post("/_admin/reset").then().statusCode(204);
     }
 
+    /**
+     * On an account that allows public access, Azure answers a refused anonymous request {@code 401} from service
+     * version 2019-12-12 (Learn, "Prevent anonymous read access"), with the code the Java SDK's recorded tests show.
+     */
     @Test
     void anonymousRequestsToAPrivateContainerAreRefused() {
         createContainer("private-c", null);
         putBlob("private-c", "a.txt", "secret");
 
-        given().get("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
-        given().head("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(403);
-        given().get("/" + ACCOUNT + "/private-c?restype=container&comp=list").then().statusCode(403);
-        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+        given().header("x-ms-version", VERSION).get("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .body(containsString("Server failed to authenticate the request."));
+        given().head("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(401);
+        given().get("/" + ACCOUNT + "/private-c?restype=container&comp=list").then().statusCode(401);
+        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(401);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
-                .put("/" + ACCOUNT + "/private-c/b.txt").then().statusCode(403);
-        given().delete("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(403);
+                .put("/" + ACCOUNT + "/private-c/b.txt").then().statusCode(401);
+        given().delete("/" + ACCOUNT + "/private-c/a.txt").then().statusCode(401);
 
         signed("GET", "/private-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/private-c/a.txt")
                 .then().statusCode(200).body(equalTo("secret"));
@@ -176,16 +181,16 @@ class BlobStrictStorageAccessTest {
     void anonymousDataLakeRequestsAreRefusedToo() {
         createContainer("dfs-c", null);
         given().header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .head("/dfs-c?resource=filesystem").then().statusCode(403);
+                .head("/dfs-c?resource=filesystem").then().statusCode(401);
         given().header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .put("/dfs-c/new-dir?resource=directory").then().statusCode(403);
+                .put("/dfs-c/new-dir?resource=directory").then().statusCode(401);
     }
 
     @Test
     void anUnknownPublicAccessValueStaysPrivate() {
         createContainer("odd-level", "everyone");
         putBlob("odd-level", "a.txt", "secret");
-        given().get("/" + ACCOUNT + "/odd-level/a.txt").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/odd-level/a.txt").then().statusCode(401);
     }
 
     @Test
@@ -195,11 +200,11 @@ class BlobStrictStorageAccessTest {
 
         given().get("/" + ACCOUNT + "/pub-blob/a.txt").then().statusCode(200).body(equalTo("hello"));
         given().head("/" + ACCOUNT + "/pub-blob/a.txt").then().statusCode(200);
-        given().get("/" + ACCOUNT + "/pub-blob?restype=container&comp=list").then().statusCode(403);
-        given().get("/" + ACCOUNT + "/pub-blob/a.txt?comp=tags").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/pub-blob?restype=container&comp=list").then().statusCode(401);
+        given().get("/" + ACCOUNT + "/pub-blob/a.txt?comp=tags").then().statusCode(401);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
-                .put("/" + ACCOUNT + "/pub-blob/b.txt").then().statusCode(403);
-        given().delete("/" + ACCOUNT + "/pub-blob/a.txt").then().statusCode(403);
+                .put("/" + ACCOUNT + "/pub-blob/b.txt").then().statusCode(401);
+        given().delete("/" + ACCOUNT + "/pub-blob/a.txt").then().statusCode(401);
     }
 
     @Test
@@ -210,21 +215,21 @@ class BlobStrictStorageAccessTest {
         given().get("/" + ACCOUNT + "/pub-cont?restype=container&comp=list").then().statusCode(200);
         given().get("/" + ACCOUNT + "/pub-cont?restype=container").then().statusCode(200)
                 .header("x-ms-blob-public-access", "container");
-        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(401);
     }
 
     @Test
     void aBlobLevelSetThroughArmAllowsAnonymousBlobReads() {
         createContainer("arm-pub", null);
         putBlob("arm-pub", "a.txt", "hello");
-        given().get("/" + ACCOUNT + "/arm-pub/a.txt").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/arm-pub/a.txt").then().statusCode(401);
 
         given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
                 .put(ARM_CONTAINERS + "arm-pub" + ARM_API).then().statusCode(200)
                 .body("properties.publicAccess", equalTo("Blob"));
 
         given().get("/" + ACCOUNT + "/arm-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
-        given().get("/" + ACCOUNT + "/arm-pub?restype=container&comp=list").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/arm-pub?restype=container&comp=list").then().statusCode(401);
         signed("GET", "/arm-pub", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
                 .get("/" + ACCOUNT + "/arm-pub?restype=container&comp=acl").then().statusCode(200)
                 .header("x-ms-blob-public-access", "blob");
@@ -236,9 +241,9 @@ class BlobStrictStorageAccessTest {
     void anonymousCallersCannotReadOrChangeAContainerAcl() {
         createContainer("acl-public", "container");
 
-        given().get("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
-        given().put("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
+        given().put("/" + ACCOUNT + "/acl-public?restype=container&comp=acl").then().statusCode(401);
     }
 
     /**
@@ -251,10 +256,10 @@ class BlobStrictStorageAccessTest {
         createContainer("meta-public", "container");
         String metadata = "/" + ACCOUNT + "/meta-public?restype=container&comp=metadata";
 
-        given().get(metadata).then().statusCode(403).body(containsString("AuthorizationFailure"));
-        given().head(metadata).then().statusCode(403);
-        given().header("x-ms-meta-x", "1").put(metadata).then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
+        given().get(metadata).then().statusCode(401).body(containsString("NoAuthenticationInformation"));
+        given().head(metadata).then().statusCode(401);
+        given().header("x-ms-meta-x", "1").put(metadata).then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
     }
 
     /**
@@ -325,7 +330,7 @@ class BlobStrictStorageAccessTest {
         signed("PUT", "/acl-flip", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
                 .put("/" + ACCOUNT + "/acl-flip?restype=container&comp=acl").then().statusCode(200);
 
-        given().get("/" + ACCOUNT + "/acl-flip/a.txt").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/acl-flip/a.txt").then().statusCode(401);
     }
 
     @Test
@@ -365,8 +370,8 @@ class BlobStrictStorageAccessTest {
 
         assertThat(response, containsString("Content-ID: 1\r\n\r\nHTTP/1.1 202"));
         assertThat(response, containsString("Content-ID: 2\r\n\r\nHTTP/1.1 403"));
-        assertThat(response, containsString("Content-ID: 3\r\n\r\nHTTP/1.1 403"));
-        assertThat(response, containsString("AuthorizationFailure"));
+        assertThat(response, containsString("Content-ID: 3\r\n\r\nHTTP/1.1 401"));
+        assertThat(response, containsString("NoAuthenticationInformation"));
         signed("GET", "/batch-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/a.txt")
                 .then().statusCode(404);
         signed("GET", "/batch-c/b.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/b.txt")
@@ -977,8 +982,12 @@ class BlobStrictStorageAccessTest {
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
         given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
+                .header("x-ms-error-code", "AuthorizationFailure");
         given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
+        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+        given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
+                .put("/" + ACCOUNT + "/no-pub/b.txt").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
         signed("GET", "/no-pub/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/no-pub/a.txt")
                 .then().statusCode(200);
 
@@ -1039,8 +1048,9 @@ class BlobStrictStorageAccessTest {
 
         given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
+        // Public access is allowed again, so the private container's refusal is the 401 one.
+        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
         signed("GET", "/del-pub", Map.of("restype", "container"), null, DEV_KEY)
                 .get("/" + ACCOUNT + "/del-pub?restype=container").then().statusCode(200)
                 .header("x-ms-blob-public-access", nullValue());
