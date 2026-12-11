@@ -9,6 +9,7 @@ import io.floci.az.core.auth.ServiceSasLayout;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.core.auth.StorageAudiences;
+import io.floci.az.core.auth.StorageChallenge;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudSuffix;
@@ -142,7 +143,8 @@ public class QueueAccessGate {
     private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
         Set<String> audiences = StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.QUEUE);
         return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
-                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(rejection.message()));
+                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
+                        rejection.message(), StorageChallenge.header(request, config)));
     }
 
     private Optional<StorageAccessRefusal> sasRefusal(
