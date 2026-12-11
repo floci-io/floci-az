@@ -114,6 +114,9 @@ public class PolicyEngine {
             return false;
         }
         ArmResourceId id = call.id();
+        if (isTagsResource(id)) {
+            return false;
+        }
         if (id.providerNamespace() != null) {
             return !id.isCollection() && id.name() != null && !isPolicyResource(id);
         }
@@ -126,7 +129,7 @@ public class PolicyEngine {
      */
     public static boolean evaluatesDelete(ArmCall call) {
         ArmResourceId id = call.id();
-        if (id == null || !"DELETE".equals(call.method())) {
+        if (id == null || !"DELETE".equals(call.method()) || isTagsResource(id)) {
             return false;
         }
         if (id.providerNamespace() == null) {
@@ -134,6 +137,18 @@ public class PolicyEngine {
         }
         return !id.isCollection() && id.name() != null && !isPolicyResource(id)
             && !DENY_ACTION_EXEMPT_TYPES.contains(resourceType(id).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * The tags API resource ({@code {scope}/providers/Microsoft.Resources/tags/default}) is not a resource of its own
+     * to judge: its body carries the tags under {@code properties.tags}, so a policy reading {@code tags} would see
+     * none. At a resource scope the tags reach the resource through an internal {@code PATCH}, which is evaluated
+     * against the resource itself.
+     */
+    static boolean isTagsResource(ArmResourceId id) {
+        String path = id.id().toLowerCase(Locale.ROOT);
+        int query = path.indexOf('?');
+        return (query < 0 ? path : path.substring(0, query)).endsWith("/providers/microsoft.resources/tags/default");
     }
 
     /** The policy resources themselves are not evaluated, so a deny can never lock policy management out. */
