@@ -188,18 +188,28 @@ public class WebSitePackageStore {
         return deploying.computeIfAbsent(siteId.canonicalKey(), ignored -> new ReentrantLock());
     }
 
+    /** Whether {@link #deploymentLock} has made a lock for {@code siteId}; for tests. */
+    boolean hasDeploymentLock(ArmResourceId siteId) {
+        return deploying.containsKey(siteId.canonicalKey());
+    }
+
     /**
      * Exchanges the packages of two sites, or of a site and one of its slots, as a slot swap moves deployed content:
      * the deployment ids stay the same, so each side's records move with them. The caller holds both sides'
      * {@link #deploymentLock}.
      *
-     * @throws IOException when a directory cannot be moved; the packages are then put back where they were
+     * @throws IOException when a directory cannot be moved; the packages are then put back where they were. Also
+     *                     when an earlier swap left a side's packages parked, which this one leaves in place rather
+     *                     than delete the only copy of them
      */
     public void swap(ArmResourceId first, ArmResourceId second) throws IOException {
         Path one = siteDir(first);
         Path two = siteDir(second);
         Path parked = one.resolveSibling(one.getFileName() + ".swap");
-        deleteTree(parked);
+        if (Files.exists(parked, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("an earlier swap left packages parked in " + parked.getFileName()
+                + "; move them back to " + one.getFileName() + " or " + two.getFileName() + " before swapping");
+        }
         boolean oneMoved = false;
         boolean twoMoved = false;
         try {

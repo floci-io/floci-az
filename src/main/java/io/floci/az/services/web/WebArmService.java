@@ -99,6 +99,12 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         "requestTracingEnabled", "requestTracingExpirationTime", "logsDirectorySizeLimit", "numberOfWorkers");
     /** The suffix of the app settings a swap leaves in each slot whatever {@code slotConfigNames} says. */
     private static final String EXTENSION_VERSION_SUFFIX = "_EXTENSION_VERSION";
+    /**
+     * App settings of the diagnostic logs, which stay in their slot as the logs do: Azure keeps them out of a swap
+     * though no {@code slotConfigNames} names them ("Which settings are swapped?").
+     */
+    private static final Set<String> LOG_RETENTION_SETTINGS =
+        Set.of("WEBSITE_HTTPLOGGING_RETENTION_DAYS", "DIAGNOSTICS_AZUREBLOBRETENTIONDAYS");
 
     /**
      * How the App Service REST API (WebApps.json, 2024-11-01) serves each {@code sites/{name}/config/{configName}}
@@ -430,6 +436,11 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
      * {@code location} takes its site's.
      */
     private Response createOrUpdateSlot(AzureRequest req, ArmResourceId siteId, ArmResourceId slotId) {
+        if (PRODUCTION.equalsIgnoreCase(slotId.name())) {
+            // A swap's targetSlot names the site this way, so a slot of that name could not be swapped.
+            return ArmErrors.error(400, "BadRequest", "The slot name '" + slotId.name() + "' is reserved for the "
+                + "production site.");
+        }
         Map<String, Object> body = ArmJson.parseBodyLenient(req);
         Map<String, Object> properties = ArmJson.cast(body.get("properties"));
         Map<String, Object> requestedConfig = ArmJson.cast(properties.get("siteConfig"));
@@ -521,6 +532,10 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             return ArmErrors.error(400, "BadRequest", "A slot cannot be swapped with itself.");
         }
         // The site's own swap names the slot that comes into production its source, as azurerm's poller expects.
+        // Before the locks: the lock map keeps an entry per id, which a missing target must not add.
+        if (app(targetId).isEmpty()) {
+            return armNotFound(appPath(targetId));
+        }
         boolean fromProduction = !isSlot(sourceId);
         ArmResourceId source = fromProduction ? targetId : sourceId;
         ArmResourceId destination = fromProduction ? sourceId : targetId;
@@ -581,8 +596,6 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         Map<String, Object> status = swapStatus(slotNameOrProduction(source), slotNameOrProduction(destination));
         Map<String, Object> newSourceConfig = swappedConfig(sourceConfig, destinationConfig);
         Map<String, Object> newDestinationConfig = swappedConfig(destinationConfig, sourceConfig);
-        writeSwapped(source, newSourceConfig, status);
-        writeSwapped(destination, newDestinationConfig, status);
         // Each side's stack moved: the Function App record a code stack keeps follows it, as a config/web PUT's does.
         syncFunctionApp(hostLabel(sourceApp.get().value()), ArmJson.string(sourceApp.get().value(), "kind", null),
             ArmJson.string(newSourceConfig, "linuxFxVersion", null));
@@ -594,6 +607,9 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         swapSettings(source, destination, "azurestorageaccounts", stickyNames(slotConfigNames, "azureStorageConfigNames"),
             false);
         swapDeployments(source, destination);
+        // Last, so a poller that sees slotSwapStatus finds the settings and deployment records already swapped.
+        writeSwapped(source, newSourceConfig, status);
+        writeSwapped(destination, newDestinationConfig, status);
         runtime.stop(source);
         runtime.stop(destination);
         LOG.infov("ARM: swapped {0} with {1}", appPath(source), appPath(destination));
@@ -635,7 +651,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
 
     private static boolean staysInSlot(String name, Set<String> sticky, boolean appSettings) {
         String upper = name.toUpperCase(Locale.ROOT);
-        return sticky.contains(upper) || (appSettings && upper.endsWith(EXTENSION_VERSION_SUFFIX));
+        return sticky.contains(upper)
+            || (appSettings && (upper.endsWith(EXTENSION_VERSION_SUFFIX) || LOG_RETENTION_SETTINGS.contains(upper)));
     }
 
     private void swapSettings(ArmResourceId source, ArmResourceId destination, String configName, Set<String> sticky,

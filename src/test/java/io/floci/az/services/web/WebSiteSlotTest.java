@@ -27,6 +27,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.verify;
 
@@ -211,8 +212,10 @@ class WebSiteSlotTest {
     void aSwapMovesTheContentAndTheSettingsThatAreNotSlotSettings() throws Exception {
         putSite("NODE|20-lts");
         putSlot("NODE|22-lts");
-        putSettings(SITE, "{\"WHERE\":\"production\",\"STICKY\":\"production\",\"X_EXTENSION_VERSION\":\"p\"}");
-        putSettings(SLOT, "{\"WHERE\":\"staging\",\"STICKY\":\"staging\",\"X_EXTENSION_VERSION\":\"s\"}");
+        putSettings(SITE, "{\"WHERE\":\"production\",\"STICKY\":\"production\",\"X_EXTENSION_VERSION\":\"p\","
+            + "\"WEBSITE_HTTPLOGGING_RETENTION_DAYS\":\"7\",\"DIAGNOSTICS_AZUREBLOBRETENTIONDAYS\":\"1\"}");
+        putSettings(SLOT, "{\"WHERE\":\"staging\",\"STICKY\":\"staging\",\"X_EXTENSION_VERSION\":\"s\","
+            + "\"website_httplogging_retention_days\":\"30\"}");
         put(SITE + "/config/connectionstrings", "{\"properties\":{\"Db\":{\"value\":\"prod-db\",\"type\":\"Custom\"}}}");
         put(SITE + "/config/slotConfigNames", "{\"properties\":{\"appSettingNames\":[\"sticky\"]}}");
         kudu(SLOT, "slotsite-staging.scm.azurewebsites.net").body(zip("server.js", "staged"))
@@ -241,6 +244,10 @@ class WebSiteSlotTest {
         assertEquals("staging", production.getString("properties.WHERE"));
         assertEquals("production", production.getString("properties.STICKY"));
         assertEquals("p", production.getString("properties.X_EXTENSION_VERSION"));
+        assertEquals("7", production.getString("properties.WEBSITE_HTTPLOGGING_RETENTION_DAYS"));
+        assertEquals("30", staging.getString("properties.website_httplogging_retention_days"));
+        assertEquals("1", production.getString("properties.DIAGNOSTICS_AZUREBLOBRETENTIONDAYS"));
+        assertNull(staging.getString("properties.DIAGNOSTICS_AZUREBLOBRETENTIONDAYS"));
         assertEquals("production", staging.getString("properties.WHERE"));
         assertEquals("staging", staging.getString("properties.STICKY"));
         given().when().post(SLOT + "/config/connectionstrings/list" + API).then().statusCode(200)
@@ -291,10 +298,23 @@ class WebSiteSlotTest {
             .when().post(SLOT + "/slotsswap" + API).then().statusCode(400);
         given().contentType("application/json").body("{\"targetSlot\":\"nosuchslot\"}")
             .when().post(SITE + "/slotsswap" + API).then().statusCode(404);
+        // A missing target leaves no lock behind: the lock map would otherwise grow with each name a caller tries.
+        assertFalse(packages.hasDeploymentLock(ArmResourceId.parse(SITE + "/slots/nosuchslot").orElseThrow()));
         given().when().get(SITE + "/slotsswap" + API).then().statusCode(405);
         given().when().get(SITE + API).then().statusCode(200)
             .body("properties.siteConfig.linuxFxVersion", equalTo("DOCKER|nginx:1.27"))
             .body("properties.slotSwapStatus", nullValue());
+    }
+
+    /** A swap's targetSlot names the site {@code production}, so no slot can have that name. */
+    @Test
+    void aSlotCannotBeNamedProduction() {
+        putSite("DOCKER|nginx:1.27");
+
+        given().contentType("application/json").body("{\"properties\":{}}")
+            .when().put(SITE + "/slots/Production" + API).then().statusCode(400)
+            .body("error.code", equalTo("BadRequest"));
+        given().when().get(SITE + "/slots" + API).then().statusCode(200).body("value", hasSize(0));
     }
 
     @Test

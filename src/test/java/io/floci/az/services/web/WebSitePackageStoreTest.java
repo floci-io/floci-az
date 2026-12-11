@@ -244,6 +244,27 @@ class WebSitePackageStoreTest {
         assertTrue(store.exists(OTHER, "d2"));
     }
 
+    /** Packages an interrupted swap left parked are the only copy of that side's: a later swap keeps them. */
+    @Test
+    void swapRefusesToRunOverPackagesAnEarlierSwapParked() throws Exception {
+        store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+        Path shopDir;
+        try (Stream<Path> dirs = Files.list(codePath)) {
+            shopDir = dirs.findFirst().orElseThrow();
+        }
+        store.save(OTHER, "d2", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+        Path parked = shopDir.resolveSibling(shopDir.getFileName() + ".swap");
+        Files.createDirectories(parked);
+        Files.writeString(parked.resolve("d0.tar"), "earlier");
+
+        IOException e = assertThrows(IOException.class, () -> store.swap(SHOP, OTHER));
+
+        assertTrue(e.getMessage().contains(parked.getFileName().toString()), e.getMessage());
+        assertEquals("earlier", Files.readString(parked.resolve("d0.tar")));
+        assertTrue(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(OTHER, "d2"));
+    }
+
     /** A slot nothing was deployed to has no directory: a swap moves the other side's packages and leaves none. */
     @Test
     void swapWithASiteThatHasNoPackagesMovesThemAcross() throws Exception {

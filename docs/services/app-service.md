@@ -132,7 +132,8 @@ strings, `config/web` and the rest), publishing credentials (`$site__slot`), bas
 `restart` action, container and Kudu host. Its host is `{site}-{slot}.azurewebsites.net`, and its Kudu host
 `{site}-{slot}.scm.azurewebsites.net`. That host name is a site name too, so a slot whose host name a site already
 has answers App Service's `409` conflict, as does a site named for an existing slot's host. A slot created without a
-`kind` or a `location` takes its site's. Deleting a site deletes its slots.
+`kind` or a `location` takes its site's. Deleting a site deletes its slots. A slot cannot be named `production`,
+which is how a swap's `targetSlot` names the site.
 
 ```bash
 az webapp deployment slot create -g web -n mysite --slot staging
@@ -147,13 +148,15 @@ included) exchanges the two sides' content and the settings Azure swaps, then re
 |---|---|
 | The deployed packages and their Kudu deployment records | Host names, publishing credentials and their policies |
 | `siteConfig`, the stack and start command among it | `alwaysOn`, `cors`, IP restrictions, the TLS versions, `vnetRouteAllEnabled`, the HTTP logging switches and `numberOfWorkers` in `siteConfig` |
-| App settings, connection strings and storage mounts | The ones the site's `config/slotConfigNames` names, and app settings ending in `_EXTENSION_VERSION` |
+| App settings, connection strings and storage mounts | The ones the site's `config/slotConfigNames` names, app settings ending in `_EXTENSION_VERSION`, and the log retention settings `WEBSITE_HTTPLOGGING_RETENTION_DAYS` and `DIAGNOSTICS_AZUREBLOBRETENTIONDAYS` |
 | | `httpsOnly`, `identity`, `tags`, and the `logs`, `authsettings` and `backup` documents |
 
 The site's `slotSwapStatus` records the last swap: `sourceSlotName` is the slot that came into production through
 the site's own `slotsswap`, which is what `azurerm_web_app_active_slot` waits for. A swap answers `409` while a Kudu
 deployment to either side is in progress. Slots of a Function App can be created, but a swap of them is refused,
-since the code their functions run lives in the Functions data plane.
+since the code their functions run lives in the Functions data plane. If floci-az stops partway through a swap, the
+packages it had moved aside are kept, and the next swap of that site answers `500` naming their directory until they
+are moved back.
 
 ## Reaching a site
 
