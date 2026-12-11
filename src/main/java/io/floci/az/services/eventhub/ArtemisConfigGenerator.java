@@ -251,6 +251,8 @@ public class ArtemisConfigGenerator {
                   .end("acceptor")
                 .end("acceptors")
                 .elem("security-enabled", false)
+                // Native AIO fails where the runtime refuses io_getevents (Podman), and Artemis does not fall back.
+                .elem("journal-type", "NIO")
                 .start("broker-plugins")
                   .startAttr("broker-plugin", "class-name",
                           "io.floci.az.artemis.EventHubPartitionPlugin")

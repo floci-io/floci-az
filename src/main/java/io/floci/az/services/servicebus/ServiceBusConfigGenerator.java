@@ -40,6 +40,8 @@ public class ServiceBusConfigGenerator {
               .start("core", "urn:activemq:core")
                 .elem("name", "floci-az-servicebus-" + namespaceName)
                 .elem("security-enabled", false)
+                // Native AIO fails where the runtime refuses io_getevents (Podman), and Artemis does not fall back.
+                .elem("journal-type", "NIO")
                 .start("acceptors")
                   .startAttr("acceptor", "name", "amqp")
                     .raw("tcp://0.0.0.0:" + AMQP_INTERNAL_PORT

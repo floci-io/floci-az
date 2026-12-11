@@ -61,6 +61,8 @@ public class IotHubBrokerConfigGenerator {
                 .elem("name", "floci-az-iothub-" + hubName)
                 .elem("persistence-enabled", true)
                 .elem("security-enabled", false)
+                // Native AIO fails where the runtime refuses io_getevents (Podman), and Artemis does not fall back.
+                .elem("journal-type", "NIO")
                 // MQTT has no flow control, so a broker that blocks producers on a nearly full disk disconnects
                 // every device instead; the backlog is bounded by the queue's size instead.
                 .elem("max-disk-usage", -1)
