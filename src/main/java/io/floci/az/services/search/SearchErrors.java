@@ -62,12 +62,16 @@ final class SearchErrors {
      * to the expected type 'Edm.String'.}
      */
     static Response cannotConvert(Object literal, String edmType) {
-        return invalid("Cannot convert the literal '" + literal + "' to the expected type '" + edmType + "'.");
+        return invalid(cannotConvertDetail(literal, edmType));
     }
 
     /** A request that reads well but that the service refuses to carry out. */
     static Response notAllowed(String detail) {
         return error(400, OPERATION_NOT_ALLOWED, INVALID_PREFIX + detail);
+    }
+
+    private static String cannotConvertDetail(Object literal, String edmType) {
+        return "Cannot convert the literal '" + literal + "' to the expected type '" + edmType + "'.";
     }
 
     static Response notFound(String message) {
@@ -76,8 +80,11 @@ final class SearchErrors {
 
     /** A request on an index that does not exist: Azure answers it with no code. */
     static Response indexNotFound(String service, String index) {
-        return error(404, NO_CODE, "No index with the name '" + index + "' was found in the service '" + service
-                + "'.");
+        return error(404, NO_CODE, indexNotFoundMessage(service, index));
+    }
+
+    private static String indexNotFoundMessage(String service, String index) {
+        return "No index with the name '" + index + "' was found in the service '" + service + "'.";
     }
 
     static Response preconditionFailed() {
@@ -97,6 +104,63 @@ final class SearchErrors {
 
     static Response methodNotAllowed() {
         return error(405, "MethodNotAllowed", "The HTTP method is not allowed on this resource.");
+    }
+
+    // ── Refusals ─────────────────────────────────────────────────────────────
+
+    /**
+     * A refused request, thrown while a request is read or carried out. It carries the answer, and as its message
+     * the answer's {@code error.message}, for what reports the refusal elsewhere: an indexer's run, a skill.
+     */
+    static final class Refused extends RuntimeException {
+        private final transient Response response;
+
+        private Refused(Response response, String message) {
+            super(message, null, false, false);
+            this.response = response;
+        }
+
+        /**
+         * A refusal with an answer built elsewhere, which is not a data-plane error: an ARM error, or a success that
+         * ends a store change early. Its message is null.
+         */
+        static Refused answering(Response response) {
+            return new Refused(response, null);
+        }
+
+        /** {@link SearchErrors#error(int, String, String)} as a refusal. */
+        static Refused error(int status, String code, String message) {
+            return new Refused(SearchErrors.error(status, code, message), message);
+        }
+
+        /** {@link SearchErrors#error(int, String, String, String, String)} as a refusal. */
+        static Refused error(int status, String code, String message, String detailCode, String detailMessage) {
+            return new Refused(SearchErrors.error(status, code, message, detailCode, detailMessage), message);
+        }
+
+        /** {@link SearchErrors#invalid} as a refusal. */
+        static Refused invalid(String detail) {
+            return error(400, NO_CODE, INVALID_PREFIX + detail);
+        }
+
+        /** {@link SearchErrors#cannotConvert} as a refusal. */
+        static Refused cannotConvert(Object literal, String edmType) {
+            return invalid(cannotConvertDetail(literal, edmType));
+        }
+
+        /** {@link SearchErrors#notAllowed} as a refusal. */
+        static Refused notAllowed(String detail) {
+            return error(400, OPERATION_NOT_ALLOWED, INVALID_PREFIX + detail);
+        }
+
+        /** {@link SearchErrors#indexNotFound} as a refusal. */
+        static Refused indexNotFound(String service, String index) {
+            return error(404, NO_CODE, indexNotFoundMessage(service, index));
+        }
+
+        Response response() {
+            return response;
+        }
     }
 
     private static Map<String, Object> envelope(String code, String message, List<Map<String, Object>> details) {

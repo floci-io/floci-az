@@ -4,7 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import jakarta.ws.rs.core.Response;
@@ -12,8 +12,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -28,12 +26,12 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
- * The create, read, update, delete and list operations that data sources, indexers and skillsets share, as
- * {@link SearchSynonymMaps} serves them for synonym maps: {@code POST} and {@code GET} on the collection, and
- * {@code PUT}, {@code GET} and {@code DELETE} on one resource, with {@code If-Match} and {@code If-None-Match}.
+ * The create, read, update, delete and list operations that synonym maps, data sources, indexers and skillsets
+ * share: {@code POST} and {@code GET} on the collection, and {@code PUT}, {@code GET} and {@code DELETE} on one
+ * resource, with {@code If-Match} and {@code If-None-Match}.
  *
  * <p>Each resource is stored as JSON in the {@code search} backend under its prefix, the cloud, the service and its
- * name, separated by null bytes, with an ETag. What differs between the three is in the {@link Kind}: how a body is
+ * name, separated by null bytes, with an ETag. What differs between them is in the {@link Kind}: how a body is
  * checked and completed, how a stored resource is answered, and the texts of a missing one.
  */
 final class SearchResourceCrud {
@@ -93,9 +91,20 @@ final class SearchResourceCrud {
      *                   {@code %2$s}
      * @param notDeleted the same, for a {@code DELETE}
      * @param listener   told of each write and delete
+     * @param checksFirst whether a sent resource is checked before the stored one is read, so a body that is refused
+     *                    is refused before a taken name or a failing condition: for a kind whose normaliser does not
+     *                    use the stored resource, as synonym maps are checked
      */
     record Kind(String prefix, String collection, String label, Normaliser normaliser,
-                BiFunction<Map<String, Object>, String, Map<String, Object>> answer, String notFound, String notDeleted, Listener listener) {
+                BiFunction<Map<String, Object>, String, Map<String, Object>> answer, String notFound, String notDeleted,
+                Listener listener, boolean checksFirst) {
+
+        /** A kind whose sent resources are checked once the stored one is read. */
+        Kind(String prefix, String collection, String label, Normaliser normaliser,
+             BiFunction<Map<String, Object>, String, Map<String, Object>> answer, String notFound, String notDeleted,
+             Listener listener) {
+            this(prefix, collection, label, normaliser, answer, notFound, notDeleted, listener, false);
+        }
     }
 
     private final StorageBackend<String, StoredObject> storage;
@@ -146,13 +155,15 @@ final class SearchResourceCrud {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
         checkName(body.get("name"));
         String name = (String) body.get("name");
+        Optional<Map<String, Object>> checked = checkedFirst(scope, body);
         Entry stored;
         synchronized (writeLock) {
             if (read(scope, name).isPresent()) {
                 return SearchErrors.error(400, "ResourceNameAlreadyInUse", "Cannot create " + kind.label() + " '"
                         + name + "' because it already exists.");
             }
-            stored = write(scope, kind.normaliser().normalise(scope, body, Optional.empty()));
+            stored = write(scope, checked.orElseGet(() -> kind.normaliser().normalise(scope, body,
+                    Optional.empty())));
             kind.listener().changed(scope, Optional.of(stored), name);
         }
         LOG.infov("Search: created {0} {1} in service {2}", kind.label(), name, scope.service());
@@ -169,14 +180,17 @@ final class SearchResourceCrud {
         Map<String, Object> withName = new LinkedHashMap<>(body);
         withName.putIfAbsent("name", name);
         checkName(withName.get("name"));
+        Optional<Map<String, Object>> checked = checkedFirst(scope, withName);
         Optional<Entry> existing;
         Entry stored;
         synchronized (writeLock) {
             existing = read(scope, name);
-            if (SearchIndexes.conditionsFail(req, existing.map(Entry::etag))) {
+            if (SearchEntities.conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
-            stored = write(scope, kind.normaliser().normalise(scope, withName, existing.map(Entry::resource)));
+            Optional<Entry> replaced = existing;
+            stored = write(scope, checked.orElseGet(() -> kind.normaliser().normalise(scope, withName,
+                    replaced.map(Entry::resource))));
             kind.listener().changed(scope, Optional.of(stored), name);
         }
         if (existing.isPresent()) {
@@ -192,13 +206,11 @@ final class SearchResourceCrud {
      */
     private Response delete(AzureRequest req, Scope scope, String name) {
         synchronized (writeLock) {
-            Optional<Entry> existing = read(scope, name);
-            if (existing.isEmpty() && req.headers().getHeaderString("If-Match") == null) {
-                return SearchErrors.error(404, SearchErrors.NO_CODE,
-                        String.format(kind.notDeleted(), name, scope.service()));
-            }
-            if (SearchIndexes.conditionsFail(req, existing.map(Entry::etag))) {
-                return SearchErrors.preconditionFailed();
+            Optional<Response> refused = SearchEntities.refuseDelete(req, read(scope, name).map(Entry::etag),
+                    () -> SearchErrors.error(404, SearchErrors.NO_CODE,
+                            String.format(kind.notDeleted(), name, scope.service())));
+            if (refused.isPresent()) {
+                return refused.get();
             }
             storage.delete(key(scope.cloud(), scope.service(), name));
             kind.listener().changed(scope, Optional.empty(), name);
@@ -209,40 +221,28 @@ final class SearchResourceCrud {
 
     /** {@code List}: every resource by name, or the properties {@code $select} names. */
     private Response list(AzureRequest req, Scope scope, String serviceUrl) {
-        Optional<List<String>> select = SearchIndexes.select(req.queryParams().get("$select"));
-        List<Map<String, Object>> value = new ArrayList<>();
-        for (Entry entry : entries(scope.cloud(), scope.service())) {
-            Map<String, Object> full = body(entry, scope.apiVersion());
-            if (select.isEmpty()) {
-                value.add(full);
-                continue;
-            }
-            Map<String, Object> chosen = new LinkedHashMap<>();
-            for (String property : select.get()) {
-                if (full.containsKey(property)) {
-                    chosen.put(property, full.get(property));
-                }
-            }
-            value.add(chosen);
-        }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put(CONTEXT, serviceUrl + "/$metadata#" + kind.collection()
-                + select.map(properties -> "(" + String.join(",", properties) + ")").orElse(""));
-        body.put("value", value);
-        return SearchErrors.json(200, body).build();
+        return SearchEntities.listing(serviceUrl, kind.collection(), SearchEntities.select(req),
+                entries(scope.cloud(), scope.service()).stream()
+                        .map(entry -> body(entry, scope.apiVersion())).toList());
+    }
+
+    /** The sent resource checked and completed now, for a kind that {@link Kind#checksFirst}; else empty. */
+    private Optional<Map<String, Object>> checkedFirst(Scope scope, Map<String, Object> sent) {
+        return kind.checksFirst() ? Optional.of(kind.normaliser().normalise(scope, sent, Optional.empty()))
+                : Optional.empty();
     }
 
     private void checkName(Object name) {
         if (name == null) {
-            throw new Refused(SearchErrors.notAllowed("The " + kind.label() + " needs a 'name'."));
+            throw Refused.notAllowed("The " + kind.label() + " needs a 'name'.");
         }
         if (!(name instanceof String text)) {
-            throw new Refused(SearchErrors.cannotConvert(name, "Edm.String"));
+            throw Refused.cannotConvert(name, "Edm.String");
         }
         if (!SearchIndexes.validName(text)) {
-            throw new Refused(SearchErrors.notAllowed(capitalised(kind.label()) + " name must be 2 to 128 lowercase"
+            throw Refused.notAllowed(capitalised(kind.label()) + " name must be 2 to 128 lowercase"
                     + " letters, digits, dashes or underscores, start with a letter or digit, and have no consecutive"
-                    + " dashes or underscores."));
+                    + " dashes or underscores.");
         }
     }
 
@@ -255,6 +255,11 @@ final class SearchResourceCrud {
     /** The resource {@code name} of a service, or empty. */
     Optional<Entry> find(String cloud, String service, String name) {
         return storage.get(key(cloud, service, name)).map(SearchResourceCrud::decode);
+    }
+
+    /** The ETag of the resource {@code name} of a service, read without decoding the resource, or empty. */
+    Optional<String> etag(String cloud, String service, String name) {
+        return storage.get(key(cloud, service, name)).map(StoredObject::etag);
     }
 
     /**
@@ -360,10 +365,7 @@ final class SearchResourceCrud {
 
     /** {@code 201}, with a {@code Location} that carries the api-version of the request. */
     private Response created(Entry entry, String serviceUrl, String apiVersion) {
-        String location = serviceUrl + "/" + kind.collection() + "('" + entry.name() + "')";
-        if (apiVersion != null) {
-            location += "?api-version=" + URLEncoder.encode(apiVersion, StandardCharsets.UTF_8);
-        }
+        String location = SearchEntities.location(serviceUrl, kind.collection(), entry.name(), apiVersion);
         return respond(201, entry, serviceUrl, apiVersion).header("Location", location).build();
     }
 

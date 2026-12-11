@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchFilter.Intervals;
 import io.floci.az.services.search.SearchOData.Params;
 import org.junit.jupiter.api.DisplayName;

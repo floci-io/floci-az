@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchSemantic.Fields;
 import io.floci.az.services.search.SearchSemantic.Request;
 import io.floci.az.services.search.SearchSemantic.Result;

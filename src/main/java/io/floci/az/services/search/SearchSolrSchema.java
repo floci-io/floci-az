@@ -23,6 +23,9 @@ import java.util.function.UnaryOperator;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.az.services.search.SearchJson.cast;
+import static io.floci.az.services.search.SearchJson.fields;
+
 /**
  * How an index of Azure AI Search is laid out in its Solr collection. Pure functions: the collection's name, its
  * Schema API commands, and the Solr document for a stored one.
@@ -1065,13 +1068,4 @@ final class SearchSolrSchema {
         return analyzer.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "_");
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> fields(Map<String, Object> holder) {
-        return holder.get("fields") instanceof List<?> fields ? (List<Map<String, Object>>) fields : List.of();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> cast(Map<?, ?> map) {
-        return (Map<String, Object>) map;
-    }
 }

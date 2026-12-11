@@ -431,7 +431,7 @@ public class SearchIndexerSources {
         if (!(value instanceof Map<?, ?> map)) {
             throw new Unparsable("The blob's JSON is not an object.");
         }
-        return SearchVectors.cast(map);
+        return SearchJson.cast(map);
     }
 
     /** The objects of a JSON array, at {@code documentRoot} when one is set, such as {@code /level1/level2}. */
@@ -753,7 +753,7 @@ public class SearchIndexerSources {
             if (!(result instanceof Map<?, ?> map)) {
                 continue;
             }
-            Map<String, Object> document = new LinkedHashMap<>(SearchVectors.cast(map));
+            Map<String, Object> document = new LinkedHashMap<>(SearchJson.cast(map));
             Long ts = document.get(COSMOS_TS) instanceof Number number ? number.longValue() : null;
             // _ts counts whole seconds, so the second of the mark is read again (Learn's _ts >= @HighWaterMark): a
             // document written in that second after the last run is not missed, and one read again merges.

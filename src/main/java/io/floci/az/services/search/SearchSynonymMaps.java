@@ -1,35 +1,21 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.StoredObject;
-import io.floci.az.core.arm.ArmJson;
-import io.floci.az.services.search.SearchDocuments.Refused;
-import io.floci.core.storage.StorageBackend;
-import io.floci.core.storage.StorageBatch;
+import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.az.services.search.SearchResourceCrud.Scope;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
-import org.jboss.logging.Logger;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /**
  * The synonym maps of the search services: the {@code /synonymmaps} operations of the data-plane spec
@@ -55,16 +41,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class SearchSynonymMaps {
 
-    private static final Logger LOG = Logger.getLogger(SearchSynonymMaps.class);
-
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-
-    private static final String STORE = "search";
-    private static final char SEP = '\0';
-    private static final String KEY_PREFIX = "syn" + SEP;
     private static final String SOLR_FORMAT = "solr";
-    private static final String ETAG = "@odata.etag";
-    private static final String CONTEXT = "@odata.context";
     private static final String MAPPING = "=>";
     /** A letter or a digit, which a term needs to analyze to a token whatever the tokenizer. */
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]");
@@ -75,21 +52,16 @@ public class SearchSynonymMaps {
     private static final String SYNTAX_CODE = "InvalidRequestParameter";
     private static final String SYNTAX_DETAIL_CODE = "InvalidSynonymMapSyntax";
 
-    /** The search service that owns a map, and the cloud the request addressed. */
-    private record Service(String cloud, String name) {
-    }
-
-    /** A stored synonym map with its ETag. */
-    private record Entry(Map<String, Object> map, String etag) {
-    }
-
-    private final StorageBackend<String, StoredObject> storage;
-    /** Guards a read of a map followed by its write, so the ETag conditions and the write are one step. */
-    private final Object writeLock = new Object();
+    private final SearchResourceCrud crud;
 
     @Inject
     public SearchSynonymMaps(StorageFactory storageFactory) {
-        this.storage = storageFactory.create(STORE);
+        this.crud = new SearchResourceCrud(storageFactory.create(SearchIndexes.STORE), new SearchResourceCrud.Kind(
+                "syn", "synonymmaps", "synonym map", (scope, sent, existing) -> normalise(sent),
+                (resource, apiVersion) -> resource,
+                "No synonym map with the name '%1$s' was found in service '%2$s'.",
+                "No synonymMap with the name '%1$s' was found in a service named '%2$s'.",
+                (scope, written, name) -> { }, true));
     }
 
     /**
@@ -99,136 +71,25 @@ public class SearchSynonymMaps {
      * @param rest       the path segments after the map
      * @param serviceUrl the service's URL as the caller addressed it, for the links in the answer
      */
-    public Response handle(AzureRequest req, String cloud, String serviceName, Optional<String> map,
+    public Response handle(AzureRequest req, String cloud, String service, Optional<String> map,
                            List<String> rest, String serviceUrl) {
-        Service service = new Service(cloud, serviceName);
-        String method = req.method().toUpperCase(Locale.ROOT);
-        String apiVersion = req.queryParams().get("api-version");
-        try {
-            if (map.isEmpty()) {
-                return switch (method) {
-                    case "POST" -> create(req, service, serviceUrl, apiVersion);
-                    case "GET" -> list(req, service, serviceUrl);
-                    default -> SearchErrors.methodNotAllowed();
-                };
-            }
-            if (!rest.isEmpty()) {
-                return SearchErrors.notFound("This synonym map operation is not served: " + String.join("/", rest));
-            }
-            return switch (method) {
-                case "PUT" -> createOrUpdate(req, service, map.get(), serviceUrl, apiVersion);
-                case "GET" -> read(service, map.get())
-                        .map(entry -> respond(200, entry, serviceUrl).build())
-                        .orElseGet(() -> SearchErrors.error(404, SearchErrors.NO_CODE, "No synonym map with the name '"
-                                + map.get() + "' was found in service '" + service.name() + "'."));
-                case "DELETE" -> delete(req, service, map.get());
-                default -> SearchErrors.methodNotAllowed();
-            };
-        } catch (Refused refused) {
-            return refused.response();
-        } catch (ArmJson.InvalidBodyException e) {
-            return SearchErrors.invalid("The request body is not a valid JSON object.");
+        if (map.isPresent() && !rest.isEmpty()) {
+            return SearchErrors.notFound("This synonym map operation is not served: " + String.join("/", rest));
         }
-    }
-
-    // ── Operations ───────────────────────────────────────────────────────────
-
-    /** {@code SynonymMaps_Create}: {@code 201}, or {@code 400} for a name that is taken, as for an index. */
-    private Response create(AzureRequest req, Service service, String serviceUrl, String apiVersion) {
-        Map<String, Object> map = normalise(ArmJson.parseBodyStrict(req));
-        String name = (String) map.get("name");
-        synchronized (writeLock) {
-            if (read(service, name).isPresent()) {
-                String message = "Cannot create synonym map '" + name + "' because it already exists.";
-                return SearchErrors.error(400, "ResourceNameAlreadyInUse", message);
-            }
-            Entry stored = write(service, map);
-            LOG.infov("Search: created synonym map {0} in service {1}", name, service.name());
-            return created(stored, serviceUrl, apiVersion);
-        }
-    }
-
-    /** {@code SynonymMaps_CreateOrUpdate}: {@code 201} for a new map and {@code 200} for one that exists. */
-    private Response createOrUpdate(AzureRequest req, Service service, String name, String serviceUrl,
-                                    String apiVersion) {
-        Map<String, Object> body = ArmJson.parseBodyStrict(req);
-        if (body.get("name") instanceof String sent && !sent.equals(name)) {
-            throw new Refused(SearchErrors.error(400, "400", "The synonym map name '" + sent
-                    + "' in the request payload does not match the name '" + name + "' in the request URL."));
-        }
-        Map<String, Object> withName = new LinkedHashMap<>(body);
-        withName.putIfAbsent("name", name);
-        Map<String, Object> map = normalise(withName);
-        synchronized (writeLock) {
-            Optional<Entry> existing = read(service, name);
-            if (SearchIndexes.conditionsFail(req, existing.map(Entry::etag))) {
-                return SearchErrors.preconditionFailed();
-            }
-            Entry stored = write(service, map);
-            if (existing.isPresent()) {
-                return respond(200, stored, serviceUrl).build();
-            }
-            LOG.infov("Search: created synonym map {0} in service {1}", name, service.name());
-            return created(stored, serviceUrl, apiVersion);
-        }
-    }
-
-    /**
-     * {@code SynonymMaps_Delete}: {@code 204}. A map that does not exist is {@code 404}, unless the request carries
-     * {@code If-Match}, which no missing map can meet, as for an index.
-     */
-    private Response delete(AzureRequest req, Service service, String name) {
-        synchronized (writeLock) {
-            Optional<Entry> existing = read(service, name);
-            if (existing.isEmpty() && req.headers().getHeaderString("If-Match") == null) {
-                return SearchErrors.error(404, SearchErrors.NO_CODE, "No synonymMap with the name '" + name
-                        + "' was found in a service named '" + service.name() + "'.");
-            }
-            if (SearchIndexes.conditionsFail(req, existing.map(Entry::etag))) {
-                return SearchErrors.preconditionFailed();
-            }
-            storage.delete(key(service, name));
-        }
-        LOG.infov("Search: deleted synonym map {0} of service {1}", name, service.name());
-        return Response.noContent().build();
-    }
-
-    /** {@code SynonymMaps_List}: every map by name, or the properties {@code $select} names. */
-    private Response list(AzureRequest req, Service service, String serviceUrl) {
-        Optional<List<String>> select = SearchIndexes.select(req.queryParams().get("$select"));
-        List<Map<String, Object>> value = new ArrayList<>();
-        for (Entry entry : entries(service)) {
-            Map<String, Object> full = body(entry);
-            if (select.isEmpty()) {
-                value.add(full);
-                continue;
-            }
-            Map<String, Object> chosen = new LinkedHashMap<>();
-            for (String property : select.get()) {
-                if (full.containsKey(property)) {
-                    chosen.put(property, full.get(property));
-                }
-            }
-            value.add(chosen);
-        }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put(CONTEXT, serviceUrl + "/$metadata#synonymmaps"
-                + select.map(properties -> "(" + String.join(",", properties) + ")").orElse(""));
-        body.put("value", value);
-        return SearchErrors.json(200, body).build();
+        return crud.handle(req, new Scope(cloud, service, req.queryParams().get("api-version")), map, serviceUrl);
     }
 
     // ── For the data plane, the ARM service and the index sync ───────────────
 
     /** The rules of {@code map} in {@code service}, with the map's ETag, or empty when there is no such map. */
     public Optional<Rules> find(String cloud, String service, String map) {
-        return read(new Service(cloud, service), map)
-                .map(entry -> new Rules((String) entry.map().get("synonyms"), entry.etag()));
+        return crud.find(cloud, service, map)
+                .map(entry -> new Rules((String) entry.resource().get("synonyms"), entry.etag()));
     }
 
     /** A map's ETag alone, read without decoding its rules: what a query compares with what was built. */
     public Optional<String> etag(String cloud, String service, String map) {
-        return storage.get(key(new Service(cloud, service), map)).map(StoredObject::etag);
+        return crud.etag(cloud, service, map);
     }
 
     /**
@@ -241,59 +102,41 @@ public class SearchSynonymMaps {
 
     /** How many synonym maps {@code service} has. */
     public int count(String cloud, String service) {
-        String prefix = prefix(new Service(cloud, service));
-        return (int) storage.keys().stream().filter(key -> key.startsWith(prefix)).count();
+        return crud.count(cloud, service);
     }
 
     /** Forgets the synonym maps of {@code service} in {@code cloud}: its ARM resource was deleted. */
     public void deleteAll(String cloud, String service) {
-        deleteKeysStartingWith(prefix(new Service(cloud, service)));
+        crud.deleteAll(cloud, service);
     }
 
     /** Forgets every synonym map: {@code POST /_floci/state/reset}. */
     public void clear() {
-        deleteKeysStartingWith(KEY_PREFIX);
-    }
-
-    private void deleteKeysStartingWith(String prefix) {
-        synchronized (writeLock) {
-            Set<String> doomed = storage.keys().stream().filter(key -> key.startsWith(prefix))
-                    .collect(Collectors.toSet());
-            if (!doomed.isEmpty()) {
-                storage.apply(StorageBatch.of(Map.of(), doomed));
-            }
-        }
+        crud.clear();
     }
 
     // ── Validation ───────────────────────────────────────────────────────────
 
-    /** The map as it is stored and answered: {@code name}, {@code format}, {@code synonyms}, {@code encryptionKey}. */
+    /**
+     * The map as it is stored and answered: {@code name}, {@code format}, {@code synonyms}, {@code encryptionKey}.
+     * {@link SearchResourceCrud} has checked the name.
+     */
     private static Map<String, Object> normalise(Map<String, Object> body) {
-        if (body.get("name") == null) {
-            throw refuse("The synonym map needs a 'name'.");
-        }
-        if (!(body.get("name") instanceof String name)) {
-            throw new Refused(SearchErrors.cannotConvert(body.get("name"), "Edm.String"));
-        }
-        if (!SearchIndexes.validName(name)) {
-            throw refuse("Synonym map name must be 2 to 128 lowercase letters, digits, dashes or underscores, start"
-                    + " with a letter or digit, and have no consecutive dashes or underscores.");
-        }
         if (!(body.get("format") instanceof String format) || !SOLR_FORMAT.equals(format)) {
-            throw new Refused(SearchErrors.invalid("The synonym map format must be 'solr'."));
+            throw Refused.invalid("The synonym map format must be 'solr'.");
         }
         if (body.get("synonyms") != null && !(body.get("synonyms") instanceof String)) {
-            throw new Refused(SearchErrors.cannotConvert(body.get("synonyms"), "Edm.String"));
+            throw Refused.cannotConvert(body.get("synonyms"), "Edm.String");
         }
         if (!(body.get("synonyms") instanceof String synonyms)) {
             throw refuse("The synonym map needs 'synonyms', its rules in the Solr format.");
         }
         if (body.get("encryptionKey") != null && !(body.get("encryptionKey") instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.invalid("'encryptionKey' must be an object."));
+            throw Refused.invalid("'encryptionKey' must be an object.");
         }
         checkSyntax(synonyms);
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("name", name);
+        map.put("name", body.get("name"));
         map.put("format", SOLR_FORMAT);
         map.put("synonyms", synonyms);
         map.put("encryptionKey", body.get("encryptionKey"));
@@ -472,79 +315,10 @@ public class SearchSynonymMaps {
 
     private static Refused syntaxError(int line, String rule, String reason) {
         String message = "Syntax error in line " + line + ": '" + rule + "'. " + reason;
-        return new Refused(SearchErrors.error(400, SYNTAX_CODE, message, SYNTAX_DETAIL_CODE, message));
+        return Refused.error(400, SYNTAX_CODE, message, SYNTAX_DETAIL_CODE, message);
     }
 
     private static Refused refuse(String detail) {
-        return new Refused(SearchErrors.notAllowed(detail));
-    }
-
-    // ── Storage ──────────────────────────────────────────────────────────────
-
-    private static String prefix(Service service) {
-        return KEY_PREFIX + service.cloud().toLowerCase(Locale.ROOT) + SEP + service.name().toLowerCase(Locale.ROOT)
-                + SEP;
-    }
-
-    private static String key(Service service, String map) {
-        return prefix(service) + map.toLowerCase(Locale.ROOT);
-    }
-
-    private Optional<Entry> read(Service service, String map) {
-        return storage.get(key(service, map)).map(SearchSynonymMaps::decode);
-    }
-
-    private List<Entry> entries(Service service) {
-        String prefix = prefix(service);
-        return storage.scan(key -> key.startsWith(prefix)).stream()
-                .map(SearchSynonymMaps::decode)
-                .sorted(Comparator.comparing(entry -> (String) entry.map().get("name")))
-                .toList();
-    }
-
-    private Entry write(Service service, Map<String, Object> map) {
-        String key = key(service, (String) map.get("name"));
-        String etag = SearchIndexes.newEtag();
-        try {
-            storage.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(map), Map.of(), Instant.now(), etag));
-        } catch (JacksonException e) {
-            throw new IllegalStateException("A synonym map could not be written as JSON", e);
-        }
-        return new Entry(map, etag);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Entry decode(StoredObject stored) {
-        try {
-            return new Entry(MAPPER.readValue(stored.data(), LinkedHashMap.class), stored.etag());
-        } catch (JacksonException e) {
-            throw new IllegalStateException("The stored synonym map " + stored.key() + " is not readable", e);
-        }
-    }
-
-    // ── Answers ──────────────────────────────────────────────────────────────
-
-    /** {@code 201}, with a {@code Location} that carries the api-version of the request. */
-    private static Response created(Entry entry, String serviceUrl, String apiVersion) {
-        String location = serviceUrl + "/synonymmaps('" + entry.map().get("name") + "')";
-        if (apiVersion != null) {
-            location += "?api-version=" + URLEncoder.encode(apiVersion, StandardCharsets.UTF_8);
-        }
-        return respond(201, entry, serviceUrl).header("Location", location).build();
-    }
-
-    private static Response.ResponseBuilder respond(int status, Entry entry, String serviceUrl) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put(CONTEXT, serviceUrl + "/$metadata#synonymmaps/$entity");
-        body.putAll(body(entry));
-        return SearchErrors.json(status, body).header("ETag", "\"" + entry.etag() + "\"");
-    }
-
-    /** The map with its ETag, which Azure answers as a quoted string inside the JSON. */
-    private static Map<String, Object> body(Entry entry) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put(ETAG, "\"" + entry.etag() + "\"");
-        body.putAll(entry.map());
-        return body;
+        return Refused.notAllowed(detail);
     }
 }

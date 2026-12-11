@@ -2,7 +2,7 @@ package io.floci.az.services.search;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchSolrSchema.VectorField;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -135,9 +135,9 @@ public class SearchVectorizer {
         };
         // One value per dimension; packed bits are packed below.
         if (vector.size() != field.dimensions()) {
-            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "The vectorizer '" + name + "' answered"
+            throw Refused.error(400, SearchErrors.NO_CODE, "The vectorizer '" + name + "' answered"
                     + " a vector of " + vector.size() + " dimensions for the field '" + field.path() + "', which has "
-                    + field.dimensions() + "."));
+                    + field.dimensions() + ".");
         }
         return elements(vector, field.element());
     }
@@ -154,8 +154,8 @@ public class SearchVectorizer {
         Integer asked = skill.get("dimensions") instanceof Number number ? number.intValue() : null;
         List<Double> vector = proxied() ? proxy(skill, text, asked) : mock(new Input(TEXT, text), dimensions);
         if (vector.size() != dimensions) {
-            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "The embedding endpoint answered a"
-                    + " vector of " + vector.size() + " dimensions, not " + dimensions + "."));
+            throw Refused.error(400, SearchErrors.NO_CODE, "The embedding endpoint answered a"
+                    + " vector of " + vector.size() + " dimensions, not " + dimensions + ".");
         }
         return vector;
     }
@@ -446,8 +446,8 @@ public class SearchVectorizer {
     /** Text to the configured OpenAI-compatible endpoint, for the model the configuration or vectorizer names. */
     private List<Double> proxy(Map<String, Object> parameters, String text, Integer dimensions) {
         EmulatorConfig.SearchVectorizerConfig settings = config.services().search().vectorizer();
-        String base = settings.proxyUrl().orElseThrow(() -> new Refused(SearchErrors.error(502, SearchErrors.NO_CODE,
-                "Could not complete vectorization action. floci-az's vectorizer proxy has no proxy-url.")));
+        String base = settings.proxyUrl().orElseThrow(() -> Refused.error(502, SearchErrors.NO_CODE,
+                "Could not complete vectorization action. floci-az's vectorizer proxy has no proxy-url."));
         Map<String, String> headers = new LinkedHashMap<>();
         settings.proxyApiKey().ifPresent(key -> headers.put("Authorization", "Bearer " + key));
         String model = settings.proxyModel().orElse(parameters.get("modelName") instanceof String named ? named
@@ -513,9 +513,9 @@ public class SearchVectorizer {
         try {
             Fetched fetched = fetch(http, request.build(), MAX_ANSWER_BYTES, timeout);
             if (fetched.status() / 100 != 2) {
-                throw new Refused(SearchErrors.error(502, SearchErrors.NO_CODE, "Could not complete vectorization"
+                throw Refused.error(502, SearchErrors.NO_CODE, "Could not complete vectorization"
                         + " action. The vectorization endpoint returned status code '" + fetched.status()
-                        + "' (" + statusName(fetched.status()) + ")."));
+                        + "' (" + statusName(fetched.status()) + ").");
             }
             return MAPPER.readTree(fetched.body());
         } catch (IOException | JacksonException e) {
@@ -533,8 +533,8 @@ public class SearchVectorizer {
     }
 
     private static Refused unreachable(String why) {
-        return new Refused(SearchErrors.error(502, SearchErrors.NO_CODE, "Could not complete vectorization action."
-                + " The vectorization endpoint failed: " + why + "."));
+        return Refused.error(502, SearchErrors.NO_CODE, "Could not complete vectorization action."
+                + " The vectorization endpoint failed: " + why + ".");
     }
 
     /** The name .NET gives an HTTP status, as Azure's message shows it: {@code Unauthorized}, {@code NotFound}. */
@@ -558,7 +558,7 @@ public class SearchVectorizer {
     }
 
     private static Map<String, Object> parameters(Map<String, Object> vectorizer, String property) {
-        return vectorizer.get(property) instanceof Map<?, ?> map ? SearchVectors.cast(map) : Map.of();
+        return vectorizer.get(property) instanceof Map<?, ?> map ? SearchJson.cast(map) : Map.of();
     }
 
     private static Map<String, String> headers(Object sent) {

@@ -1,17 +1,14 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.VectorField;
 
-import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
 
@@ -39,7 +36,7 @@ final class SearchVectors {
     static final String POST_FILTER = "postFilter";
     static final String STRICT_POST_FILTER = "strictPostFilter";
     /** The first preview api-version whose spec lists {@code strictPostFilter}. */
-    private static final LocalDate STRICT_POST_FILTER_SINCE = LocalDate.of(2025, 8, 1);
+    private static final String STRICT_POST_FILTER_SINCE = "2025-08-01";
 
     private static final List<String> KINDS = List.of("vector", SearchVectorizer.TEXT, SearchVectorizer.IMAGE_URL,
             SearchVectorizer.IMAGE_BINARY);
@@ -120,7 +117,7 @@ final class SearchVectors {
             if (!(item instanceof Map<?, ?> map)) {
                 throw invalid("Every entry of 'vectorQueries' must be a vector query.");
             }
-            queries.add(query(cast(map), layout));
+            queries.add(query(SearchJson.cast(map), layout));
         }
         return queries;
     }
@@ -164,10 +161,10 @@ final class SearchVectors {
             throw invalid("The 'oversampling' of a vector query must be a number of at least 1.");
         }
         if (sent.get("exhaustive") != null && !(sent.get("exhaustive") instanceof Boolean)) {
-            throw new Refused(SearchErrors.cannotConvert(sent.get("exhaustive"), "Edm.Boolean"));
+            throw Refused.cannotConvert(sent.get("exhaustive"), "Edm.Boolean");
         }
         if (sent.get("filterOverride") != null && !(sent.get("filterOverride") instanceof String)) {
-            throw new Refused(SearchErrors.cannotConvert(sent.get("filterOverride"), "Edm.String"));
+            throw Refused.cannotConvert(sent.get("filterOverride"), "Edm.String");
         }
         List<Number> vector = null;
         SearchVectorizer.Input input = null;
@@ -277,18 +274,8 @@ final class SearchVectors {
      * case, whose date is real and no earlier than {@code 2025-08-01}.
      */
     static boolean servesStrictPostFilter(String apiVersion) {
-        if (apiVersion == null) {
-            return false;
-        }
-        String version = apiVersion.toLowerCase(Locale.ROOT);
-        if (!version.matches("\\d{4}-\\d{2}-\\d{2}-preview")) {
-            return false;
-        }
-        try {
-            return !LocalDate.parse(version.substring(0, 10)).isBefore(STRICT_POST_FILTER_SINCE);
-        } catch (DateTimeParseException e) {
-            return false;
-        }
+        return SearchDataPlane.ApiVersion.wellFormed(apiVersion)
+                && SearchDataPlane.ApiVersion.since(apiVersion, null, STRICT_POST_FILTER_SINCE);
     }
 
     private static Threshold threshold(Object sent) {
@@ -322,8 +309,8 @@ final class SearchVectors {
         }
         if (STRICT_POST_FILTER.equalsIgnoreCase(mode)) {
             String message = "The selected filter mode 'StrictPostFilter' is not supported in this API version.";
-            throw new Refused(SearchErrors.error(400, "InvalidRequestParameter", message
-                    + "\r\nParameter name: vectorFilterMode", "InvalidVectorQuery", message));
+            throw Refused.error(400, "InvalidRequestParameter", message
+                    + "\r\nParameter name: vectorFilterMode", "InvalidVectorQuery", message);
         }
         return POST_FILTER.equalsIgnoreCase(mode) ? POST_FILTER : PRE_FILTER;
     }
@@ -333,8 +320,8 @@ final class SearchVectors {
      * the recorded refusal of a filter mode is. The words of each reason are floci-az's.
      */
     static Refused invalid(String message) {
-        return new Refused(SearchErrors.error(400, "InvalidRequestParameter", message
-                + "\r\nParameter name: vectorQueries", "InvalidVectorQuery", message));
+        return Refused.error(400, "InvalidRequestParameter", message
+                + "\r\nParameter name: vectorQueries", "InvalidVectorQuery", message);
     }
 
     // ── Scores ───────────────────────────────────────────────────────────────
@@ -484,8 +471,4 @@ final class SearchVectors {
         return fused;
     }
 
-    @SuppressWarnings("unchecked")
-    static Map<String, Object> cast(Map<?, ?> map) {
-        return (Map<String, Object>) map;
-    }
 }

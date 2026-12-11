@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchResourceCrud.Entry;
 import io.floci.az.services.search.SearchResourceCrud.Scope;
 import io.floci.core.storage.StorageFactory;
@@ -104,12 +104,12 @@ public class SearchDataSources {
     }
 
     private static DataSource dataSource(Map<String, Object> stored) {
-        Map<String, Object> container = map(stored.get("container"));
+        Map<String, Object> container = SearchJson.map(stored.get("container"));
         return new DataSource((String) stored.get("name"), (String) stored.get("type"),
-                (String) map(stored.get("credentials")).get("connectionString"),
+                (String) SearchJson.map(stored.get("credentials")).get("connectionString"),
                 (String) container.get("name"), (String) container.get("query"),
-                map(stored.get("dataChangeDetectionPolicy")),
-                map(stored.get("dataDeletionDetectionPolicy")));
+                SearchJson.map(stored.get("dataChangeDetectionPolicy")),
+                SearchJson.map(stored.get("dataDeletionDetectionPolicy")));
     }
 
     // ── Checking and answering ───────────────────────────────────────────────
@@ -120,23 +120,23 @@ public class SearchDataSources {
             throw refuse("The data source needs a 'type'.");
         }
         if (!(sent.get("type") instanceof String sentType)) {
-            throw new Refused(SearchErrors.cannotConvert(sent.get("type"), "Edm.String"));
+            throw Refused.cannotConvert(sent.get("type"), "Edm.String");
         }
         String type = sentType.toLowerCase(Locale.ROOT);
         if (!TYPES.contains(type)) {
-            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Data source type '" + sentType
-                    + "' is not supported"));
+            throw Refused.error(400, SearchErrors.NO_CODE, "Data source type '" + sentType
+                    + "' is not supported");
         }
         Map<String, Object> resource = new LinkedHashMap<>();
         resource.put("name", sent.get("name"));
-        resource.put("description", string(sent, "description"));
+        resource.put("description", SearchJson.string(sent, "description"));
         resource.put("type", type);
         resource.put("credentials", credentials(sent.get("credentials"), existing));
         resource.put("container", container(sent.get("container")));
         resource.put("dataChangeDetectionPolicy", policy(sent, "dataChangeDetectionPolicy", CHANGE_POLICIES));
         resource.put("dataDeletionDetectionPolicy", policy(sent, "dataDeletionDetectionPolicy", DELETION_POLICIES));
-        resource.put("encryptionKey", object(sent, "encryptionKey"));
-        resource.put("identity", object(sent, "identity"));
+        resource.put("encryptionKey", SearchJson.object(sent, "encryptionKey"));
+        resource.put("identity", SearchJson.object(sent, "identity"));
         if (sent.get("indexerPermissionOptions") instanceof List<?> options) {
             resource.put("indexerPermissionOptions", new ArrayList<>(options));
         }
@@ -146,15 +146,15 @@ public class SearchDataSources {
     /** The stored credentials: what was sent, the stored ones for {@code <unchanged>}, none for {@code <redacted>}. */
     private static Map<String, Object> credentials(Object sent, Optional<Map<String, Object>> existing) {
         if (sent != null && !(sent instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.invalid("'credentials' must be an object."));
+            throw Refused.invalid("'credentials' must be an object.");
         }
-        Object connection = map(sent).get("connectionString");
+        Object connection = SearchJson.map(sent).get("connectionString");
         if (connection != null && !(connection instanceof String)) {
-            throw new Refused(SearchErrors.cannotConvert(connection, "Edm.String"));
+            throw Refused.cannotConvert(connection, "Edm.String");
         }
         Map<String, Object> credentials = new LinkedHashMap<>();
         if (UNCHANGED.equals(connection)) {
-            connection = existing.map(stored -> map(stored.get("credentials")).get("connectionString"))
+            connection = existing.map(stored -> SearchJson.map(stored.get("credentials")).get("connectionString"))
                     .orElse(null);
         } else if (REDACTED.equals(connection)) {
             connection = null;
@@ -168,23 +168,23 @@ public class SearchDataSources {
             throw refuse("The data source needs a 'container'.");
         }
         if (!(sent instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.invalid("'container' must be an object."));
+            throw Refused.invalid("'container' must be an object.");
         }
-        Map<String, Object> map = map(sent);
+        Map<String, Object> map = SearchJson.map(sent);
         if (!(map.get("name") instanceof String name) || name.isBlank()) {
             throw refuse("The data source's 'container' needs a 'name'.");
         }
         Map<String, Object> container = new LinkedHashMap<>();
         container.put("name", name);
-        container.put("query", string(map, "query"));
+        container.put("query", SearchJson.string(map, "query"));
         return container;
     }
 
     private static Map<String, Object> policy(Map<String, Object> sent, String property, Set<String> kinds) {
-        Map<String, Object> policy = object(sent, property);
+        Map<String, Object> policy = SearchJson.object(sent, property);
         if (policy != null && !kinds.contains(String.valueOf(policy.get(ODATA_TYPE)))) {
-            throw new Refused(SearchErrors.invalid("The '" + property + "' has an unknown '@odata.type': '"
-                    + policy.get(ODATA_TYPE) + "'."));
+            throw Refused.invalid("The '" + property + "' has an unknown '@odata.type': '"
+                    + policy.get(ODATA_TYPE) + "'.");
         }
         if (policy != null && HIGH_WATER_MARK_POLICY.equals(policy.get(ODATA_TYPE))
                 && !(policy.get("highWaterMarkColumnName") instanceof String)) {
@@ -224,31 +224,7 @@ public class SearchDataSources {
 
     // ── Small helpers ────────────────────────────────────────────────────────
 
-    static String string(Map<String, Object> sent, String property) {
-        Object value = sent.get(property);
-        if (value != null && !(value instanceof String)) {
-            throw new Refused(SearchErrors.cannotConvert(value, "Edm.String"));
-        }
-        return (String) value;
-    }
-
-    static Map<String, Object> object(Map<String, Object> sent, String property) {
-        Object value = sent.get(property);
-        if (value == null) {
-            return null;
-        }
-        if (!(value instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.invalid("'" + property + "' must be an object."));
-        }
-        return new LinkedHashMap<>(map(value));
-    }
-
-    /** A JSON object as a map, or an empty map for anything else. */
-    static Map<String, Object> map(Object value) {
-        return value instanceof Map<?, ?> map ? SearchVectors.cast(map) : Map.of();
-    }
-
     static Refused refuse(String detail) {
-        return new Refused(SearchErrors.notAllowed(detail));
+        return Refused.notAllowed(detail);
     }
 }

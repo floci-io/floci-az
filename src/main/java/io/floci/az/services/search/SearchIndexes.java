@@ -4,6 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -14,11 +15,8 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -34,6 +32,8 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+
+import static io.floci.az.services.search.SearchJson.fields;
 
 /**
  * The index definitions of the search services: the {@code /indexes} operations of the data-plane spec
@@ -152,20 +152,6 @@ public class SearchIndexes {
     private record Entry(Map<String, Object> definition, String etag) {
     }
 
-    /** A refused request, thrown from the validation of a definition and carrying the answer. */
-    private static final class Refused extends RuntimeException {
-        private final transient Response response;
-
-        Refused(Response response) {
-            super(null, null, false, false);
-            this.response = response;
-        }
-
-        Response response() {
-            return response;
-        }
-    }
-
     private final StorageBackend<String, StoredObject> storage;
     private final SearchChanges changes;
     /** Guards a read of an index followed by its write, so the ETag conditions and the write are one step. */
@@ -216,8 +202,6 @@ public class SearchIndexes {
             return SearchErrors.notFound("This index operation is not served yet: " + String.join("/", rest));
         } catch (Refused refused) {
             return refused.response();
-        } catch (SearchDocuments.Refused refused) {
-            return refused.response();
         } catch (ArmJson.InvalidBodyException e) {
             return SearchErrors.invalid(nullLiteral(e)
                     ? "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A"
@@ -259,13 +243,13 @@ public class SearchIndexes {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
         if (body.get("name") instanceof String sent && !sent.equals(name)) {
             // Azure's code for this refusal is the status, as a string.
-            throw new Refused(SearchErrors.error(400, "400", "The index name '" + sent
-                    + "' in the request payload does not match the name '" + name + "' in the request URL."));
+            throw Refused.error(400, "400", "The index name '" + sent
+                    + "' in the request payload does not match the name '" + name + "' in the request URL.");
         }
         normalise(body);
         synchronized (writeLock) {
             Optional<Entry> existing = read(service, name);
-            if (conditionsFail(req, existing.map(Entry::etag))) {
+            if (SearchEntities.conditionsFail(req, existing.map(Entry::etag))) {
                 return SearchErrors.preconditionFailed();
             }
             // The secrets an index read answered as placeholders are the ones stored, for the same vectorizer.
@@ -292,15 +276,14 @@ public class SearchIndexes {
      */
     private Response delete(AzureRequest req, Service service, String name) {
         synchronized (writeLock) {
-            Optional<Entry> existing = read(service, name);
-            if (existing.isEmpty() && req.headers().getHeaderString("If-Match") == null) {
+            Optional<Response> refused = SearchEntities.refuseDelete(req, read(service, name).map(Entry::etag), () -> {
                 String message = "No index with the name '" + name + "' was found in a service named '"
                         + service.name() + "'.";
                 return SearchErrors.error(404, SearchErrors.OPERATION_NOT_ALLOWED, message, "IndexNotFoundInService",
                         message);
-            }
-            if (conditionsFail(req, existing.map(Entry::etag))) {
-                return SearchErrors.preconditionFailed();
+            });
+            if (refused.isPresent()) {
+                return refused.get();
             }
             List<String> aliases = SearchAliases.mappingTo(storage, service.cloud(), service.name(), name);
             if (!aliases.isEmpty()) {
@@ -326,27 +309,8 @@ public class SearchIndexes {
 
     /** {@code Indexes_List}: every index by name, or the properties {@code $select} names. */
     private Response list(AzureRequest req, Service service, String serviceUrl) {
-        Optional<List<String>> select = select(req.queryParams().get("$select"));
-        List<Map<String, Object>> value = new ArrayList<>();
-        for (Entry entry : entries(service)) {
-            Map<String, Object> full = body(entry);
-            if (select.isEmpty()) {
-                value.add(full);
-                continue;
-            }
-            Map<String, Object> chosen = new LinkedHashMap<>();
-            for (String property : select.get()) {
-                if (full.containsKey(property)) {
-                    chosen.put(property, full.get(property));
-                }
-            }
-            value.add(chosen);
-        }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put(CONTEXT, serviceUrl + "/$metadata#indexes"
-                + select.map(properties -> "(" + String.join(",", properties) + ")").orElse(""));
-        body.put("value", value);
-        return SearchErrors.json(200, body).build();
+        return SearchEntities.listing(serviceUrl, "indexes", SearchEntities.select(req),
+                entries(service).stream().map(SearchIndexes::body).toList());
     }
 
     /**
@@ -440,7 +404,7 @@ public class SearchIndexes {
             throw refuse("The index needs a 'name'.");
         }
         if (!(body.get("name") instanceof String)) {
-            throw new Refused(SearchErrors.cannotConvert(body.get("name"), STRING));
+            throw Refused.cannotConvert(body.get("name"), STRING);
         }
         if (body.get("fields") != null && !(body.get("fields") instanceof List<?>)) {
             throw refuseType("'fields' must be a list of field definitions.");
@@ -460,8 +424,8 @@ public class SearchIndexes {
         if (keys != 1) {
             String rule = "Found " + keys + " key fields in index '" + name + "'. Each index must have exactly one"
                     + " key field.";
-            throw new Refused(SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED,
-                    SearchErrors.INVALID_PREFIX + "index : " + rule, "MissingKeyField", rule + " Parameters: index"));
+            throw Refused.error(400, SearchErrors.OPERATION_NOT_ALLOWED,
+                    SearchErrors.INVALID_PREFIX + "index : " + rule, "MissingKeyField", rule + " Parameters: index");
         }
 
         // The order Azure answers the properties in.
@@ -514,7 +478,7 @@ public class SearchIndexes {
             Map<String, Object> suggester = ArmJson.cast(item);
             for (String property : List.of("name", "searchMode")) {
                 if (suggester.get(property) != null && !(suggester.get(property) instanceof String)) {
-                    throw new Refused(SearchErrors.cannotConvert(suggester.get(property), STRING));
+                    throw Refused.cannotConvert(suggester.get(property), STRING);
                 }
             }
             if (suggester.get("sourceFields") != null && !(suggester.get("sourceFields") instanceof List<?>)) {
@@ -534,7 +498,7 @@ public class SearchIndexes {
             }
             for (Object source : sources) {
                 if (!(source instanceof String path)) {
-                    throw new Refused(SearchErrors.cannotConvert(source, STRING));
+                    throw Refused.cannotConvert(source, STRING);
                 }
                 refuseInvalidSourceField(definition, name, path);
             }
@@ -599,8 +563,8 @@ public class SearchIndexes {
                 String message = "Fields that were already present in an index (" + String.join(", ", existing)
                         + ") cannot be referenced by a new suggester. Only new fields added in the same index update"
                         + " operation are allowed.";
-                throw new Refused(SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
-                        "InvalidSuggesterUpdate", message));
+                throw Refused.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
+                        "InvalidSuggesterUpdate", message);
             }
         }
     }
@@ -893,7 +857,7 @@ public class SearchIndexes {
         for (String flag : FLAGS) {
             if (read.get(flag) instanceof String literal) {
                 if (!"true".equals(literal) && !"false".equals(literal)) {
-                    throw new Refused(SearchErrors.cannotConvert(literal, "Edm.Boolean"));
+                    throw Refused.cannotConvert(literal, "Edm.Boolean");
                 }
                 read.put(flag, Boolean.valueOf(literal));
             }
@@ -904,12 +868,12 @@ public class SearchIndexes {
     private static void refuseMistypedAttributes(Map<String, Object> sent, String path) {
         for (String flag : FLAGS) {
             if (sent.get(flag) != null && !(sent.get(flag) instanceof Boolean)) {
-                throw new Refused(SearchErrors.cannotConvert(sent.get(flag), "Edm.Boolean"));
+                throw Refused.cannotConvert(sent.get(flag), "Edm.Boolean");
             }
         }
         for (String attribute : STRING_ATTRIBUTES) {
             if (sent.get(attribute) != null && !(sent.get(attribute) instanceof String)) {
-                throw new Refused(SearchErrors.cannotConvert(sent.get(attribute), STRING));
+                throw Refused.cannotConvert(sent.get(attribute), STRING);
             }
         }
         if (sent.get("fields") != null && !(sent.get("fields") instanceof List<?>)) {
@@ -921,7 +885,7 @@ public class SearchIndexes {
         if (sent.get("synonymMaps") instanceof List<?> maps) {
             for (Object map : maps) {
                 if (!(map instanceof String)) {
-                    throw new Refused(SearchErrors.cannotConvert(map, STRING));
+                    throw Refused.cannotConvert(map, STRING);
                 }
             }
         }
@@ -1009,15 +973,15 @@ public class SearchIndexes {
             Map<String, Object> before = ArmJson.cast(stored.get("similarity"));
             Map<String, Object> after = ArmJson.cast(sent.get("similarity"));
             if (!Objects.equals(before.get("@odata.type"), after.get("@odata.type"))) {
-                throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE,
-                        "Similarity type cannot be changed on existing indexes."));
+                throw Refused.error(400, SearchErrors.NO_CODE,
+                        "Similarity type cannot be changed on existing indexes.");
             }
             if (!downtimeAllowed && !sameSimilarity(before, after)) {
-                throw new Refused(downtimeRefusal(service, (String) definition.get("name")));
+                throw downtimeRefusal(service, (String) definition.get("name"));
             }
         }
         if (!downtimeAllowed && addsAnalysisComponent(stored, definition)) {
-            throw new Refused(downtimeRefusal(service, (String) definition.get("name")));
+            throw downtimeRefusal(service, (String) definition.get("name"));
         }
         if (sent.get("encryptionKey") == null) {
             definition.put("encryptionKey", stored.get("encryptionKey"));
@@ -1041,8 +1005,8 @@ public class SearchIndexes {
     }
 
     /** Azure's refusal of an update that would take the index offline, word for word. */
-    private static Response downtimeRefusal(Service service, String index) {
-        return SearchErrors.error(400, SearchErrors.NO_CODE, "An index with the name '" + index + "' in service '"
+    private static Refused downtimeRefusal(Service service, String index) {
+        return Refused.error(400, SearchErrors.NO_CODE, "An index with the name '" + index + "' in service '"
                 + service.name() + "' could not be updated. Index update not allowed because it would cause downtime."
                 + " In order to add new analyzers, normalizers, tokenizers, token filters, or character filters to an"
                 + " existing index, or modify its similarity settings, set the 'allowIndexDowntime' query parameter to"
@@ -1119,8 +1083,8 @@ public class SearchIndexes {
                 .filter(path -> !sentByName.containsKey(path.substring(parent.length()))).toList();
         if (!removed.isEmpty()) {
             String message = "Existing field(s) '" + String.join("', '", removed) + "' cannot be deleted.";
-            throw new Refused(SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
-                    "CannotDeleteExistingField", message));
+            throw Refused.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
+                    "CannotDeleteExistingField", message);
         }
         for (Map<String, Object> existing : stored) {
             String path = parent + existing.get("name");
@@ -1128,46 +1092,14 @@ public class SearchIndexes {
             for (String attribute : IMMUTABLE) {
                 if (!Objects.equals(existing.get(attribute), updated.get(attribute))) {
                     String message = "Existing field '" + path + "' cannot be changed.";
-                    throw new Refused(SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
-                            "CannotChangeExistingField", message));
+                    throw Refused.error(400, SearchErrors.OPERATION_NOT_ALLOWED, message,
+                            "CannotChangeExistingField", message);
                 }
             }
             if (existing.containsKey("fields")) {
                 refuseFieldChanges(fields(existing), fields(updated), path + "/");
             }
         }
-    }
-
-    // ── Conditions ───────────────────────────────────────────────────────────
-
-    /**
-     * Whether {@code If-Match} or {@code If-None-Match} rules the request out for a resource with {@code etag}, or for
-     * one that does not exist when it is empty. Synonym maps take the same conditions.
-     */
-    static boolean conditionsFail(AzureRequest req, Optional<String> etag) {
-        String ifMatch = req.headers().getHeaderString("If-Match");
-        if (ifMatch != null && etag.filter(tag -> matches(ifMatch, tag)).isEmpty()) {
-            return true;
-        }
-        String ifNoneMatch = req.headers().getHeaderString("If-None-Match");
-        return ifNoneMatch != null && etag.filter(tag -> matches(ifNoneMatch, tag)).isPresent();
-    }
-
-    /** Whether a condition header names {@code etag}: {@code *}, or the tag itself, quoted, weak or bare. */
-    private static boolean matches(String header, String etag) {
-        return Arrays.stream(header.split(",")).map(SearchIndexes::bare)
-                .anyMatch(tag -> "*".equals(tag) || tag.equals(etag));
-    }
-
-    private static String bare(String tag) {
-        String bare = tag.trim();
-        if (bare.startsWith("W/")) {
-            bare = bare.substring(2);
-        }
-        if (bare.length() >= 2 && bare.startsWith("\"") && bare.endsWith("\"")) {
-            bare = bare.substring(1, bare.length() - 1);
-        }
-        return bare;
     }
 
     // ── Storage ──────────────────────────────────────────────────────────────
@@ -1228,10 +1160,8 @@ public class SearchIndexes {
 
     /** {@code 201}, with a {@code Location} that, as Azure's, carries the api-version of the request. */
     private static Response created(Entry entry, Links links) {
-        String location = links.serviceUrl() + "/indexes('" + entry.definition().get("name") + "')";
-        if (links.apiVersion() != null) {
-            location += "?api-version=" + URLEncoder.encode(links.apiVersion(), StandardCharsets.UTF_8);
-        }
+        String location = SearchEntities.location(links.serviceUrl(), "indexes",
+                (String) entry.definition().get("name"), links.apiVersion());
         return respond(201, entry, links.serviceUrl()).header("Location", location).build();
     }
 
@@ -1264,18 +1194,18 @@ public class SearchIndexes {
 
     /** A definition the service refuses to carry out. */
     private static Refused refuse(String detail) {
-        return new Refused(SearchErrors.notAllowed(detail));
+        return Refused.notAllowed(detail);
     }
 
     /** A definition Azure refuses with a code of its own, as recorded: {@code InvalidRequestParameter}. */
     private static Refused refuseDefinition(String message, String detailCode) {
-        return new Refused(SearchErrors.error(400, "InvalidRequestParameter", SearchErrors.INVALID_PREFIX
-                + "definition : " + message, detailCode, message + " Parameters: definition"));
+        return Refused.error(400, "InvalidRequestParameter", SearchErrors.INVALID_PREFIX
+                + "definition : " + message, detailCode, message + " Parameters: definition");
     }
 
     /** A definition whose JSON does not fit the model, which Azure refuses while reading it. */
     private static Refused refuseType(String detail) {
-        return new Refused(SearchErrors.invalid(detail));
+        return Refused.invalid(detail);
     }
 
     /**
@@ -1304,21 +1234,6 @@ public class SearchIndexes {
     }
 
     // ── Small helpers ────────────────────────────────────────────────────────
-
-    /** The {@code $select} of a listing: empty for every property, else the property names it lists. */
-    static Optional<List<String>> select(String select) {
-        if (select == null || select.isBlank() || "*".equals(select.trim())) {
-            return Optional.empty();
-        }
-        List<String> properties = Arrays.stream(select.split(",")).map(String::trim)
-                .filter(property -> !property.isEmpty()).toList();
-        return properties.contains("*") ? Optional.empty() : Optional.of(properties);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> fields(Map<String, Object> holder) {
-        return holder.get("fields") instanceof List<?> fields ? (List<Map<String, Object>>) fields : List.of();
-    }
 
     private static boolean flag(Map<String, Object> sent, String name, boolean fallback) {
         return sent.get(name) instanceof Boolean value ? value : fallback;
