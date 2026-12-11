@@ -1,10 +1,19 @@
 package io.floci.az.services.vm;
 
+import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.StoredObject;
+import io.floci.az.services.vm.VmModels.VirtualMachine;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -49,6 +58,9 @@ class VmHandlerTest {
             }
             """;
 
+    @Inject
+    StorageFactory storageFactory;
+
     @BeforeEach
     void reset() {
         given().post("/_floci/state/reset").then().statusCode(200);
@@ -91,6 +103,62 @@ class VmHandlerTest {
         given().contentType("application/json").body(CREATE_BODY)
                 .when().put(BASE + "/virtualMachines/vm1" + API)
                 .then().statusCode(200);
+    }
+
+    @Test
+    @DisplayName("PUT with an empty additionalCapabilities object: neither PUT nor GET returns it")
+    void emptyAdditionalCapabilitiesIsNotEchoed() {
+        // azurerm sends {} when the additional_capabilities block is absent; Azure returns no object,
+        // and echoing {} makes the provider plan a block of false flags after every apply.
+        String body = CREATE_BODY.replace("\"hardwareProfile\"", "\"additionalCapabilities\": {}, \"hardwareProfile\"");
+        given().contentType("application/json").body(body)
+                .when().put(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(201)
+                .body("properties", not(hasKey("additionalCapabilities")));
+        given().when().get(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(200)
+                .body("properties", not(hasKey("additionalCapabilities")))
+                .body("properties.hardwareProfile.vmSize", equalTo("Standard_D2s_v3"));
+    }
+
+    @Test
+    @DisplayName("A VM stored with an empty additionalCapabilities object is served without it")
+    void storedEmptyAdditionalCapabilitiesIsNotEchoed() throws Exception {
+        // State written before PUT dropped the empty object must not keep the drift alive.
+        VirtualMachine stored = new VirtualMachine();
+        stored.setSubscriptionId(SUB);
+        stored.setResourceGroup(RG);
+        stored.setName("storedvm");
+        stored.setLocation("eastus");
+        stored.setProvisioningState("Succeeded");
+        stored.setTimeCreated(Instant.now());
+        stored.setVmId("00000000-0000-0000-0000-00000000c0de");
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("additionalCapabilities", new LinkedHashMap<>());
+        properties.put("hardwareProfile", Map.of("vmSize", "Standard_B1s"));
+        stored.setProperties(properties);
+        String key = (BASE + "/virtualMachines/storedvm").toLowerCase();
+        storageFactory.<StoredObject>create("vm").put(key, new StoredObject(key,
+                JacksonConfig.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), key));
+
+        given().when().get(BASE + "/virtualMachines/storedvm" + API)
+                .then().statusCode(200)
+                .body("properties", not(hasKey("additionalCapabilities")))
+                .body("properties.hardwareProfile.vmSize", equalTo("Standard_B1s"));
+    }
+
+    @Test
+    @DisplayName("PUT with additionalCapabilities members set: GET returns exactly those members")
+    void setAdditionalCapabilitiesIsEchoed() {
+        String body = CREATE_BODY.replace("\"hardwareProfile\"",
+                "\"additionalCapabilities\": {\"hibernationEnabled\": true}, \"hardwareProfile\"");
+        given().contentType("application/json").body(body)
+                .when().put(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(201);
+        given().when().get(BASE + "/virtualMachines/vm1" + API)
+                .then().statusCode(200)
+                .body("properties.additionalCapabilities.hibernationEnabled", equalTo(true))
+                .body("properties.additionalCapabilities", not(hasKey("ultraSSDEnabled")));
     }
 
     @Test

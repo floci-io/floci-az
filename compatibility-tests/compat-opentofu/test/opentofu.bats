@@ -245,6 +245,14 @@ setup() {
     assert_output --partial "PowerState/running"
 }
 
+@test "OpenTofu: a plan after apply leaves the linux virtual machine unchanged" {
+    # The provider sends an empty additionalCapabilities object; echoing it back planned a block of false flags.
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_linux_virtual_machine.vm
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: VM extension created under the VM with its settings and tags, protected settings not returned" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}/extensions/floci-test-vm-script?api-version=2024-03-01"
     assert_success
@@ -256,17 +264,11 @@ setup() {
     assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
 }
 
-# The targeted plan also refreshes the VM, which drifts on its own (additional_capabilities), so this reads the
-# extension's planned action rather than looking for "No changes".
 @test "OpenTofu: a plan after apply leaves the VM extension unchanged" {
     cd "$TOFU_DIR"
-    run tofu plan -input=false -no-color -out=vm-extension.tfplan -target=azurerm_virtual_machine_extension.vm_script
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_virtual_machine_extension.vm_script
     assert_success
-    tofu show -json vm-extension.tfplan > vm-extension-plan.json
-    run jq -c '[.resource_changes[] | select(.address == "azurerm_virtual_machine_extension.vm_script") | .change.actions]' vm-extension-plan.json
-    rm -f vm-extension.tfplan vm-extension-plan.json
-    assert_success
-    assert_output '[["no-op"]]'
+    assert_output --partial "No changes"
 }
 
 @test "OpenTofu: redis cache created with Succeeded state" {
