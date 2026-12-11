@@ -223,7 +223,7 @@ final class SearchResourceCrud {
     private Response list(AzureRequest req, Scope scope, String serviceUrl) {
         return SearchEntities.listing(serviceUrl, kind.collection(), SearchEntities.select(req),
                 entries(scope.cloud(), scope.service()).stream()
-                        .map(entry -> body(entry, scope.apiVersion())).toList());
+                        .map(entry -> body(entry, scope.apiVersion())));
     }
 
     /** The sent resource checked and completed now, for a kind that {@link Kind#checksFirst}; else empty. */

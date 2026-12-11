@@ -179,7 +179,7 @@ public class SearchAliases {
         String prefix = prefix(cloud, service);
         return SearchEntities.listing(serviceUrl, "aliases", Optional.empty(),
                 storage.scan(key -> key.startsWith(prefix)).stream().map(SearchAliases::decode)
-                        .sorted(Comparator.comparing(Alias::name)).map(SearchAliases::entity).toList());
+                        .sorted(Comparator.comparing(Alias::name)).map(SearchAliases::entity));
     }
 
     // ── For the router and the indexes ───────────────────────────────────────
