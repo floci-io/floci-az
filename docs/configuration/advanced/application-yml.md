@@ -136,7 +136,8 @@ floci-az:
         start-timeout-seconds: 120
       vectorizer:
         # Turns the text and images of vector queries into vectors. mock: deterministic vectors from
-        # the text or the image's bytes. proxy: the text of azureOpenAI vectorizers goes to proxy-url.
+        # the text or the image's bytes. proxy: the text of azureOpenAI vectorizers and of
+        # AzureOpenAIEmbeddingSkill skills goes to proxy-url.
         mode: mock
         # proxy-url: http://localhost:11434/v1   # an OpenAI-compatible base URL
         # proxy-api-key: ...                     # sent as Authorization: Bearer
