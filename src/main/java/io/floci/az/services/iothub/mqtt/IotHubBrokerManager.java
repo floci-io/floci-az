@@ -53,8 +53,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class IotHubBrokerManager implements ServiceHealth {
 
     private static final Logger LOG = Logger.getLogger(IotHubBrokerManager.class);
-    /** How long a container Docker did not confirm removed waits before its removal is tried again. */
+    /**
+     * How long a container Docker did not confirm removed waits before its removal is tried again: doubled after each
+     * round that leaves one, up to {@link #MAX_REMOVAL_RETRY_SECONDS}, as each failure logs a WARN.
+     */
     static final long REMOVAL_RETRY_SECONDS = 30;
+    static final long MAX_REMOVAL_RETRY_SECONDS = 600;
     private static final String SERVICE_TOKEN = "iothub";
     private static final String OWNER_CONTAINER_LABEL = "floci_owner_container";
     private static final int READINESS_TIMEOUT_SECONDS = 90;
@@ -103,13 +107,15 @@ public class IotHubBrokerManager implements ServiceHealth {
     private volatile String startingContainer;
     /**
      * The containers of stopped brokers that Docker did not confirm removed: the hub name by container ID, so two of
-     * one hub name are both kept. Each later start, stop and shutdown tries them again, and so does a retry every
-     * {@link #REMOVAL_RETRY_SECONDS} seconds while any remain; {@link #problems()} lists them until they are gone, so a
+     * one hub name are both kept. Each later start, stop and shutdown tries them again, and so does a background retry
+     * while any remain ({@link #REMOVAL_RETRY_SECONDS}); {@link #problems()} lists them until they are gone, so a
      * failed removal does not lose the only record of the container.
      */
     private final Map<String, String> unremoved = new ConcurrentHashMap<>();
     /** Whether a retry of {@link #unremoved} is queued, so at most one is. */
     private final AtomicBoolean removalRetryQueued = new AtomicBoolean();
+    /** The wait before the next background retry; back to {@link #REMOVAL_RETRY_SECONDS} once none remain. */
+    private volatile long removalRetrySeconds = REMOVAL_RETRY_SECONDS;
     private final ExecutorService lifecycle = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "iothub-broker-lifecycle");
         thread.setDaemon(true);
@@ -325,8 +331,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         } else {
             unremoved.put(containerId, hubName);
             LOG.warnv("Stopped the MQTT broker of IoT hub ''{0}'', but could not remove its container {1}; removal"
-                    + " is tried again every {2} seconds and on each broker start or stop", hubName, containerId,
-                    REMOVAL_RETRY_SECONDS);
+                    + " is tried again in the background and on each broker start or stop", hubName, containerId);
         }
         removeUnremoved();
     }
@@ -334,19 +339,24 @@ public class IotHubBrokerManager implements ServiceHealth {
     /** Tries again to remove the containers of stopped brokers that Docker did not confirm removed. */
     private void removeUnremoved() {
         unremoved.keySet().removeIf(this::removeQuietly);
+        if (unremoved.isEmpty()) {
+            removalRetrySeconds = REMOVAL_RETRY_SECONDS;
+        }
         queueRemovalRetry();
     }
 
     /**
-     * Queues one more {@link #removeUnremoved()} on the lifecycle thread in {@link #REMOVAL_RETRY_SECONDS} seconds
-     * while containers remain, so a container that becomes removable later is removed, and {@code /health} recovers,
+     * Queues one more {@link #removeUnremoved()} on the lifecycle thread while containers remain, after
+     * {@link #removalRetrySeconds}, which it then doubles up to {@link #MAX_REMOVAL_RETRY_SECONDS}, so a container that becomes removable later is removed, and {@code /health} recovers,
      * with no hub write to prompt it. Docker is never called from {@link #problems()}.
      */
     private void queueRemovalRetry() {
         if (unremoved.isEmpty() || lifecycle.isShutdown() || !removalRetryQueued.compareAndSet(false, true)) {
             return;
         }
-        CompletableFuture.delayedExecutor(REMOVAL_RETRY_SECONDS, TimeUnit.SECONDS).execute(() -> {
+        long delay = removalRetrySeconds;
+        removalRetrySeconds = Math.min(delay * 2, MAX_REMOVAL_RETRY_SECONDS);
+        CompletableFuture.delayedExecutor(delay, TimeUnit.SECONDS).execute(() -> {
             try {
                 lifecycle.execute(() -> {
                     removalRetryQueued.set(false);

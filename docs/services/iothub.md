@@ -340,8 +340,8 @@ plain MQTT clients do. floci-az listens on port `8883` (`mqtt.port`) with TLS. E
 in its own container, started in the background when the hub is created (or at boot, for a hub persistence
 kept) and removed when it is deleted. A broker that fails to start makes `/health` report it down; the hub
 itself keeps working. So does the container of a deleted hub's broker that Docker did not confirm removed: its
-removal is tried again every 30 seconds while it remains, whenever a broker starts or stops, and at shutdown,
-and `/health` reports it until it is gone.
+removal is tried again in the background (after 30 seconds, then at doubling intervals up to 10 minutes),
+whenever a broker starts or stops, and at shutdown, and `/health` reports it until it is gone.
 
 **Setting it up**
 
