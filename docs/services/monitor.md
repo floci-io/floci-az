@@ -267,7 +267,8 @@ neither the operation nor the other destinations.
   the query API (`AzureActivity | where CategoryValue == 'Administrative'`). The row carries the table's columns as
   Azure writes them: `OperationNameValue`, `ResourceProviderValue` and `ResourceGroup` uppercased, `_ResourceId` and
   `SubscriptionId` lowercased, `ActivityStatusValue` `Start`, `Success` or `Failure`, `ActivitySubstatusValue` the
-  HTTP status word (empty on a start), `Level` `Information`, `Warning` or `Error`, `Caller`, `CallerIpAddress`,
+  HTTP status word (empty on a start), `Level` the entry's own (`Informational`, `Warning` or `Error`), as the table
+  reference lists it, `Caller`, `CallerIpAddress`,
   `CorrelationId`, `EventDataId`, `Hierarchy` (`{tenant}/{management groups}/{subscription}`), `Authorization` and
   `Claims` as text and as `Authorization_d` and `Claims_d`, `Properties` and `Properties_d` (the exported properties
   plus `caller`, `eventDataId`, `eventSubmissionTimestamp`, `httpRequest`, `resource`, `resourceGroup`,
@@ -281,7 +282,8 @@ neither the operation nor the other destinations.
   `time`, `resourceId` and `operationName` uppercased, `category`, `resultType` (`Start`, `Success`, `Failure`),
   `resultSignature` (`Started.`, `Succeeded.Created`), `durationMs` as a string (`0` on a start, the time since the
   start on an end), `callerIpAddress`, `correlationId`, `identity` (`authorization` with `scope` and `action`,
-  `claims`), `level`, `properties` (the entry's own, plus `eventCategory`, `entity`, `message` and `hierarchy`,
+  `claims`), `level` (`Information` for an `Informational` entry), `properties` (the entry's own, plus
+  `eventCategory`, `entity`, `message` and `hierarchy`,
   empty for a Policy entry) and `tenantId`.
 - **Not reproduced**: the undocumented `RoleLocation`, `Stamp` and `ReleaseVersion` fields, `properties.requestbody`
   and `responseBody`, `identity.authorization.evidence` (role assignments are not evaluated), and the `audit`

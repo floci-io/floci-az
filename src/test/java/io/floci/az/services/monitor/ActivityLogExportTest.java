@@ -96,7 +96,7 @@ class ActivityLogExportTest {
 
         assertEquals("MICROSOFT.STORAGE/STORAGEACCOUNTS/WRITE", success.get("OperationNameValue"));
         assertEquals("Administrative", success.get("CategoryValue"));
-        assertEquals("Information", success.get("Level"));
+        assertEquals("Informational", success.get("Level"), "the row keeps the entry's level, as the table lists it");
         assertTrue(List.of("OK", "Created").contains(success.get("ActivitySubstatusValue")));
         assertEquals("", start.get("ActivitySubstatusValue"));
         assertEquals("MICROSOFT.STORAGE", success.get("ResourceProviderValue"));

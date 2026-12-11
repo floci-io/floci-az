@@ -181,7 +181,8 @@ public class ActivityLogExport implements Resettable {
         row.put("Authorization_d", identity.get("authorization"));
         row.put("Claims", json(identity.get("claims")));
         row.put("Claims_d", identity.get("claims"));
-        row.put("Level", record.get("level"));
+        // The table lists Informational, the entry's own level, where the exported record writes Information.
+        row.put("Level", event.level());
         row.put("OperationNameValue", record.get("operationName"));
         row.put("Properties", json(properties));
         row.put("Properties_d", properties);
