@@ -215,6 +215,23 @@ so code that would break in production fails locally too.
 | `PUT` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Replace a document |
 | `DELETE` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Delete a document |
 
+#### Item size limit
+
+An item may be at most 2 MB, as in Azure:
+[Azure Cosmos DB service quotas](https://learn.microsoft.com/en-us/azure/cosmos-db/concepts-limits), "Per-item limits",
+gives "Maximum size of an item: 2 MB (UTF-8 length of JSON representation)". Every document write is checked: create,
+upsert, replace, patch, and each write in a transactional batch. A write over the limit is refused with `413`, as
+[HTTP status codes for Azure Cosmos DB](https://learn.microsoft.com/en-us/rest/api/cosmos-db/http-status-codes-for-cosmosdb)
+describes ("413 Entity too large"), and the stored item is left as it was. The error body's `code` is
+`RequestEntityTooLarge`. A transactional batch with an item over the limit is refused as a whole with that `413`, not
+answered with a `207` per-operation result, and none of its operations is written. Both follow the Azure SDK for
+Python's batch test against Azure
+([`test_transactional_batch.py`](https://github.com/Azure/azure-sdk-for-python/blob/6671c9f4f72e0dbcaf603d007ce3f0cdcfad9fc3/sdk/cosmos/azure-cosmos/tests/test_transactional_batch.py#L83-L95),
+"batch too large").
+
+Neither Learn page settles how the size is measured, so this is floci-az's choice: 2 MB is 2,097,152 bytes
+(2^20 × 2), measured on the item as stored, system properties (`_rid`, `_ts`, ...) included.
+
 ### Queries
 
 `POST /dbs/{dbId}/colls/{collId}/docs` with header `x-ms-documentdb-isquery: True` (or `Content-Type: application/query+json`).
