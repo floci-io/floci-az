@@ -409,15 +409,18 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             ? recovering(ArmJson.cast(deleted.getFirst().value().get(ORIGINAL_VAULT)), request)
             : request;
         Optional<List<Map<String, Object>>> listed = VaultAccessPolicies.listed(body);
-        Map<String, Object> written = vaults.createOrUpdate(id, existing -> vaultDocument(body,
+        ArmResourceStore.Written<Map<String, Object>> write = vaults.createOrUpdate(id, existing -> vaultDocument(body,
             existing.map(KeyVaultArmService::idOf).orElse(id.id()),
             existing.map(document -> String.valueOf(document.get("name"))).orElse(id.name()),
             listed.orElseGet(() -> existing.map(document -> accessPolicies(ArmJson.cast(document.get("properties"))))
-                .orElse(List.of())), defaults.defaultLocation(req.scope()))).stored().value();
+                .orElse(List.of())), defaults.defaultLocation(req.scope())));
+        Map<String, Object> written = write.stored().value();
         deleted.forEach(stored -> deletedVaults.delete(stored.id()));
-        LOG.infov("ARM: created key vault {0} (vaultUri={1})", written.get("name"),
-            ArmJson.cast(written.get("properties")).get("vaultUri"));
-        return Response.ok(written).build();
+        LOG.infov("ARM: {0} key vault {1} (vaultUri={2})", write.created() ? "created" : "updated",
+            written.get("name"), ArmJson.cast(written.get("properties")).get("vaultUri"));
+        // Vaults_CreateOrUpdate declares 201 for a create and 200 for an update. The document is already final
+        // (provisioningState Succeeded), so no Location is sent: every poller then settles on the body.
+        return Response.status(write.created() ? 201 : 200).entity(written).build();
     }
 
     /**

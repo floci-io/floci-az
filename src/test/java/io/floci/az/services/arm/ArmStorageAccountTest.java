@@ -5,6 +5,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.restassured.RestAssured.given;
@@ -336,23 +337,25 @@ class ArmStorageAccountTest {
             .body("reason", equalTo("AccountNameInvalid"));
     }
 
+    /** Each case creates its own vault, so its PUT is a create and answers exactly 201. */
     @ParameterizedTest
-    @ValueSource(strings = {"Microsoft.KeyVault/checkNameAvailability", "microsoft.keyvault/checkNameAvailability",
-            "Microsoft.KeyVault/checknameavailability"})
-    void vaultNameCheckIgnoresPathCasing(String operation) {
+    @CsvSource({"Microsoft.KeyVault/checkNameAvailability, case-check-kv-1",
+            "microsoft.keyvault/checkNameAvailability, case-check-kv-2",
+            "Microsoft.KeyVault/checknameavailability, case-check-kv-3"})
+    void vaultNameCheckIgnoresPathCasing(String operation, String vaultName) {
         given()
             .contentType("application/json")
             .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"00000000-0000-0000-0000-000000000002\","
                     + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"}}}")
             .when().put("/subscriptions/sub-case/resourceGroups/rg-case"
-                    + "/providers/Microsoft.KeyVault/vaults/case-check-kv?api-version=2023-07-01")
+                    + "/providers/Microsoft.KeyVault/vaults/" + vaultName + "?api-version=2023-07-01")
             .then()
-            .statusCode(200);
+            .statusCode(201);
 
-        checkName(operation, "case-check-kv", "Microsoft.KeyVault/vaults")
+        checkName(operation, vaultName, "Microsoft.KeyVault/vaults")
             .body("nameAvailable", equalTo(false))
             .body("reason", equalTo("AlreadyExists"))
-            .body("message", equalTo("The vault name 'case-check-kv' is already in use."));
+            .body("message", equalTo("The vault name '" + vaultName + "' is already in use."));
         checkName(operation, "case-check-free", "Microsoft.KeyVault/vaults")
             .body("nameAvailable", equalTo(true));
     }

@@ -110,7 +110,7 @@ class ArmInternalDispatchTest {
         String vault = RG + "/providers/Microsoft.KeyVault/vaults/internalkv0001";
         String site = RG + "/providers/Microsoft.Web/sites/internalsite0001";
 
-        assertEquals(200, internalPut(vault, "2023-07-01", VAULT_BODY, router).getStatus());
+        assertEquals(201, internalPut(vault, "2023-07-01", VAULT_BODY, router).getStatus());
         assertEquals(200, internalPut(site, "2023-01-01", SITE_BODY, router).getStatus());
 
         given().when().get(vault + "?api-version=2023-07-01").then().statusCode(200)

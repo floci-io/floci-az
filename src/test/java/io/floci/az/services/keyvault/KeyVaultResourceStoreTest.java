@@ -61,7 +61,7 @@ class KeyVaultResourceStoreTest {
 
     @Test
     void holdsAnswersFromTheStoredVaultOrHsmAlone() {
-        put(vault("sub-kvholds", "RG", "HeldVault"), VAULT_BODY, 200);
+        put(vault("sub-kvholds", "RG", "HeldVault"), VAULT_BODY, 201);
         put(hsm("sub-kvholds", "RG", "HeldHsm"), HSM_BODY, 200);
         ArmResourceId vaultId = ArmResourceId.parse(vault("sub-kvholds", "RG", "HeldVault")).orElseThrow();
         ArmResourceId hsmId = ArmResourceId.parse(hsm("sub-kvholds", "RG", "HeldHsm")).orElseThrow();
@@ -79,7 +79,7 @@ class KeyVaultResourceStoreTest {
 
     @Test
     void aVaultPutThroughOtherCasingUpdatesTheOneVault() {
-        put(vault("sub-kvcase", "RG-Case", "CaseVault"), VAULT_BODY, 200);
+        put(vault("sub-kvcase", "RG-Case", "CaseVault"), VAULT_BODY, 201);
         given().contentType("application/json").body(VAULT_BODY)
             .when().put(vault("SUB-KVCASE", "rg-case", "casevault") + API)
             .then().statusCode(200)
@@ -109,7 +109,7 @@ class KeyVaultResourceStoreTest {
 
     @Test
     void vaultsAndHsmsAreKeptUnderTheirCanonicalIdsInOneBackend() {
-        put(vault("Sub-Stored", "RG", "StoredVault"), VAULT_BODY, 200);
+        put(vault("Sub-Stored", "RG", "StoredVault"), VAULT_BODY, 201);
         put(hsm("Sub-Stored", "RG", "StoredHsm"), HSM_BODY, 200);
 
         StorageBackend<String, StoredObject> backend = storageFactory.create(KeyVaultArmService.STORE);
@@ -127,7 +127,7 @@ class KeyVaultResourceStoreTest {
 
     @Test
     void aVaultNameBelongsToItsFirstOwnerWithTheVaultConflict() {
-        put(vault("sub-kv-a", "rg", "ownedvault"), VAULT_BODY, 200);
+        put(vault("sub-kv-a", "rg", "ownedvault"), VAULT_BODY, 201);
         given().contentType("application/json").body(VAULT_BODY)
             .when().put(vault("sub-kv-b", "rg", "OwnedVault") + API)
             .then().statusCode(409)
@@ -148,7 +148,7 @@ class KeyVaultResourceStoreTest {
             .body("error.code", equalTo("Conflict"))
             .body("error.message", equalTo("The managed HSM name 'ownedhsm' is already in use."));
         // A vault and an HSM live under different DNS suffixes, so one name can be both.
-        put(vault("sub-hsm-b", "rg", "ownedhsm"), VAULT_BODY, 200);
+        put(vault("sub-hsm-b", "rg", "ownedhsm"), VAULT_BODY, 201);
     }
 
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
@@ -167,7 +167,7 @@ class KeyVaultResourceStoreTest {
     @Test
     void addMergesPermissionsPerIdentityAndTheVaultReadsThemBack() {
         String vault = vault("sub-policy", "rg", "policyvault");
-        put(vault, VAULT_BODY, 200);
+        put(vault, VAULT_BODY, 201);
 
         updateAccessPolicy(vault, "add", policy("obj-a", "secrets", "get"))
             .statusCode(200)
@@ -195,7 +195,7 @@ class KeyVaultResourceStoreTest {
     @Test
     void removeTakesPermissionsAwayAndDropsAnEntryLeftEmpty() {
         String vault = vault("sub-policy", "rg", "removevault");
-        put(vault, VAULT_BODY, 200);
+        put(vault, VAULT_BODY, 201);
         updateAccessPolicy(vault, "add", policy("obj-a", "secrets", "get", "list"), policy("obj-b", "keys", "get"))
             .statusCode(200);
 
@@ -216,7 +216,7 @@ class KeyVaultResourceStoreTest {
     @Test
     void replaceReplacesOneEntrysPermissionsAndLeavesTheOthers() {
         String vault = vault("sub-policy", "rg", "replacevault");
-        put(vault, VAULT_BODY, 200);
+        put(vault, VAULT_BODY, 201);
         updateAccessPolicy(vault, "add", policy("obj-a", "secrets", "get", "list"), policy("obj-b", "keys", "get"))
             .statusCode(200);
 
@@ -249,7 +249,7 @@ class KeyVaultResourceStoreTest {
         String vault = vault("sub-policy", "rg", "putvault");
         given().contentType("application/json")
             .body(vaultBody(policy("obj-a", "secrets", "get"), policy("obj-b", "keys", "get", "list")))
-            .when().put(vault + API).then().statusCode(200)
+            .when().put(vault + API).then().statusCode(201)
             .body("properties.accessPolicies", hasSize(2));
 
         given().when().get(vault + API).then().statusCode(200)
@@ -264,7 +264,7 @@ class KeyVaultResourceStoreTest {
     @Test
     void aVaultRePutWithoutAccessPoliciesKeepsTheSavedOnesAndAListReplacesThem() {
         String vault = vault("sub-policy", "rg", "reputvault");
-        put(vault, VAULT_BODY, 200);
+        put(vault, VAULT_BODY, 201);
         updateAccessPolicy(vault, "add", policy("obj-a", "secrets", "get")).statusCode(200);
 
         put(vault, VAULT_BODY, 200);
@@ -285,7 +285,7 @@ class KeyVaultResourceStoreTest {
     @Test
     void anUnknownOperationKindOrAMissingVaultIsNotFoundAndWritesNothing() {
         String vault = vault("sub-policy", "rg", "kindvault");
-        put(vault, VAULT_BODY, 200);
+        put(vault, VAULT_BODY, 201);
 
         updateAccessPolicy(vault, "merge", policy("obj-a", "secrets", "get"))
             .statusCode(404).body("error.code", equalTo("ResourceNotFound"));
@@ -297,7 +297,7 @@ class KeyVaultResourceStoreTest {
 
     @Test
     void aChildPutFromAnotherSubscriptionNeitherWritesNorTakesTheVault() {
-        put(vault("sub-child-a", "rg", "takenvault"), VAULT_BODY, 200);
+        put(vault("sub-child-a", "rg", "takenvault"), VAULT_BODY, 201);
         String policy = "{\"properties\":{\"accessPolicies\":[{\"tenantId\":\"00000000-0000-0000-0000-000000000002\","
             + "\"objectId\":\"o\",\"permissions\":{\"secrets\":[\"get\"]}}]}}";
 
@@ -349,7 +349,7 @@ class KeyVaultResourceStoreTest {
 
         given().contentType("application/json").body(request).when().post(check).then().statusCode(200)
             .body("nameAvailable", equalTo(true));
-        put(vault("sub-owner", "rg", "checkvault"), VAULT_BODY, 200);
+        put(vault("sub-owner", "rg", "checkvault"), VAULT_BODY, 201);
         given().contentType("application/json").body(request).when().post(check).then().statusCode(200)
             .body("nameAvailable", equalTo(false))
             .body("reason", equalTo("AlreadyExists"))
@@ -382,14 +382,14 @@ class KeyVaultResourceStoreTest {
 
     @Test
     void aSubscriptionLevelPathNamingAVaultIsNotFound() {
-        put(vault("sub-norg", "rg", "norgvault"), VAULT_BODY, 200);
+        put(vault("sub-norg", "rg", "norgvault"), VAULT_BODY, 201);
         given().when().get("/subscriptions/sub-norg/providers/Microsoft.KeyVault/vaults/norgvault" + API)
             .then().statusCode(404).body("error.code", equalTo("ResourceNotFound"));
     }
 
     @Test
     void theKeyVaultFallbackAtTheArmBaseUsesTheOnlyVaultsName() {
-        put(vault("sub-fallback", "rg", "onlyvault"), VAULT_BODY, 200);
+        put(vault("sub-fallback", "rg", "onlyvault"), VAULT_BODY, 201);
         given().header("Authorization", "Bearer test-token").contentType("application/json")
             .body("{\"value\":\"v\"}")
             .when().put("/secrets/fallback-secret?api-version=7.4")

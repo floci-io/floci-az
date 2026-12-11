@@ -2490,7 +2490,7 @@
       "Content-Type" : "application/json;charset=UTF-8"
     },
     "request" : "PUT /subscriptions/c0a7c0a7-0000-4000-8000-000000000001/resourceGroups/golden-rg/providers/Microsoft.KeyVault/vaults/golden-kv-0001?api-version=2023-07-01",
-    "status" : 200
+    "status" : 201
   },
   "storage account delete" : {
     "body" : null,

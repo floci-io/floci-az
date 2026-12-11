@@ -38,7 +38,7 @@ class KeyVaultDeletedVaultsTest {
                   "tenantId": "%s", "sku": {"family": "A", "name": "standard"}%s}}
                 """.formatted(location, TENANT, properties))
             .when().put(VAULT + API)
-            .then().statusCode(200);
+            .then().statusCode(201);
     }
 
     private static void deleteVault() {
@@ -153,7 +153,7 @@ class KeyVaultDeletedVaultsTest {
                   "tenantId": "%s", "sku": {"family": "A", "name": "standard"}, "createMode": "recover"}}
                 """.formatted(TENANT))
             .when().put(VAULT + API)
-            .then().statusCode(200);
+            .then().statusCode(201);
 
         given().when().get(VAULT + API)
             .then().statusCode(200)

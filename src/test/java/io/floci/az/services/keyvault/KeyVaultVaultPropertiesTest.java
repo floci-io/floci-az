@@ -65,7 +65,7 @@ class KeyVaultVaultPropertiesTest {
     private static void put(String body) {
         given().contentType("application/json").body(body)
             .when().put(VAULT + API)
-            .then().statusCode(200);
+            .then().statusCode(201);
     }
 
     @Test
@@ -168,7 +168,7 @@ class KeyVaultVaultPropertiesTest {
             .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + TENANT
                 + "\",\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[" + policy + "]}}")
             .when().put(VAULT + API)
-            .then().statusCode(200);
+            .then().statusCode(201);
 
         given().contentType("application/json").body("{\"properties\":{\"enablePurgeProtection\":true}}")
             .when().patch(VAULT + API)
@@ -188,6 +188,22 @@ class KeyVaultVaultPropertiesTest {
             .then().statusCode(404);
 
         given().when().get(VAULT + API).then().statusCode(404);
+    }
+
+    /** Vaults_CreateOrUpdate declares 201 for a create and 200 for an update; the body is final either way. */
+    @Test
+    void aCreateAnswers201AndARePutOfTheSameVaultAnswers200() {
+        given().contentType("application/json").body(FULL_BODY)
+            .when().put(VAULT + API)
+            .then().statusCode(201)
+            .header("Location", nullValue())
+            .body("properties.provisioningState", equalTo("Succeeded"));
+
+        given().contentType("application/json").body(FULL_BODY)
+            .when().put(VAULT + API)
+            .then().statusCode(200)
+            .header("Location", nullValue())
+            .body("properties.provisioningState", equalTo("Succeeded"));
     }
 
     @Test

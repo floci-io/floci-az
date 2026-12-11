@@ -143,7 +143,7 @@ class ResourceGroupAzureParityTest {
         json("{\"location\":\"eastus\",\"kind\":\"StorageV2\",\"sku\":{\"name\":\"Standard_LRS\"}}")
             .when().put(account + STORAGE_API).then().statusCode(200);
         json("{\"location\":\"eastus\",\"properties\":{\"sku\":{\"family\":\"A\",\"name\":\"standard\"},"
-            + "\"accessPolicies\":[]}}").when().put(vault + KV_API).then().statusCode(200);
+            + "\"accessPolicies\":[]}}").when().put(vault + KV_API).then().statusCode(201);
         json("{\"location\":\"eastus\",\"properties\":{\"sku\":{\"name\":\"Basic\",\"family\":\"C\",\"capacity\":0}}}")
             .when().put(cache + REDIS_API).then().statusCode(201);
         json("{\"location\":\"eastus\",\"properties\":{}}").when().put(topic + EVENT_GRID_API).then().statusCode(201);
