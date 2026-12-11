@@ -94,7 +94,8 @@ class BlobStrictStorageAccessTest {
     void sharedKeyWithTheWrongKeyOrAccountIsRefused() {
         createContainer("keys-c", null);
         signed("PUT", "/keys-c", Map.of("restype", "container"), null, OTHER_KEY)
-                .put("/" + ACCOUNT + "/keys-c-2?restype=container").then().statusCode(403);
+                .put("/" + ACCOUNT + "/keys-c-2?restype=container").then().statusCode(403)
+                .header("WWW-Authenticate", nullValue());
         given().header("x-ms-version", VERSION).header("x-ms-date", now())
                 .header("Authorization", "SharedKey otheraccount:" + Base64.getEncoder().encodeToString(new byte[32]))
                 .get("/" + ACCOUNT + "/keys-c?restype=container").then().statusCode(403);
@@ -118,7 +119,8 @@ class BlobStrictStorageAccessTest {
         createContainer("tamper-c", null);
         // Signed for one blob, sent to another.
         signed("GET", "/tamper-c/a.txt", Map.of(), null, DEV_KEY)
-                .get("/" + ACCOUNT + "/tamper-c/b.txt").then().statusCode(403);
+                .get("/" + ACCOUNT + "/tamper-c/b.txt").then().statusCode(403)
+                .header("WWW-Authenticate", nullValue());
     }
 
     @Test
@@ -130,7 +132,8 @@ class BlobStrictStorageAccessTest {
 
         // A service SAS reaches nothing at the service level, whatever it carries.
         given().get(base + "?restype=service&comp=properties&" + junk).then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure");
+                .header("x-ms-error-code", "AuthorizationFailure")
+                .header("WWW-Authenticate", nullValue());
         given().put(base + "?restype=service&comp=properties&" + junk).then().statusCode(403)
                 .header("x-ms-error-code", "AuthorizationFailure");
         given().post(base + "?restype=service&comp=userdelegationkey&" + junk).then().statusCode(403)
@@ -391,6 +394,7 @@ class BlobStrictStorageAccessTest {
         assertThat(response, containsString("Content-ID: 3\r\n\r\nHTTP/1.1 401"));
         assertThat(response, containsString("NoAuthenticationInformation"));
         assertThat(response, containsString("WWW-Authenticate: Bearer authorization_uri="));
+        assertThat(response, containsString("resource_id=https://storage.azure.com"));
         signed("GET", "/batch-c/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/a.txt")
                 .then().statusCode(404);
         signed("GET", "/batch-c/b.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/batch-c/b.txt")
