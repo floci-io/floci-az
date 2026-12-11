@@ -140,3 +140,36 @@ setup() {
     assert_success
     assert_output --partial "hello-from-floci-test-web4"
 }
+
+# azurerm's zip_deploy_file posted the package to the site's Kudu host during apply.
+@test "azurerm 4.x: the Node web app's zip deploy is its active Kudu deployment" {
+    local site="subscriptions/${SUB_ID}/resourceGroups/floci-test-web4-rg/providers/Microsoft.Web/sites/floci-test-node4"
+    run arm_get "${site}?api-version=2023-12-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.siteConfig.linuxFxVersion')" "NODE|20-lts"
+    assert_equal "$(echo "$output" | jq -r '.properties.hostNameSslStates[] | select(.hostType == "Repository") | .name')" \
+        "floci-test-node4.scm.azurewebsites.net"
+
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/${site}/config/publishingcredentials/list?api-version=2023-12-01"
+    assert_success
+    local user password
+    user="$(echo "$output" | jq -r '.properties.publishingUserName')"
+    password="$(echo "$output" | jq -r '.properties.publishingPassword')"
+
+    run curl -sf -u "${user}:${password}" "https://floci-test-node4.scm.azurewebsites.net/api/deployments/latest"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.status')" "4"
+    assert_equal "$(echo "$output" | jq -r '.active')" "true"
+}
+
+# The emulator runs with app-service.mocked=false, so the first request starts node:20-slim with the deployed package.
+@test "azurerm 4.x: the Node web app runs its deployed package on its default hostname" {
+    run terraform -chdir="$TF_DIR/azurerm4" output -raw node4_default_hostname
+    assert_success
+    assert_output "floci-test-node4.azurewebsites.net"
+
+    run curl -sf --max-time 300 -H "Host: floci-test-node4.azurewebsites.net" "${FLOCI_AZ_ENDPOINT}/"
+    assert_success
+    assert_output "hello-from-floci-test-node4 from-zip-deploy"
+}

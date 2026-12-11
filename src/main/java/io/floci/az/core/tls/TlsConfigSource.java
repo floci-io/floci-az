@@ -354,8 +354,11 @@ public class TlsConfigSource implements ConfigSource {
         // A hub's service API answers on the hostName its own cloud gives it.
         iotHubSuffixes().forEach(suffix -> all.add("*." + suffix));
         // An App Service site answers on its own cloud's defaultHostName, and on {site}.azurewebsites.localhost,
-        // which *.localhost does not cover: a wildcard matches one label.
+        // which *.localhost does not cover: a wildcard matches one label. Its Kudu host, {site}.scm.{suffix}, is one
+        // label deeper, so it needs a wildcard of its own. Clients find that host in the site's hostNameSslStates,
+        // which name it under the cloud's suffix only.
         suffixes(CloudSuffix.WEB).forEach(suffix -> all.add("*." + suffix));
+        suffixes(CloudSuffix.WEB).forEach(suffix -> all.add("*.scm." + suffix));
         all.add("*.azurewebsites.localhost");
         all.add("host.docker.internal");
         all.addAll(customHostnames);

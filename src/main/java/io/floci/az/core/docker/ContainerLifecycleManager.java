@@ -30,6 +30,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -982,6 +983,19 @@ public class ContainerLifecycleManager {
         } catch (IOException e) {
             throw new RuntimeException("Failed to copy files to container: " + files.keySet(), e);
         }
+    }
+
+    /**
+     * Copies a tar archive into a created container, extracted at its filesystem root, read from {@code tar} as it is
+     * uploaded rather than held in memory: for content too large for {@link #copyFilesToContainer}, such as a site's
+     * deployed package. The caller closes {@code tar}.
+     */
+    public void copyArchiveToContainer(String containerId, InputStream tar) {
+        dockerClient.copyArchiveToContainerCmd(containerId)
+                .withRemotePath("/")
+                .withTarInputStream(tar)
+                .exec();
+        LOG.debugv("Copied an archive into container {0}", containerId);
     }
 
     /**

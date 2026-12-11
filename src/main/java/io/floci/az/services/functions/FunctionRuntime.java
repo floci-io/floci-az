@@ -14,6 +14,11 @@ public final class FunctionRuntime {
 
     private FunctionRuntime() {}
 
+    /** Whether {@code runtime}, as {@link #runtimeFromLinuxFxVersion} names it, is one a Function App can run. */
+    public static boolean isSupported(String runtime) {
+        return runtime != null && DEFAULT_IMAGES.containsKey(normalizeRuntime(runtime));
+    }
+
     public static String resolveImage(String runtime, String linuxFxVersion) {
         String normalizedRuntime = normalizeRuntime(runtime);
         if (linuxFxVersion == null || linuxFxVersion.isBlank()) {

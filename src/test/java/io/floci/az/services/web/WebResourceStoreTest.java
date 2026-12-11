@@ -131,6 +131,21 @@ class WebResourceStoreTest {
     }
 
     @Test
+    void aWebAppStackNoFunctionAppRunsIsSavedButAFunctionAppsIsRefused() {
+        put(site("sub-dotnet", "rg", "dotnetsite"),
+            "{\"location\":\"eastus\",\"properties\":{\"siteConfig\":{\"linuxFxVersion\":\"DOTNETCORE|8.0\"}}}",
+            200);
+        given().contentType("application/json").body("{\"properties\":{\"linuxFxVersion\":\"PHP|8.3\"}}")
+            .when().put(site("sub-dotnet", "rg", "dotnetsite") + "/config/web" + API)
+            .then().statusCode(200).body("properties.linuxFxVersion", equalTo("PHP|8.3"));
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"kind\":\"functionapp,linux\","
+                + "\"properties\":{\"siteConfig\":{\"linuxFxVersion\":\"DOTNETCORE|8.0\"}}}")
+            .when().put(site("sub-dotnet", "rg", "dotnetfunc") + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidLinuxFxVersion"));
+    }
+
+    @Test
     void aSiteNameBelongsToItsFirstOwnerWithTheAppServiceConflict() {
         put(site("sub-site-a", "rg", "ownedsite"), SITE_BODY, 200);
         for (String path : List.of(site("sub-site-b", "rg", "OwnedSite"), site("sub-site-a", "rg-other", "OwnedSite"))) {

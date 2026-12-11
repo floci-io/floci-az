@@ -2,15 +2,19 @@
 # Optional with defaults it sends and compares, where 3.x (the provider the rest of this suite runs)
 # has them Optional+Computed. Kept apart from ../main.tf so the main suite stays on 3.x.
 #
-# App Service plans (Microsoft.Web/serverFarms) and a container web app also run here, so the plan-after-apply check
-# covers azurerm_service_plan and azurerm_linux_web_app under the provider version most new configurations use. MySQL flexible server runs
-# here for the same reason.
+# App Service plans (Microsoft.Web/serverFarms), a container web app and a Node web app zip deployed through its Kudu
+# host also run here, so the plan-after-apply check covers azurerm_service_plan and azurerm_linux_web_app under the
+# provider version most new configurations use. MySQL flexible server runs here for the same reason.
 
 terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
       version = "~> 4.0"
+    }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.0"
     }
   }
 }
@@ -153,6 +157,53 @@ resource "azurerm_linux_web_app" "web4" {
 
 output "web4_default_hostname" {
   value = azurerm_linux_web_app.web4.default_hostname
+}
+
+# A Node web app whose package azurerm deploys through the site's Kudu host (zip_deploy_file): it finds the host in
+# hostNameSslStates, authenticates with the site's publishing credentials, posts /api/zipdeploy and polls
+# /api/deployments/latest. The bats suite then calls the site, which runs the package's start script.
+data "archive_file" "node4" {
+  type        = "zip"
+  output_path = "/tmp/floci-test-node4.zip"
+
+  source {
+    filename = "package.json"
+    content  = jsonencode({ name = "floci-test-node4", version = "1.0.0", scripts = { start = "node server.js" } })
+  }
+
+  source {
+    filename = "server.js"
+    content  = <<-EOT
+      require('http').createServer((req, res) => {
+        res.end('hello-from-floci-test-node4 ' + process.env.GREETING);
+      }).listen(process.env.PORT);
+    EOT
+  }
+}
+
+resource "azurerm_linux_web_app" "node4" {
+  name                = "floci-test-node4"
+  resource_group_name = azurerm_resource_group.web4.name
+  location            = azurerm_resource_group.web4.location
+  service_plan_id     = azurerm_service_plan.web4.id
+  zip_deploy_file     = data.archive_file.node4.output_path
+
+  site_config {
+    always_on = false
+
+    application_stack {
+      node_version = "20-lts"
+    }
+  }
+
+  app_settings = {
+    GREETING                       = "from-zip-deploy"
+    SCM_DO_BUILD_DURING_DEPLOYMENT = "true"
+  }
+}
+
+output "node4_default_hostname" {
+  value = azurerm_linux_web_app.node4.default_hostname
 }
 
 # azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without

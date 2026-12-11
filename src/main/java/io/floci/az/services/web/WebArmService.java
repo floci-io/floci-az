@@ -27,6 +27,7 @@ import org.jboss.logging.Logger;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -122,6 +123,11 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     /** Only an action, {@code POST .../config/publishingcredentials/list}: the API defines no GET or PUT for it. */
     private static final String PUBLISHING_CREDENTIALS = "publishingcredentials";
     private static final String PUBLISHING_CREDENTIALS_TYPE = NAMESPACE + "/sites/publishingcredentials";
+
+    /** A site's Kudu deployments, which its Kudu host records and serves; ARM serves no API for them here. */
+    private static final String DEPLOYMENT_TYPE = NAMESPACE + "/sites/deployments";
+    /** Kudu's {@code DeployStatus} of a deployment that succeeded. */
+    static final int DEPLOY_SUCCESS = 4;
     private static final String ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
     /**
@@ -135,6 +141,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     private final ArmResourceStore<Map<String, Object>> serverFarms;
     private final ArmResourceStore<Map<String, Object>> siteConfigs;
     private final ArmResourceStore<Map<String, Object>> publishingPolicies;
+    private final ArmResourceStore<Map<String, Object>> deployments;
     /**
      * Held across a site write and its Function App sync, so concurrent PUTs to one site cannot leave the site's
      * {@code linuxFxVersion} and its Function App's runtime from different requests. The store locks each call on its
@@ -145,6 +152,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     private final GlobalNameRegistry names;
     private final FunctionsServiceHandler functionsHandler;
     private final WebSiteRuntimeManager runtime;
+    private final WebSitePackageStore packages;
 
     private final CloudDefaults defaults;
 
@@ -152,8 +160,10 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     public WebArmService(StorageFactory storageFactory, GlobalNameRegistry names,
                          FunctionsServiceHandler functionsHandler,
                          WebSiteRuntimeManager runtime,
+                         WebSitePackageStore packages,
                          CloudDefaults defaults) {
         this.defaults = defaults;
+        this.packages = packages;
         this.sites = ArmResourceStore.create(storageFactory, STORE, SITE_TYPE, documentType(), WebArmService::idOf,
             key -> false);
         this.serverFarms = ArmResourceStore.create(storageFactory, STORE, SERVER_FARM_TYPE, documentType(),
@@ -162,6 +172,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             WebArmService::idOf, key -> false);
         this.publishingPolicies = ArmResourceStore.create(storageFactory, STORE, PUBLISHING_POLICY_TYPE,
             documentType(), WebArmService::idOf, key -> false);
+        this.deployments = ArmResourceStore.create(storageFactory, STORE, DEPLOYMENT_TYPE, documentType(),
+            WebArmService::idOf, key -> false);
         this.names = names;
         this.functionsHandler = functionsHandler;
         this.runtime = runtime;
@@ -274,8 +286,10 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
                     sites.delete(id);
                     siteConfigs.under(id).forEach(config -> siteConfigs.delete(config.id()));
                     publishingPolicies.under(id).forEach(policy -> publishingPolicies.delete(policy.id()));
+                    deployments.under(id).forEach(deployment -> deployments.delete(deployment.id()));
                 }
                 runtime.stop(id);
+                packages.delete(id);
                 yield Response.ok().build();
             }
             default       -> Response.status(405).build();
@@ -330,7 +344,7 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             return WebArmSurface.siteNameTaken(siteName);
         }
         try {
-            syncFunctionApp(siteName, linuxFxVersion);
+            syncFunctionApp(siteName, ArmJson.string(body, "kind", null), linuxFxVersion);
         } catch (IllegalArgumentException e) {
             names.releasePending(cloud(req), CloudSuffix.WEB, siteName, reservation.token());
             return invalidLinuxFxVersion(e);
@@ -377,7 +391,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             return armNotFound("sites/" + id.name());
         }
         try {
-            syncFunctionApp(nameOf(site.get().value()), linuxFxVersion);
+            syncFunctionApp(nameOf(site.get().value()), ArmJson.string(site.get().value(), "kind", null),
+                linuxFxVersion);
         } catch (IllegalArgumentException e) {
             return invalidLinuxFxVersion(e);
         }
@@ -490,17 +505,23 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         if (!"POST".equals(method)) {
             return sites.get(siteId).isPresent() ? Response.status(405).build() : armNotFound("sites/" + siteId.name());
         }
+        return publishingCredentials(siteId, webSuffix)
+            .map(credentials -> Response.ok(credentials).build())
+            .orElseGet(() -> armNotFound("sites/" + siteId.name()));
+    }
+
+    /** The site's publishing credentials document, created on the first read; empty when the site does not exist. */
+    private Optional<Map<String, Object>> publishingCredentials(ArmResourceId siteId, String webSuffix) {
         synchronized (siteWrites) {
             Optional<Stored<Map<String, Object>>> site = sites.get(siteId);
             if (site.isEmpty()) {
-                return armNotFound("sites/" + siteId.name());
+                return Optional.empty();
             }
             String siteName = nameOf(site.get().value());
             ArmResourceId id = siteConfigId(siteId, PUBLISHING_CREDENTIALS);
-            Map<String, Object> credentials = siteConfigs.createOrUpdate(id,
+            return Optional.of(siteConfigs.createOrUpdate(id,
                 existing -> existing.orElseGet(() -> publishingCredentialsDocument(id.id(), siteName, webSuffix)))
-                .stored().value();
-            return Response.ok(credentials).build();
+                .stored().value());
         }
     }
 
@@ -687,14 +708,20 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
     }
 
     /**
-     * Provisions the site's Function App for a code stack ({@code Python|3.12} and the like). A container site
-     * ({@code DOCKER|<image>}) has none: {@link WebSiteHostHandler} runs its image instead.
+     * Provisions the site's Function App for a code stack ({@code Python|3.12} and the like), whatever the site's
+     * {@code kind}: a web app's code stack runs on its hostname too, once a package is deployed through its Kudu host.
+     * A container site ({@code DOCKER|<image>}) has none: {@link WebSiteHostHandler} runs its image instead, and
+     * neither has a web app whose stack no Function App runs ({@code DOTNETCORE|8.0}, {@code PHP|8.3}). A Function
+     * App's stack is still checked, as is the {@code Stack|version} form of every stack.
      */
-    private void syncFunctionApp(String siteName, String linuxFxVersion) {
+    private void syncFunctionApp(String siteName, String kind, String linuxFxVersion) {
         if (linuxFxVersion == null || linuxFxVersion.isBlank() || WebSiteContainer.isContainerSite(linuxFxVersion)) {
             return;
         }
         String runtime = FunctionRuntime.runtimeFromLinuxFxVersion(linuxFxVersion);
+        if (!isFunctionApp(kind) && !FunctionRuntime.isSupported(runtime)) {
+            return;
+        }
         functionsHandler.upsertApp(DEFAULT_FUNCTIONS_ACCOUNT, siteName, runtime, linuxFxVersion, null);
     }
 
@@ -710,9 +737,16 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
                                                     Map<String, Object> requestedProperties,
                                                     Map<String, Object> siteConfig, String webSuffix) {
         Map<String, Object> properties = new LinkedHashMap<>(requestedProperties);
+        String hostName = siteName.toLowerCase(Locale.ROOT) + "." + webSuffix;
+        String scmHostName = siteName.toLowerCase(Locale.ROOT) + ".scm." + webSuffix;
         properties.put("state", "Running");
         properties.putIfAbsent("enabled", true);
         properties.put("defaultHostName", siteName + "." + webSuffix);
+        properties.put("hostNames", List.of(hostName));
+        properties.put("enabledHostNames", List.of(hostName, scmHostName));
+        // Clients find the Kudu host here: azurerm's zip deploy and az webapp deploy take the Repository entry.
+        properties.put("hostNameSslStates", List.of(hostNameSslState(hostName, "Standard"),
+            hostNameSslState(scmHostName, "Repository")));
         properties.put("siteConfig", new LinkedHashMap<>(siteConfig));
 
         Map<String, Object> resource = new LinkedHashMap<>();
@@ -720,7 +754,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         resource.put("name", siteName);
         resource.put("type", SITE_TYPE);
         resource.put("location", location);
-        resource.put("kind", kind != null ? kind : "functionapp,linux");
+        // Azure's kind for a Linux site created without one, as azurerm's linux_web_app creates its sites.
+        resource.put("kind", kind != null ? kind : "app,linux");
         if (identity != null) {
             resource.put("identity", identity);
         }
@@ -729,6 +764,19 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         }
         resource.put("properties", properties);
         return resource;
+    }
+
+    private static Map<String, Object> hostNameSslState(String hostName, String hostType) {
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("name", hostName);
+        state.put("sslState", "Disabled");
+        state.put("hostType", hostType);
+        return state;
+    }
+
+    /** Whether a site of {@code kind} is a Function App: azurerm and az send {@code functionapp,linux} for one. */
+    static boolean isFunctionApp(String kind) {
+        return kind != null && kind.toLowerCase(Locale.ROOT).contains("functionapp");
     }
 
     /** The site as stored, with {@code config} as its whole {@code siteConfig}. */
@@ -938,10 +986,67 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
             connectionStrings.put(name, new HostedSite.ConnectionString(
                 ArmJson.string(connection, "value", ""), ArmJson.string(connection, "type", "Custom")));
         });
+        String activeDeployment = deploymentRecords(id).stream()
+            .filter(record -> record.get("status") instanceof Number status && status.intValue() == DEPLOY_SUCCESS)
+            .map(record -> String.valueOf(record.get("id")))
+            .findFirst()
+            .orElse(null);
         return new HostedSite(id, nameOf(site), String.valueOf(site.get("location")),
             !Boolean.FALSE.equals(properties.get("enabled")), Boolean.TRUE.equals(properties.get("httpsOnly")),
+            isFunctionApp(ArmJson.string(site, "kind", null)),
             ArmJson.string(siteConfig, "linuxFxVersion", null), ArmJson.string(siteConfig, "appCommandLine", null),
-            appSettings, connectionStrings);
+            appSettings, connectionStrings, activeDeployment);
+    }
+
+    // ── Kudu ────────────────────────────────────────────────────────────────
+
+    /**
+     * The {@code $site} user name and password the site's Kudu host accepts in Basic auth, as its publishing
+     * credentials list them, created on the first read; empty when the site does not exist.
+     */
+    Optional<Map.Entry<String, String>> kuduCredentials(ArmResourceId siteId, String webSuffix) {
+        return publishingCredentials(siteId, webSuffix).map(document -> {
+            Map<String, Object> properties = ArmJson.cast(document.get("properties"));
+            return Map.entry(ArmJson.string(properties, "publishingUserName", ""),
+                ArmJson.string(properties, "publishingPassword", ""));
+        });
+    }
+
+    /** Whether the site's {@code scm} policy allows Basic auth to its Kudu host, which it does until set otherwise. */
+    boolean scmBasicAuthAllowed(ArmResourceId siteId) {
+        Map<String, Object> properties = ArmJson.cast(readPublishingPolicy(siteId, "scm").get("properties"));
+        return !Boolean.FALSE.equals(properties.get("allow"));
+    }
+
+    /**
+     * Records a Kudu deployment of the site, replacing the record of the same id; refused, returning false, when the
+     * site no longer exists, so a deployment racing the site's DELETE leaves nothing behind.
+     */
+    boolean putDeployment(ArmResourceId siteId, Map<String, Object> record) {
+        synchronized (siteWrites) {
+            if (sites.get(siteId).isEmpty()) {
+                return false;
+            }
+            ArmResourceId id = ArmResourceId.parse(siteId.id() + "/deployments/" + record.get("id")).orElseThrow();
+            Map<String, Object> resource = new LinkedHashMap<>();
+            resource.put("id", id.id());
+            resource.put("name", String.valueOf(record.get("id")));
+            resource.put("type", DEPLOYMENT_TYPE);
+            resource.put("properties", new LinkedHashMap<>(record));
+            deployments.createOrUpdate(id, existing -> resource);
+            return true;
+        }
+    }
+
+    /** The site's Kudu deployment records, the most recently received first. */
+    List<Map<String, Object>> deploymentRecords(ArmResourceId siteId) {
+        return deployments.under(siteId).stream()
+            .map(stored -> stored.value().get("properties"))
+            .filter(Map.class::isInstance)
+            .<Map<String, Object>>map(ArmJson::cast)
+            .sorted(Comparator.comparing((Map<String, Object> record) ->
+                String.valueOf(record.get("received_time"))).reversed())
+            .toList();
     }
 
     private Map<String, Object> storedProperties(ArmResourceId siteId, String configName) {
@@ -958,6 +1063,8 @@ public class WebArmService implements ArmProviderService, StoreIndexSource, Glob
         serverFarms.clear();
         siteConfigs.clear();
         publishingPolicies.clear();
+        deployments.clear();
+        packages.clear();
         // After the sites are gone: a request that held a site's lock through the sweep then finds no site to start.
         runtime.stopAll();
     }

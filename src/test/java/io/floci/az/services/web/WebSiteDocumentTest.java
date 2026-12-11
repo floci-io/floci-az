@@ -61,7 +61,7 @@ class WebSiteDocumentTest {
 
         putSite(site("nokindsite"), "{\"location\":\"eastus\"}");
         given().when().get(site("nokindsite") + API)
-            .then().statusCode(200).body("kind", equalTo("functionapp,linux"));
+            .then().statusCode(200).body("kind", equalTo("app,linux"));
     }
 
     @Test
