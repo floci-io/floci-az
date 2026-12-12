@@ -418,7 +418,8 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   turns the [access checks](#access-checks) on. A refused anonymous request gets Azure's answer from service
   version 2019-12-12, `401 NoAuthenticationInformation`, whatever its `x-ms-version`; older versions get `409` or
   `404` from Azure. Under an account whose `allowBlobPublicAccess` is `false` it gets `403 AuthorizationFailure`
-  instead. That `401` does not carry the `WWW-Authenticate` bearer challenge yet. Azure's default for a new account
+  instead, as Learn's [Configure anonymous read access](https://learn.microsoft.com/azure/storage/blobs/anonymous-read-access-configure)
+  page gives it (its page on preventing anonymous access says `401`). That `401` does not carry the `WWW-Authenticate` bearer challenge yet. Azure's default for a new account
   (public access off) applies only with that switch and only to ARM accounts; otherwise unset means allowed.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
