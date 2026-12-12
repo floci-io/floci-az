@@ -1,6 +1,5 @@
 package io.floci.az.compat;
 
-import com.azure.core.credential.AccessToken;
 import com.azure.core.http.policy.HttpPipelinePolicy;
 import com.azure.core.http.rest.PagedResponse;
 import com.azure.core.http.rest.Response;
@@ -27,7 +26,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -314,7 +312,7 @@ class DataLakeCompatibilityTest {
         OffsetDateTime expiry = OffsetDateTime.now().plusHours(1);
         DataLakeServiceClient bearerClient = new DataLakeServiceClientBuilder()
                 .endpoint(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
-                .credential(request -> Mono.just(new AccessToken("fake-token", expiry)))
+                .credential(EntraTokens.credential())
                 .addPolicy(dfsHostPolicy())
                 .buildClient();
 
@@ -355,7 +353,7 @@ class DataLakeCompatibilityTest {
         OffsetDateTime expiry = OffsetDateTime.now().plusHours(1);
         DataLakeServiceClient bearerClient = new DataLakeServiceClientBuilder()
                 .endpoint(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
-                .credential(request -> Mono.just(new AccessToken("fake-token", expiry)))
+                .credential(EntraTokens.credential())
                 .addPolicy(dfsHostPolicy())
                 .buildClient();
         UserDelegationKey key = bearerClient.getUserDelegationKey(start, expiry);
@@ -508,7 +506,7 @@ class DataLakeCompatibilityTest {
     void listPathsEnforcesSasListScope() {
         OffsetDateTime start = OffsetDateTime.now().minusMinutes(5);
         OffsetDateTime expiry = OffsetDateTime.now().plusHours(1);
-        DataLakeServiceClient bearerClient = bearerClient(expiry);
+        DataLakeServiceClient bearerClient = bearerClient();
         UserDelegationKey key = bearerClient.getUserDelegationKey(start, expiry);
 
         String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -556,7 +554,7 @@ class DataLakeCompatibilityTest {
     void vendedSasPropertyMapBuildsSdkClientWithoutSharedKey() {
         OffsetDateTime start = OffsetDateTime.now().minusMinutes(5);
         OffsetDateTime expiry = OffsetDateTime.now().plusHours(1);
-        DataLakeServiceClient bearerClient = bearerClient(expiry);
+        DataLakeServiceClient bearerClient = bearerClient();
         UserDelegationKey key = bearerClient.getUserDelegationKey(start, expiry);
 
         String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -599,10 +597,10 @@ class DataLakeCompatibilityTest {
         };
     }
 
-    private static DataLakeServiceClient bearerClient(OffsetDateTime expiry) {
+    private static DataLakeServiceClient bearerClient() {
         return new DataLakeServiceClientBuilder()
                 .endpoint(EmulatorConfig.httpBase().replaceFirst("^http://", "https://"))
-                .credential(request -> Mono.just(new AccessToken("fake-token", expiry)))
+                .credential(EntraTokens.credential())
                 .addPolicy(dfsHostPolicy())
                 .buildClient();
     }

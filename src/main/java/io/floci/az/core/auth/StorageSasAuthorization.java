@@ -20,6 +20,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class StorageSasAuthorization {
@@ -28,11 +29,14 @@ public class StorageSasAuthorization {
 
     private final UserDelegationKeyMaterial keyMaterial;
     private final StorageAccountKeys keys;
+    private final StoredAccessPolicies policies;
 
     @Inject
-    public StorageSasAuthorization(UserDelegationKeyMaterial keyMaterial, StorageAccountKeys keys) {
+    public StorageSasAuthorization(UserDelegationKeyMaterial keyMaterial, StorageAccountKeys keys,
+                                   StoredAccessPolicies policies) {
         this.keyMaterial = keyMaterial;
         this.keys = keys;
+        this.policies = policies;
     }
 
     /** The {@code AuthenticationErrorDetail} of a SAS no key signed: the string the service signed. */
@@ -78,6 +82,62 @@ public class StorageSasAuthorization {
         return authorize(request, container, null, token, Operation.FILTER);
     }
 
+    /**
+     * Whether Delete ({@code d}) breaks a lease with a SAS of {@code version}: from 2017-07-29 on, for a service,
+     * user delegation and account SAS alike (Create a service SAS and Create an account SAS, footnote 1).
+     */
+    public static boolean deleteBreaksLease(String version) {
+        return version != null && version.compareTo("2017-07-29") >= 0;
+    }
+
+    /**
+     * Lease Blob with a SAS: Write ({@code w}) leases a blob, and since version 2017-07-29 Delete ({@code d}) also
+     * breaks one (Create a service SAS, permissions for a blob). Data Lake Lease Path sends an account SAS here too.
+     */
+    public Optional<Response> authorizeLease(
+            AzureRequest request, String container, String path, StorageSasToken token, boolean breakLease) {
+        if (breakLease) {
+            return authorize(request, container, path, token, Operation.LEASE_BREAK);
+        }
+        return authorize(request, container, path, token, Operation.LEASE);
+    }
+
+    /**
+     * The destination of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10
+     * and later) or Write ({@code w}). Learn's Move-AzDataLakeGen2Item renames with a container SAS of {@code rdw}, and
+     * Hadoop ABFS with {@code racwdl}, so the permissions from before Move still rename.
+     */
+    public Optional<Response> authorizeRenameDestination(
+            AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.RENAME_DESTINATION);
+    }
+
+    /**
+     * The source of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10 and
+     * later), or Read ({@code r}) and Delete ({@code d}) together, as Move-AzDataLakeGen2Item's source SAS has them.
+     */
+    public Optional<Response> authorizeRenameSource(
+            AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.RENAME_SOURCE);
+    }
+
+    /**
+     * Whether the SAS is one the service would accept as a credential for this container and path: well formed and
+     * signed by one of the account's keys (or, for a user delegation SAS, by a valid delegation key). Resource,
+     * service and permission checks are left to the operation; {@code parity-overrides.strict-storage-access} runs
+     * this on every Blob request so that an operation with no permission check cannot be reached with a forged SAS.
+     */
+    public Optional<Response> authenticate(AzureRequest request, String container, String path, StorageSasToken token) {
+        if (token.isAccountSas()) {
+            return authenticateAccountSas(request, token);
+        }
+        Optional<StorageSasToken> effective = withStoredPolicy(request, container, token);
+        if (effective.isEmpty()) {
+            return Optional.of(authenticationFailed());
+        }
+        return authenticateServiceSas(request, container, path, token, effective.get());
+    }
+
     private Optional<Response> authorize(
             AzureRequest request,
             String container,
@@ -86,20 +146,65 @@ public class StorageSasAuthorization {
             Operation operation
     ) {
         if (token.isAccountSas()) {
-            return authorizeAccountSas(request, container, path, token, operation);
+            return authorizeAccountSas(request, container, path, token, operation::allowedBy);
         }
-        if (token.resource() == null || token.permissions() == null || token.expiryTime() == null) {
+        Optional<StorageSasToken> effective = withStoredPolicy(request, container, token);
+        if (effective.isEmpty()) {
             return Optional.of(authenticationFailed());
+        }
+        Optional<Response> unauthenticated = authenticateServiceSas(request, container, path, token, effective.get());
+        if (unauthenticated.isPresent()) {
+            return unauthenticated;
+        }
+        if (!resourceCoversPath(request, effective.get(), path)) {
+            return Optional.of(authorizationPermissionMismatch());
+        }
+        if (!operation.allowedBy(effective.get())) {
+            return Optional.of(authorizationPermissionMismatch());
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * A service SAS that names a stored access policy ({@code si}) takes its start, expiry and permissions from the
+     * container's policy. Empty when the container holds no such policy (removing a policy revokes every SAS signed
+     * against it) or when the SAS repeats a field the policy already sets, which Azure refuses too.
+     */
+    private Optional<StorageSasToken> withStoredPolicy(AzureRequest request, String container, StorageSasToken token) {
+        if (token.identifier() == null || token.isUserDelegation()) {
+            return Optional.of(token);
+        }
+        return token.withStoredPolicy(policies.find(request.accountName(), container, token.identifier()));
+    }
+
+    /**
+     * Checks a service SAS: {@code token} is the SAS as the request carries it, which is what its signature covers;
+     * {@code effective} is the same SAS with any stored access policy applied.
+     */
+    private Optional<Response> authenticateServiceSas(
+            AzureRequest request,
+            String container,
+            String path,
+            StorageSasToken token,
+            StorageSasToken effective
+    ) {
+        if (token.isUserDelegation() && token.identifier() != null) {
+            // Learn (Create a user delegation SAS): stored access policies aren't supported for a user delegation
+            // SAS. Learn names no error code; AuthorizationFailure is what Azurite answers.
+            return Optional.of(StorageAccessRefusal.authorizationFailure().toXml());
+        }
+        if (effective.resource() == null) {
+            return Optional.of(authenticationFailed());
+        }
+        Optional<StorageAccessRefusal> outOfTime = StorageAccessRefusal.timeWindowRefusal(effective);
+        if (outOfTime.isPresent()) {
+            return outOfTime.map(StorageAccessRefusal::toXml);
         }
         if (!isSupportedResource(token.resource()) || layoutFor(token.version()) == null
                 || token.delegatedUserTenantId() != null || token.delegatedUserObjectId() != null) {
             return Optional.of(authenticationFailed());
         }
         if (token.isUserDelegation() && !delegationKeyValid(token)) {
-            return Optional.of(authenticationFailed());
-        }
-        if (!token.isUserDelegation() && token.identifier() != null) {
-            // Stored access policies need their own lookup and revocation semantics.
             return Optional.of(authenticationFailed());
         }
         if (!token.isUserDelegation() && "d".equals(token.resource())
@@ -110,12 +215,6 @@ public class StorageSasAuthorization {
         Optional<String> mismatch = signatureMismatch(request, container, path, token);
         if (mismatch.isPresent()) {
             return Optional.of(AuthenticationFailed.xml(mismatch));
-        }
-        if (!resourceCoversPath(request, token, path)) {
-            return Optional.of(authorizationPermissionMismatch());
-        }
-        if (!operation.allowedBy(token)) {
-            return Optional.of(authorizationPermissionMismatch());
         }
         return Optional.empty();
     }
@@ -151,25 +250,47 @@ public class StorageSasAuthorization {
             String container,
             String path,
             StorageSasToken token,
-            Operation operation
+            Predicate<StorageSasToken> allowed
     ) {
+        Optional<Response> unauthenticated = authenticateAccountSas(request, token);
+        if (unauthenticated.isPresent()) {
+            return unauthenticated;
+        }
+        return StorageAccessRefusal.accountScopeRefusal(token, 'b', resourceLevel(container, path), allowed)
+                .map(StorageAccessRefusal::toXml);
+    }
+
+    /** The account SAS resource type ({@code srt}) a request addresses: the service, a container, or an object. */
+    private static char resourceLevel(String container, String path) {
+        if (container == null || container.isBlank()) {
+            return 's';
+        }
+        String normalized = normalizePath(path);
+        if (normalized == null || normalized.isBlank()) {
+            return 'c';
+        }
+        return 'o';
+    }
+
+    /**
+     * An account SAS for an operation with no permission check of its own: the same checks as the other operations,
+     * with the operation's permission being any one of {@code alternatives} (each a set of letters it needs all of).
+     */
+    public Optional<Response> authorizeAccountSas(
+            AzureRequest request, String container, String path, StorageSasToken token, String... alternatives) {
+        return authorizeAccountSas(request, container, path, token, sas -> sas.grantsAnyOf(alternatives));
+    }
+
+    private Optional<Response> authenticateAccountSas(AzureRequest request, StorageSasToken token) {
         if (token.permissions() == null || token.expiryTime() == null) {
+            return Optional.of(authenticationFailed());
+        }
+        if (!token.isValidAt(Instant.now())) {
             return Optional.of(authenticationFailed());
         }
         String stringToSign = token.accountStringToSign(request.accountName());
         if (keys.signer(request.accountName(), stringToSign, token.signature()).isEmpty()) {
             return Optional.of(AuthenticationFailed.xml(Optional.of(signatureMismatch(stringToSign))));
-        }
-        if (token.services().indexOf('b') < 0) {
-            return Optional.of(mismatch("AuthorizationServiceMismatch", "service"));
-        }
-        char level = container == null || container.isBlank() ? 's'
-                : normalizePath(path) == null || normalizePath(path).isBlank() ? 'c' : 'o';
-        if (token.resourceTypes().indexOf(level) < 0) {
-            return Optional.of(mismatch("AuthorizationResourceTypeMismatch", "resource type"));
-        }
-        if (!operation.allowedBy(token)) {
-            return Optional.of(authorizationPermissionMismatch());
         }
         return Optional.empty();
     }
@@ -401,13 +522,6 @@ public class StorageSasAuthorization {
         return AuthenticationFailed.xml(Optional.empty());
     }
 
-    /** One of the SAS error codes: "This request is not authorized to perform this operation using this ...". */
-    private static Response mismatch(String code, String what) {
-        return new AzureErrorResponse(code,
-                "This request is not authorized to perform this operation using this " + what + ".")
-                .toXmlResponse(Response.Status.FORBIDDEN.getStatusCode());
-    }
-
     private static Response authorizationPermissionMismatch() {
         return new AzureErrorResponse("AuthorizationPermissionMismatch",
                 "This request is not authorized to perform this operation using this permission.")
@@ -462,9 +576,38 @@ public class StorageSasAuthorization {
             boolean allowedBy(StorageSasToken token) {
                 return token.hasPermission('f');
             }
+        },
+        LEASE {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasPermission('w');
+            }
+        },
+        LEASE_BREAK {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasPermission('w') || (token.hasPermission('d') && deleteBreaksLease(token.version()));
+            }
+        },
+        RENAME_DESTINATION {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return grantsMove(token) || token.hasPermission('w');
+            }
+        },
+        RENAME_SOURCE {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return grantsMove(token) || (token.hasPermission('r') && token.hasPermission('d'));
+            }
         };
 
         abstract boolean allowedBy(StorageSasToken token);
+
+        /** Move ({@code m}) exists from SAS version 2020-02-10; an older SAS does not grant it. */
+        private static boolean grantsMove(StorageSasToken token) {
+            return token.hasPermission('m') && token.version().compareTo("2020-02-10") >= 0;
+        }
     }
 
     private enum SasLayout {

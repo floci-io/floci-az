@@ -52,7 +52,7 @@ final class BlobBatch {
      * all travel there, and the cancel semantics of the delete are the standalone operation's.
      */
     record SubRequest(int contentId, String container, String blob, Map<String, List<String>> query,
-                      Map<String, String> headers) {
+                      Map<String, String> headers, String rawPath) {
 
         /** Each query parameter's first value, the single-valued view requests carry. */
         Map<String, String> singleQuery() {
@@ -240,8 +240,9 @@ final class BlobBatch {
         if (container != null && !container.equals(targetContainer)) {
             throw invalidInput();
         }
+        String rawPath = uri.getRawPath();
         return new SubRequest(contentId, targetContainer, segments[nameOffset + 1],
-                queryParameters(uri.getRawQuery()), headers);
+                queryParameters(uri.getRawQuery()), headers, rawPath.startsWith("/") ? rawPath.substring(1) : rawPath);
     }
 
     private static Integer contentId(String value) {

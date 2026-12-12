@@ -77,4 +77,21 @@ class BlobLeaseStateTest {
         assertEquals("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", lease.leaseId());
         assertEquals(BlobLease.State.EXPIRED, lease.stateAt(T0.plusSeconds(15)));
     }
+
+    @Test
+    void breakingABreakingLeaseAgainCanShortenTheBreak() {
+        BlobLease breaking = BlobLease.acquire(ID, -1, T0).broken(30, T0);
+        BlobLease shortened = breaking.broken(5, T0.plusSeconds(10));
+        assertEquals(5, shortened.remainingBreakSeconds(T0.plusSeconds(10)));
+        assertEquals(BlobLease.State.BROKEN, shortened.stateAt(T0.plusSeconds(15)));
+        assertEquals(BlobLease.State.BROKEN, breaking.broken(0, T0.plusSeconds(10)).stateAt(T0.plusSeconds(10)));
+    }
+
+    @Test
+    void breakingABreakingLeaseAgainNeverLengthensTheBreak() {
+        BlobLease breaking = BlobLease.acquire(ID, -1, T0).broken(10, T0);
+        BlobLease again = breaking.broken(60, T0.plusSeconds(5));
+        assertEquals(5, again.remainingBreakSeconds(T0.plusSeconds(5)));
+        assertEquals(BlobLease.State.BROKEN, again.stateAt(T0.plusSeconds(10)));
+    }
 }

@@ -231,7 +231,7 @@ public class BlobCompDispatchTest {
      * {@code containerClient.setMetadata()}.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"metadata", "acl", "lease"})
+    @ValueSource(strings = {"rename", "undelete"})
     void unimplementedContainerCompIsNotMistakenForCreateContainer(String comp) {
         given()
                 .when().put("/{account}/{container}?restype=container&comp={comp}",
@@ -239,12 +239,28 @@ public class BlobCompDispatchTest {
                 .then().statusCode(501);
     }
 
+    @Test
+    void setContainerMetadataIsNotMistakenForCreateContainer() {
+        given()
+                .header("x-ms-meta-k", "v")
+                .when().put("/{account}/{container}?restype=container&comp=metadata", ACCOUNT, CONTAINER)
+                .then().statusCode(200);
+        assertBlobIntact();
+    }
+
+    @Test
+    void getContainerMetadataIsNotMistakenForAnotherContainerRead() {
+        given()
+                .when().get("/{account}/{container}?restype=container&comp=metadata", ACCOUNT, CONTAINER)
+                .then().statusCode(200).body(equalTo(""));
+    }
+
     /**
      * GetContainerAccessPolicy used to fall to getContainer and answer 200 with an empty body,
      * which the SDK then failed to deserialise as SignedIdentifiers.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"acl", "metadata"})
+    @ValueSource(strings = {"rename", "undelete"})
     void unimplementedContainerCompOnGetIsNotMistakenForGetContainer(String comp) {
         given()
                 .when().get("/{account}/{container}?restype=container&comp={comp}",

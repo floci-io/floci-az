@@ -1,16 +1,20 @@
 package io.floci.az.services.blob;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
+import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
+import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
@@ -24,6 +28,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+
+import javax.xml.stream.XMLStreamException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -90,6 +96,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
     private static final String USER_METADATA_PREFIX = "UserMeta:";
     private static final String CREATION_TIME_KEY = "CreationTime";
+    /** Container record metadata: the {@code x-ms-blob-public-access} level, absent when the container is private. */
+    private static final String PUBLIC_ACCESS_KEY = "PublicAccess";
+    /** Container record metadata: the stored access policies, as the {@code SignedIdentifiers} document. */
+    static final String SIGNED_IDENTIFIERS_KEY = "SignedIdentifiers";
+    /** The permission letters a container's stored access policy may grant. */
+    private static final String CONTAINER_POLICY_PERMISSIONS = "racwdxyltfmeopi";
     private static final String ACCESS_TIER_KEY = "AccessTier";
     private static final String ACCESS_TIER_CHANGE_TIME_KEY = "AccessTierChangeTime";
     private static final String CUSTOMER_PROVIDED_KEY_SHA256 = "CustomerProvidedKeySha256";
@@ -129,20 +141,28 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final EmulatorConfig config;
     private final Map<String, Boolean> hierarchicalNamespaceOverrides = new ConcurrentHashMap<>();
     private final Map<String, String> accountAccessTiers = new ConcurrentHashMap<>();
+    /** Accounts whose ARM {@code allowBlobPublicAccess} is {@code false}, lowercased: no container there is public. */
+    private final Set<String> publicAccessDisallowedAccounts = ConcurrentHashMap.newKeySet();
 
     private final UserDelegationKeyService userDelegationKeyService;
     private final StorageSasAuthorization sasAuthorization;
     private final DataLakePathOperations dataLakePathOperations;
 
     private final BlobLeaseService leaseService;
+    private final BlobAccessGate accessGate;
+    private final AuthPipeline authPipeline;
     private final BlobEtags etags = new BlobEtags();
 
     @Inject
     public BlobServiceHandler(StorageFactory storageFactory, EmulatorConfig config,
                               UserDelegationKeyService userDelegationKeyService,
                               StorageSasAuthorization sasAuthorization,
-                              BlobLeaseService leaseService) {
+                              BlobLeaseService leaseService,
+                              BlobAccessGate accessGate,
+                              AuthPipeline authPipeline) {
         this.config = config;
+        this.accessGate = accessGate;
+        this.authPipeline = authPipeline;
         this.userDelegationKeyService = userDelegationKeyService;
         this.sasAuthorization = sasAuthorization;
         this.leaseService = leaseService;
@@ -179,9 +199,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         LOGGER.infof("BlobService handling: %s %s", method, path);
 
+        Optional<Response> refusal = accessGate.refusal(request, path,
+                container -> publicAccessLevel(request.accountName(), container),
+                publicAccessAllowed(request.accountName()));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
+        } else if (refusal.isPresent()) {
+            response = refusal.get();
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listContainers(request);
@@ -284,10 +309,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     response = findBlobsByTags(request, containerName);
                 } else if ("POST".equalsIgnoreCase(method) && "batch".equals(comp)) {
                     response = submitBatch(request, containerName);
+                } else if ("acl".equals(comp) && "container".equals(query.get("restype"))) {
+                    response = containerAcl(request, containerName);
+                } else if ("PUT".equalsIgnoreCase(method) && "lease".equals(comp)
+                        && "container".equals(query.get("restype"))) {
+                    response = leaseContainer(request, containerName);
+                } else if ("metadata".equals(comp) && "container".equals(query.get("restype"))) {
+                    response = containerMetadata(request, containerName);
                 } else if (comp != null) {
-                    // Container ops are multiplexed onto the same URL by `comp` (metadata, acl,
-                    // lease, ...). None are implemented. This branch must stay ABOVE the
-                    // restype=container ones: they ignore `comp`, so SetContainerMetadata would
+                    // Container ops are multiplexed onto the same URL by `comp` (rename, undelete, ...);
+                    // the ones not routed above are not implemented. This branch must stay ABOVE the
+                    // restype=container ones: they ignore `comp`, so an unknown container op would
                     // otherwise land in createContainer and answer 409.
                     response = notImplemented();
                 } else if ("PUT".equalsIgnoreCase(method) && "container".equals(query.get("restype"))) {
@@ -553,16 +585,275 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
-        return Response.ok()
+        String leaseKey = BlobLeaseService.containerKey(request.accountName(), containerName);
+        Response leaseFailure = leaseService.validateContainerLeaseId(request, leaseKey);
+        if (leaseFailure != null) {
+            return leaseFailure;
+        }
+        Response.ResponseBuilder builder = Response.ok()
                 .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
                 .header("ETag", effectiveEtag(container.get(), key))
-                // Get Container Properties always reports the lease state, and strict SDK clients
-                // read it unconditionally. Leases are not modelled, so a container is always available.
-                .header("x-ms-lease-state", "available")
-                .header("x-ms-lease-status", "unlocked")
+                .header("x-ms-blob-public-access", container.get().metadata().get(PUBLIC_ACCESS_KEY))
                 .header("x-ms-has-immutability-policy", "false")
-                .header("x-ms-has-legal-hold", "false")
+                .header("x-ms-has-legal-hold", "false");
+        if (!isStrictAnonymous(request)) {
+            addUserMetadataHeaders(builder, container.get().metadata());
+        }
+        // Get Container Properties always reports the lease state, and strict SDK clients read it unconditionally.
+        leaseService.addLeaseHeaders(builder, leaseKey);
+        return builder.build();
+    }
+
+    /**
+     * An anonymous request that {@code strict-storage-access} let through on a container's public access level. Learn's
+     * anonymous access page says such a caller can't read container metadata, so Get Container Properties leaves out
+     * the {@code x-ms-meta-*} headers. Without the switch every request is served as the account owner, as before.
+     */
+    private boolean isStrictAnonymous(AzureRequest request) {
+        if (!config.strictStorageAccess()) {
+            return false;
+        }
+        return request.authContext() != null && request.authContext().type() == AuthType.ANONYMOUS;
+    }
+
+    /**
+     * Lease Container ({@code PUT ?restype=container&comp=lease}): the same acquire, renew, change, release and break
+     * as Lease Blob, on the container's own lease. An active lease guards Delete Container; the other container
+     * operations only check a lease ID they are given. The ETag and Last-Modified of the container are echoed.
+     */
+    private Response leaseContainer(AzureRequest request, String containerName) {
+        String key = nsKey(request.accountName(), containerName);
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> container = readContainer(key);
+            if (container.isEmpty()) {
+                return containerNotFound();
+            }
+            Response conditionFailure = validateContainerDateConditions(request, container.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+            return leaseService.handleLeaseOp(request, BlobLeaseService.containerKey(request.accountName(), containerName),
+                    effectiveEtag(container.get(), key),
+                    RFC1123_DATE_TIME.format(effectiveLastModified(container.get())));
+        });
+    }
+
+    private Response containerAcl(AzureRequest request, String containerName) {
+        String method = request.method();
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            return getContainerAcl(request, containerName, "HEAD".equalsIgnoreCase(method));
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return setContainerAcl(request, containerName);
+        }
+        return notImplemented();
+    }
+
+    /** Get Container ACL: the public access level as a header and the stored access policies as the body. */
+    private Response getContainerAcl(AzureRequest request, String containerName, boolean headOnly) {
+        Response authFailure = refuseAnySas(request);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        String key = nsKey(request.accountName(), containerName);
+        Optional<StoredObject> container = readContainer(key);
+        if (container.isEmpty()) {
+            return containerNotFound();
+        }
+        Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                BlobLeaseService.containerKey(request.accountName(), containerName));
+        if (leaseFailure != null) {
+            return leaseFailure;
+        }
+        Map<String, String> metadata = container.get().metadata();
+        String xml = metadata.getOrDefault(SIGNED_IDENTIFIERS_KEY, SignedIdentifiers.emptyXml());
+        Response.ResponseBuilder builder = headOnly ? Response.ok() : Response.ok(xml, MediaType.APPLICATION_XML);
+        return builder
+                .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
+                .header("ETag", effectiveEtag(container.get(), key))
+                .header("x-ms-blob-public-access", metadata.get(PUBLIC_ACCESS_KEY))
                 .build();
+    }
+
+    /**
+     * Set Container ACL replaces both halves of the container's access policy: the public access level (no
+     * {@code x-ms-blob-public-access} header makes the container private) and the stored access policies (an empty
+     * body removes them all, which revokes every SAS signed against one).
+     */
+    private Response setContainerAcl(AzureRequest request, String containerName) {
+        Response authFailure = refuseAnySas(request);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        List<SignedIdentifiers.SignedIdentifier> identifiers;
+        try {
+            identifiers = SignedIdentifiers.parse(
+                    new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+        } catch (IOException | XMLStreamException | JacksonException e) {
+            LOGGER.debugv("Rejecting container ACL body for {0}: {1}", containerName, e.getMessage());
+            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (!SignedIdentifiers.isValid(identifiers, CONTAINER_POLICY_PERMISSIONS)) {
+            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        Optional<String> level = publicAccessLevelOf(request.headers().getHeaderString("x-ms-blob-public-access"));
+        if (level.isPresent() && !publicAccessAllowed(request.accountName())) {
+            return publicAccessNotPermitted();
+        }
+        String key = nsKey(request.accountName(), containerName);
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> current = readContainer(key);
+            if (current.isEmpty()) {
+                return containerNotFound();
+            }
+            Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                    BlobLeaseService.containerKey(request.accountName(), containerName));
+            if (leaseFailure != null) {
+                return leaseFailure;
+            }
+            Map<String, String> metadata = new HashMap<>(current.get().metadata());
+            metadata.remove(PUBLIC_ACCESS_KEY);
+            metadata.remove(SIGNED_IDENTIFIERS_KEY);
+            level.ifPresent(value -> metadata.put(PUBLIC_ACCESS_KEY, value));
+            if (!identifiers.isEmpty()) {
+                metadata.put(SIGNED_IDENTIFIERS_KEY, SignedIdentifiers.toXml(identifiers));
+            }
+            Instant now = Instant.now();
+            String etag = etags.next();
+            store.put(key, new StoredObject(current.get().key(), current.get().data(), metadata, now, etag));
+            return Response.ok()
+                    .header("Last-Modified", RFC1123_DATE_TIME.format(now))
+                    .header("ETag", etag)
+                    .build();
+        });
+    }
+
+    private Response containerMetadata(AzureRequest request, String containerName) {
+        String method = request.method();
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            return getContainerMetadata(request, containerName);
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return setContainerMetadata(request, containerName);
+        }
+        return notImplemented();
+    }
+
+    /**
+     * Get Container Metadata: the user metadata as {@code x-ms-meta-*} headers with the ETag and Last-Modified, and no
+     * body. A lease ID, when sent, must name the container's active lease.
+     */
+    private Response getContainerMetadata(AzureRequest request, String containerName) {
+        Response authFailure = authorizeAccountSasOnly(request, containerName, false);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        String key = nsKey(request.accountName(), containerName);
+        Optional<StoredObject> container = readContainer(key);
+        if (container.isEmpty()) {
+            return containerNotFound();
+        }
+        Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                BlobLeaseService.containerKey(request.accountName(), containerName));
+        if (leaseFailure != null) {
+            return leaseFailure;
+        }
+        Response.ResponseBuilder builder = Response.ok()
+                .header("Last-Modified", RFC1123_DATE_TIME.format(effectiveLastModified(container.get())))
+                .header("ETag", effectiveEtag(container.get(), key));
+        addUserMetadataHeaders(builder, container.get().metadata());
+        return builder.build();
+    }
+
+    /**
+     * Set Container Metadata replaces all of the container's user metadata with the request's {@code x-ms-meta-*}
+     * headers (none clears it) and gives the container a new ETag and Last-Modified. Of the conditional headers Learn
+     * lists only {@code If-Modified-Since} for it, so the others are not evaluated. A lease ID, when sent, must name
+     * the container's active lease; an active lease does not require one.
+     */
+    private Response setContainerMetadata(AzureRequest request, String containerName) {
+        Response authFailure = authorizeAccountSasOnly(request, containerName, true);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        List<Map.Entry<String, String>> entries = ContainerMetadata.fromHeaders(request);
+        Optional<AzureErrorResponse> invalid = ContainerMetadata.refusal(entries);
+        if (invalid.isPresent()) {
+            return invalid.get().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        String key = nsKey(request.accountName(), containerName);
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> current = readContainer(key);
+            if (current.isEmpty()) {
+                return containerNotFound();
+            }
+            Response conditionFailure = validateIfModifiedSince(request, current.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+            Response leaseFailure = leaseService.validateContainerLeaseId(request,
+                    BlobLeaseService.containerKey(request.accountName(), containerName));
+            if (leaseFailure != null) {
+                return leaseFailure;
+            }
+            Map<String, String> metadata = new HashMap<>(current.get().metadata());
+            replaceUserMetadata(metadata, ContainerMetadata.toMap(entries));
+            Instant now = Instant.now();
+            String etag = etags.next();
+            store.put(key, new StoredObject(current.get().key(), current.get().data(), metadata, now, etag));
+            return Response.ok()
+                    .header("Last-Modified", RFC1123_DATE_TIME.format(now))
+                    .header("ETag", etag)
+                    .build();
+        });
+    }
+
+    /** Swaps the user metadata in a stored record's metadata for {@code userMetadata}, leaving every other key. */
+    private static void replaceUserMetadata(Map<String, String> stored, Map<String, String> userMetadata) {
+        stored.keySet().removeIf(name -> name.startsWith(USER_METADATA_PREFIX));
+        userMetadata.forEach((name, value) -> stored.put(USER_METADATA_PREFIX + name, value));
+    }
+
+    /**
+     * Get and Set Container ACL take no SAS of any kind: Learn's pages for both authorize them with Microsoft Entra ID
+     * or Shared Key only, and the account SAS operation table has no row for them. Azurite answers an account SAS
+     * there with AuthorizationFailure too.
+     */
+    private static Response refuseAnySas(AzureRequest request) {
+        if (storageSas(request).isEmpty()) {
+            return null;
+        }
+        return BlobAccessGate.authorizationFailure();
+    }
+
+    /**
+     * Only the account owner manages a container's metadata, so a service or user delegation SAS grants neither Get
+     * nor Set Container Metadata (Learn: "account SAS only"). An account SAS needs the read or write permission at the
+     * container level ({@code srt=c}).
+     */
+    private Response authorizeAccountSasOnly(AzureRequest request, String containerName, boolean write) {
+        Optional<StorageSasToken> token = storageSas(request);
+        if (token.isEmpty()) {
+            return null;
+        }
+        if (!token.get().isAccountSas()) {
+            return BlobAccessGate.authorizationFailure();
+        }
+        if (write) {
+            return authorizeWrite(request, containerName, null);
+        }
+        return authorizeRead(request, containerName, null);
+    }
+
+    /** Setting a public access level on a container of an account whose {@code allowBlobPublicAccess} is false. */
+    private static Response publicAccessNotPermitted() {
+        return new AzureErrorResponse("PublicAccessNotPermitted", "Public access is not permitted on this storage account.")
+                .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
+    }
+
+    private static Response containerNotFound() {
+        return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
+                .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
     }
 
     private Response createContainer(AzureRequest request, String containerName) {
@@ -570,6 +861,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
+        String publicAccess = request.headers().getHeaderString("x-ms-blob-public-access");
+        if (publicAccessLevelOf(publicAccess).isPresent() && !publicAccessAllowed(request.accountName())) {
+            return publicAccessNotPermitted();
+        }
+        List<Map.Entry<String, String>> entries = ContainerMetadata.fromHeaders(request);
+        Optional<AzureErrorResponse> invalid = ContainerMetadata.refusal(entries);
+        if (invalid.isPresent()) {
+            return invalid.get().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        Map<String, String> userMetadata = ContainerMetadata.toMap(entries);
         String key = nsKey(request.accountName(), containerName);
         // Check-and-create must share the lease monitor, or a create that
         // observed absence can re-put the sentinel after a concurrent deletion
@@ -580,7 +881,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("ContainerAlreadyExists", "The specified container already exists.")
                         .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
             }
-            StoredObject container = newContainerRecord();
+            StoredObject container = newContainerRecord(publicAccess, userMetadata);
             store.put(key, container);
             return Response.status(Response.Status.CREATED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(container.lastModified()))
@@ -594,8 +895,25 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        removeContainer(request.accountName(), containerName);
-        return Response.status(Response.Status.ACCEPTED).build();
+        // The lease check and the sweep are one step under the lease monitor (re-entrant), so no acquire lands
+        // between them.
+        return leaseService.exclusively(() -> {
+            Optional<StoredObject> container = readContainer(nsKey(request.accountName(), containerName));
+            if (container.isEmpty()) {
+                return containerNotFound();
+            }
+            Response conditionFailure = validateContainerDateConditions(request, container.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+            Response leaseFailure = leaseService.validateContainerDelete(request,
+                    BlobLeaseService.containerKey(request.accountName(), containerName));
+            if (leaseFailure != null) {
+                return leaseFailure;
+            }
+            removeContainer(request.accountName(), containerName);
+            return Response.status(Response.Status.ACCEPTED).build();
+        });
     }
 
     /**
@@ -643,27 +961,69 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return store.scan(k -> k.startsWith(keyPrefix));
     }
 
+    /**
+     * {@code If-Modified-Since} and {@code If-Unmodified-Since} on Lease Container and Delete Container, checked
+     * against the container's Last-Modified to the second: {@code 412 ConditionNotMet} when one fails. A date that
+     * does not parse is no condition.
+     */
+    private static Response validateContainerDateConditions(AzureRequest request, StoredObject container) {
+        Instant lastModified = effectiveLastModified(container).truncatedTo(ChronoUnit.SECONDS);
+        Optional<Instant> modifiedSince = httpDate(request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE));
+        if (modifiedSince.isPresent() && !lastModified.isAfter(modifiedSince.get())) {
+            return containerConditionNotMet();
+        }
+        Optional<Instant> unmodifiedSince =
+                httpDate(request.headers().getHeaderString(HttpHeaders.IF_UNMODIFIED_SINCE));
+        if (unmodifiedSince.isPresent() && lastModified.isAfter(unmodifiedSince.get())) {
+            return containerConditionNotMet();
+        }
+        return null;
+    }
+
+    /** {@code If-Modified-Since} alone, for Set Container Metadata: {@code 412 ConditionNotMet} when it fails. */
+    private static Response validateIfModifiedSince(AzureRequest request, StoredObject container) {
+        Instant lastModified = effectiveLastModified(container).truncatedTo(ChronoUnit.SECONDS);
+        Optional<Instant> modifiedSince = httpDate(request.headers().getHeaderString(HttpHeaders.IF_MODIFIED_SINCE));
+        if (modifiedSince.isPresent() && !lastModified.isAfter(modifiedSince.get())) {
+            return containerConditionNotMet();
+        }
+        return null;
+    }
+
+    private static Response containerConditionNotMet() {
+        return new AzureErrorResponse("ConditionNotMet",
+                "The condition specified using HTTP conditional header(s) is not met.")
+                .toXmlResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+    }
+
     /** Whether {@code containerName} exists in {@code accountName}, for the ARM container resource. */
     public boolean containerExists(String accountName, String containerName) {
         return store.get(nsKey(accountName, containerName)).isPresent();
     }
 
+    /** The outcome of a container delete through ARM. */
+    public enum ContainerDeletion { DELETED, NOT_FOUND, LEASED }
+
     /**
-     * Deletes a container and everything in it, as Delete Container does, for the ARM container resource.
-     *
-     * @return {@code false} when there was no such container
+     * Deletes a container and everything in it, as Delete Container does, for the ARM container resource. ARM sends
+     * no lease ID, so a container with an active lease (leased or breaking) is kept.
      */
-    public boolean deleteContainer(String accountName, String containerName) {
-        // The check and the delete are one step under the lease monitor (re-entrant), so of two overlapping
-        // deletes only one finds the container and answers that it removed it.
-        AtomicBoolean removed = new AtomicBoolean();
+    public ContainerDeletion deleteContainer(String accountName, String containerName) {
+        // The checks and the delete are one step under the lease monitor (re-entrant), so of two overlapping
+        // deletes only one finds the container and answers that it removed it, and no acquire lands in between.
+        AtomicReference<ContainerDeletion> outcome = new AtomicReference<>(ContainerDeletion.NOT_FOUND);
         leaseService.exclusively(() -> {
-            if (containerExists(accountName, containerName)) {
-                removeContainer(accountName, containerName);
-                removed.set(true);
+            if (!containerExists(accountName, containerName)) {
+                return;
             }
+            if (leaseService.hasActiveContainerLease(BlobLeaseService.containerKey(accountName, containerName))) {
+                outcome.set(ContainerDeletion.LEASED);
+                return;
+            }
+            removeContainer(accountName, containerName);
+            outcome.set(ContainerDeletion.DELETED);
         });
-        return removed.get();
+        return outcome.get();
     }
 
     private void removeContainer(String accountName, String containerName) {
@@ -691,14 +1051,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         String prefix = request.queryParams().getOrDefault("prefix", "");
         String nsFilter = NS_PREFIX + request.accountName() + "/" + prefix;
+        boolean withMetadata = includes(request.queryParams().get("include"), "metadata");
 
         List<BlobModels.ContainerItem> containers = store.keys().stream()
                 .filter(k -> k.startsWith(nsFilter))
-                .flatMap(k -> readContainer(k).map(container -> new BlobModels.ContainerItem(
-                        k.substring(NS_PREFIX.length() + request.accountName().length() + 1),
-                        new BlobModels.ContainerProperties(
-                                RFC1123_DATE_TIME.format(effectiveLastModified(container)),
-                                effectiveEtag(container, k)))).stream())
+                .flatMap(k -> readContainer(k).map(container -> listedContainer(request.accountName(), k, container,
+                                withMetadata)).stream())
                 .collect(Collectors.toList());
 
         BlobModels.ContainerListResponse response = new BlobModels.ContainerListResponse(
@@ -707,6 +1065,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         );
 
         return Response.ok(XmlUtils.toXml(response)).type(MediaType.APPLICATION_XML).build();
+    }
+
+    /** A listed container, with its user metadata when {@code withMetadata} (List Containers' {@code include=metadata}). */
+    private BlobModels.ContainerItem listedContainer(String accountName, String key, StoredObject container,
+                                                     boolean withMetadata) {
+        String name = key.substring(NS_PREFIX.length() + accountName.length() + 1);
+        BlobLeaseService.LeaseView lease = leaseService.leaseView(BlobLeaseService.containerKey(accountName, name));
+        return new BlobModels.ContainerItem(name, new BlobModels.ContainerProperties(
+                RFC1123_DATE_TIME.format(effectiveLastModified(container)),
+                effectiveEtag(container, key),
+                lease.status(), lease.state(), lease.duration(),
+                container.metadata().get(PUBLIC_ACCESS_KEY)),
+                withMetadata ? userMetadata(container.metadata()) : null);
     }
 
     private Response putBlob(AzureRequest request, String containerName, String blobName) {
@@ -946,7 +1317,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return invalidHeaderValue();
         }
         CopySource copySource = parsedSource.get();
-        Response sourceAccess = authorizeCopySource(request, copySource);
+        boolean fromUrl = "true".equalsIgnoreCase(request.headers().getHeaderString("x-ms-requires-sync"));
+        Response sourceAccess = authorizeCopySource(request, copySource, fromUrl);
         if (sourceAccess != null) {
             return sourceAccess;
         }
@@ -1074,7 +1446,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return CopySourceRead.failed(invalidHeaderValue());
         }
         CopySource copySource = parsedSource.get();
-        Response sourceAccess = authorizeCopySource(request, copySource);
+        Response sourceAccess = authorizeCopySource(request, copySource, true);
         if (sourceAccess != null) {
             return CopySourceRead.failed(sourceAccess);
         }
@@ -1170,24 +1542,81 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * with the source URL's query, in the source's account, and a failed check is answered
      * {@code CannotVerifyCopySource} with the status that read got. That read never passes the SAS verifier, so a
      * SAS outside its start and expiry times is refused here, as that verifier refuses it on a direct read. A source
-     * without a SAS needs no check, since floci-az enforces only SAS tokens and lets every other read through.
+     * without a SAS needs no check by default; with {@code strict-storage-access} see
+     * {@link #authorizeCopySourceWithoutSas}.
+     *
+     * @param fromUrl whether the operation is one of the From URL family, which takes the source's own credential
+     *                in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob does not
      */
-    private Response authorizeCopySource(AzureRequest request, CopySource source) {
+    private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl) {
         Map<String, String> query = source.singleQuery();
         Optional<StorageSasToken> token = StorageSasToken.from(query);
         if (token.isEmpty()) {
-            return null;
+            return authorizeCopySourceWithoutSas(request, source, fromUrl);
         }
         if (!token.get().isValidAt(Instant.now())) {
+            return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+        }
+        if (copySourceProtocolRefused(request, source, token.get())) {
             return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
         }
         String path = source.container() + "/" + source.blob();
         AzureRequest sourceRead = new AzureRequest("GET", source.account(), request.serviceType(), path,
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), query, source.query(), null,
-                request.secure(), request.host(), request.remoteAddress(), path, null, request.authority());
+                request.secure(), request.host(), request.remoteAddress(), path, null, request.authority())
+                .withScope(request.scope());
         return sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get())
                 .map(denied -> cannotVerifyCopySourceSas(denied.getStatus()))
                 .orElse(null);
+    }
+
+    /**
+     * With {@code strict-storage-access}, whether the source's SAS was signed for a protocol ({@code spr}) the source
+     * is not read over: Azure reads the source itself, so an HTTPS-only SAS on an {@code http://} source fails.
+     */
+    private boolean copySourceProtocolRefused(AzureRequest request, CopySource source, StorageSasToken token) {
+        if (!config.strictStorageAccess()) {
+            return false;
+        }
+        return !token.allowsScheme(copySourceScheme(request, source));
+    }
+
+    /**
+     * The scheme the service reads a copy source over, which its SAS's {@code spr} must admit: the source URL's own,
+     * or, for a source given as a path, the scheme of the request that names it.
+     */
+    private static String copySourceScheme(AzureRequest request, CopySource source) {
+        if (source.scheme() != null) {
+            return source.scheme();
+        }
+        return RequestUrls.resolveScheme(request);
+    }
+
+    /**
+     * With {@code strict-storage-access}, a copy source that carries no SAS is read as Azure reads it: by the
+     * destination request's own identity when that is the account key (Shared Key) or a Bearer token and the source
+     * is in the same account, by a Bearer token for the source account in {@code x-ms-copy-source-authorization}
+     * on a From URL operation, else anonymously, which only a source container with a public access level allows.
+     */
+    private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source, boolean fromUrl) {
+        if (!config.strictStorageAccess()) {
+            return null;
+        }
+        if (publicAccessLevel(source.account(), source.container()).isPresent()) {
+            return null;
+        }
+        if (fromUrl && accessGate.acceptsCopySourceBearer(request, source.account())) {
+            return null;
+        }
+        AuthContext auth = request.authContext();
+        boolean sameAccount = source.account().equals(request.accountName());
+        if (sameAccount && auth != null && auth.type() == AuthType.SHARED_KEY && auth.signingKey().isPresent()) {
+            return null;
+        }
+        if (sameAccount && auth != null && auth.type() == AuthType.BEARER) {
+            return null;
+        }
+        return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {
@@ -1307,17 +1736,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("FilesystemNotFound", "The specified filesystem does not exist.")
                         .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
-            store.delete(nsKey);
-            String objectPrefix = request.accountName() + "/" + filesystem + "/";
-            String blockPrefix = BLK_PREFIX + objectPrefix;
-            String appendPrefix = DATALAKE_APPEND_PREFIX + objectPrefix;
-            store.keys().stream()
-                    .filter(key -> key.startsWith(objectPrefix)
-                            || key.startsWith(blockPrefix)
-                            || key.startsWith(appendPrefix))
-                    .toList()
-                    .forEach(store::delete);
-            leaseService.onContainerDeleted(objectPrefix);
+            // Filesystem Delete has no lease header, so an active container lease always refuses it.
+            if (leaseService.hasActiveContainerLease(BlobLeaseService.containerKey(request.accountName(), filesystem))) {
+                return new AzureErrorResponse("LeaseIdMissing", BlobLeaseService.CONTAINER_LEASE_ID_MISSING)
+                        .toDataLakeJsonResponse(Response.Status.PRECONDITION_FAILED.getStatusCode());
+            }
+            removeContainer(request.accountName(), filesystem);
             return Response.status(Response.Status.ACCEPTED).build();
         });
     }
@@ -1652,7 +2076,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response leaseDataLakePath(AzureRequest request, String filesystem, String path) {
-        Response authFailure = authorizeWrite(request, filesystem, path);
+        Response authFailure = authorizeLease(request, filesystem, path);
         if (authFailure != null) {
             return authFailure;
         }
@@ -2173,12 +2597,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return null;
     }
 
-    private static RenameSource parseDataLakeRenameSource(String header) {
+    /**
+     * The filesystem and path an {@code x-ms-rename-source} names, or null when it is malformed: no filesystem or
+     * path, or a path or query (the source's SAS) that does not percent-decode.
+     */
+    static RenameSource parseDataLakeRenameSource(String header) {
         if (header == null || header.isBlank()) {
             return null;
         }
         try {
             int queryStart = header.indexOf('?');
+            if (queryStart >= 0) {
+                CopySource.queryParameters(header.substring(queryStart + 1));
+            }
             String encodedPath = queryStart >= 0 ? header.substring(0, queryStart) : header;
             String decoded = URLDecoder.decode(encodedPath, StandardCharsets.UTF_8);
             while (decoded.startsWith("/")) {
@@ -2217,7 +2648,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return slash < 0 ? null : path.substring(0, slash);
     }
 
-    private record RenameSource(String filesystem, String path) {}
+    record RenameSource(String filesystem, String path) {}
 
     /**
      * ADLS Gen2 Get Path Properties / Get Status.
@@ -3054,15 +3485,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * Runs one sub-request's Blob Delete as the standalone operation, in the batch's account and with the
      * batch's authorization: the sub-request's own headers and query carry its conditions, its
-     * {@code x-ms-delete-snapshots} and its snapshot, exactly as they would on a plain delete.
+     * {@code x-ms-delete-snapshots} and its snapshot, exactly as they would on a plain delete. A sub-request has no
+     * transport of its own: it arrived over the batch's, so its scheme is the batch's, and an
+     * {@code X-Forwarded-Proto} in its own headers is not read.
      */
     private Response batchDelete(AzureRequest request, BlobBatch.SubRequest subRequest) {
         String path = subRequest.container() + "/" + subRequest.blob();
-        AzureRequest subRequestScope = new AzureRequest("DELETE", request.accountName(), request.serviceType(), path,
-                new SyntheticHttpHeaders(subRequest.headers()), InputStream.nullInputStream(),
-                subRequest.singleQuery(), subRequest.query(), request.authContext(), request.secure(),
-                request.host(), request.remoteAddress(), path, null, request.authority());
-        Response deleted = deleteBlob(subRequestScope, subRequest.container(), subRequest.blob());
+        boolean secure = "https".equals(RequestUrls.resolveScheme(request));
+        AzureRequest unauthenticated = new AzureRequest("DELETE", request.accountName(), request.serviceType(), path,
+                new SyntheticHttpHeaders(withoutForwardedProto(subRequest.headers())), InputStream.nullInputStream(),
+                subRequest.singleQuery(), subRequest.query(), null, secure,
+                request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority())
+                .withScope(request.scope());
+        AzureRequest subRequestScope = unauthenticated.withAuthContext(subRequestAuth(request, unauthenticated));
+        Response deleted = subRequestRefusal(subRequestScope, path)
+                .orElseGet(() -> deleteBlob(subRequestScope, subRequest.container(), subRequest.blob()));
         // Each sub-response is a response in its own right, so it carries its own request id, version and
         // date: SDKs read x-ms-request-id per part, not from the batch's envelope. The version is the one
         // the sub-request sent, which is the one that operation ran under.
@@ -3077,6 +3514,49 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             subResponse.header("x-ms-version", version);
         }
         return subResponse.build();
+    }
+
+    /** A sub-request's headers without {@code X-Forwarded-Proto}, which only the batch's own request may carry. */
+    private static Map<String, String> withoutForwardedProto(Map<String, String> headers) {
+        Map<String, String> kept = new LinkedHashMap<>();
+        headers.forEach((name, value) -> {
+            if (!"X-Forwarded-Proto".equalsIgnoreCase(name)) {
+                kept.put(name, value);
+            }
+        });
+        return kept;
+    }
+
+    /**
+     * The credential a sub-request runs with. By default that is the batch's own. With
+     * {@code parity-overrides.strict-storage-access} each sub-request is authenticated on its own, as Azure does: its
+     * own {@code Authorization} header, signed over its own headers and path, or a SAS in its own URL. One that
+     * carries neither runs with the batch's SAS, whose delete permission each sub-request's delete checks.
+     */
+    private AuthContext subRequestAuth(AzureRequest batch, AzureRequest subRequest) {
+        if (!config.strictStorageAccess()) {
+            return batch.authContext();
+        }
+        AuthContext own = authPipeline.resolve(subRequest);
+        if (own.type() == AuthType.ANONYMOUS && batch.authContext() != null
+                && batch.authContext().type() == AuthType.SAS) {
+            return batch.authContext();
+        }
+        return own;
+    }
+
+    /** With {@code strict-storage-access}, the refusal of a sub-request whose own credential does not pass. */
+    private Optional<Response> subRequestRefusal(AzureRequest subRequest, String path) {
+        if (!config.strictStorageAccess()) {
+            return Optional.empty();
+        }
+        AuthContext auth = subRequest.authContext();
+        if (!auth.isValid()) {
+            return Optional.of(AuthenticationFailed.xml(auth.failureDetail()));
+        }
+        return accessGate.refusal(subRequest, path,
+                container -> publicAccessLevel(subRequest.accountName(), container),
+                publicAccessAllowed(subRequest.accountName()));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {
@@ -4340,6 +4820,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .orElse(null);
     }
 
+    /** Data Lake Lease Path takes Lease Blob's SAS permissions: Write, or for a break Write or Delete. */
+    private Response authorizeLease(AzureRequest request, String containerName, String blobName) {
+        boolean breakLease = "break".equalsIgnoreCase(request.headers().getHeaderString("x-ms-lease-action"));
+        return storageSas(request)
+                .flatMap(token -> sasAuthorization.authorizeLease(request, containerName, blobName, token, breakLease))
+                .orElse(null);
+    }
+
     private Response authorizeDelete(AzureRequest request, String containerName, String blobName) {
         return storageSas(request)
                 .flatMap(token -> sasAuthorization.authorizeDelete(
@@ -4462,7 +4950,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * filter uses to send the host here, covers both {@code .dfs.core.windows.net} and emulator hostnames
      * such as {@code {account}.dfs.localhost.floci.io}.
      */
-    private static boolean isDataLakeRequest(AzureRequest request) {
+    static boolean isDataLakeRequest(AzureRequest request) {
         String host = request.host();
         if (host == null || host.isBlank()) {
             return false;
@@ -4487,37 +4975,116 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             leaseService.clear();
             hierarchicalNamespaceOverrides.clear();
             accountAccessTiers.clear();
+            publicAccessDisallowedAccounts.clear();
         });
     }
 
     /**
      * Creates the container when it does not exist, for the ARM container resource. An existing container
-     * keeps its record, so its ETag, Last-Modified and Data Lake properties stay as they are.
+     * keeps its record, so its ETag, Last-Modified and Data Lake properties stay as they are, unless the call
+     * changes its public access level or its metadata.
+     *
+     * @param publicAccess the level to store ({@code blob}, {@code container}, anything else private), or
+     *                     {@code null} to leave an existing container's level as it is
+     * @param userMetadata the user metadata to store in place of the container's, or {@code null} to leave it; the
+     *                     caller has checked it with {@link #containerMetadataRefusal}
      */
-    public ContainerVersion ensureContainer(String accountName, String containerName) {
+    public ContainerVersion ensureContainer(String accountName, String containerName, String publicAccess,
+                                            Map<String, String> userMetadata) {
         String key = nsKey(accountName, containerName);
         AtomicReference<ContainerVersion> version = new AtomicReference<>();
         leaseService.exclusively(() -> {
             Optional<StoredObject> existing = readContainer(key);
-            StoredObject container = existing.orElseGet(this::newContainerRecord);
             if (existing.isEmpty()) {
-                store.put(key, container);
+                StoredObject created = newContainerRecord(publicAccess,
+                        Objects.requireNonNullElse(userMetadata, Map.of()));
+                store.put(key, created);
+                version.set(containerVersion(key, created, true));
+                return;
             }
-            version.set(new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container),
-                    existing.isEmpty()));
+            StoredObject container = withArmProperties(key, existing.get(), publicAccess, userMetadata);
+            version.set(containerVersion(key, container, false));
         });
         return version.get();
     }
 
-    /** The container's ETag and Last-Modified, for the ARM container resource; empty when it does not exist. */
-    public Optional<ContainerVersion> containerVersion(String accountName, String containerName) {
+    /**
+     * Sets an existing container's public access level and metadata, for an ARM container update; empty when there
+     * is no such container. A {@code null} level or metadata leaves that as it is.
+     */
+    public Optional<ContainerVersion> updateContainer(String accountName, String containerName, String publicAccess,
+                                                      Map<String, String> userMetadata) {
         String key = nsKey(accountName, containerName);
-        return readContainer(key).map(container ->
-                new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container), false));
+        AtomicReference<ContainerVersion> version = new AtomicReference<>();
+        leaseService.exclusively(() -> readContainer(key).ifPresent(existing -> version.set(
+                containerVersion(key, withArmProperties(key, existing, publicAccess, userMetadata), false))));
+        return Optional.ofNullable(version.get());
     }
 
-    /** A container's ETag and Last-Modified, and whether the call that answered them created it. */
-    public record ContainerVersion(String etag, Instant lastModified, boolean created) {}
+    /**
+     * Why Azure refuses {@code userMetadata} as a container's metadata, or empty when it takes it: the rules of Set
+     * Container Metadata, for the ARM container's {@code metadata}.
+     */
+    public static Optional<AzureErrorResponse> containerMetadataRefusal(Map<String, String> userMetadata) {
+        return ContainerMetadata.refusal(List.copyOf(userMetadata.entrySet()));
+    }
+
+    /**
+     * The container record with {@code publicAccess} as its level and {@code userMetadata} as its metadata, stored
+     * with a new ETag and Last-Modified when that changes either. Every other piece of the record, the stored access
+     * policies too, stays.
+     */
+    private StoredObject withArmProperties(String key, StoredObject container, String publicAccess,
+                                           Map<String, String> userMetadata) {
+        Map<String, String> metadata = new HashMap<>(container.metadata());
+        if (publicAccess != null) {
+            metadata.remove(PUBLIC_ACCESS_KEY);
+            publicAccessLevelOf(publicAccess).ifPresent(value -> metadata.put(PUBLIC_ACCESS_KEY, value));
+        }
+        if (userMetadata != null) {
+            replaceUserMetadata(metadata, userMetadata);
+        }
+        if (metadata.equals(container.metadata())) {
+            return container;
+        }
+        StoredObject updated = new StoredObject(container.key(), container.data(), metadata, Instant.now(),
+                etags.next());
+        store.put(key, updated);
+        return updated;
+    }
+
+    /** The container's ETag, Last-Modified and level, for the ARM container resource; empty when it does not exist. */
+    public Optional<ContainerVersion> containerVersion(String accountName, String containerName) {
+        String key = nsKey(accountName, containerName);
+        return readContainer(key).map(container -> containerVersion(key, container, false));
+    }
+
+    /** The lease of a container (Lease Container) as the data plane reports it, for the ARM container resource. */
+    public BlobLeaseService.LeaseView containerLease(String accountName, String containerName) {
+        return leaseService.leaseView(BlobLeaseService.containerKey(accountName, containerName));
+    }
+
+    /** Every container of the account by name, in name order, for the ARM container list. */
+    public List<String> containerNames(String accountName) {
+        String prefix = NS_PREFIX + accountName + "/";
+        return store.keys().stream()
+                .filter(k -> k.startsWith(prefix))
+                .map(k -> k.substring(prefix.length()))
+                .sorted()
+                .toList();
+    }
+
+    private ContainerVersion containerVersion(String key, StoredObject container, boolean created) {
+        return new ContainerVersion(effectiveEtag(container, key), effectiveLastModified(container), created,
+                container.metadata().get(PUBLIC_ACCESS_KEY), userMetadata(container.metadata()));
+    }
+
+    /**
+     * A container's ETag and Last-Modified, whether the call that answered them created it, its stored public
+     * access level ({@code blob} or {@code container}, {@code null} when private) and its user metadata.
+     */
+    public record ContainerVersion(String etag, Instant lastModified, boolean created, String publicAccess,
+                                   Map<String, String> metadata) {}
 
     /**
      * Reads a container's record. A record stored without an ETag or Last-Modified gets both once, here, so
@@ -4541,9 +5108,41 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && container.etag() != null && !container.etag().isBlank();
     }
 
-    /** A container's stored record: the ETag and Last-Modified it keeps until the container changes. */
-    private StoredObject newContainerRecord() {
-        return new StoredObject("", new byte[0], Map.of(), Instant.now(), etags.next());
+    /**
+     * A new container's record, with the ETag and Last-Modified it keeps until the container changes, the
+     * {@code x-ms-blob-public-access} level it was created with and its user metadata. Only {@code blob} and
+     * {@code container} are levels; any other value leaves the container private.
+     */
+    private StoredObject newContainerRecord(String publicAccess, Map<String, String> userMetadata) {
+        Map<String, String> metadata = new HashMap<>();
+        publicAccessLevelOf(publicAccess).ifPresent(level -> metadata.put(PUBLIC_ACCESS_KEY, level));
+        replaceUserMetadata(metadata, userMetadata);
+        return new StoredObject("", new byte[0], metadata, Instant.now(), etags.next());
+    }
+
+    /** The level an {@code x-ms-blob-public-access} header names: only {@code blob} and {@code container} are levels. */
+    private static Optional<String> publicAccessLevelOf(String header) {
+        if (header == null) {
+            return Optional.empty();
+        }
+        String level = header.trim().toLowerCase(Locale.ROOT);
+        if (!BlobAccessGate.PUBLIC_ACCESS_LEVELS.contains(level)) {
+            return Optional.empty();
+        }
+        return Optional.of(level);
+    }
+
+    /**
+     * The public access level that lets an anonymous caller in: the container's stored level, or empty when it is
+     * private, does not exist, or its account's {@code allowBlobPublicAccess} is false. That setting overrides every
+     * container of the account but leaves their stored levels as they are.
+     */
+    private Optional<String> publicAccessLevel(String accountName, String containerName) {
+        if (!publicAccessAllowed(accountName)) {
+            return Optional.empty();
+        }
+        return readContainer(nsKey(accountName, containerName))
+                .map(container -> container.metadata().get(PUBLIC_ACCESS_KEY));
     }
 
     /**
@@ -4588,6 +5187,24 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         accountAccessTiers.remove(accountName.toLowerCase(Locale.ROOT));
     }
 
+    /**
+     * The account's ARM {@code allowBlobPublicAccess}, its default applied by the caller: {@code false} turns public
+     * access off. An account with no ARM resource keeps it on.
+     */
+    public void setAllowBlobPublicAccess(String accountName, boolean allowed) {
+        String account = accountName.toLowerCase(Locale.ROOT);
+        if (allowed) {
+            publicAccessDisallowedAccounts.remove(account);
+            return;
+        }
+        publicAccessDisallowedAccounts.add(account);
+    }
+
+    /** Whether a container of this account may have a public access level and serve anonymous reads with it. */
+    public boolean publicAccessAllowed(String accountName) {
+        return !publicAccessDisallowedAccounts.contains(accountName.toLowerCase(Locale.ROOT));
+    }
+
     private String accountAccessTier(String accountName) {
         return accountAccessTiers.getOrDefault(accountName.toLowerCase(Locale.ROOT), "Hot");
     }
@@ -4597,7 +5214,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 config.services().blob().hierarchicalNamespaceAccounts().contains(accountName));
     }
 
-    private static String nsKey(String accountName, String containerName) {
+    static String nsKey(String accountName, String containerName) {
         return NS_PREFIX + accountName + "/" + containerName;
     }
 

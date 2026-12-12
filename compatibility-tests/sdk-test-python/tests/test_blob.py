@@ -122,6 +122,25 @@ def test_blob_metadata_round_trip(blob_service_client):
     blob_service_client.delete_container(container_name)
 
 
+def test_container_metadata_round_trip(blob_service_client):
+    container_name = make_container_name()
+    container = blob_service_client.create_container(container_name, metadata={"owner": "compat"})
+    try:
+        assert container.get_container_properties().metadata == {"owner": "compat"}
+
+        container.set_container_metadata({"owner": "updated", "purpose": "container-parity"})
+        assert container.get_container_properties().metadata == {"owner": "updated", "purpose": "container-parity"}
+
+        listed = list(blob_service_client.list_containers(name_starts_with=container_name, include_metadata=True))
+        assert len(listed) == 1
+        assert listed[0].metadata == {"owner": "updated", "purpose": "container-parity"}
+
+        container.set_container_metadata({})
+        assert container.get_container_properties().metadata == {}
+    finally:
+        blob_service_client.delete_container(container_name)
+
+
 def test_blob_range_download(blob_service_client):
     container_name = make_container_name()
     blob_service_client.create_container(container_name)

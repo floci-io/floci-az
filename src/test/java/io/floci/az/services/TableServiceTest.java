@@ -171,6 +171,19 @@ public class TableServiceTest {
     }
 
     @Test
+    void aBadEntityOnAMissingTableIsStillTableNotFound() {
+        insertEntity("NeverCreated", "{\"PartitionKey\":\"p\"}")
+            .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+        insertEntity("NeverCreated", "not json")
+            .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+        given()
+            .contentType("application/json")
+            .body("not json")
+            .when().put("/{account}/NeverCreated(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+    }
+
+    @Test
     void entityOperationsOnMissingTableReturnTableNotFound() {
         insertEntity("NeverCreated", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
             .then()
@@ -760,6 +773,29 @@ public class TableServiceTest {
             .then().statusCode(404).header("x-ms-error-code", "ResourceNotFound");
     }
 
+    @Test
+    void aTableWhoseNameStartsWithTablesIsAnOrdinaryTable() {
+        createTable("TablesArchive");
+        insertEntity("TablesArchive", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        given()
+            .when().get("/{account}/TablesArchive()", ACCOUNT)
+            .then().statusCode(200).body("value.RowKey", hasItem("r"));
+        given()
+            .when().get("/{account}/TablesArchive(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(200).body("v", equalTo(1));
+        given()
+            .header("If-Match", "*")
+            .when().delete("/{account}/TablesArchive(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+        given()
+            .when().get("/{account}/TablesArchive()", ACCOUNT)
+            .then().statusCode(200).body("value", hasSize(0));
+        given()
+            .when().delete("/{account}/Tables('TablesArchive')", ACCOUNT)
+            .then().statusCode(204);
+    }
+
     private static void createTable(String name) {
         given()
             .contentType("application/json")
@@ -781,6 +817,21 @@ public class TableServiceTest {
             + method + " http://localhost/" + ACCOUNT + "/" + path + " HTTP/1.1\r\n"
             + "Content-Type: application/json\r\n\r\n"
             + entityJson + "\r\n";
+    }
+
+    @Test
+    void aServiceSasWithABadSignatureIsStillServedByDefault() {
+        createTable("junksas");
+        String inAnHour = Instant.now().plusSeconds(3600).toString();
+
+        // Read only, for another table and signed with nothing: strict-storage-access would refuse all three.
+        given()
+            .queryParam("sv", "2022-11-02").queryParam("tn", "othertable").queryParam("sp", "r")
+            .queryParam("se", inAnHour).queryParam("sig", "c2lnbmF0dXJl")
+            .contentType("application/json")
+            .body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
+            .when().post("/{account}/{table}", ACCOUNT, "junksas")
+            .then().statusCode(201);
     }
 
     @Test

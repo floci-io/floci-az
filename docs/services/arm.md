@@ -107,6 +107,20 @@ what it names onto the account: `tags`, `sku`, `kind` and the properties `Storag
 a client change, such as `minimumTlsVersion`, `networkAcls` or `encryption`. The rest of the account is
 kept. `identity`, `zones` and `placement` are not modelled, on a `PUT` or a `PATCH`.
 
+A blob container under the account (`.../storageAccounts/{name}/blobServices/default/containers/{container}`,
+`PUT`, `PATCH`, `GET`, `DELETE`, and `GET` of the collection to list them) is the data-plane container itself. Its
+`properties.publicAccess` (`None`, `Blob`, `Container`) is the container's public access level, so a level set
+here shows in the Blob data plane and the other way round. An account with `allowBlobPublicAccess: false` refuses
+`Blob` and `Container` with `409 PublicAccessNotPermitted` (see [Blob access checks](blob.md#access-checks)). A
+`DELETE` of a container whose lease is active (leased or breaking) is refused with `409 LeaseIdMissing` and
+keeps the container; Microsoft documents the message for this case but not the status, so the 409 is a guess.
+The resource reports the container's lease as `leaseStatus` (`Locked`, `Unlocked`), `leaseState` (`Available`,
+`Leased`, `Expired`, `Breaking`, `Broken`) and, while leased, `leaseDuration` (`Fixed`, `Infinite`). Its
+`properties.metadata` is the container's data-plane metadata: a `PUT` or `PATCH` that sends it replaces it, one
+without it leaves it. With `parity-overrides.strict-storage-access` an account that leaves
+`allowBlobPublicAccess` unset answers it as `false`, and deleting an account that disallows public access first
+makes each of its containers private.
+
 ## Quickstart
 
 Point Terraform at the emulator with a minimal `azurerm` provider block (see the
@@ -153,6 +167,7 @@ floci-az:
   #   strict-search-keys: true       # default: on from strict
   #   strict-storage-keys: true      # default: on from strict
   #   strict-diagnostic-settings: true # default: on from strict
+  #   strict-storage-access: true    # default: on from strict
   cloud:
     default: AzureCloud
   services:
@@ -179,6 +194,7 @@ floci-az:
 | `parity-overrides.strict-search-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_SEARCH_KEYS` | on from `strict` | The Azure AI Search data plane serves declared services only, and an `api-key` must be one of the service's admin keys; see [Azure AI Search](search.md#authentication) |
 | `parity-overrides.strict-storage-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | on from `strict` | Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS request none of the account's current keys signed, and a Shared Key request dated more than 15 minutes ago, and Queue and Table a SAS outside its start and expiry time, with `403 AuthenticationFailed`; see [Account keys](blob.md#account-keys) |
 | `parity-overrides.strict-diagnostic-settings` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_DIAGNOSTIC_SETTINGS` | on from `strict` | A diagnostic setting is refused as Azure refuses it: a category the scope does not offer, retention, or a data sink reused for the same category; see [Diagnostic settings](monitor.md#diagnostic-settings) |
+| `parity-overrides.strict-storage-access` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` | on from `strict` | Blob, Queue and Table refuse a request without a credential they accept: anonymous requests (Blob `401 NoAuthenticationInformation`, or `403 AuthorizationFailure` under an account that disallows public access, and Blob serves those the container's public access level allows; Table `403 AuthorizationFailure`; Queue `403 AuthenticationFailed` as Azurite answers it), a Shared Key or account SAS no current key signed and a service SAS whose signature does not match (`403 AuthenticationFailed`), and a Bearer token the emulator's Entra did not issue for storage (`401 InvalidAuthenticationInfo`); see Access checks in [Blob](blob.md#access-checks), [Queue](queue.md#access-checks) and [Table](table.md#access-checks) |
 | `cloud.default` | `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | The cloud of the default tenant and of a tenant that names none: `AzureCloud`, `AzureUSGovernment` or `AzureChinaCloud`. An unknown name fails startup. Today it changes which cloud tenants and request scopes resolve to and the default location of a new group; endpoints, token issuers, DNS suffixes and TLS names stay the public cloud's, and a startup warning says so |
 | `cloud.<name>.default-location` | `FLOCI_AZ_CLOUD_<NAME>_DEFAULT_LOCATION` | the cloud's first catalog location | The location a resource or group of that cloud gets when its request names none; see [Resource locations](#resource-locations) |
 | `tenants[n].*` | `FLOCI_AZ_TENANTS_<n>__ID`, `..._DISPLAY_NAME`, `..._DEFAULT_DOMAIN`, `..._CLOUD` | none | Extra tenants; see below |
@@ -283,7 +299,7 @@ can also be set alone to opt in piecemeal:
 |---|---|
 | `compat` (default) | Nothing a client could rely on: unknown subscriptions are registered internally on first use but not listed, ids are echoed as sent, and resource groups answer as they always have (every PUT `201`, `DELETE` `200` without cascade) |
 | `azure` | Azure's answers for the requests Azure accepts. Every parity override on: `subscription-listing`, `resource-group-semantics`, `resource-group-delete`, `location-normalize`, `tenant-scoping` |
-| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings` |
+| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings`, `strict-storage-access` |
 
 `auth.mode` plays no part in any of this. The startup banner prints `parity: <level>` followed by every
 override set to a value its level would not give it. At the default level the line also names the
@@ -607,5 +623,6 @@ servers is not publicly documented either; `409` is the likeliest.
   under it behind (they still appear in `GET .../resources`, so Terraform's
   `prevent_deletion_if_contains_resources` works). `resource-group-delete` turns the cascade on.
 - **Shared Key / ARM auth is accepted but not verified by default**: any bearer token or Shared Key is
-  honored, consistent with the rest of the emulator's permissive dev auth. `strict-tokens` and
-  `strict-storage-keys` turn the checks on.
+  honored, consistent with the rest of the emulator's permissive dev auth. `strict-tokens` turns the ARM check
+  on, and `strict-storage-keys` and `strict-storage-access` the Blob, Queue and Table checks; the other data
+  planes keep accepting any Bearer token.

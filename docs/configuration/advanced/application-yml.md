@@ -25,6 +25,8 @@ floci-az:
   #   resource-group-semantics: true # default: on from azure
   #   resource-group-delete: true  # default: on from azure
   #   strict-resource-groups: true # default: on from strict
+  #   strict-storage-keys: true    # default: on from strict
+  #   strict-storage-access: true  # default: on from strict
 
   # Cloud of the default tenant: AzureCloud | AzureUSGovernment | AzureChinaCloud
   cloud:
@@ -150,13 +152,15 @@ floci-az:
 | Environment Variable | Default | Description |
 |---|---|---|
 | `FLOCI_AZ_PORT` | `4577` | Listening port |
-| `FLOCI_AZ_AUTH_MODE` | `dev` | Not enforced yet: every value behaves like `dev` and accepts any credentials |
+| `FLOCI_AZ_AUTH_MODE` | `dev` | Not enforced yet: every value behaves like `dev`. Storage credentials are checked by the `strict-storage-keys` and `strict-storage-access` overrides instead; see the note below |
 | `FLOCI_AZ_PARITY` | `compat` | Azure parity level: `compat`, `azure` or `strict`; the default for every `parity-overrides` key |
 | `FLOCI_AZ_PARITY_OVERRIDES_SUBSCRIPTION_LISTING` | _(on from `azure`)_ | List subscriptions registered on first use, and echo the directory's subscription id |
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_SUBSCRIPTIONS` | _(on from `strict`)_ | Refuse unknown subscriptions with `404 SubscriptionNotFound` |
 | `FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_SEMANTICS` | _(on from `azure`)_ | Resource-group re-PUT answers `200`, a resource PUT creates a missing group, and groups persist in the directory store |
 | `FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE` | _(on from `azure`)_ | Resource-group `DELETE` is a `202` long-running operation that deletes every resource in the group; a write into a group being deleted is `409`, and `/resources` also lists Monitor, Event Grid and Email resources |
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_RESOURCE_GROUPS` | _(on from `strict`)_ | Refuse a request for a resource under a missing group with `404 ResourceGroupNotFound`; groups persist in the directory store |
+| `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | _(on from `strict`)_ | Refuse a Shared Key, Shared Key Lite or account SAS no current account key signed, and on Queue and Table a SAS outside its start and expiry time |
+| `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` | _(on from `strict`)_ | Blob, Queue and Table refuse anonymous requests (Blob serves what the container's public access level allows) and check every SAS and Bearer token |
 | `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | Cloud of the default tenant. Endpoints, issuers and DNS suffixes stay the public cloud's for now |
 | `FLOCI_AZ_STORAGE_MODE` | `memory` | Global storage mode |
 | `FLOCI_AZ_STORAGE_PATH` | `/app/data` | Persistence directory |
@@ -189,9 +193,13 @@ floci-az:
 | `FLOCI_AZ_DOCKER_RESOURCE_NAMESPACE` | _(unset)_ | Namespace inserted into the name of every container and volume floci-az creates (`floci-az-<ns>-...`) and added as the `floci_namespace` label, so parallel emulator instances on one Docker host don't collide |
 
 `auth.mode` is not read by any service today. Setting it to `strict` does not turn on Shared Key
-signature validation: `parity-overrides.strict-storage-keys` does. Every SAS the Blob service serves
-is validated against the account's keys whatever either setting says
-([Account keys](../../services/blob.md#account-keys)).
+signature validation: `parity-overrides.strict-storage-keys` does. A Blob operation that checks a SAS's
+permissions also checks its signature against the account's keys, whatever either setting says
+([Account keys](../../services/blob.md#account-keys)); the others, such as Get and Set Blob Service
+Properties, check a service or user delegation SAS only with `parity-overrides.strict-storage-access`. Refusing anonymous Blob, Queue and Table requests,
+and checking a SAS or Bearer token on every one of their operations, is
+`parity-overrides.strict-storage-access` (Access checks in [Blob](../../services/blob.md#access-checks),
+[Queue](../../services/queue.md#access-checks) and [Table](../../services/table.md#access-checks)).
 
 An account's `key1` is configured per account (independent of `auth.mode`); its `key2` is random:
 
