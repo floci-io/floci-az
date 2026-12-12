@@ -28,7 +28,8 @@ import java.util.function.Function;
  * {@code parity-overrides.strict-storage-access} for the Blob data plane: the credential check Azure makes before
  * any operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
- * anonymously when the container's public access level allows the read. Permission checks of a SAS stay with each
+ * anonymously when the container's public access level allows the read (on the Data Lake host that includes the
+ * filesystem-level reads at level {@code container}, never {@code checkAccess}). Permission checks of a SAS stay with each
  * operation; this gate also checks the few operations that have none of their own: service properties, Lease
  * Container, Lease Blob and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a service or
  * user delegation SAS, and a Blob Batch parent request for any SAS. A SAS's signed protocol ({@code spr}) is checked
@@ -364,7 +365,9 @@ public class BlobAccessGate {
 
     /**
      * Azure lets an anonymous caller read a blob in a container whose level is {@code blob} or {@code container},
-     * and read the container's properties or list its blobs only at {@code container}. Everything else, including
+     * and read the container's properties or list its blobs only at {@code container}. On the Data Lake host the
+     * filesystem-level reads of {@link #isAnonymousDataLakeContainerRead} are open at {@code container} too, and
+     * {@code checkAccess} is always refused. Everything else, including
      * any write and a blob's sub-resources ({@code comp}) other than its metadata and committed block list, is
      * refused with {@code refused}.
      */
@@ -388,7 +391,13 @@ public class BlobAccessGate {
         if (blob != null) {
             return anonymousBlobReadRefusal(query, refused);
         }
-        if (!"container".equals(level.get()) || !"container".equals(query.get("restype"))) {
+        if (!"container".equals(level.get())) {
+            return Optional.of(refused);
+        }
+        if (isAnonymousDataLakeContainerRead(request)) {
+            return Optional.empty();
+        }
+        if (!"container".equals(query.get("restype"))) {
             return Optional.of(refused);
         }
         String comp = query.get("comp");
@@ -404,7 +413,38 @@ public class BlobAccessGate {
      * anonymously.
      */
     static boolean isDataLakeCheckAccess(AzureRequest request) {
-        return BlobServiceHandler.isDataLakeRequest(request) && "checkAccess".equals(request.queryParams().get("action"));
+        return BlobServiceHandler.isDataLakeRequest(request)
+                && "checkAccess".equals(request.queryParams().get("action"));
+    }
+
+    /**
+     * The filesystem-level reads Azure served anonymously at public access level {@code container} on the Data Lake
+     * host when probed on 2026-12-12: Path - List ({@code GET ?resource=filesystem}), Filesystem - Get Properties
+     * ({@code HEAD ?resource=filesystem}) and the root path's reads ({@code HEAD /{filesystem}/}, with
+     * {@code action=getAccessControl} or {@code getStatus}). The root path's plain status read is inferred from the
+     * root {@code getAccessControl} and the sub-path status reads. Level {@code blob} was not probed and stays
+     * closed. The caller has already limited the method to {@code GET} and {@code HEAD}.
+     */
+    static boolean isAnonymousDataLakeContainerRead(AzureRequest request) {
+        if (!BlobServiceHandler.isDataLakeRequest(request)) {
+            return false;
+        }
+        Map<String, String> query = request.queryParams();
+        if (query.get("comp") != null) {
+            return false;
+        }
+        String action = query.get("action");
+        String resource = query.get("resource");
+        if ("filesystem".equals(resource)) {
+            return action == null;
+        }
+        if (resource != null) {
+            return false;
+        }
+        if (!"HEAD".equalsIgnoreCase(request.method())) {
+            return false;
+        }
+        return action == null || "getStatus".equals(action) || "getAccessControl".equals(action);
     }
 
     /**

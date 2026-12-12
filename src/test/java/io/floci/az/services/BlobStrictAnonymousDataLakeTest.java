@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import static io.floci.az.testing.StorageSigning.ACCOUNT;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.notNullValue;
 
 /**
@@ -59,5 +60,35 @@ class BlobStrictAnonymousDataLakeTest {
     @Test
     void checkAccessOnTheBlobHostIsStillAPlainPropertiesRead() {
         given().head("/" + ACCOUNT + "/" + BLOB_LEVEL + "/a.txt?action=checkAccess").then().statusCode(200);
+    }
+
+    @Test
+    void anAnonymousCallerListsPathsAndReadsTheFilesystemAtContainerLevel() {
+        given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "?resource=filesystem&recursive=false")
+                .then().statusCode(200).body(containsString("a.txt"));
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "?resource=filesystem").then().statusCode(200);
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/?action=getAccessControl")
+                .then().statusCode(200).header("x-ms-acl", notNullValue());
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/?action=getStatus").then().statusCode(200);
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/").then().statusCode(200);
+    }
+
+    @Test
+    void theFilesystemStaysClosedToAnAnonymousCallerAtBlobLevel() {
+        given().header("Host", DFS_HOST).get("/" + BLOB_LEVEL + "?resource=filesystem&recursive=false")
+                .then().statusCode(401);
+        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "?resource=filesystem").then().statusCode(401);
+        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/?action=getAccessControl").then().statusCode(401);
+    }
+
+    @Test
+    void onlyTheKnownFilesystemReadsAreOpenAtContainerLevel() {
+        given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "?resource=filesystem&comp=list")
+                .then().statusCode(401);
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "?resource=filesystem&action=getAccessControl")
+                .then().statusCode(401);
+        given().header("Host", DFS_HOST).put("/" + CONTAINER_LEVEL + "/new-dir?resource=directory")
+                .then().statusCode(401);
+        given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "/?action=getAccessControl").then().statusCode(401);
     }
 }

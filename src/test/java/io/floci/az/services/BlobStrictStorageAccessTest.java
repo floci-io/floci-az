@@ -985,6 +985,8 @@ class BlobStrictStorageAccessTest {
                 .header("x-ms-error-code", "AuthorizationFailure");
         given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
         given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .get("/no-pub?resource=filesystem&recursive=false").then().statusCode(403);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
                 .put("/" + ACCOUNT + "/no-pub/b.txt").then().statusCode(403)
                 .header("x-ms-error-code", "AuthorizationFailure");
