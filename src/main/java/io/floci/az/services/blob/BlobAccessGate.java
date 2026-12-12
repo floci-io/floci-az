@@ -29,7 +29,9 @@ import java.util.function.Function;
  * any operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
  * anonymously when the container's public access level allows the read (on the Data Lake host that includes the
- * filesystem-level reads at level {@code container}, never {@code checkAccess}). Permission checks of a SAS stay
+ * root path's status and access control at both public levels and the filesystem-level reads at level
+ * {@code container}, probed on 2026-12-12; never {@code checkAccess} or the root's plain HEAD, which Azure rejects
+ * with 400 InvalidUri, floci-io/floci-az#955). Permission checks of a SAS stay
  * with each operation; this gate also checks the few operations that have none of their own: service properties,
  * Lease Container, Lease Blob and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a
  * service or user delegation SAS, and a Blob Batch parent request for any SAS. A SAS's signed protocol
@@ -366,8 +368,11 @@ public class BlobAccessGate {
     /**
      * Azure lets an anonymous caller read a blob in a container whose level is {@code blob} or {@code container},
      * and read the container's properties or list its blobs only at {@code container}. On the Data Lake host the
-     * filesystem-level reads of {@link #isAnonymousDataLakeContainerRead} are open at {@code container} too, and
-     * {@code checkAccess} is always refused. Everything else, including
+     * root path's {@code getStatus} and {@code getAccessControl} ({@link #isAnonymousDataLakeRootRead}) are open at
+     * both levels, the filesystem-level reads of {@link #isAnonymousDataLakeFilesystemRead} at {@code container}
+     * only, and {@code checkAccess} is always refused, as is the root's plain HEAD, which Azure answers with
+     * 400 InvalidUri (floci-io/floci-az#955) and the gate cannot produce. All of these answers were probed at both
+     * levels on 2026-12-12. Everything else, including
      * any write and a blob's sub-resources ({@code comp}) other than its metadata and committed block list, is
      * refused with {@code refused}.
      */
@@ -391,10 +396,13 @@ public class BlobAccessGate {
         if (blob != null) {
             return anonymousBlobReadRefusal(query, refused);
         }
+        if (isAnonymousDataLakeRootRead(request)) {
+            return Optional.empty();
+        }
         if (!"container".equals(level.get())) {
             return Optional.of(refused);
         }
-        if (isAnonymousDataLakeContainerRead(request)) {
+        if (isAnonymousDataLakeFilesystemRead(request)) {
             return Optional.empty();
         }
         if (!"container".equals(query.get("restype"))) {
@@ -419,13 +427,12 @@ public class BlobAccessGate {
 
     /**
      * The filesystem-level reads an anonymous caller makes at public access level {@code container} on the Data Lake
-     * host. Probed against Azure on 2026-12-12: Path - List ({@code GET ?resource=filesystem}), Filesystem - Get
-     * Properties ({@code HEAD ?resource=filesystem}) and the root path's {@code action=getAccessControl}. Inferred
-     * from those and the sub-path status reads: the root path's {@code getStatus} and its plain status read
-     * ({@code HEAD /{filesystem}/}). Level {@code blob} was not probed and stays closed. The caller has already
-     * limited the method to {@code GET} and {@code HEAD}.
+     * host: Path - List ({@code GET ?resource=filesystem}) and Filesystem - Get Properties
+     * ({@code HEAD ?resource=filesystem}), with no {@code action}. Probed against Azure on 2026-12-12 at both
+     * levels: served at {@code container}, refused with 401 at {@code blob}. The caller has already limited the
+     * method to {@code GET} and {@code HEAD}.
      */
-    static boolean isAnonymousDataLakeContainerRead(AzureRequest request) {
+    static boolean isAnonymousDataLakeFilesystemRead(AzureRequest request) {
         if (!BlobServiceHandler.isDataLakeRequest(request)) {
             return false;
         }
@@ -433,18 +440,36 @@ public class BlobAccessGate {
         if (query.get("comp") != null) {
             return false;
         }
-        String action = query.get("action");
-        String resource = query.get("resource");
-        if ("filesystem".equals(resource)) {
-            return action == null;
+        if (query.get("action") != null) {
+            return false;
         }
-        if (resource != null) {
+        return "filesystem".equals(query.get("resource"));
+    }
+
+    /**
+     * The root path's status reads an anonymous caller makes on the Data Lake host at public access level
+     * {@code blob} or {@code container}: {@code HEAD /{filesystem}/?action=getStatus} and
+     * {@code ?action=getAccessControl}. Probed against Azure on 2026-12-12 at both levels: 200 at both. The root's
+     * plain {@code HEAD /{filesystem}/} is not one of them: Azure answers it with 400 InvalidUri at both levels
+     * (floci-io/floci-az#955), which the gate cannot produce, so it is refused. The caller has already limited the
+     * method to {@code GET} and {@code HEAD}.
+     */
+    static boolean isAnonymousDataLakeRootRead(AzureRequest request) {
+        if (!BlobServiceHandler.isDataLakeRequest(request)) {
+            return false;
+        }
+        Map<String, String> query = request.queryParams();
+        if (query.get("comp") != null) {
+            return false;
+        }
+        if (query.get("resource") != null) {
             return false;
         }
         if (!"HEAD".equalsIgnoreCase(request.method())) {
             return false;
         }
-        return action == null || "getStatus".equals(action) || "getAccessControl".equals(action);
+        String action = query.get("action");
+        return "getStatus".equals(action) || "getAccessControl".equals(action);
     }
 
     /**

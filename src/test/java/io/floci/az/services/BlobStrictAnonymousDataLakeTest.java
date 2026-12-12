@@ -13,11 +13,13 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.notNullValue;
 
 /**
- * {@code parity-overrides.strict-storage-access} on the Data Lake host. Probed against a public
- * hierarchical-namespace account on 2026-12-12, at level {@code container} only: Azure refuses an anonymous
- * {@code checkAccess} on a public path, serves {@code getAccessControl} and a sub-path's {@code getStatus}, and
- * serves List Paths and the filesystem HEAD. The rows at level {@code blob}, the root plain status read and the
- * refusal of the other filesystem requests are emulator choices that were not probed.
+ * {@code parity-overrides.strict-storage-access} on the Data Lake host. Probed against public
+ * hierarchical-namespace accounts on 2026-12-12, at levels {@code blob} and {@code container}: Azure refuses an
+ * anonymous {@code checkAccess} on a public path and on the root, serves {@code getAccessControl} and
+ * {@code getStatus} on a path and on the root at both levels, serves List Paths and the filesystem HEAD at
+ * {@code container} only, and answers the root plain HEAD with 400 InvalidUri at both levels (floci-io/floci-az#955),
+ * which the gate cannot produce, so it refuses it. The refusal of the other filesystem requests is an emulator
+ * choice that was not probed.
  */
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
@@ -69,18 +71,28 @@ class BlobStrictAnonymousDataLakeTest {
         given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "?resource=filesystem&recursive=false")
                 .then().statusCode(200).body(containsString("a.txt"));
         given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "?resource=filesystem").then().statusCode(200);
-        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/?action=getAccessControl")
-                .then().statusCode(200).header("x-ms-acl", notNullValue());
-        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/?action=getStatus").then().statusCode(200);
-        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/").then().statusCode(200);
     }
 
     @Test
-    void theFilesystemStaysClosedToAnAnonymousCallerAtBlobLevel() {
+    void anAnonymousCallerReadsTheRootStatusAndAccessControlAtBothLevels() {
+        for (String container : new String[] {CONTAINER_LEVEL, BLOB_LEVEL}) {
+            given().header("Host", DFS_HOST).head("/" + container + "/?action=getAccessControl")
+                    .then().statusCode(200).header("x-ms-acl", notNullValue());
+            given().header("Host", DFS_HOST).head("/" + container + "/?action=getStatus").then().statusCode(200);
+        }
+    }
+
+    @Test
+    void theRootPlainHeadIsRefusedToAnAnonymousCallerAtBothLevels() {
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/").then().statusCode(401);
+        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/").then().statusCode(401);
+    }
+
+    @Test
+    void theFilesystemListAndPropertiesStayClosedToAnAnonymousCallerAtBlobLevel() {
         given().header("Host", DFS_HOST).get("/" + BLOB_LEVEL + "?resource=filesystem&recursive=false")
                 .then().statusCode(401);
         given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "?resource=filesystem").then().statusCode(401);
-        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/?action=getAccessControl").then().statusCode(401);
     }
 
     @Test
