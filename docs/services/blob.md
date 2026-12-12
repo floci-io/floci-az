@@ -351,13 +351,19 @@ back what either plane set, whether or not the switch is on; only the refusals d
 | `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included. `action=checkAccess` is refused at every level |
 | `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL); on the Data Lake host, also List Paths (`GET ?resource=filesystem`), filesystem properties (`HEAD ?resource=filesystem`) and the root path's status and access control |
 
-Learn is silent on anonymous Data Lake requests. The Data Lake behaviour above is what a public
-hierarchical-namespace account on Azure answered on 2026-12-12: `action=checkAccess` was refused at every level
-(`401 NoAuthenticationInformation`, or `403 AuthorizationFailure` when the account disallows public access), and
-a path's status and access control were served with its ACL. A path's ACL has no effect on these anonymous reads,
-as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
-page says of anonymous read access to a container. Level `blob` was not probed for the filesystem-level reads, so
-they stay refused there.
+Learn is silent on anonymous Data Lake requests. A public hierarchical-namespace account on Azure was probed on
+2026-12-12, at level `container` only: `action=checkAccess` on a directory and on a file was refused with
+`401 NoAuthenticationInformation`; a sub-path's status, plain `HEAD` and access control (ACL included), the root
+path's access control, List Paths and the filesystem `HEAD` were served. A path's ACL has no effect on these
+anonymous reads, as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
+page says of anonymous read access to a container.
+
+Everything else is inferred or an emulator choice, not a probe result: the root path's plain `HEAD` and
+`getStatus`, every row at level `blob` (including the dfs clause of that row, which follows the blob read rules, and
+the refusal of the filesystem-level reads there), `checkAccess` at the root and the refusal of it at every level,
+and the `403 AuthorizationFailure` for an account that disallows public access. The filesystem `HEAD` returns
+`x-ms-properties` to an anonymous caller, unlike Get Container Properties on the blob host, which omits
+`x-ms-meta-*`; this was not probed against Azure.
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
 Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or

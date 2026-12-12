@@ -13,9 +13,11 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.notNullValue;
 
 /**
- * {@code parity-overrides.strict-storage-access} on the Data Lake host: Azure refuses an anonymous
- * {@code checkAccess} on a public path and serves {@code getAccessControl}, probed against a public
- * hierarchical-namespace account on 2026-12-12.
+ * {@code parity-overrides.strict-storage-access} on the Data Lake host. Probed against a public
+ * hierarchical-namespace account on 2026-12-12, at level {@code container} only: Azure refuses an anonymous
+ * {@code checkAccess} on a public path, serves {@code getAccessControl} and a sub-path's {@code getStatus}, and
+ * serves List Paths and the filesystem HEAD. The rows at level {@code blob}, the root plain status read and the
+ * refusal of the other filesystem requests are emulator choices that were not probed.
  */
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
@@ -89,6 +91,7 @@ class BlobStrictAnonymousDataLakeTest {
                 .then().statusCode(401);
         given().header("Host", DFS_HOST).put("/" + CONTAINER_LEVEL + "/new-dir?resource=directory")
                 .then().statusCode(401);
-        given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "/?action=getAccessControl").then().statusCode(401);
+        given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "/?action=getAccessControl")
+                .then().statusCode(401);
     }
 }

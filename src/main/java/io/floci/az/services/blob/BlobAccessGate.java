@@ -29,12 +29,12 @@ import java.util.function.Function;
  * any operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS), a
  * service or user delegation SAS whose signature matches, a Bearer token this emulator's Entra issued for storage, or
  * anonymously when the container's public access level allows the read (on the Data Lake host that includes the
- * filesystem-level reads at level {@code container}, never {@code checkAccess}). Permission checks of a SAS stay with each
- * operation; this gate also checks the few operations that have none of their own: service properties, Lease
- * Container, Lease Blob and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a service or
- * user delegation SAS, and a Blob Batch parent request for any SAS. A SAS's signed protocol ({@code spr}) is checked
- * here too, the rename source's own SAS included. A service or user delegation SAS never reaches a container's creation, deletion, lease,
- * properties or metadata.
+ * filesystem-level reads at level {@code container}, never {@code checkAccess}). Permission checks of a SAS stay
+ * with each operation; this gate also checks the few operations that have none of their own: service properties,
+ * Lease Container, Lease Blob and Data Lake rename for an account SAS, Lease Blob and Data Lake rename for a
+ * service or user delegation SAS, and a Blob Batch parent request for any SAS. A SAS's signed protocol
+ * ({@code spr}) is checked here too, the rename source's own SAS included. A service or user delegation SAS never
+ * reaches a container's creation, deletion, lease, properties or metadata.
  * Without the switch every request passes, as before.
  */
 @ApplicationScoped
@@ -418,12 +418,12 @@ public class BlobAccessGate {
     }
 
     /**
-     * The filesystem-level reads Azure served anonymously at public access level {@code container} on the Data Lake
-     * host when probed on 2026-12-12: Path - List ({@code GET ?resource=filesystem}), Filesystem - Get Properties
-     * ({@code HEAD ?resource=filesystem}) and the root path's reads ({@code HEAD /{filesystem}/}, with
-     * {@code action=getAccessControl} or {@code getStatus}). The root path's plain status read is inferred from the
-     * root {@code getAccessControl} and the sub-path status reads. Level {@code blob} was not probed and stays
-     * closed. The caller has already limited the method to {@code GET} and {@code HEAD}.
+     * The filesystem-level reads an anonymous caller makes at public access level {@code container} on the Data Lake
+     * host. Probed against Azure on 2026-12-12: Path - List ({@code GET ?resource=filesystem}), Filesystem - Get
+     * Properties ({@code HEAD ?resource=filesystem}) and the root path's {@code action=getAccessControl}. Inferred
+     * from those and the sub-path status reads: the root path's {@code getStatus} and its plain status read
+     * ({@code HEAD /{filesystem}/}). Level {@code blob} was not probed and stays closed. The caller has already
+     * limited the method to {@code GET} and {@code HEAD}.
      */
     static boolean isAnonymousDataLakeContainerRead(AzureRequest request) {
         if (!BlobServiceHandler.isDataLakeRequest(request)) {
