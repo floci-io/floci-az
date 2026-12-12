@@ -63,6 +63,8 @@ class BlobBatchParseTest {
         assertEquals("dir/blob name.txt", subRequest.blob());
         assertEquals("2020-01-01T00:00:00Z", subRequest.singleQuery().get("snapshot"));
         assertEquals("include", subRequest.singleQuery().get("x-ms-delete-snapshots"));
+        // The path a Shared Key sub-request signed stays as it was sent, still encoded and without the query.
+        assertEquals(ACCOUNT + "/" + CONTAINER + "/dir/blob%20name.txt", subRequest.rawPath());
     }
 
     @Test

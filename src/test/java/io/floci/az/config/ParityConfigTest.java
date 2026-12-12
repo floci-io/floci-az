@@ -41,7 +41,8 @@ class ParityConfigTest {
         Map.entry("tenant-scoping", ParityLevel.AZURE),
         Map.entry("strict-search-keys", ParityLevel.STRICT),
         Map.entry("strict-storage-keys", ParityLevel.STRICT),
-        Map.entry("strict-diagnostic-settings", ParityLevel.STRICT));
+        Map.entry("strict-diagnostic-settings", ParityLevel.STRICT),
+        Map.entry("strict-storage-access", ParityLevel.STRICT));
 
     private record Override(String name, Predicate<EmulatorConfig> resolver) {
     }
@@ -60,7 +61,8 @@ class ParityConfigTest {
         new Override("tenant-scoping", EmulatorConfig::tenantScoping),
         new Override("strict-search-keys", EmulatorConfig::strictSearchKeys),
         new Override("strict-storage-keys", EmulatorConfig::strictStorageKeys),
-        new Override("strict-diagnostic-settings", EmulatorConfig::strictDiagnosticSettings));
+        new Override("strict-diagnostic-settings", EmulatorConfig::strictDiagnosticSettings),
+        new Override("strict-storage-access", EmulatorConfig::strictStorageAccess));
 
     private static EmulatorConfig config(ParityLevel level, Map<String, Boolean> explicit, String authMode) {
         return config(level, explicit, authMode, false);
@@ -96,6 +98,7 @@ class ParityConfigTest {
         when(overrides.strictSearchKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-search-keys")));
         when(overrides.strictStorageKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-keys")));
         when(overrides.strictDiagnosticSettings()).thenReturn(Optional.ofNullable(explicit.get("strict-diagnostic-settings")));
+        when(overrides.strictStorageAccess()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-access")));
         return config;
     }
 

@@ -11,6 +11,7 @@ import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -65,12 +66,14 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private final EmulatorConfig config;
+    private final TableAccessGate accessGate;
     private final Object writeLock = new Object();
 
 
     @Inject
-    public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config) {
+    public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config, TableAccessGate accessGate) {
         this.config = config;
+        this.accessGate = accessGate;
         this.store = storageFactory.create("table");
         TableEntityKeys.migrateLegacyKeys(store, NS_PREFIX, objectMapper);
         TableEntityKeys.migrateTableNameCase(store, NS_PREFIX);
@@ -113,6 +116,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .build();
         }
 
+        Optional<StorageAccessRefusal> refused = accessGate.refusal(request,
+                table -> tableAcl(request.accountName(), table));
+        if (refused.isPresent()) {
+            return withRefusalHeaders(request, refused.get().toOData());
+        }
+
         // Feature 6: $batch routing
         if ("$batch".equals(path) && "POST".equalsIgnoreCase(method)) {
             Response batchResponse = executeBatch(request);
@@ -136,7 +145,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                         "NotImplemented", "The requested operation is not implemented.")
                         .toXmlResponse(501);
             }
-        } else if (path.startsWith("Tables")) {
+        } else if (TableAccessGate.isTablesCollection(path)) {
             if ("GET".equalsIgnoreCase(method)) {
                 String tableName = extractTableNameFromTablesPath(path);
                 response = tableName.isEmpty() ? listTables(request) : getTable(request, tableName);
@@ -174,11 +183,62 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 .build();
     }
 
+    /** Whether a queried entity lies within the key range of the request's table service SAS, if it has one. */
+    private boolean withinSasKeyRange(AzureRequest request, Map<String, Object> entity) {
+        String pk = String.valueOf(entity.getOrDefault("PartitionKey", ""));
+        String rk = String.valueOf(entity.getOrDefault("RowKey", ""));
+        return accessGate.keyRangeRefusal(request, pk, rk).isEmpty();
+    }
+
+    /** A refusal with the headers every Table response carries; AuthenticationFailed has its own request id. */
+    private static Response withRefusalHeaders(AzureRequest request, Response refusal) {
+        Response.ResponseBuilder builder = Response.fromResponse(refusal)
+                .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
+                .header("DataServiceVersion", "3.0;");
+        if (refusal.getHeaderString("x-ms-request-id") == null) {
+            builder.header("x-ms-request-id", UUID.randomUUID().toString());
+        }
+        return builder.build();
+    }
+
+    /** The stored access policies of a table, empty when the table or its ACL is missing or unreadable. */
+    private List<SignedIdentifiers.SignedIdentifier> tableAcl(String accountName, String tableName) {
+        Optional<StoredObject> table = store.get(nsKey(accountName, tableName));
+        if (table.isEmpty() || table.get().data().length == 0) {
+            return List.of();
+        }
+        try {
+            return SignedIdentifiers.parse(new String(table.get().data(), StandardCharsets.UTF_8));
+        } catch (XMLStreamException e) {
+            LOGGER.debugv("Ignoring unreadable ACL of table {0}: {1}", tableName, e.getMessage());
+            return List.of();
+        }
+    }
+
     private static boolean isEntityMethod(String method) {
         return switch (method.toUpperCase(Locale.ROOT)) {
             case "POST", "GET", "DELETE", "PUT", "MERGE", "PATCH" -> true;
             default -> false;
         };
+    }
+
+    /** Query Entities or Get Entity, once the table is known to exist. */
+    private Response readEntities(AzureRequest request, String tableName, String pkRkPart) {
+        if (!tableExists(request.accountName(), tableName)) {
+            return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+        }
+        if (pkRkPart.isEmpty()) {
+            return queryEntities(request, tableName);
+        }
+        return getEntity(request, tableName, pkRkPart);
+    }
+
+    /** Delete Entity, once the table is known to exist; runs inside the write lock. */
+    private Response deleteEntityInTable(AzureRequest request, String tableName, String pkRkPart) {
+        if (!tableExists(request.accountName(), tableName)) {
+            return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+        }
+        return deleteEntity(request, tableName, pkRkPart);
     }
 
     /**
@@ -189,27 +249,62 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private Response handleEntity(AzureRequest request, String tableName, String pkRkPart) {
         String method = effectiveMethod(request.method(), request.headers().getHeaderString(X_HTTP_METHOD));
         if ("GET".equalsIgnoreCase(method)) {
-            if (!tableExists(request.accountName(), tableName)) {
-                return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
-            }
-            return pkRkPart.isEmpty()
-                    ? queryEntities(request, tableName)
-                    : getEntity(request, tableName, pkRkPart);
+            return readEntities(request, tableName, pkRkPart);
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return mutate(() -> deleteEntityInTable(request, tableName, pkRkPart));
+        }
+        byte[] body = readBody(request);
+        // Azure checks the SAS key range before it looks for the table; the path keys were checked by the gate.
+        Optional<StorageAccessRefusal> outsideRange = bodyKeyRangeRefusal(request, body);
+        if (outsideRange.isPresent()) {
+            return outsideRange.get().toOData();
         }
         return mutate(() -> {
             if (!tableExists(request.accountName(), tableName)) {
                 return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
-            if ("POST".equalsIgnoreCase(method)) {
-                return pkRkPart.isEmpty()
-                        ? insertEntity(request, tableName)
-                        : updateEntity(request, tableName, pkRkPart, method);
+            if ("POST".equalsIgnoreCase(method) && pkRkPart.isEmpty()) {
+                return insertEntity(request, tableName, body);
             }
-            if ("DELETE".equalsIgnoreCase(method)) {
-                return deleteEntity(request, tableName, pkRkPart);
-            }
-            return updateEntity(request, tableName, pkRkPart, method);
+            return updateEntity(request, tableName, pkRkPart, method, body);
         });
+    }
+
+    private static byte[] readBody(AzureRequest request) {
+        if (request.bodyStream() == null) {
+            return new byte[0];
+        }
+        try {
+            return request.bodyStream().readAllBytes();
+        } catch (IOException e) {
+            LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
+            return new byte[0];
+        }
+    }
+
+    /**
+     * The key range refusal for the partition and row keys an entity body names. A body that is not JSON or lacks
+     * either key is left for the operation to answer, after the table lookup, as before.
+     */
+    private Optional<StorageAccessRefusal> bodyKeyRangeRefusal(AzureRequest request, byte[] body) {
+        // Only a service SAS with a key range can refuse here, so no other write pays for parsing the body twice.
+        if (!accessGate.limitsKeyRange(request)) {
+            return Optional.empty();
+        }
+        Map<?, ?> entity;
+        try {
+            entity = objectMapper.readValue(body, Map.class);
+        } catch (JacksonException e) {
+            return Optional.empty();
+        }
+        if (entity == null) {
+            return Optional.empty();
+        }
+        if (!(entity.get("PartitionKey") instanceof String pk) || !(entity.get("RowKey") instanceof String rk)) {
+            return Optional.empty();
+        }
+        return accessGate.keyRangeRefusal(request, pk, rk);
     }
 
     /**
@@ -449,9 +544,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     // Entity CRUD
     // -------------------------------------------------------------------------
 
-    private Response insertEntity(AzureRequest request, String tableName) {
+    private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
         try {
-            Map<String, Object> entity = new LinkedHashMap<>(objectMapper.readValue(request.bodyStream(), Map.class));
+            Map<String, Object> entity = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
             String pk = (String) entity.get("PartitionKey");
             String rk = (String) entity.get("RowKey");
             if (pk == null || rk == null) {
@@ -556,7 +651,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         // Scan → deserialize keeping EntityWithMeta → filter → sort
         List<TableModel.EntityWithMeta> sorted;
         try {
-            sorted = filteredEntities(request.accountName(), tableName, filterPred);
+            sorted = filteredEntities(request.accountName(), tableName,
+                    entity -> withinSasKeyRange(request, entity) && filterPred.test(entity));
         } catch (Exception e) {
             return Response.serverError().build();
         }
@@ -674,9 +770,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * Feature 4: updateEntity with ETag checking.
      * PUT = full replace; MERGE/PATCH = partial merge.
      */
-    private Response updateEntity(AzureRequest request, String tableName, String pkRkPart, String method) {
+    private Response updateEntity(AzureRequest request, String tableName, String pkRkPart, String method,
+                                  byte[] body) {
         try {
-            Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(request.bodyStream(), Map.class));
+            Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
             String pk = (String) incoming.get("PartitionKey");
             String rk = (String) incoming.get("RowKey");
             if (pk == null || rk == null) {
@@ -922,20 +1019,11 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 // Execute atomically: save originals before starting
                 Map<String, Optional<StoredObject>> originals = new LinkedHashMap<>();
                 for (BatchOp op : ops) {
-                    if (!op.pkRkPart().isEmpty()) {
-                        String pk = extractValue(op.pkRkPart(), "PartitionKey");
-                        String rk = extractValue(op.pkRkPart(), "RowKey");
-                        if (!pk.isEmpty() && !rk.isEmpty()) {
-                            String storeKey = objKey(op.accountName(), op.tableName(), TableEntityKeys.entityKey(pk, rk));
-                            originals.putIfAbsent(storeKey, store.get(storeKey));
-                        }
-                    } else if (op.entityBody() != null) {
-                        String pk = (String) op.entityBody().get("PartitionKey");
-                        String rk = (String) op.entityBody().get("RowKey");
-                        if (pk != null && rk != null) {
-                            String storeKey = objKey(op.accountName(), op.tableName(), TableEntityKeys.entityKey(pk, rk));
-                            originals.putIfAbsent(storeKey, store.get(storeKey));
-                        }
+                    BatchKeys keys = batchOperationKeys(op.method(), op.pkRkPart(), op.entityBody());
+                    if (keys.complete()) {
+                        String storeKey = objKey(op.accountName(), op.tableName(),
+                                TableEntityKeys.entityKey(keys.partitionKey(), keys.rowKey()));
+                        originals.putIfAbsent(storeKey, store.get(storeKey));
                     }
                 }
 
@@ -944,6 +1032,17 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 boolean failed = false;
                 int failedIdx = -1;
                 Response failedResponse = null;
+
+                // Azure authorizes every operation before it runs any, so a refusal wins over a missing table.
+                for (int i = 0; i < ops.size(); i++) {
+                    BatchOp op = ops.get(i);
+                    Optional<StorageAccessRefusal> refusedOp = accessGate.batchOperationRefusal(request,
+                            op.tableName(), op.method(), op.pkRkPart(), op.entityBody(), op.ifMatch(),
+                            table -> tableAcl(op.accountName(), table));
+                    if (refusedOp.isPresent()) {
+                        return buildErrorBatchResponse(i, refusedOp.get().toOData());
+                    }
+                }
 
                 for (int i = 0; i < ops.size(); i++) {
                     BatchOp op = ops.get(i);
@@ -989,7 +1088,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         if (!tableExists(accountName, tableName)) {
             return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
-        if ("POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty())) {
+        if (isBatchInsert(method, pkRkPart)) {
             // INSERT
             return insertEntityDirect(accountName, tableName, entityBody);
         } else if ("PUT".equalsIgnoreCase(method) || "MERGE".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
@@ -1047,18 +1146,15 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         try {
             if (entityBody == null) entityBody = new LinkedHashMap<>();
             Map<String, Object> incoming = new LinkedHashMap<>(entityBody);
-            String pk = (String) incoming.get("PartitionKey");
-            String rk = (String) incoming.get("RowKey");
-            if (pk == null || rk == null) {
-                pk = extractValue(pkRkPart, "PartitionKey");
-                rk = extractValue(pkRkPart, "RowKey");
-                incoming.put("PartitionKey", pk);
-                incoming.put("RowKey", rk);
-            }
+            BatchKeys keys = batchOperationKeys(method, pkRkPart, incoming);
+            String pk = keys.partitionKey();
+            String rk = keys.rowKey();
             if (pk == null || pk.isEmpty() || rk == null || rk.isEmpty()) {
                 return new AzureErrorResponse("PropertiesNeedValue", "PartitionKey and RowKey are required.")
                         .toODataResponse(400);
             }
+            incoming.put("PartitionKey", pk);
+            incoming.put("RowKey", rk);
             String key = TableEntityKeys.entityKey(pk, rk);
             String storeKey = objKey(accountName, tableName, key);
             Optional<StoredObject> existing = store.get(storeKey);
@@ -1097,9 +1193,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * Direct DELETE for batch — returns 204 on success.
      */
     private Response deleteEntityDirect(String accountName, String tableName, String pkRkPart, String ifMatch) {
-        String pk = extractValue(pkRkPart, "PartitionKey");
-        String rk = extractValue(pkRkPart, "RowKey");
-        String storeKey = objKey(accountName, tableName, TableEntityKeys.entityKey(pk, rk));
+        BatchKeys keys = batchOperationKeys("DELETE", pkRkPart, null);
+        String storeKey = objKey(accountName, tableName, TableEntityKeys.entityKey(keys.partitionKey(), keys.rowKey()));
 
         Optional<StoredObject> existing = store.get(storeKey);
         if (existing.isEmpty()) {
@@ -1335,6 +1430,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             case 201 -> "Created";
             case 204 -> "No Content";
             case 400 -> "Bad Request";
+            case 403 -> "Forbidden";
             case 404 -> "Not Found";
             case 409 -> "Conflict";
             case 412 -> "Precondition Failed";
@@ -1353,7 +1449,53 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return "";
     }
 
-    private String extractValue(String part, String key) {
+    /** The partition and row keys a {@code $batch} operation acts on; a key it does not name is null. */
+    record BatchKeys(String partitionKey, String rowKey) {
+        boolean complete() {
+            return partitionKey != null && rowKey != null;
+        }
+    }
+
+    /** A {@code $batch} insert: a POST, or a PUT with no keys in its path. */
+    static boolean isBatchInsert(String method, String pkRkPart) {
+        return "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
+    }
+
+    /**
+     * The keys a {@code $batch} operation acts on, for the access gate and the executors alike so that both read the
+     * same entity: an insert takes the body's keys, a delete the path's, and an update or merge the body's when the
+     * body names both, otherwise the path's.
+     */
+    static BatchKeys batchOperationKeys(String method, String pkRkPart, Map<String, Object> body) {
+        if (isBatchInsert(method, pkRkPart)) {
+            return bodyKeys(body);
+        }
+        BatchKeys fromPath = new BatchKeys(extractValue(pkRkPart, "PartitionKey"), extractValue(pkRkPart, "RowKey"));
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return fromPath;
+        }
+        BatchKeys fromBody = bodyKeys(body);
+        if (fromBody.complete()) {
+            return fromBody;
+        }
+        return fromPath;
+    }
+
+    private static BatchKeys bodyKeys(Map<String, Object> body) {
+        if (body == null) {
+            return new BatchKeys(null, null);
+        }
+        return new BatchKeys(stringOrNull(body.get("PartitionKey")), stringOrNull(body.get("RowKey")));
+    }
+
+    private static String stringOrNull(Object value) {
+        if (value instanceof String text) {
+            return text;
+        }
+        return null;
+    }
+
+    static String extractValue(String part, String key) {
         int start = part.indexOf(key + "='");
         if (start == -1) return "";
         start += key.length() + 2;
