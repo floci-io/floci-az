@@ -352,6 +352,7 @@ Suite container (`SUITE_ENV_*` ↔ `extra_env`):
 | `sdk-test-python` | `-e SERVICEBUS_NAMESPACE=default` | ✓ |
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true` | ✓ |
 | `sdk-test-python` | `-e IOTHUB_MQTT_HOST=floci-az` | ✓ |
+| `sdk-test-python-strict` | `-e PYTEST_ADDOPTS=-mstrict_storage_access` (`SUITE_ENV_PYTHON_STRICT`) | ✓ |
 | `sdk-test-node` | `-e AZURE_POD_IDENTITY_AUTHORITY_HOST=http://floci-az:4577` | ✓ |
 | `sdk-test-node` | `-e SERVICEBUS_HOST=floci-az-servicebus-default` | ✓ |
 | `sdk-test-node` | `-e SERVICEBUS_AMQP_PORT=5672` | ✓ |
@@ -371,6 +372,7 @@ Emulator container (6th `COMPAT_SESSION` argument ↔ `emulator_env`):
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED=false` (`SERVICEBUS_EMULATOR_ENV`) | ✓ |
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true` (`REDIS_TLS_EMULATOR_ENV`, in `PYTHON_EMULATOR_ENV`) | ✓ |
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true` (`IOTHUB_MQTT_EMULATOR_ENV`, in `PYTHON_EMULATOR_ENV`) | ✓ |
+| `sdk-test-python-strict` | `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true` (`PYTHON_STRICT_EMULATOR_ENV`) | ✓ |
 | `sdk-test-node` | `-e FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED=false` (`SERVICEBUS_EMULATOR_ENV`) | ✓ |
 | `compat-azd` | `-e FLOCI_AZ_TLS_PUBLIC_HOSTS=true` (`AZD_EMULATOR_ENV`) | ✓ |
 | `compat-azd` | `-e FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE=true` (`AZD_EMULATOR_ENV`) | ✓ |
@@ -381,6 +383,11 @@ The parity legs run every suite against an emulator started at `floci-az.parity=
 they are the `parity` matrix axis, which is empty on pull requests and `azure` on the scheduled and
 manually dispatched runs, so an opt-in behaviour cannot fail a PR. Locally, add `PARITY=azure` to any
 Docker compat target (`make test-terraform-compat PARITY=azure`, `make test-azcli PARITY=azure`).
+
+`sdk-test-python-strict` (`make test-python-strict-compat`) runs only the Python tests marked
+`strict_storage_access`, against an emulator of its own with strict storage access on. Those tests
+skip under the default `sdk-test-python` leg and under `compat-docker`, so mark any new Python test
+that needs strict storage access with `@pytest.mark.strict_storage_access`.
 
 The container name follows the pattern `floci-az-<service>-<namespace>` (e.g. `floci-az-servicebus-default`). If a new sidecar-based service is added, its container name and port must be added to both places.
 

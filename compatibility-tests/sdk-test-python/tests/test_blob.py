@@ -216,6 +216,7 @@ def test_large_blob_block_upload(blob_service_client):
     blob_service_client.delete_container(container_name)
 
 
+@pytest.mark.strict_storage_access
 def test_refused_anonymous_request_carries_a_parsable_challenge(blob_service_client):
     name = make_container_name()
     blob_service_client.create_container(name)
