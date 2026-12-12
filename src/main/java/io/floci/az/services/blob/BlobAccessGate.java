@@ -374,6 +374,9 @@ public class BlobAccessGate {
         if (!"GET".equalsIgnoreCase(request.method()) && !"HEAD".equalsIgnoreCase(request.method())) {
             return Optional.of(refused);
         }
+        if (isDataLakeCheckAccess(request)) {
+            return Optional.of(refused);
+        }
         if (container.isEmpty()) {
             return Optional.of(refused);
         }
@@ -393,6 +396,15 @@ public class BlobAccessGate {
             return Optional.empty();
         }
         return Optional.of(refused);
+    }
+
+    /**
+     * Path - Get Properties with {@code action=checkAccess} evaluates an identity's permissions, so Azure asks for one
+     * ({@code 401 NoAuthenticationInformation}) even on a public container, while it serves {@code getAccessControl}
+     * anonymously.
+     */
+    static boolean isDataLakeCheckAccess(AzureRequest request) {
+        return BlobServiceHandler.isDataLakeRequest(request) && "checkAccess".equals(request.queryParams().get("action"));
     }
 
     /**

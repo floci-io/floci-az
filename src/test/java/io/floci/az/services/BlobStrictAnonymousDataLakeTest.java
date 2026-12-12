@@ -1,0 +1,63 @@
+package io.floci.az.services;
+
+import io.floci.az.testing.StrictStorageAccessProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.tokenFor;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.notNullValue;
+
+/**
+ * {@code parity-overrides.strict-storage-access} on the Data Lake host: Azure refuses an anonymous
+ * {@code checkAccess} on a public path and serves {@code getAccessControl}, probed against a public
+ * hierarchical-namespace account on 2026-12-12.
+ */
+@QuarkusTest
+@TestProfile(StrictStorageAccessProfile.class)
+class BlobStrictAnonymousDataLakeTest {
+
+    private static final String CONTAINER_LEVEL = "anon-dfs-c";
+    private static final String BLOB_LEVEL = "anon-dfs-b";
+    private static final String DFS_HOST = ACCOUNT + ".dfs.core.windows.net";
+
+    @BeforeEach
+    void reset() {
+        given().post("/_admin/reset").then().statusCode(204);
+        String token = tokenFor("https://storage.azure.com");
+        createPublicContainerWithBlob(token, CONTAINER_LEVEL, "container");
+        createPublicContainerWithBlob(token, BLOB_LEVEL, "blob");
+    }
+
+    private static void createPublicContainerWithBlob(String token, String container, String level) {
+        given().auth().oauth2(token).header("x-ms-blob-public-access", level)
+                .put("/" + ACCOUNT + "/" + container + "?restype=container").then().statusCode(201);
+        given().auth().oauth2(token).header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
+                .put("/" + ACCOUNT + "/" + container + "/a.txt").then().statusCode(201);
+    }
+
+    @Test
+    void anAnonymousCallerCannotCheckAccessOnAPublicPath() {
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/a.txt?action=checkAccess&fsAction=r--")
+                .then().statusCode(401).header("x-ms-error-code", "NoAuthenticationInformation");
+        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/a.txt?action=checkAccess&fsAction=r--")
+                .then().statusCode(401);
+        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/?action=checkAccess&fsAction=r--")
+                .then().statusCode(401);
+    }
+
+    @Test
+    void anAnonymousCallerReadsTheAccessControlOfAPublicPath() {
+        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/a.txt?action=getAccessControl")
+                .then().statusCode(200).header("x-ms-acl", notNullValue()).header("x-ms-owner", notNullValue())
+                .header("x-ms-group", notNullValue());
+    }
+
+    @Test
+    void checkAccessOnTheBlobHostIsStillAPlainPropertiesRead() {
+        given().head("/" + ACCOUNT + "/" + BLOB_LEVEL + "/a.txt?action=checkAccess").then().statusCode(200);
+    }
+}
