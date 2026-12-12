@@ -43,6 +43,9 @@ import java.util.function.Predicate;
  * <ul>
  *   <li>{@code GET v1.0/servicePrincipals} — service principal discovery, used by the azurerm
  *       provider during initialization</li>
+ *   <li>{@code GET} / {@code POST v1.0/groups}, {@code DELETE v1.0/groups/{id}}: list, create and delete
+ *       groups ({@link GraphGroups})</li>
+ *   <li>{@code GET v1.0/users}, {@code DELETE v1.0/users/{id}}: list and delete users ({@link GraphUsers})</li>
  *   <li>{@code POST v1.0/users/{id}/getMemberGroups} — transitive group membership (direct only;
  *       no nested-group support yet)</li>
  *   <li>{@code POST v1.0/groups/{id}/members/$ref} — add a member</li>
@@ -98,7 +101,26 @@ public class GraphServiceHandler implements AzureServiceHandler {
         }
 
         if (segments.length == 1 && "groups".equals(segments[0])) {
-            return "GET".equals(request.method()) ? listGroups(request) : methodNotAllowed();
+            return switch (request.method()) {
+                case "GET" -> listGroups(request);
+                case "POST" -> groups().create(request);
+                default -> methodNotAllowed();
+            };
+        }
+        if (segments.length == 2 && "groups".equals(segments[0])) {
+            return "DELETE".equals(request.method())
+                    ? groups().delete(segments[1])
+                    : methodNotAllowed();
+        }
+        if (segments.length == 1 && "users".equals(segments[0])) {
+            return "GET".equals(request.method())
+                    ? users().list(request)
+                    : methodNotAllowed();
+        }
+        if (segments.length == 2 && "users".equals(segments[0])) {
+            return "DELETE".equals(request.method())
+                    ? users().delete(segments[1])
+                    : methodNotAllowed();
         }
         if (segments.length == 1 && "servicePrincipals".equals(segments[0])) {
             return "GET".equals(request.method())
@@ -130,7 +152,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
     private Response listGroups(AzureRequest request) {
         Predicate<DirectoryObject> filter;
         try {
-            filter = GroupFilter.compile(request.queryParams().get("$filter"));
+            filter = DirectoryFilter.GROUPS.compile(request.queryParams().get("$filter"));
         } catch (IllegalArgumentException e) {
             return graphError(400, "Request_BadRequest", e.getMessage());
         }
@@ -258,6 +280,21 @@ public class GraphServiceHandler implements AzureServiceHandler {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────
+
+    private GraphGroups groups() {
+        String tenantId = tenantId();
+        return new GraphGroups(store, mapper, new GraphResponses(mapper), tenantId, graphBase(tenantId));
+    }
+
+    private GraphUsers users() {
+        String tenantId = tenantId();
+        return new GraphUsers(store, mapper, new GraphResponses(mapper), tenantId, graphBase(tenantId));
+    }
+
+    /** The {@code v1.0} base of the Graph endpoint of the tenant's cloud, as {@link #listGroups} answers it. */
+    private String graphBase(String tenantId) {
+        return azureDirectory.cloudOfTenant(tenantId).endpoints().microsoftGraph() + "/v1.0/";
+    }
 
     /** The directory every Graph request acts in: the default tenant's, until callers carry their own. */
     private String tenantId() {

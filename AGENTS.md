@@ -261,8 +261,8 @@ compatibility-tests/
                           (+ namespace management), servicebus (+ ARM), eventgrid, apim, sql,
                           postgres, mysql, mariadb, vm, datalake (+ Hadoop ABFS), managed
                           identity, search (indexes, documents), aks, container apps,
-                          container instances, container registry, entra, monitor, policy,
-                          email, private link
+                          container instances, container registry, entra, graph (users and
+                          groups), monitor, policy, email, private link
   sdk-test-node/        : Azure SDK for JS (jest): blob, queue, table, cosmos, appconfig,
                           keyvault, eventhub, servicebus, managed identity, search (indexes)
   sdk-test-dotnet/      : Azure SDK for .NET (TUnit): blob service SAS, cosmos (+ bracket properties,
