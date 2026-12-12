@@ -1,7 +1,13 @@
+import os
 import pytest
+import requests
 import uuid
 from azure.core import MatchConditions
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError, ResourceExistsError
+from azure.storage.blob._shared.authentication import StorageHttpChallenge
+
+ACCOUNT_NAME = "devstoreaccount1"
+EMULATOR_BASE = os.environ.get("FLOCI_AZ_ENDPOINT", "http://localhost:4577")
 
 
 def make_container_name():
@@ -122,6 +128,25 @@ def test_blob_metadata_round_trip(blob_service_client):
     blob_service_client.delete_container(container_name)
 
 
+def test_container_metadata_round_trip(blob_service_client):
+    container_name = make_container_name()
+    container = blob_service_client.create_container(container_name, metadata={"owner": "compat"})
+    try:
+        assert container.get_container_properties().metadata == {"owner": "compat"}
+
+        container.set_container_metadata({"owner": "updated", "purpose": "container-parity"})
+        assert container.get_container_properties().metadata == {"owner": "updated", "purpose": "container-parity"}
+
+        listed = list(blob_service_client.list_containers(name_starts_with=container_name, include_metadata=True))
+        assert len(listed) == 1
+        assert listed[0].metadata == {"owner": "updated", "purpose": "container-parity"}
+
+        container.set_container_metadata({})
+        assert container.get_container_properties().metadata == {}
+    finally:
+        blob_service_client.delete_container(container_name)
+
+
 def test_blob_range_download(blob_service_client):
     container_name = make_container_name()
     blob_service_client.create_container(container_name)
@@ -189,3 +214,25 @@ def test_large_blob_block_upload(blob_service_client):
     assert props.size == size
 
     blob_service_client.delete_container(container_name)
+
+
+def test_refused_anonymous_request_carries_a_parsable_challenge(blob_service_client):
+    name = make_container_name()
+    blob_service_client.create_container(name)
+    try:
+        response = requests.get(
+            f"{EMULATOR_BASE}/{ACCOUNT_NAME}/{name}?restype=container",
+            headers={"x-ms-version": "2025-01-05"},
+            timeout=30,
+        )
+        if 200 <= response.status_code < 300:
+            pytest.skip("strict-storage-access is off")
+
+        assert response.status_code == 401
+        assert "WWW-Authenticate" in response.headers
+        challenge = StorageHttpChallenge(response.headers["WWW-Authenticate"])
+
+        assert challenge.tenant_id == "00000000-0000-0000-0000-000000000002"
+        assert challenge.resource_id == "https://storage.azure.com"
+    finally:
+        blob_service_client.delete_container(name)

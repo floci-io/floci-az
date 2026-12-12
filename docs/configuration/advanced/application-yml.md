@@ -25,6 +25,8 @@ floci-az:
   #   resource-group-semantics: true # default: on from azure
   #   resource-group-delete: true  # default: on from azure
   #   strict-resource-groups: true # default: on from strict
+  #   strict-storage-keys: true    # default: on from strict
+  #   strict-storage-access: true  # default: on from strict
 
   # Cloud of the default tenant: AzureCloud | AzureUSGovernment | AzureChinaCloud
   cloud:
@@ -191,7 +193,10 @@ floci-az:
 `auth.mode` is not read by any service today. Setting it to `strict` does not turn on Shared Key
 signature validation: `parity-overrides.strict-storage-keys` does. Every SAS the Blob service serves
 is validated against the account's keys whatever either setting says
-([Account keys](../../services/blob.md#account-keys)).
+([Account keys](../../services/blob.md#account-keys)). Refusing anonymous Blob, Queue and Table requests,
+and checking a SAS or Bearer token on every one of their operations, is
+`parity-overrides.strict-storage-access` (Access checks in [Blob](../../services/blob.md#access-checks),
+[Queue](../../services/queue.md#access-checks) and [Table](../../services/table.md#access-checks)).
 
 An account's `key1` is configured per account (independent of `auth.mode`); its `key2` is random:
 

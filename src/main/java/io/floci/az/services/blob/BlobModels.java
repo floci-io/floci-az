@@ -1,5 +1,6 @@
 package io.floci.az.services.blob;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.dataformat.xml.annotation.JacksonXmlElementWrapper;
 import tools.jackson.dataformat.xml.annotation.JacksonXmlProperty;
@@ -23,16 +24,29 @@ public class BlobModels {
         @JacksonXmlProperty(localName = "NextMarker") String NextMarker
     ) {}
 
+    /** A listed container; {@code Metadata} is left out unless the request asked for it with {@code include=metadata}. */
     @RegisterForReflection
     public record ContainerItem(
         @JacksonXmlProperty(localName = "Name") String Name,
-        @JacksonXmlProperty(localName = "Properties") ContainerProperties Properties
+        @JacksonXmlProperty(localName = "Properties") ContainerProperties Properties,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JacksonXmlProperty(localName = "Metadata") Map<String, String> Metadata
     ) {}
 
+    /**
+     * A listed container's properties; {@code LeaseDuration} is left out unless the container is leased and
+     * {@code PublicAccess} when it is private.
+     */
     @RegisterForReflection
     public record ContainerProperties(
         @JacksonXmlProperty(localName = "Last-Modified") String LastModified,
-        @JacksonXmlProperty(localName = "Etag") String Etag
+        @JacksonXmlProperty(localName = "Etag") String Etag,
+        @JacksonXmlProperty(localName = "LeaseStatus") String LeaseStatus,
+        @JacksonXmlProperty(localName = "LeaseState") String LeaseState,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JacksonXmlProperty(localName = "LeaseDuration") String LeaseDuration,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JacksonXmlProperty(localName = "PublicAccess") String PublicAccess
     ) {}
 
     @RegisterForReflection

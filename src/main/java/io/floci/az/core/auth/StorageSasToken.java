@@ -1,8 +1,12 @@
 package io.floci.az.core.auth;
 
+import io.floci.az.core.SignedIdentifiers;
+
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -83,6 +87,65 @@ public record StorageSasToken(
         ));
     }
 
+    /**
+     * This SAS with the start, expiry and permissions a stored access policy supplied. Only the checks use it: the
+     * signature covers the fields as the SAS itself carries them.
+     */
+    public StorageSasToken withAccessPolicy(String start, String expiry, String granted) {
+        return new StorageSasToken(version, signature, granted, resource, start, expiry, signedObjectId,
+                signedTenantId, signedKeyStart, signedKeyExpiry, signedKeyService, signedKeyVersion, protocol, ipRange,
+                identifier, preauthorizedAgentObjectId, agentObjectId, correlationId, directoryDepth, cacheControl,
+                contentDisposition, contentEncoding, contentLanguage, contentType, encryptionScope, snapshotTime,
+                delegatedUserTenantId, delegatedUserObjectId, signedRequestHeaders, signedRequestQueryParameters,
+                services, resourceTypes);
+    }
+
+    /**
+     * This SAS with the policy its {@code si} names, looked up in {@code policies} (a queue's or table's stored
+     * access policies), applied as {@link #withStoredPolicy} does; this SAS unchanged when it names none.
+     */
+    public Optional<StorageSasToken> withStoredPolicyFrom(List<SignedIdentifiers.SignedIdentifier> policies) {
+        if (identifier == null) {
+            return Optional.of(this);
+        }
+        return withStoredPolicy(policies.stream().filter(policy -> identifier.equals(policy.id())).findFirst());
+    }
+
+    /**
+     * This SAS with the stored access policy its {@code si} names applied: the policy supplies the start, expiry and
+     * permissions the SAS leaves out. Empty when the resource holds no such policy (removing a policy revokes every
+     * SAS signed against it) or when the SAS repeats a field the policy already sets, which Azure refuses too.
+     */
+    public Optional<StorageSasToken> withStoredPolicy(Optional<SignedIdentifiers.SignedIdentifier> stored) {
+        if (stored.isEmpty()) {
+            return Optional.empty();
+        }
+        SignedIdentifiers.AccessPolicy policy = stored.get().accessPolicy();
+        if (policy == null) {
+            return Optional.of(this);
+        }
+        if (bothSet(policy.start(), startTime) || bothSet(policy.expiry(), expiryTime)
+                || bothSet(policy.permission(), permissions)) {
+            return Optional.empty();
+        }
+        return Optional.of(withAccessPolicy(firstSet(startTime, policy.start()), firstSet(expiryTime, policy.expiry()),
+                firstSet(permissions, policy.permission())));
+    }
+
+    private static boolean bothSet(String fromPolicy, String fromToken) {
+        return fromPolicy != null && !fromPolicy.isBlank() && fromToken != null;
+    }
+
+    private static String firstSet(String fromToken, String fromPolicy) {
+        if (fromToken != null) {
+            return fromToken;
+        }
+        if (fromPolicy == null || fromPolicy.isBlank()) {
+            return null;
+        }
+        return fromPolicy.trim();
+    }
+
     public Optional<OffsetDateTime> parsedStartTime() {
         return parseDate(startTime);
     }
@@ -101,6 +164,25 @@ public record StorageSasToken(
         boolean unexpired = expiryTime == null || parsedExpiryTime()
                 .filter(expiry -> expiry.toInstant().isAfter(now)).isPresent();
         return started && unexpired;
+    }
+
+    /**
+     * Whether the SAS's signed protocol ({@code spr}) lets a request over {@code scheme} through: {@code https}
+     * admits HTTPS only, and {@code https,http} or no value admits both. Those are the only values Learn's SAS pages
+     * permit ("HTTP only isn't a permitted value"), so any other, {@code http} included, admits neither.
+     */
+    public boolean allowsScheme(String scheme) {
+        if (protocol == null) {
+            return true;
+        }
+        String signed = protocol.trim().toLowerCase(Locale.ROOT);
+        if ("https,http".equals(signed)) {
+            return true;
+        }
+        if (!"https".equals(signed)) {
+            return false;
+        }
+        return "https".equalsIgnoreCase(scheme);
     }
 
     public Optional<OffsetDateTime> parsedSignedKeyStart() {
@@ -139,6 +221,32 @@ public record StorageSasToken(
             fields.append(encryptionScope == null ? "" : encryptionScope).append('\n');
         }
         return fields.toString();
+    }
+
+    /** Whether the SAS grants every permission in {@code required}; an empty string needs none. */
+    public boolean grantsAll(String required) {
+        for (char permission : required.toCharArray()) {
+            if (!hasPermission(permission)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the SAS grants every permission of at least one of {@code alternatives}, as Azure's account SAS table
+     * reads ("Create or Write", "Add and Update"). No alternatives needs no permission.
+     */
+    public boolean grantsAnyOf(String... alternatives) {
+        if (alternatives.length == 0) {
+            return true;
+        }
+        for (String alternative : alternatives) {
+            if (grantsAll(alternative)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean hasAnyPermission(char... candidates) {
