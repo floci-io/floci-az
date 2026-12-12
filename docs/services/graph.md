@@ -2,8 +2,8 @@
 
 A narrow slice of Microsoft Graph at `/v1.0/...`, added alongside
 [Entra ID phase 2](entra.md) ([#120](https://github.com/floci-io/floci-az/issues/120)): service
-principal discovery (used by the azurerm provider) and group-membership management, not a
-general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
+principal discovery (used by the azurerm provider), creating and deleting groups, managing their
+membership, and looking users up and deleting them; not a general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
 [Microsoft Entra ID](entra.md): a token's `oid` claim and a Graph lookup resolve to the same
 directory identity, and the [dev seed](entra.md#default-tenant--dev-credentials) (dev user + dev
 group) is available here too.
@@ -14,6 +14,10 @@ group) is available here too.
 |---|---|
 | `GET /v1.0/servicePrincipals?$filter=appId eq '{id}'` | Service principal discovery (azurerm provider bootstrap) |
 | `GET /v1.0/groups?$filter=id in ('id1','id2')&$expand=members` | List groups, optionally filtered and expanded |
+| `POST /v1.0/groups` | Create a group: `201` with Graph's default group properties |
+| `DELETE /v1.0/groups/{id}` | Delete a group |
+| `GET /v1.0/users?$filter=mail eq '{address}'` | List users, optionally filtered |
+| `DELETE /v1.0/users/{id}` | Delete a user, by object id or userPrincipalName |
 | `POST /v1.0/users/{id}/getMemberGroups` | Group object ids a user directly belongs to |
 | `POST /v1.0/groups/{id}/members/$ref` | Add a member to a group |
 | `DELETE /v1.0/groups/{id}/members/{id}/$ref` | Remove a member from a group |
@@ -47,7 +51,67 @@ curl -sG http://localhost:4577/v1.0/groups \
 The response has `@odata.context` and a `value` collection. This is a bounded subset:
 compound filters, other filter operators, nested expansion, ordering and pagination are not
 implemented. Unsupported filter expressions or expansions return `400 Request_BadRequest`.
-The endpoint reads seeded directory records; it does not add directory provisioning APIs.
+The list holds the seeded groups and the groups created with `POST /v1.0/groups`.
+
+### Create and delete groups
+
+`POST /v1.0/groups` creates a group from the [group resource](https://learn.microsoft.com/en-us/graph/api/group-post-groups)
+sent. `displayName`, `mailEnabled`, `mailNickname` and `securityEnabled` are required:
+
+```bash
+curl -s -X POST http://localhost:4577/v1.0/groups -H "Content-Type: application/json" -d '{
+  "displayName": "Operations",
+  "mailEnabled": false,
+  "mailNickname": "operations",
+  "securityEnabled": true,
+  "members@odata.bind": ["https://graph.microsoft.com/v1.0/users/<user-object-id>"]
+}'
+```
+
+The answer is `201 Created` with Graph's default group properties, `@odata.context`
+`.../$metadata#groups/$entity`, a new object `id`, `createdDateTime` and `renewedDateTime` to the second,
+and the `securityIdentifier` Entra derives from the object id (`S-1-12-1-...`). The writable properties
+sent are stored (`description`, `groupTypes`, `visibility`, `isAssignableToRole` and the rest Graph
+accepts on create); read-only ones such as `id`, `mail` or `securityIdentifier` are ignored.
+
+- A missing required property answers `400 Request_BadRequest`,
+  `A value is required for property '{name}' of resource 'Group'.`
+- A `displayName` over 256 characters, a `mailNickname` over 64 characters or outside Graph's alias
+  characters (printable ASCII without `` @ () \ [] " ; : <> , ``, space and backtick), or a flag that is
+  not a boolean answers `400`, `Invalid value specified for property '{name}' of resource 'Group'.`
+- `mailEnabled: true` without `"Unified"` in `groupTypes` answers `400`, as Graph does not create
+  mail-enabled security or distribution groups.
+- `members@odata.bind` links users, groups and service principals of the tenant, and `owners@odata.bind`
+  users and service principals; each reference is a Graph URL ending in the object id
+  (`.../users/{id}`, `.../directoryObjects/{id}`). At most 20 references are accepted between them, as
+  in Graph; a reference to an object that is not there answers `404 Request_ResourceNotFound` and
+  nothing is created.
+- No owner is added implicitly. Graph adds the caller as an owner only for some delegated callers,
+  which a local token does not tell apart; bind the owners you want.
+- `mail` stays `null`: Microsoft 365 groups get no mailbox address here.
+
+`DELETE /v1.0/groups/{id}` answers `204 No Content`, and `404 Request_ResourceNotFound` for a group
+that is not there. The group is removed at once, together with its own member and owner links and its
+membership in other groups. Graph keeps a deleted group in `deletedItems` for 30 days; this emulator
+serves no `deletedItems`, so a deleted group cannot be restored.
+
+### List and delete users
+
+`GET /v1.0/users` lists the default tenant's users with Graph's default properties: `businessPhones`,
+`displayName`, `givenName`, `jobTitle`, `mail`, `mobilePhone`, `officeLocation`, `preferredLanguage`,
+`surname`, `userPrincipalName` and `id`, a property the user has no value for being `null`.
+`$filter` supports `eq` and `in` with string values on `id`, `displayName`, `mail` or
+`userPrincipalName`, ignoring case; other filters answer `400 Request_BadRequest`.
+
+```bash
+curl -sG http://localhost:4577/v1.0/users --data-urlencode "\$filter=mail eq 'dev-user@floci-az.local'"
+```
+
+`DELETE /v1.0/users/{id}` takes the object id or the userPrincipalName and answers `204 No Content`,
+or `404 Request_ResourceNotFound` for a user that is not there. The user is removed at once, with its
+group memberships and its ownership of groups and applications. As with groups, Graph's 30 days in
+`deletedItems` are not modeled. Users themselves come from the [directory seed](entra.md): there is no
+`POST /v1.0/users`.
 
 ### `getMemberGroups`
 
@@ -132,7 +196,8 @@ removes it the same way.
 
 ## Out of scope
 
-Full Graph CRUD beyond the slice above (service principals beyond discovery, users and groups
-management, directory roles, conditional access, application `keyCredentials`, API permissions and
+Full Graph CRUD beyond the slice above (service principals beyond discovery, creating and updating
+users, reading and updating one group and listing its owners, `deletedItems`, the `beta` endpoint
+the azuread Terraform provider uses, directory roles, conditional access, application `keyCredentials`, API permissions and
 `requiredResourceAccess`, federated identity credentials) remains open
 ([#23](https://github.com/floci-io/floci-az/issues/23)).

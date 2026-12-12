@@ -127,6 +127,6 @@ class GraphGroupListingTest {
     void unsupportedExpansionAndMethodAreRejected() {
         given().queryParam("$expand", "owners").when().get("/v1.0/groups").then().statusCode(400);
         given().contentType("application/json").body("{}")
-                .when().post("/v1.0/groups").then().statusCode(405);
+                .when().put("/v1.0/groups").then().statusCode(405);
     }
 }
