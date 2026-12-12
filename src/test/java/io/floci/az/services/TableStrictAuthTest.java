@@ -6,6 +6,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.specification.RequestSpecification;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -26,7 +27,9 @@ import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * {@code parity-overrides.strict-storage-access} for the Table service: every request needs a credential the
@@ -35,6 +38,10 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
 class TableStrictAuthTest {
+
+    private static final Matcher<String> CHALLENGE = matchesPattern(
+            "Bearer authorization_uri=http://[^ ]+/00000000-0000-0000-0000-000000000002/oauth2/authorize "
+                    + "resource_id=https://storage\\.azure\\.com");
 
     private static final String BASE = "/" + ACCOUNT + "-table";
     private static final String VERSION = "2019-02-02";
@@ -50,7 +57,8 @@ class TableStrictAuthTest {
         createTable("anon");
 
         given().contentType(JSON).body("{\"TableName\":\"anon2\"}").post(BASE + "/Tables")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+                .then().statusCode(403).header("WWW-Authenticate", nullValue())
+                .body(containsString("AuthorizationFailure"));
         given().contentType(JSON).body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}").post(BASE + "/anon")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().get(BASE + "/anon").then().statusCode(403).body(containsString("AuthorizationFailure"))
@@ -403,7 +411,8 @@ class TableStrictAuthTest {
         given().auth().oauth2(tokenFor("https://storage.azure.com")).get(BASE + "/Tables")
                 .then().statusCode(200).body(containsString("bearer"));
         given().header("Authorization", "Bearer junk").get(BASE + "/Tables")
-                .then().statusCode(401).body(containsString("InvalidAuthenticationInfo"));
+                .then().statusCode(401).header("WWW-Authenticate", CHALLENGE)
+                .body(containsString("InvalidAuthenticationInfo"));
     }
 
     @Test
