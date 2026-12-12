@@ -1,0 +1,118 @@
+package io.floci.az.services.cosmos;
+
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.startsWith;
+
+/** A document write whose body does not parse is refused and changes nothing. */
+@QuarkusTest
+class CosmosUnparseableBodyTest {
+
+    private static final String BASE = "/badbodyacct-cosmos";
+    // Partitioned on /id: an empty document still matches its partition there, as the id comes from the URL.
+    private static final String DOCS = BASE + "/dbs/db/colls/items/docs";
+    private static final String PARTITION_KEY = "[\"one\"]";
+    /** One character past the longest string Jackson reads by default. */
+    private static final int UNREADABLE_STRING = 100_000_001;
+
+    @BeforeEach
+    void setup() {
+        given().post("/_floci/state/reset").then().statusCode(200);
+        given().contentType("application/json").body("{\"id\":\"db\"}")
+                .post(BASE + "/dbs").then().statusCode(201);
+        given().contentType("application/json")
+                .body("{\"id\":\"items\",\"partitionKey\":{\"paths\":[\"/id\"],\"kind\":\"Hash\"}}")
+                .post(BASE + "/dbs/db/colls").then().statusCode(201);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"id\":", "", "null", "[1]", "\"text\"", "{\"id\":\"one\"} trailing"})
+    void createRefusesABodyThatIsNotOneJsonObject(String body) {
+        assertBadRequest(given().contentType("application/json").body(body).post(DOCS).then());
+        assertBadRequest(given().contentType("application/json").header("x-ms-documentdb-is-upsert", "True")
+                .body(body).post(DOCS).then());
+
+        given().get(DOCS).then().statusCode(200).body("_count", is(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"value\":", "", "null", "[1]", "\"text\"", "{\"value\":2} trailing"})
+    void replaceRefusesABodyThatIsNotOneJsonObjectAndKeepsTheItem(String body) {
+        String etag = createItem();
+
+        assertBadRequest(given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .body(body).put(DOCS + "/one").then());
+
+        assertItemUnchanged(etag);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"operations\":[", "[{\"op\":", "", "null", "[1]", "\"text\"",
+            "{\"operations\":[{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]} trailing",
+            "[{\"op\":\"set\",\"path\":\"/value\",\"value\":2}] trailing"})
+    void patchRefusesABodyThatDoesNotParseAndKeepsTheItem(String body) {
+        String etag = createItem();
+
+        assertBadRequest(given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .body(body).patch(DOCS + "/one").then());
+
+        assertItemUnchanged(etag);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"operations\":[{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]}",
+            " [{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]"})
+    void patchStillAcceptsBothBodyForms(String body) {
+        createItem();
+
+        given().contentType("application/json").header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .body(body).patch(DOCS + "/one").then().statusCode(200).body("value", is(2));
+    }
+
+    @Test
+    void aStringTooLongToParseIsTooLargeRatherThanAnEmptyItem() {
+        String body = "{\"id\":\"big\",\"value\":\"" + "x".repeat(UNREADABLE_STRING) + "\"}";
+
+        given().contentType("application/json").body(body).post(DOCS)
+                .then().statusCode(413).body("code", equalTo("RequestEntityTooLarge"));
+
+        given().get(DOCS).then().statusCode(200).body("_count", is(0));
+    }
+
+    @Test
+    void aSmallBodyNestedTooDeepToParseIsABadRequest() {
+        int depth = 5_000;
+        String body = "{\"id\":\"deep\",\"value\":" + "[".repeat(depth) + "]".repeat(depth) + "}";
+
+        assertBadRequest(given().contentType("application/json").body(body).post(DOCS).then());
+
+        given().get(DOCS).then().statusCode(200).body("_count", is(0));
+    }
+
+    private static String createItem() {
+        return given().contentType("application/json").header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .body("{\"id\":\"one\",\"value\":1}").post(DOCS)
+                .then().statusCode(201).extract().path("_etag");
+    }
+
+    private static void assertItemUnchanged(String etag) {
+        given().header("x-ms-documentdb-partitionkey", PARTITION_KEY).get(DOCS + "/one")
+                .then().statusCode(200).body("value", is(1)).body("_etag", equalTo(etag));
+    }
+
+    private static void assertBadRequest(ValidatableResponse response) {
+        // Not the partition key mismatch an empty document would be refused for.
+        response.statusCode(400).body("code", equalTo("BadRequest"))
+                .body("message", startsWith("The request body is not valid JSON"));
+    }
+}
