@@ -348,22 +348,23 @@ back what either plane set, whether or not the switch is on; only the refusals d
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
 | none (private) | nothing |
-| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included. `action=checkAccess` is refused at every level |
-| `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL); on the Data Lake host, also List Paths (`GET ?resource=filesystem`), filesystem properties (`HEAD ?resource=filesystem`) and the root path's status and access control |
+| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included, and the root path's `action=getStatus` and `action=getAccessControl`. `action=checkAccess` and the root path's plain `HEAD` are refused at every level |
+| `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL); on the Data Lake host, also List Paths (`GET ?resource=filesystem`) and filesystem properties (`HEAD ?resource=filesystem`) |
 
-Learn is silent on anonymous Data Lake requests. A public hierarchical-namespace account on Azure was probed on
-2026-12-12, at level `container` only: `action=checkAccess` on a directory and on a file was refused with
-`401 NoAuthenticationInformation`; a sub-path's status, plain `HEAD` and access control (ACL included), the root
-path's access control, List Paths and the filesystem `HEAD` were served. A path's ACL has no effect on these
-anonymous reads, as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
+Learn is silent on anonymous Data Lake requests. Public hierarchical-namespace accounts on Azure were probed on
+2026-12-12, at both levels `blob` and `container`. `action=checkAccess` on a directory, a file and the root path was
+refused with `401 NoAuthenticationInformation` at both levels. A path's status, plain `HEAD` and access control (ACL
+included) and the root path's `getStatus` and `getAccessControl` were served at both levels. List Paths and the
+filesystem `HEAD` were served at `container` and refused with `401` at `blob`; the filesystem `HEAD` returns
+`x-ms-properties` to an anonymous caller, unlike Get Container Properties on the blob host, which omits
+`x-ms-meta-*`. The root path's plain `HEAD` (`HEAD /{filesystem}/`) answered `400 InvalidUri` at both levels, which
+the gate cannot produce, so floci-az refuses it anonymously (`401`, or `403` as below) instead of serving it; the
+`400` itself is tracked in [floci-az#955](https://github.com/floci-io/floci-az/issues/955). A path's ACL has no effect
+on these anonymous reads, as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
 page says of anonymous read access to a container.
 
-Everything else is inferred or an emulator choice, not a probe result: the root path's plain `HEAD` and
-`getStatus`, every row at level `blob` (including the dfs clause of that row, which follows the blob read rules, and
-the refusal of the filesystem-level reads there), `checkAccess` at the root and the refusal of it at every level,
-and the `403 AuthorizationFailure` for an account that disallows public access. The filesystem `HEAD` returns
-`x-ms-properties` to an anonymous caller, unlike Get Container Properties on the blob host, which omits
-`x-ms-meta-*`; this was not probed against Azure.
+The `403 AuthorizationFailure` for an account that disallows public access is the emulator's behaviour, not a probe
+result.
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
 Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or
