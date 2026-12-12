@@ -38,8 +38,8 @@ final class GraphGroups {
     private static final String MEMBERS_BIND = "members@odata.bind";
     private static final String OWNERS_BIND = "owners@odata.bind";
 
-    /** Printable ASCII without the characters Graph refuses in a mail alias: {@code @ () \ [] " ; : <> ,}, space and backtick. */
-    private static final Pattern MAIL_NICKNAME = Pattern.compile("[!#-'*-+\\--9=?A-Z^-_a-~]+");
+    /** Printable ASCII without the characters Graph refuses in a mail alias: {@code @ () \ [] " ; : <> ,} and space. */
+    private static final Pattern MAIL_NICKNAME = Pattern.compile("[!#-'*-+\\--9=?A-Z^-~]+");
 
     /** The properties a create may set; the rest are computed or need a later PATCH, and are not stored. */
     private static final Set<String> WRITABLE = Set.of("classification", "description", "displayName", "groupTypes",
