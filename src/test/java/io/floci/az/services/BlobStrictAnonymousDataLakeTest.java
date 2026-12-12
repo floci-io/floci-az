@@ -83,6 +83,11 @@ class BlobStrictAnonymousDataLakeTest {
     }
 
     @Test
+    void theRootStatusReadIsScopedToTheDataLakeHost() {
+        given().head("/" + ACCOUNT + "/" + BLOB_LEVEL + "/?action=getStatus").then().statusCode(401);
+    }
+
+    @Test
     void theRootPlainHeadIsRefusedToAnAnonymousCallerAtBothLevels() {
         given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/").then().statusCode(401);
         given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/").then().statusCode(401);

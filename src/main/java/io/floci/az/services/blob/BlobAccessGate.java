@@ -371,7 +371,7 @@ public class BlobAccessGate {
      * root path's {@code getStatus} and {@code getAccessControl} ({@link #isAnonymousDataLakeRootRead}) are open at
      * both levels, the filesystem-level reads of {@link #isAnonymousDataLakeFilesystemRead} at {@code container}
      * only, and {@code checkAccess} is always refused, as is the root's plain HEAD, which Azure answers with
-     * 400 InvalidUri (floci-io/floci-az#955) and the gate cannot produce. All of these answers were probed at both
+     * 400 InvalidUri (floci-io/floci-az#955) and the gate cannot produce. All of these Data Lake answers were probed at both
      * levels on 2026-12-12. Everything else, including
      * any write and a blob's sub-resources ({@code comp}) other than its metadata and committed block list, is
      * refused with {@code refused}.
@@ -451,8 +451,9 @@ public class BlobAccessGate {
      * {@code blob} or {@code container}: {@code HEAD /{filesystem}/?action=getStatus} and
      * {@code ?action=getAccessControl}. Probed against Azure on 2026-12-12 at both levels: 200 at both. The root's
      * plain {@code HEAD /{filesystem}/} is not one of them: Azure answers it with 400 InvalidUri at both levels
-     * (floci-io/floci-az#955), which the gate cannot produce, so it is refused. The caller has already limited the
-     * method to {@code GET} and {@code HEAD}.
+     * (floci-io/floci-az#955), which the gate cannot produce, so it is refused. The form without the trailing slash
+     * ({@code HEAD /{filesystem}?action=getStatus}) is treated the same; only the trailing-slash form was probed, so
+     * that is an emulator choice. The caller has already limited the method to {@code GET} and {@code HEAD}.
      */
     static boolean isAnonymousDataLakeRootRead(AzureRequest request) {
         if (!BlobServiceHandler.isDataLakeRequest(request)) {
