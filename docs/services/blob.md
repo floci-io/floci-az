@@ -348,8 +348,16 @@ back what either plane set, whether or not the switch is on; only the refusals d
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
 | none (private) | nothing |
-| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only) |
-| `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL) |
+| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included. `action=checkAccess` is refused at every level |
+| `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL); on the Data Lake host, also List Paths (`GET ?resource=filesystem`), filesystem properties (`HEAD ?resource=filesystem`) and the root path's status and access control |
+
+Learn is silent on anonymous Data Lake requests. The Data Lake behaviour above is what a public
+hierarchical-namespace account on Azure answered on 2026-12-12: `action=checkAccess` was refused at every level
+(`401 NoAuthenticationInformation`, or `403 AuthorizationFailure` when the account disallows public access), and
+a path's status and access control were served with its ACL. A path's ACL has no effect on these anonymous reads,
+as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
+page says of anonymous read access to a container. Level `blob` was not probed for the filesystem-level reads, so
+they stay refused there.
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
 Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or
