@@ -28,6 +28,26 @@ class WebStrictNamesTest {
             .then().statusCode(400).body("error.code", equalTo("InvalidResourceName"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"a", "-slot", "slot-", "my_slot", "my.slot",
+        "a2345678901234567890123456789012345678901234567890123456789x"})
+    void aSlotNameOutsideTheRuleIsRefused(String name) {
+        given().contentType("application/json").body(SITE_BODY).when().put(BASE + "slotparent" + API)
+            .then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{}}")
+            .when().put(BASE + "slotparent/slots/" + name + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidResourceName"));
+    }
+
+    @Test
+    void aSlotNameInsideTheRuleIsCreated() {
+        given().contentType("application/json").body(SITE_BODY).when().put(BASE + "sp" + API)
+            .then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{}}")
+            .when().put(BASE + "sp/slots/a2345678901234567890123456789012345678901234567890123456789" + API)
+            .then().statusCode(200);
+    }
+
     @Test
     void namesInsideTheRuleAreCreated() {
         given().contentType("application/json").body(SITE_BODY).when().put(BASE + "ab" + API)

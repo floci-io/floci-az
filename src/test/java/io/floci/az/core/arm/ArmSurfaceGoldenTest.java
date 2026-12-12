@@ -167,6 +167,9 @@ class ArmSurfaceGoldenTest {
         Microsoft.Web/sites                                                            RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Web/sites/basicPublishingCredentialsPolicies                         RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Web/sites/config                                                     RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
+        Microsoft.Web/sites/slots                                                      RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
+        Microsoft.Web/sites/slots/basicPublishingCredentialsPolicies                   RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
+        Microsoft.Web/sites/slots/config                                               RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         """;
 
     /** The types that declare a name rule or a global DNS name: their bounds, suffix and conflict answer. */
@@ -218,6 +221,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Sql/servers/firewallRules    1-128    null    0      null
         Microsoft.Storage/storageAccounts    3-24    BLOB    409    StorageAccountAlreadyTaken
         Microsoft.Web/sites    2-60    WEB    409    Conflict
+        Microsoft.Web/sites/slots    2-59    null    0    null
         """;
 
     @Inject

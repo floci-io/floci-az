@@ -37,6 +37,15 @@ public class WebArmSurface implements ArmSurfaceProvider {
             + "or end with a hyphen.");
 
     /**
+     * 2 to 59 letters, digits and hyphens, not starting or ending with a hyphen: {@code resource-name-rules.md}
+     * (Microsoft.Web, sites / slots), kept to ASCII as {@link #SITE_NAME} is.
+     */
+    static final NameRule SLOT_NAME = new NameRule(2, 59,
+        Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"), "InvalidResourceName",
+        "The resource name '%s' is invalid: a slot name is 2 to 59 letters, digits and hyphens, and does not start "
+            + "or end with a hyphen.");
+
+    /**
      * A site name is a global DNS label under {@code azurewebsites.net}. App Service answers a taken name in its own
      * error shape, not the ARM {@code CloudError} envelope, so the conflict is {@link #siteNameTaken}.
      */
@@ -50,6 +59,11 @@ public class WebArmSurface implements ArmSurfaceProvider {
                 .withGlobalName(SITE_DNS_NAME),
             ArmResourceType.child(NAMESPACE, "sites/config"),
             ArmResourceType.child(NAMESPACE, "sites/basicPublishingCredentialsPolicies"),
+            // A slot's host name, {site}-{slot}, is a site name too: WebArmService holds it, since the gate would
+            // reserve the slot's own name.
+            ArmResourceType.child(NAMESPACE, "sites/slots").withName(SLOT_NAME),
+            ArmResourceType.child(NAMESPACE, "sites/slots/config"),
+            ArmResourceType.child(NAMESPACE, "sites/slots/basicPublishingCredentialsPolicies"),
             // An App Service plan's name is unique within its resource group only, so it claims no global name.
             ArmResourceType.resourceGroup(NAMESPACE, "serverFarms", LocationPolicy.REQUIRED))));
 

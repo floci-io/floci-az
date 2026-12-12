@@ -4,6 +4,7 @@ Floci-AZ serves App Service web apps on the site's own hostname, `{site}.azurewe
 container image, or a code site (Node, Python, .NET, Java) running the package last deployed through its Kudu host,
 `{site}.scm.azurewebsites.net`. The site, its plan, its configuration and its app settings are created through the
 `Microsoft.Web` ARM API (see [Azure Resource Manager](arm.md)); this page covers how a site is deployed and runs.
+A site's [deployment slots](#deployment-slots) are sites of their own on `{site}-{slot}.azurewebsites.net`.
 
 Real mode starts the site's container in Docker on the first request to its host. Mocked mode, the default, keeps
 the site's ARM state and its deployments, and answers its host with `503` without starting Docker.
@@ -123,6 +124,40 @@ started again the same way. Before a request reaches a started container, floci-
 
 A site with `enabled: false` answers `403`, and its next request stops the container it ran.
 
+## Deployment slots
+
+A slot (`sites/{name}/slots/{slot}`) is created, read, listed and deleted through the same ARM API as its site, and
+runs as one: a container image or a code stack, with its own `config/{name}` documents (app settings, connection
+strings, `config/web` and the rest), publishing credentials (`$site__slot`), basic publishing credentials policies,
+`restart` action, container and Kudu host. Its host is `{site}-{slot}.azurewebsites.net`, and its Kudu host
+`{site}-{slot}.scm.azurewebsites.net`. That host name is a site name too, so a slot whose host name a site already
+has answers App Service's `409` conflict, as does a site named for an existing slot's host. A slot created without a
+`kind` or a `location` takes its site's. Deleting a site deletes its slots. A slot cannot be named `production`,
+which is how a swap's `targetSlot` names the site.
+
+```bash
+az webapp deployment slot create -g web -n mysite --slot staging
+az webapp deploy -g web -n mysite --slot staging --src-path app.zip --type zip
+az webapp deployment slot swap -g web -n mysite --slot staging --target-slot production
+```
+
+A swap (`POST .../sites/{name}/slotsswap`, or `POST .../slots/{slot}/slotsswap` with any `targetSlot`, `production`
+included) exchanges the two sides' content and the settings Azure swaps, then restarts both:
+
+| Swapped | Stays in its slot |
+|---|---|
+| The deployed packages and their Kudu deployment records | Host names, publishing credentials and their policies |
+| `siteConfig`, the stack and start command among it | `alwaysOn`, `cors`, IP restrictions, the TLS versions, `vnetRouteAllEnabled`, the HTTP logging switches and `numberOfWorkers` in `siteConfig` |
+| App settings, connection strings and storage mounts | The ones the site's `config/slotConfigNames` names, app settings ending in `_EXTENSION_VERSION`, and the log retention settings `WEBSITE_HTTPLOGGING_RETENTION_DAYS` and `DIAGNOSTICS_AZUREBLOBRETENTIONDAYS` |
+| | `httpsOnly`, `identity`, `tags`, and the `logs`, `authsettings` and `backup` documents |
+
+The site's `slotSwapStatus` records the last swap: `sourceSlotName` is the slot that came into production through
+the site's own `slotsswap`, which is what `azurerm_web_app_active_slot` waits for. A swap answers `409` while a Kudu
+deployment to either side is in progress. Slots of a Function App can be created, but a swap of them is refused,
+since the code their functions run lives in the Functions data plane. If floci-az stops partway through a swap, the
+packages it had moved aside are kept, and the next swap of that site answers `500` naming their directory until they
+are moved back.
+
 ## Reaching a site
 
 Requests to the site's `defaultHostName`, through port 4577, are proxied to its container with the path, query,
@@ -213,7 +248,9 @@ floci-az's other services by their Azure hostnames.
 - The ARM deployment APIs (`sites/{name}/deployments`, `deploymentStatus`): deployments are read through Kudu
 - `PHP|` and `TOMCAT|` code sites, and Windows sites
 - `COMPOSE|` multi-container sites
-- Deployment slots
+- Swap with preview (`applySlotConfig`, `resetSlotConfig`), auto swap, and routing a share of traffic to a slot
+- The App Service plan tier slots need in Azure (Standard or higher), and the length limit on a site and slot name
+  together: a slot works on any plan
 - Registry credentials from `DOCKER_REGISTRY_SERVER_USERNAME` and `DOCKER_REGISTRY_SERVER_PASSWORD`: private images
   pull with the credentials in `floci-az.docker.registry-credentials`
 - Scaling out: a site runs one container, whatever its plan's worker count
