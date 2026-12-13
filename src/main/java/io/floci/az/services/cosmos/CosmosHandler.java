@@ -19,7 +19,9 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -1023,11 +1025,15 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private StoredObject storedDocument(String key, Map<String, Object> document, Instant now, String etag) {
         StoredObject stored = stored(key, document, now, etag);
         if (stored.data().length > MAX_ITEM_BYTES) {
-            throw new Refusal(413, "RequestEntityTooLarge",
-                    "The document size in the request exceeded the allowable document size for a request. "
-                    + "The max allowable document size is 2 MB.");
+            throw itemTooLarge();
         }
         return stored;
+    }
+
+    private static Refusal itemTooLarge() {
+        return new Refusal(413, "RequestEntityTooLarge",
+                "The document size in the request exceeded the allowable document size for a request. "
+                + "The max allowable document size is 2 MB.");
     }
 
     /** Writes one item stamped with its container's next LSN, and the new position, in one batch. */
@@ -1091,7 +1097,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
         if (collFound.isEmpty()) return notFound(collId);
 
-        Map<String, Object> body = parseBody(req);
+        Map<String, Object> body = parseDocumentBody(req);
         String id = body.containsKey("id") ? String.valueOf(body.get("id")) : UUID.randomUUID().toString();
         body.put("id", id);
 
@@ -1126,7 +1132,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
         if (collFound.isEmpty()) return notFound(collId);
 
-        Map<String, Object> body = parseBody(req);
+        Map<String, Object> body = parseDocumentBody(req);
         body.put("id", docId);
 
         Map<String, Object> collMeta = parseData(collFound.get());
@@ -2451,32 +2457,72 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
+     * The item a create or replace sends.
+     *
+     * @throws Refusal as {@link #parseStrictly} does
+     */
+    private static Map<String, Object> parseDocumentBody(AzureRequest req) {
+        return parseStrictly(readBody(req), new TypeReference<>() {});
+    }
+
+    private static byte[] readBody(AzureRequest req) {
+        try {
+            return req.bodyStream() == null ? new byte[0] : req.bodyStream().readAllBytes();
+        } catch (IOException e) {
+            throw new Refusal(400, "BadRequest", "The request body could not be read.");
+        }
+    }
+
+    /**
+     * Parses the body of an item write, which must be one JSON value of the expected shape: anything else is
+     * refused, so that it is never stored as an empty item.
+     *
+     * @throws Refusal 413 when the body is over {@link #MAX_ITEM_BYTES} and past a limit of the JSON parser, such as
+     *                 its longest string; 400 for any other body that does not parse, an empty one and the JSON
+     *                 literal {@code null} included
+     */
+    private static <T> T parseStrictly(byte[] raw, TypeReference<T> type) {
+        T parsed;
+        try {
+            parsed = MAPPER.readerFor(type).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(raw);
+        } catch (StreamConstraintsException e) {
+            // The parser also limits nesting, which a small body can exceed: that one is not too large.
+            throw raw.length > MAX_ITEM_BYTES ? itemTooLarge() : invalidBody();
+        } catch (JacksonException e) {
+            throw invalidBody();
+        }
+        if (parsed == null) {
+            throw invalidBody();
+        }
+        return parsed;
+    }
+
+    private static Refusal invalidBody() {
+        return new Refusal(400, "BadRequest", "The request body is not valid JSON for this operation.");
+    }
+
+    /**
      * Parse the PATCH request body, accepting two forms:
      * <ul>
      *   <li>{@code {"operations": [...]}} — Java and Python SDKs</li>
      *   <li>{@code [{op, path, value}, …]} — Node SDK (sends the array directly)</li>
      * </ul>
+     *
+     * @throws Refusal as {@link #parseStrictly} does
      */
     @SuppressWarnings("unchecked")
     private PatchRequest parsePatchBody(AzureRequest req) {
-        try {
-            byte[] raw = req.bodyStream().readAllBytes();
-            String trimmed = new String(raw, StandardCharsets.UTF_8).trim();
-            if (trimmed.startsWith("[")) {
-                // Node SDK: raw operations array
-                return new PatchRequest(MAPPER.readValue(trimmed, new TypeReference<>() {}), null);
-            } else {
-                // Java/Python SDK: {"operations": [...]}
-                Map<String, Object> body = MAPPER.readValue(trimmed, new TypeReference<>() {});
-                List<Map<String, Object>> operations = body.get("operations") instanceof List<?> l
-                        ? (List<Map<String, Object>>) l : List.of();
-                String condition = body.get("condition") instanceof String value ? value : null;
-                return new PatchRequest(operations, condition);
-            }
-        } catch (JacksonException | IOException e) {
-            LOG.warnf("Failed to parse PATCH body: %s", e.getMessage());
-            return new PatchRequest(List.of(), null);
+        byte[] raw = readBody(req);
+        if (new String(raw, StandardCharsets.UTF_8).trim().startsWith("[")) {
+            // Node SDK: raw operations array
+            return new PatchRequest(parseStrictly(raw, new TypeReference<>() {}), null);
         }
+        // Java/Python SDK: {"operations": [...]}
+        Map<String, Object> body = parseStrictly(raw, new TypeReference<>() {});
+        List<Map<String, Object>> operations = body.get("operations") instanceof List<?> l
+                ? (List<Map<String, Object>>) l : List.of();
+        String condition = body.get("condition") instanceof String value ? value : null;
+        return new PatchRequest(operations, condition);
     }
 
     private record PatchRequest(List<Map<String, Object>> operations, String condition) {
