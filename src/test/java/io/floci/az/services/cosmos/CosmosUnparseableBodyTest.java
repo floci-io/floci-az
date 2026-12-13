@@ -7,6 +7,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
@@ -70,6 +73,33 @@ class CosmosUnparseableBodyTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"operations\":null}", "{\"operations\":\"set\"}", "{\"operations\":{}}",
+            "{\"operations\":[1]}", "{\"operations\":[null]}", "[[{\"op\":\"set\"}]]", "[\"set\"]"})
+    void patchRefusesOperationsThatAreNotAnArrayOfObjectsAndKeepsTheItem(String body) {
+        String etag = createItem();
+
+        assertBadRequest(given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .body(body).patch(DOCS + "/one").then());
+
+        assertItemUnchanged(etag);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"operations\":[{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]}",
+            "[{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]"})
+    void patchAcceptsBothBodyFormsAfterAByteOrderMark(String body) {
+        createItem();
+        byte[] bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+        byte[] json = body.getBytes(StandardCharsets.UTF_8);
+        byte[] withBom = Arrays.copyOf(bom, bom.length + json.length);
+        System.arraycopy(json, 0, withBom, bom.length, json.length);
+
+        given().contentType("application/json").header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .body(withBom).patch(DOCS + "/one").then().statusCode(200).body("value", is(2));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"operations\":[{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]}",
             " [{\"op\":\"set\",\"path\":\"/value\",\"value\":2}]"})
     void patchStillAcceptsBothBodyForms(String body) {
@@ -93,6 +123,19 @@ class CosmosUnparseableBodyTest {
     void aSmallBodyNestedTooDeepToParseIsABadRequest() {
         int depth = 5_000;
         String body = "{\"id\":\"deep\",\"value\":" + "[".repeat(depth) + "]".repeat(depth) + "}";
+
+        assertBadRequest(given().contentType("application/json").body(body).post(DOCS).then());
+
+        given().get(DOCS).then().statusCode(200).body("_count", is(0));
+    }
+
+    @Test
+    void aBodyThatFailsEarlyIsRefusedWithoutReadingTheRest() {
+        // Too deeply nested at its start, then over the item limit in padding the parser never needs to read: the
+        // whole body is not read, so it is not counted as too large.
+        int depth = 5_000;
+        String body = "{\"id\":\"deep\",\"value\":" + "[".repeat(depth) + " ".repeat(3 * 1024 * 1024)
+                + "]".repeat(depth) + "}";
 
         assertBadRequest(given().contentType("application/json").body(body).post(DOCS).then());
 

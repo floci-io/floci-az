@@ -25,7 +25,9 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -2462,32 +2464,27 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * @throws Refusal as {@link #parseStrictly} does
      */
     private static Map<String, Object> parseDocumentBody(AzureRequest req) {
-        return parseStrictly(readBody(req), new TypeReference<>() {});
-    }
-
-    private static byte[] readBody(AzureRequest req) {
-        try {
-            return req.bodyStream() == null ? new byte[0] : req.bodyStream().readAllBytes();
-        } catch (IOException e) {
-            throw new Refusal(400, "BadRequest", "The request body could not be read.");
-        }
+        return parseStrictly(req, new TypeReference<>() {});
     }
 
     /**
      * Parses the body of an item write, which must be one JSON value of the expected shape: anything else is
-     * refused, so that it is never stored as an empty item.
+     * refused, so that it is never stored as an empty item. The body is parsed as it is read, so one that is invalid
+     * near its start is refused without reading the rest.
      *
-     * @throws Refusal 413 when the body is over {@link #MAX_ITEM_BYTES} and past a limit of the JSON parser, such as
-     *                 its longest string; 400 for any other body that does not parse, an empty one and the JSON
-     *                 literal {@code null} included
+     * @throws Refusal 413 when more than {@link #MAX_ITEM_BYTES} had been read when the body went past a limit of the
+     *                 JSON parser, such as its longest string; 400 for any other body that does not parse, an empty
+     *                 one and the JSON literal {@code null} included, and for one that could not be read
      */
-    private static <T> T parseStrictly(byte[] raw, TypeReference<T> type) {
+    private static <T> T parseStrictly(AzureRequest req, TypeReference<T> type) {
+        CountingInputStream body = new CountingInputStream(
+                req.bodyStream() == null ? InputStream.nullInputStream() : req.bodyStream());
         T parsed;
         try {
-            parsed = MAPPER.readerFor(type).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(raw);
+            parsed = MAPPER.readerFor(type).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(body);
         } catch (StreamConstraintsException e) {
             // The parser also limits nesting, which a small body can exceed: that one is not too large.
-            throw raw.length > MAX_ITEM_BYTES ? itemTooLarge() : invalidBody();
+            throw body.count() > MAX_ITEM_BYTES ? itemTooLarge() : invalidBody();
         } catch (JacksonException e) {
             throw invalidBody();
         }
@@ -2495,6 +2492,44 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             throw invalidBody();
         }
         return parsed;
+    }
+
+    /** The bytes read through it so far. */
+    private static final class CountingInputStream extends FilterInputStream {
+        private long count;
+
+        CountingInputStream(InputStream in) {
+            super(in);
+        }
+
+        long count() {
+            return count;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                count++;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int n = super.read(buffer, offset, length);
+            if (n > 0) {
+                count += n;
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            long skipped = super.skip(n);
+            count += skipped;
+            return skipped;
+        }
     }
 
     private static Refusal invalidBody() {
@@ -2507,22 +2542,32 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      *   <li>{@code {"operations": [...]}} — Java and Python SDKs</li>
      *   <li>{@code [{op, path, value}, …]} — Node SDK (sends the array directly)</li>
      * </ul>
+     * Either way the operations must be an array of objects.
      *
-     * @throws Refusal as {@link #parseStrictly} does
+     * @throws Refusal as {@link #parseStrictly} does, and 400 when the operations are missing or not an array of
+     *                 objects
      */
-    @SuppressWarnings("unchecked")
     private PatchRequest parsePatchBody(AzureRequest req) {
-        byte[] raw = readBody(req);
-        if (new String(raw, StandardCharsets.UTF_8).trim().startsWith("[")) {
-            // Node SDK: raw operations array
-            return new PatchRequest(parseStrictly(raw, new TypeReference<>() {}), null);
+        Object body = parseStrictly(req, new TypeReference<>() {});
+        Object operations = body;
+        String condition = null;
+        if (body instanceof Map<?, ?> wrapper) {
+            operations = wrapper.get("operations");
+            condition = wrapper.get("condition") instanceof String value ? value : null;
         }
-        // Java/Python SDK: {"operations": [...]}
-        Map<String, Object> body = parseStrictly(raw, new TypeReference<>() {});
-        List<Map<String, Object>> operations = body.get("operations") instanceof List<?> l
-                ? (List<Map<String, Object>>) l : List.of();
-        String condition = body.get("condition") instanceof String value ? value : null;
-        return new PatchRequest(operations, condition);
+        if (!(operations instanceof List<?> list)) {
+            throw invalidBody();
+        }
+        List<Map<String, Object>> typed = new ArrayList<>(list.size());
+        for (Object operation : list) {
+            if (!(operation instanceof Map<?, ?> map)) {
+                throw invalidBody();
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> entry = (Map<String, Object>) map;
+            typed.add(entry);
+        }
+        return new PatchRequest(typed, condition);
     }
 
     private record PatchRequest(List<Map<String, Object>> operations, String condition) {
