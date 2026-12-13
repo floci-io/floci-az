@@ -110,6 +110,31 @@ class ResourceGroupDeleteOverrideTest {
             .body("properties.serviceId", equalTo(apim));
     }
 
+    /**
+     * A disk sorts before the VM that holds it and answers 409 while attached, so the cascade must come back to it
+     * once the VM is gone. The generic listing shows the disk, which is outside the default one.
+     */
+    @Test
+    void theCascadeDeletesAVmAndTheDiskAttachedToIt() {
+        String diskApi = "?api-version=2023-04-02";
+        String disk = group("rg-disk") + "/providers/Microsoft.Compute/disks/data1";
+        String vm = group("rg-disk") + "/providers/Microsoft.Compute/virtualMachines/vm1";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-disk") + API).then().statusCode(201);
+        json("{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Empty\"},"
+                + "\"diskSizeGB\":4}}")
+            .when().put(disk + diskApi).then().statusCode(200);
+        json("{\"location\":\"eastus\",\"properties\":{\"storageProfile\":{\"dataDisks\":[{\"name\":\"data1\","
+                + "\"lun\":0,\"createOption\":\"Attach\",\"managedDisk\":{\"id\":\"" + disk + "\"}}]}}}")
+            .when().put(vm + "?api-version=2024-03-01").then().statusCode(201);
+        given().when().get(group("rg-disk") + "/resources" + API)
+            .then().statusCode(200).body("value.id", hasItem(disk));
+
+        given().when().delete(group("rg-disk") + API).then().statusCode(202);
+
+        given().when().get(vm + "?api-version=2024-03-01").then().statusCode(404);
+        given().when().get(disk + diskApi).then().statusCode(404);
+    }
+
     @Test
     void everyPutStays201() {
         json("{\"location\":\"eastus\"}").when().put(group("rg-del-only") + API).then().statusCode(201);

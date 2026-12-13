@@ -237,6 +237,28 @@ resource "azurerm_virtual_machine_extension" "vm_script" {
   }
 }
 
+# A data disk attached the way azurerm attaches one: it reads the VM, appends the disk to storageProfile.dataDisks
+# and writes the VM back.
+resource "azurerm_managed_disk" "data" {
+  name                 = "floci-test-data-disk"
+  resource_group_name  = azurerm_resource_group.rg.name
+  location             = azurerm_resource_group.rg.location
+  storage_account_type = "Standard_LRS"
+  create_option        = "Empty"
+  disk_size_gb         = 4
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
+resource "azurerm_virtual_machine_data_disk_attachment" "data" {
+  managed_disk_id    = azurerm_managed_disk.data.id
+  virtual_machine_id = azurerm_linux_virtual_machine.vm.id
+  lun                = 0
+  caching            = "ReadWrite"
+}
+
 resource "azurerm_redis_cache" "redis" {
   name                = "floci-test-redis"
   resource_group_name = azurerm_resource_group.rg.name

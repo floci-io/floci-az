@@ -1,7 +1,8 @@
 # Azure Virtual Machines (VM)
 
-Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azurerm_linux_virtual_machine` and
-`azurerm_virtual_machine_extension`, and any ARM-speaking client.
+Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azurerm_linux_virtual_machine`,
+`azurerm_virtual_machine_extension`, `azurerm_managed_disk` and `azurerm_virtual_machine_data_disk_attachment`, and any
+ARM-speaking client.
 
 > **Mocked mode (default): no Docker required.** VMs are emulated as pure ARM control-plane
 > resources: they provision instantly and report power state.
@@ -23,6 +24,8 @@ Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azur
 - **instanceView**: reports `ProvisioningState/*` and `PowerState/*` statuses
 - **Extensions** (`virtualMachines/extensions`): CreateOrUpdate, Get, Update, Delete and List, stored as ARM
   documents under their VM; see [Extensions](#extensions)
+- **Managed disks** (`disks`): CreateOrUpdate, Get, Update, Delete and List (by subscription and by resource group),
+  attached to a VM through its `storageProfile.dataDisks`; see [Managed disks](#managed-disks)
 - **Network integration**: VM ARM resources can reference `Microsoft.Network` network
   interfaces. The Network emulator supplies VNet, subnet, NIC, public IP, and NSG ARM resources
   so `azurerm_linux_virtual_machine` and its dependencies apply end-to-end.
@@ -58,6 +61,12 @@ GET    .../virtualMachines/{name}/extensions/{extension}
 PATCH  .../virtualMachines/{name}/extensions/{extension}
 DELETE .../virtualMachines/{name}/extensions/{extension}
 GET    .../virtualMachines/{name}/extensions
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks
+GET    /subscriptions/{sub}/providers/Microsoft.Compute/disks
 
 # Network resources are handled by the Microsoft.Network emulator.
 ```
@@ -138,6 +147,44 @@ mode, and every extension is `provisioningState: Succeeded`.
 - `400 InvalidParameter` for a `protectedSettingsFromKeyVault` without its required `secretUrl` or `sourceVault.id`,
   and for an extension that would carry both `protectedSettings` and `protectedSettingsFromKeyVault`.
 - `$expand=instanceView` is not applied, and extensions are not listed in the VM's `resources`.
+
+---
+
+## Managed disks
+
+`Microsoft.Compute/disks`, at the shapes of Compute 2023-04-02, the version azurerm 4.x calls. A disk is an ARM
+document: no storage backs it, in mocked mode or in container-backed mode, and a container-backed VM does not mount
+it. The behaviour below was checked against Azure.
+
+- A PUT answers `200`, for a new disk and for a replaced one, with `provisioningState: Succeeded`. Azure answers `202`
+  and finishes later; the spec allows `200`, and clients read the state from the body. A replaced disk keeps its
+  `uniqueId` and `timeCreated`.
+- Azure's defaults are filled in: `sku` `Standard_LRS` when none is sent, `encryption.type`
+  `EncryptionAtRestWithPlatformKey`, `networkAccessPolicy` `AllowAll` and `publicNetworkAccess` `Enabled`. Every disk
+  answers `timeCreated`, `uniqueId`, `diskState` and, when it has a size, `diskSizeBytes`. `sku.tier` is `Standard`
+  for `Standard_LRS`, `StandardSSD_LRS` and `StandardSSD_ZRS`, and `Premium` for `Premium_LRS` and `Premium_ZRS`; it
+  is left out for `UltraSSD_LRS` and `PremiumV2_LRS`. The read-only members a client sends back are ignored.
+- A PATCH replaces the properties it sends, removes one sent as `null`, and replaces `sku` and `tags` when it sends
+  them.
+- A disk can grow but not shrink: a PUT or PATCH with a smaller `diskSizeGB` answers `400 BadRequest`.
+- DELETE answers `200`, or `204` when there was nothing to delete.
+- A VM attaches a disk with a data disk whose `createOption` is `Attach` and whose `managedDisk.id` is the disk's.
+  While it does, the disk answers `managedBy` (the VM's id) and `diskState: Attached`, and a DELETE of the disk answers
+  `409 OperationNotAllowed`. Removing the data disk from the VM, or deleting the VM, leaves it `Unattached`.
+- A VM PUT that attaches a disk that does not exist answers `404 NotFound` with the disk's id as `target`, and leaves
+  the VM as it was.
+- A VM answers each data disk with `deleteOption: Detach` and `toBeDetached: false` when it did not set them, and an
+  attached disk with that disk's current `diskSizeGB`. The data disk list is otherwise answered as it was sent, so a
+  client that reads the VM, appends a data disk and writes it back keeps the others.
+- With `parity-overrides.resource-group-delete`, deleting the resource group deletes its VMs and the disks attached to
+  them: a disk that answers `409` while its VM is still there is deleted once the VM is gone. Disks are listed by the
+  generic resource listings only under that override.
+- `400 InvalidParameter` for a disk with no `creationData`, a `creationData` with no `createOption`, an `Empty` disk
+  with no `diskSizeGB`, and a `sku.name` Azure does not offer for disks. `400 LocationRequired` for a disk with no
+  `location`.
+- Not reproduced: `diskIOPSReadWrite`, `diskMBpsReadWrite` and a Premium disk's `tier`, which Azure fills in from a
+  table per sku and size; a disk answers them only when they were sent. The OS disk a VM is created with is not a
+  `disks` resource. `beginGetAccess` and `endGetAccess` are not served.
 
 ---
 

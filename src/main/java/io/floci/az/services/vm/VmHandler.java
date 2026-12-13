@@ -61,6 +61,8 @@ import java.util.stream.Stream;
  *   GET    .../virtualMachines/{vm}/extensions                                               (list, {@link VmExtensions})
  *   PUT    .../virtualMachines/{vm}/extensions/{ext}      create/update; also GET, PATCH, DELETE
  *   POST   .../virtualMachines/{vm}/{start|powerOff|deallocate|restart|redeploy|reapply}
+ *   GET    subscriptions/{sub}[/resourceGroups/{rg}]/providers/Microsoft.Compute/disks              (list, {@link VmDisks})
+ *   PUT    .../disks/{disk}                    create/update; also GET, PATCH, DELETE
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/operations/{opId}   (LRO status; &amp;monitor=true for the Location form)
  * </pre>
  *
@@ -87,9 +89,13 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     /** A VM's extensions collection, or one extension: the VM's name, then the extension's when there is one. */
     private static final Pattern EXTENSIONS = Pattern.compile(
             "(?i:virtualMachines)/([^/?]+)/(?i:extensions)(?:/([^/?]+))?/?(?:[?].*)?");
+    /** The disks collection, or one disk: its name when there is one. */
+    private static final Pattern DISKS = Pattern.compile("(?i:disks)(?:/([^/?]+))?/?(?:[?].*)?");
+    private static final String ATTACH = "Attach";
 
     private final VmOperations operations = new VmOperations();
     private final VmExtensions extensions;
+    private final VmDisks disks;
 
     private final EmulatorConfig config;
     private final VmContainerManager containerManager;
@@ -116,13 +122,15 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     public VmHandler(EmulatorConfig config,
                      VmContainerManager containerManager,
                      StorageFactory storageFactory,
-                     CloudDefaults defaults) {
+                     CloudDefaults defaults,
+                     VmDisks disks) {
         this.defaults = defaults;
         this.config = config;
         this.containerManager = containerManager;
         this.store = ArmResourceStore.create(storageFactory, "vm", VirtualMachine.class, VirtualMachine::armId,
                 key -> true);
         this.extensions = new VmExtensions(storageFactory);
+        this.disks = disks;
     }
 
     @PostConstruct
@@ -195,6 +203,17 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             return operationStatus(req, segment(tail, 3));
         }
 
+        // ── Managed disks ───────────────────────────────────────────────────────
+        Matcher disk = DISKS.matcher(tail);
+        if (disk.matches()) {
+            ArmScope scope = new ArmScope(extractSubscriptionId(fullPath),
+                    ArmPaths.containsIgnoreCase(fullPath, "/resourceGroups/") ? extractResourceGroup(fullPath) : null);
+            if (scope.resourceGroup() == null && disk.group(1) != null) {
+                return armNotFound("Unsupported Microsoft.Compute path: " + tail);
+            }
+            return disks.handle(req, method, scope, disk.group(1), this::holderOf);
+        }
+
         // ── List in subscription ───────────────────────────────────────────────
         if (tail.matches("(?i:virtualMachines)(?:[?].*)?")
                 && !ArmPaths.containsIgnoreCase(fullPath, "/resourceGroups/")) {
@@ -257,46 +276,125 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
             ArmResourceId id = vmId(sub, rg, vmName);
             synchronized (lockFor(id)) {
-                Optional<VirtualMachine> existing = getVm(id);
-                boolean isNew = existing.isEmpty();
-
-                VirtualMachine vm = existing.orElseGet(VirtualMachine::new);
-                if (isNew) {
-                    vm.setSubscriptionId(sub);
-                    vm.setResourceGroup(rg);
-                    vm.setName(vmName);
-                    vm.setVmId(UUID.randomUUID().toString());
-                    vm.setTimeCreated(Instant.now());
-                }
-                vm.setLocation(location);
-                vm.setTags(tags.isEmpty() ? null : tags);
-                vm.setProperties(properties);
-
-                if (config.services().vm().mocked()) {
-                    // Mocked mode: VM is provisioned and powered on immediately (no Docker).
-                    vm.setProvisioningState("Succeeded");
-                    if (isNew || vm.getPowerState() == null) {
-                        vm.setPowerState(PowerState.RUNNING.code());
-                    }
-                } else if (isNew || FAILED.equals(vm.getProvisioningState())) {
-                    // Real mode: launch a backing container; the readiness poller flips the VM to
-                    // Succeeded once it is running. A PUT on a Failed VM retries provisioning.
-                    provisionContainer(vm);
-                } else {
-                    // Real mode update: keep the existing container and power state.
-                    vm.setProvisioningState("Succeeded");
-                }
-
-                store.put(vm);
-                return Response.status(isNew ? 201 : 200)
-                        .entity(toArmResponse(vm, false))
-                        .type("application/json")
-                        .build();
+                return disks.exclusively(() -> createOrUpdate(id, sub, rg, vmName, location, tags, properties));
             }
         } catch (Exception e) {
             LOG.errorf(e, "Error creating/updating VM %s", vmName);
             return badRequest("Invalid request: " + e.getMessage());
         }
+    }
+
+    /**
+     * Writes the VM, under its lock and with no disk delete running, so a disk it attaches cannot be deleted between
+     * the check that it exists and the write that attaches it.
+     */
+    private Response createOrUpdate(ArmResourceId id, String sub, String rg, String vmName, String location,
+                                    Map<String, String> tags, Map<String, Object> properties) {
+        Response missingDisk = missingDataDisk(properties);
+        if (missingDisk != null) {
+            return missingDisk;
+        }
+        Optional<VirtualMachine> existing = getVm(id);
+        boolean isNew = existing.isEmpty();
+
+        VirtualMachine vm = existing.orElseGet(VirtualMachine::new);
+        if (isNew) {
+            vm.setSubscriptionId(sub);
+            vm.setResourceGroup(rg);
+            vm.setName(vmName);
+            vm.setVmId(UUID.randomUUID().toString());
+            vm.setTimeCreated(Instant.now());
+        }
+        vm.setLocation(location);
+        vm.setTags(tags.isEmpty() ? null : tags);
+        vm.setProperties(properties);
+
+        if (config.services().vm().mocked()) {
+            // Mocked mode: VM is provisioned and powered on immediately (no Docker).
+            vm.setProvisioningState("Succeeded");
+            if (isNew || vm.getPowerState() == null) {
+                vm.setPowerState(PowerState.RUNNING.code());
+            }
+        } else if (isNew || FAILED.equals(vm.getProvisioningState())) {
+            // Real mode: launch a backing container; the readiness poller flips the VM to
+            // Succeeded once it is running. A PUT on a Failed VM retries provisioning.
+            provisionContainer(vm);
+        } else {
+            // Real mode update: keep the existing container and power state.
+            vm.setProvisioningState("Succeeded");
+        }
+
+        store.put(vm);
+        return Response.status(isNew ? 201 : 200)
+                .entity(toArmResponse(vm, false))
+                .type("application/json")
+                .build();
+    }
+
+    /**
+     * The 404 Azure answers a VM write with when a data disk it attaches ({@code createOption} {@code Attach}) names
+     * a managed disk that does not exist, or null when every one exists.
+     */
+    private Response missingDataDisk(Map<String, Object> properties) {
+        for (Map<?, ?> dataDisk : dataDisks(properties)) {
+            if (!ATTACH.equalsIgnoreCase(String.valueOf(dataDisk.get("createOption")))) {
+                continue;
+            }
+            Optional<String> sentId = managedDiskId(dataDisk);
+            Optional<ArmResourceId> diskId = sentId.flatMap(ArmResourceId::parse)
+                    .filter(parsed -> VmDisks.TYPE.equalsIgnoreCase(parsed.typePath()) && parsed.name() != null);
+            if (diskId.isPresent() && !disks.exists(diskId.get())) {
+                return VmDisks.attachTargetNotFound(sentId.get(), diskId.get());
+            }
+        }
+        return null;
+    }
+
+    /** The id of the VM whose OS disk or a data disk is the managed disk {@code diskId}, if any. */
+    Optional<String> holderOf(ArmResourceId diskId) {
+        String key = diskId.canonicalKey();
+        return scanAll().stream()
+                .filter(vm -> referencedDisks(vm.getProperties()).stream()
+                        .anyMatch(referenced -> referenced.canonicalKey().equals(key)))
+                .map(VirtualMachine::armId)
+                .findFirst();
+    }
+
+    /** Every managed disk a VM's storage profile points at: its OS disk and its data disks. */
+    private static List<ArmResourceId> referencedDisks(Map<String, Object> properties) {
+        List<Map<?, ?>> referencing = new ArrayList<>(dataDisks(properties));
+        if (storageProfile(properties).get("osDisk") instanceof Map<?, ?> osDisk) {
+            referencing.add(osDisk);
+        }
+        return referencing.stream()
+                .map(VmHandler::managedDiskId)
+                .flatMap(Optional::stream)
+                .map(ArmResourceId::parse)
+                .flatMap(Optional::stream)
+                .toList();
+    }
+
+    private static Map<?, ?> storageProfile(Map<String, Object> properties) {
+        return properties != null && properties.get("storageProfile") instanceof Map<?, ?> profile
+                ? profile : Map.of();
+    }
+
+    private static List<Map<?, ?>> dataDisks(Map<String, Object> properties) {
+        if (!(storageProfile(properties).get("dataDisks") instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<?, ?>> dataDisks = new ArrayList<>();
+        for (Object entry : list) {
+            if (entry instanceof Map<?, ?> dataDisk) {
+                dataDisks.add(dataDisk);
+            }
+        }
+        return dataDisks;
+    }
+
+    private static Optional<String> managedDiskId(Map<?, ?> disk) {
+        return disk.get("managedDisk") instanceof Map<?, ?> managed && managed.get("id") instanceof String id
+                ? Optional.of(id) : Optional.empty();
     }
 
     /**
@@ -485,6 +583,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                 : new LinkedHashMap<>();
         // A VM stored before PUT dropped the empty object still carries it.
         dropEmptyAdditionalCapabilities(props);
+        fillInDataDisks(props);
         props.put("vmId", vm.getVmId());
         props.put("provisioningState", vm.getProvisioningState());
         if (vm.getTimeCreated() != null) {
@@ -504,6 +603,38 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         }
         out.put("properties", props);
         return out;
+    }
+
+    /**
+     * Each data disk as Azure answers it: with {@code deleteOption} {@code Detach} and {@code toBeDetached} false
+     * when the VM did not set them, and, for a managed disk the emulator has, that disk's {@code diskSizeGB}. The
+     * stored VM is not changed: {@code props} holds copies of the storage profile and its disks.
+     */
+    private void fillInDataDisks(Map<String, Object> props) {
+        if (!(props.get("storageProfile") instanceof Map<?, ?> profile)
+                || !(profile.get("dataDisks") instanceof List<?>)) {
+            return;
+        }
+        List<Object> filled = new ArrayList<>();
+        for (Object entry : (List<?>) profile.get("dataDisks")) {
+            if (!(entry instanceof Map<?, ?> sent)) {
+                filled.add(entry);
+                continue;
+            }
+            Map<String, Object> dataDisk = new LinkedHashMap<>();
+            sent.forEach((key, value) -> dataDisk.put(String.valueOf(key), value));
+            dataDisk.putIfAbsent("deleteOption", "Detach");
+            dataDisk.putIfAbsent("toBeDetached", false);
+            managedDiskId(sent).flatMap(ArmResourceId::parse)
+                    .filter(parsed -> VmDisks.TYPE.equalsIgnoreCase(parsed.typePath()) && parsed.name() != null)
+                    .flatMap(disks::sizeGb)
+                    .ifPresent(size -> dataDisk.put("diskSizeGB", size));
+            filled.add(dataDisk);
+        }
+        Map<String, Object> storageProfile = new LinkedHashMap<>();
+        profile.forEach((key, value) -> storageProfile.put(String.valueOf(key), value));
+        storageProfile.put("dataDisks", filled);
+        props.put("storageProfile", storageProfile);
     }
 
     private Map<String, Object> instanceViewBody(VirtualMachine vm) {
@@ -790,6 +921,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     public void clear() {
         store.clear();
         extensions.clear();
+        disks.clear();
         operations.clear();
     }
 

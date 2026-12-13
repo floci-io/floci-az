@@ -54,7 +54,9 @@ class VmShadowedDuplicatesTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("vm")).thenReturn(backend);
         VmContainerManager containers = mock(VmContainerManager.class);
-        VmHandler handler = new VmHandler(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containers, factory, CloudDefaults.catalogOnly());
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        VmHandler handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
+                new VmDisks(config, factory));
 
         handler.dropShadowedVms();
 

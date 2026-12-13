@@ -17,6 +17,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -196,8 +197,10 @@ public class ResourceGroupService {
 
     /**
      * Deletes every resource in the group, the deepest ids first so a child goes before its parent. A resource
-     * that is already gone (404) counts as deleted; any other failure is logged and the cascade goes on, so one
-     * stuck resource never leaves the group behind.
+     * that is already gone (404) counts as deleted. One that answers 409 is in use by another resource, as a managed
+     * disk is while a VM in the group has it attached, so it is tried again once a pass has deleted something else,
+     * until a pass deletes nothing. Any other failure is logged and the cascade goes on, so one stuck resource never
+     * leaves the group behind.
      */
     private void cascade(AzureRequest req, String subscriptionId, String name, List<String> resourceIds) {
         Map<String, ArmResourceId> targets = new LinkedHashMap<>();
@@ -212,11 +215,24 @@ public class ResourceGroupService {
                 .thenComparing(ArmResourceId::canonicalKey))
             .toList();
         LOG.infov("ARM: deleting resource group {0} and its {1} resource(s)", name, ordered.size());
-        for (ArmResourceId id : ordered) {
-            int status = router.get().dispatchInternal("DELETE", id.id(), Map.of(), req).getStatus();
-            if (status / 100 != 2 && status != 404) {
-                LOG.warnv("ARM: deleting {0} with resource group {1} answered {2}; going on", id.id(), name, status);
+        List<ArmResourceId> pending = ordered;
+        while (!pending.isEmpty()) {
+            List<ArmResourceId> inUse = new ArrayList<>();
+            for (ArmResourceId id : pending) {
+                int status = router.get().dispatchInternal("DELETE", id.id(), Map.of(), req).getStatus();
+                if (status == 409) {
+                    inUse.add(id);
+                } else if (status / 100 != 2 && status != 404) {
+                    LOG.warnv("ARM: deleting {0} with resource group {1} answered {2}; going on", id.id(), name,
+                        status);
+                }
             }
+            if (inUse.size() == pending.size()) {
+                inUse.forEach(id -> LOG.warnv("ARM: deleting {0} with resource group {1} answered 409; going on",
+                    id.id(), name));
+                return;
+            }
+            pending = inUse;
         }
     }
 

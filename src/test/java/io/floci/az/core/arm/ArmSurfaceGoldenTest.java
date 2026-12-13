@@ -47,6 +47,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Communication/communicationServices                                  RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Communication/emailServices                                          RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Communication/emailServices/domains                                  RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.Compute/disks                                                        RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Compute/virtualMachines                                              RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Compute/virtualMachines/extensions                                   RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.ContainerInstance/containerGroups                                    RESOURCE_GROUP  REQUIRED  FILTER
