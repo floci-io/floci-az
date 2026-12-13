@@ -54,12 +54,12 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   probe against Azure on 2026-12-13 answered
 - **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
   acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite; without it `400 MissingRequiredHeader`), renew,
-  change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses an
-  acquire with another ID as `409 LeaseAlreadyPresent`, an acquire with its own ID as
-  `409 LeaseIsBreakingAndCannotBeAcquired`, and a change as `409 LeaseIsBreakingAndCannotBeChanged`; a renew where
-  no lease is held, released or never taken, is `409 LeaseIdMismatchWithLeaseOperation`. A live probe on 2026-12-13
-  covered the acquire with another ID and a renew after a release; an acquire with no ID or its own ID was not
-  probed. A second break with a
+  change, release and break, with the same status codes and errors as Lease Blob except where noted below. A
+  breaking lease refuses an acquire with another ID or none as `409 LeaseAlreadyPresent`, an acquire with its own
+  ID as `409 LeaseIsBreakingAndCannotBeAcquired`, a renew with another ID as
+  `409 LeaseIdMismatchWithLeaseOperation`, and a change as `409 LeaseIsBreakingAndCannotBeChanged`; a renew or a
+  release where no lease is held, released or never taken, is `409 LeaseIdMismatchWithLeaseOperation` (live probe,
+  2026-12-13, all of them). A second break with a
   shorter `x-ms-lease-break-period` brings the break forward, one with a longer period or none keeps the running
   break (live probe, 2026-12-13; Learn has no row for it), and a break on a broken lease answers `202`
   with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container, with or
@@ -444,15 +444,14 @@ message "Server failed to authenticate the request. Make sure the value of Autho
 correctly including the signature.", as the same live probe on 2026-12-13 showed on all three From URL
 operations: `SharedKey` (for example `SharedKey account:abc`) with source error code `AuthenticationFailed`, and
 `Basic`, `Negotiate` and `Digest` with no source error code. The scheme matches case-insensitively, and a scheme
-outside those probed gets the `Basic` answer. A source URL that carries a SAS is read with that SAS, but a
-well-formed `Bearer` header beside it whose token the source refuses still fails the From URL operations, once
-the SAS itself passes, with
-`400 CannotVerifyCopySource`, source status `400`, source error code `InvalidAuthenticationInfo` and the
-"Authentication information is not given in the correct format" message: a live probe against Azure on
-2026-12-13 got that for a valid source SAS with `Bearer garbage`, and the SAS alone copied. Only a token that is
-not a JWT was probed there, and a SAS that fails its own checks keeps its `403` whatever the header holds (not
-probed); any other header beside a source SAS (blank, `Bearer` with no token, another scheme) is unprobed and left
-to the SAS alone. The copy-source status and error code, in the headers and as the
+outside those probed gets the `Basic` answer. A source URL that carries a SAS is read with that SAS, but Azure still looks at a non-blank
+`x-ms-copy-source-authorization` beside it and refuses the From URL operations, once the SAS itself passes,
+whatever the header holds (live probe, 2026-12-13): `Bearer` with a token, a valid one included, gets
+`400 CannotVerifyCopySource` with source status `400`, source error code `InvalidAuthenticationInfo` and the
+"Authentication information is not given in the correct format" message; `Bearer` with no token and `SharedKey`
+get `400` with no source error code; any other scheme gets `403` with none. An empty or blank header is ignored
+and the SAS copies. The messages of the last two were not captured, so floci-az sends the ones the same answers
+carry without a SAS. A SAS that fails its own checks keeps its `403` whatever the header holds (not probed). The copy-source status and error code, in the headers and as the
 `CopySourceStatusCode`, `CopySourceErrorCode` and `CopySourceErrorMessage` elements, are sent from `x-ms-version`
 2024-02-04 on, as Learn's [Copy API error response](https://learn.microsoft.com/en-us/rest/api/storageservices/status-and-error-codes2)
 section dates them; a live probe against Azure on 2026-12-13 left them out at 2023-11-03, 2021-08-06 and
@@ -480,7 +479,9 @@ permission. Lease Container, container metadata and the container ACL refuse a s
 every mode. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
 permission table: Lease Blob needs `w`, except a break, which `w` or, from version 2017-07-29, `d` allows (the
-request's `x-ms-version`, or the SAS's `sv` without one). Data Lake Lease Path checks any SAS the same way,
+request's `x-ms-version`, or the SAS's `sv` without one). A live probe on 2026-12-13 confirmed it for a blob and a
+container SAS: `w` acquires and breaks, `r` gets `403 AuthorizationPermissionMismatch`, and `d` breaks at SAS version
+2019-02-02 on a 2025-11-05 request. Data Lake Lease Path checks any SAS the same way,
 account SAS included, with or without the switch, so an account SAS older than 2017-07-29 with only `d` cannot
 break a path's lease on a request that sends no newer `x-ms-version`. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) or Write (`w`) on the destination, and Move or Read and Delete (`r` and `d`)
@@ -492,8 +493,9 @@ whose request carries any SAS (account, service or user delegation) and whose so
 against Azure on 2026-12-13 got that for a bare source under a container SAS (`m`, `cwd`, `rw`, `racwdlm`), a
 directory SAS, a blob SAS (`m`) and an account SAS (`srt=o`, `wd` or `cd`), and renamed once the source carried a
 SAS of its own (a source SAS of `m` alone with a destination SAS of `m` alone was enough, at container, directory
-and blob scope). A user delegation SAS was not probed and follows the same rule, as does a source whose query
-holds no SAS (only the bare path was probed). A rename authorized by Shared Key or Bearer takes a bare source. A
+and blob scope). A user delegation SAS follows the same rule, and a source whose query holds no SAS (such as
+`?timeout=30`) counts as bare (live probe, 2026-12-13: with a user delegation SAS on the destination, a bare source
+and `?timeout=30` got that `403`, and a user delegation SAS on the source renamed). A rename authorized by Shared Key or Bearer takes a bare source. A
 SAS that is short of the permission gets
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
@@ -567,7 +569,11 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
 - **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
   and support acquire/renew/change/release/break. Acquire needs `x-ms-lease-duration` (15-60, or `-1`
   for infinite), else `400 MissingRequiredHeader`. A change to the ID the lease already has answers `200`, so a
-  retried change is safe. Deleting a container drops its own lease and its
+  retried change is safe. A blob's lease answers a few cases differently from a container's (live probe,
+  2026-12-13): a breaking blob lease refuses every acquire, its own ID included, as `409 LeaseAlreadyPresent`, and
+  a breaking or broken one every renew, another ID included, as `409 LeaseIsBrokenAndCannotBeRenewed`; a renew
+  where no lease is held is `412 LeaseNotPresentWithBlobOperation`. A release where none is held is
+  `409 LeaseIdMismatchWithLeaseOperation`, as on a container. ADLS Path leases follow the blob rules, unprobed. Deleting a container drops its own lease and its
   blobs' leases, so a container created again under the same name starts unleased. Lease state is
   intentionally process-local and is lost when the emulator restarts.
 - **`x-ms-server-encrypted: true` is reported although no encryption is performed**: blob data is

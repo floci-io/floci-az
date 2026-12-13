@@ -181,12 +181,13 @@ class BlobStrictCopySourceTest {
     }
 
     /**
-     * A source URL with a valid SAS and {@code Bearer garbage} beside it: a live probe against Azure on 2026-12-13 got
-     * 400 with source status 400 and source error code {@code InvalidAuthenticationInfo}, while the SAS alone copied.
-     * Asynchronous Copy Blob takes no copy-source authorization, so the header does not refuse it.
+     * A source URL with a valid SAS and any non-blank {@code x-ms-copy-source-authorization} beside it: Azure refuses
+     * every Bearer value, a valid token included, with 400 and source error code {@code InvalidAuthenticationInfo},
+     * while the SAS alone copies (live probe 2026-12-13). Asynchronous Copy Blob takes no copy-source authorization,
+     * so the header does not refuse it.
      */
     @Test
-    void aRefusedCopySourceBearerTokenBesideASourceSasIsABadRequest() {
+    void aCopySourceBearerTokenBesideASourceSasIsABadRequestEvenWhenValid() {
         Map<String, String> destination = accountSas("b", "o", "cw").query();
         String sasSource = SOURCE + "?" + queryString(accountSas("b", "o", "r").query());
 
@@ -203,11 +204,42 @@ class BlobStrictCopySourceTest {
         given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", sasSource)
                 .put("/" + ACCOUNT + "/cs-dst/sas-only.txt").then().statusCode(201);
         given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", sasSource)
+                .header("x-ms-copy-source-authorization", "")
+                .put("/" + ACCOUNT + "/cs-dst/sas-and-empty.txt").then().statusCode(201);
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", sasSource)
                 .header("x-ms-copy-source-authorization", "Bearer " + tokenFor("https://storage.azure.com"))
-                .put("/" + ACCOUNT + "/cs-dst/sas-and-token.txt").then().statusCode(201);
+                .put("/" + ACCOUNT + "/cs-dst/sas-and-token.txt").then(), 400, "InvalidAuthenticationInfo");
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", sasSource).header("x-ms-copy-source-authorization", "Bearer a b")
+                .put("/" + ACCOUNT + "/cs-dst/sas-and-malformed.txt").then(), 400, "InvalidAuthenticationInfo");
         given().queryParams(destination).header("x-ms-copy-source", sasSource)
                 .header("x-ms-copy-source-authorization", "Bearer garbage")
                 .put("/" + ACCOUNT + "/cs-dst/async-sas-and-garbage.txt").then().statusCode(202);
+    }
+
+    /**
+     * Beside a source SAS, {@code Bearer} with no token and {@code SharedKey} get 400 with no source error code, and
+     * any other scheme 403 with none, for every From URL operation (live probe 2026-12-13).
+     */
+    @Test
+    void anotherCopySourceAuthorizationBesideASourceSasIsRefusedWithoutASourceCode() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String sasSource = SOURCE + "?" + queryString(accountSas("b", "o", "r").query());
+
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", sasSource).header("x-ms-copy-source-authorization", "Bearer")
+                .put("/" + ACCOUNT + "/cs-dst/sas-bearer.txt").then(), 400, null);
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", sasSource)
+                .header("x-ms-copy-source-authorization", "SharedKey " + ACCOUNT + ":abc")
+                .put("/" + ACCOUNT + "/cs-dst/sas-sharedkey.txt").then(), 400, null);
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", sasSource).header("x-ms-copy-source-authorization", "Basic YWJj")
+                .put("/" + ACCOUNT + "/cs-dst/sas-basic.txt").then(), 403, null);
+        assertSourceRefused(given().queryParams(destination).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source", sasSource).header("x-ms-copy-source-authorization", "Digest abc")
+                .put("/" + ACCOUNT + "/cs-dst/sync-sas-digest.txt").then(), 403, null);
     }
 
     /**

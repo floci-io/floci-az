@@ -387,6 +387,30 @@ class QueueStrictAuthTest {
     }
 
     /**
+     * On an unknown {@code comp} an account SAS needs only the Queue service, not the level's resource type or any
+     * permission, and a queue service SAS for that queue goes on to the 400 whatever it grants; for another queue its
+     * signature fails (live probe 2026-12-13).
+     */
+    @Test
+    void anUnknownCompNeedsOnlyTheServiceOrTheQueuesOwnServiceSas() {
+        createQueue("comp-q");
+        given().queryParams(accountSas("q", "s", "l")).get("/" + ENDPOINT + "/comp-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().queryParams(accountSas("q", "c", "w")).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidQueryParameterValue");
+        given().queryParams(queueSas("comp-q", "r")).put("/" + ENDPOINT + "/comp-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().queryParams(queueSas("comp-q", "raup")).delete("/" + ENDPOINT + "/comp-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().queryParams(queueSas("comp-q", "raup")).get("/" + ENDPOINT + "/other-q?comp=foo")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("comp-q", "raup")).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        signed("GET", "/comp-q", Map.of("comp", "metadata"), null, DEV_KEY)
+                .get("/" + ENDPOINT + "/comp-q?comp=metadata").then().statusCode(200);
+    }
+
+    /**
      * A queue service SAS takes only {@code r}, {@code a}, {@code u} and {@code p}; any other letter, and an
      * {@code spr} other than {@code https} or {@code https,http}, fail authentication (live probe 2026-12-13).
      */
@@ -408,15 +432,23 @@ class QueueStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthorizationProtocolMismatch"));
     }
 
-    /** The gate still checks the permission first: Get Queue Service Stats needs {@code srt=s} and {@code sp=r}. */
+    /**
+     * Azure answers Get Queue Service Stats on the primary {@code 400} for an account SAS whatever resource types and
+     * permissions it grants, once it grants the Queue service; a queue service SAS fails authentication there
+     * (live probe 2026-12-13).
+     */
     @Test
-    void getQueueServiceStatsNeedsTheServiceResourceTypeAndReadPermission() {
+    void getQueueServiceStatsNeedsOnlyTheQueueServiceFromAnAccountSas() {
         String stats = "/" + ENDPOINT + "?restype=service&comp=stats";
 
-        given().queryParams(accountSas("q", "s", "l")).get(stats)
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(accountSas("q", "c", "r")).get(stats)
-                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "s", "l")).get(stats));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "c", "r")).get(stats));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "o", "a")).get(stats));
+        given().queryParams(accountSas("b", "s", "r")).get(stats)
+                .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
+        createQueue("stats-q");
+        given().queryParams(queueSas("stats-q", "raup")).get(stats)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
     }
 
     private static void expectStatsOnPrimary(io.restassured.response.Response response) {

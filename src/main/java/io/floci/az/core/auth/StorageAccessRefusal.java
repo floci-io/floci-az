@@ -90,6 +90,14 @@ public record StorageAccessRefusal(
         return Optional.empty();
     }
 
+    /** An account SAS that does not grant {@code service}; resource types and permissions are not looked at. */
+    public static Optional<StorageAccessRefusal> accountServiceRefusal(StorageSasToken token, char service) {
+        if (token.services().indexOf(service) < 0) {
+            return Optional.of(mismatch("AuthorizationServiceMismatch", "service"));
+        }
+        return Optional.empty();
+    }
+
     /**
      * The checks an account SAS meets after its signature, in Azure's order: it grants the service ({@code ss}),
      * then the level the request addresses ({@code srt}), then the operation's permission ({@code sp}).

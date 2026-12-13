@@ -106,12 +106,18 @@ public class QueueAccessGate {
             return this == GET_QUEUE_ACL || this == SET_QUEUE_ACL;
         }
 
-        /**
-         * A {@code comp} the service does not know. Azure answers it {@code 400} whatever the account SAS grants (live
-         * probe 2026-12-13), so the SAS needs only its service and resource type to get that far.
-         */
+        /** A {@code comp} the service does not know, which the handler answers {@code 400}. */
         boolean isUnknownComp() {
             return this == SERVICE_UNKNOWN_COMP || this == QUEUE_UNKNOWN_COMP;
+        }
+
+        /**
+         * An unknown {@code comp}, or Get Queue Service Stats, which the primary refuses: Azure answers both
+         * {@code 400} whatever resource types and permissions an account SAS grants, once it grants the Queue service
+         * (live probe 2026-12-13).
+         */
+        boolean answeredWhateverTheAccountSasGrants() {
+            return isUnknownComp() || this == GET_SERVICE_STATS;
         }
 
         boolean reachableByServiceSas() {
@@ -198,8 +204,9 @@ public class QueueAccessGate {
      * level the request addresses ({@code srt}), then the operation's permission ({@code sp}) as Azure's account SAS
      * table lists it. The ACL operations are not in that table: Learn's Get and Set Queue ACL pages authorize them with
      * Microsoft Entra ID or Shared Key only, and Azure answers an account SAS there, whatever it grants, with
-     * {@code AuthorizationPermissionMismatch} (live probe 2026-12-13). An unknown {@code comp} goes on to the
-     * handler's {@code 400}. Any other shape the service does not route gets {@code AuthorizationFailure}.
+     * {@code AuthorizationPermissionMismatch} (live probe 2026-12-13). An unknown {@code comp} and Get Queue Service
+     * Stats need only the Queue service and go on to the handler's {@code 400}. Any other shape the service does not
+     * route gets {@code AuthorizationFailure}.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
@@ -213,8 +220,8 @@ public class QueueAccessGate {
         if (operation.isAcl()) {
             return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(), any -> false);
         }
-        if (operation.isUnknownComp()) {
-            return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(), any -> true);
+        if (operation.answeredWhateverTheAccountSasGrants()) {
+            return StorageAccessRefusal.accountServiceRefusal(token, 'q');
         }
         if (!operation.reachableByAccountSas()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
@@ -239,7 +246,9 @@ public class QueueAccessGate {
         if (queue.isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
-        if (!operation.reachableByServiceSas()) {
+        // An unknown comp on the SAS's own queue goes on to the handler's 400, whatever the SAS grants; on another
+        // queue the signature does not match (live probe 2026-12-13).
+        if (!operation.reachableByServiceSas() && !operation.isUnknownComp()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
         Optional<StorageSasToken> effective =
@@ -265,6 +274,9 @@ public class QueueAccessGate {
         if (keys.signer(request.accountName(), stringToSign, presented.signature()).isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(
                     Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));
+        }
+        if (operation.isUnknownComp()) {
+            return Optional.empty();
         }
         if (!effective.get().hasPermission(operation.permission())) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());

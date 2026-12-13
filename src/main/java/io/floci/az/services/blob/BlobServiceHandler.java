@@ -1663,7 +1663,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@link #authorizeCopySourceWithoutSas}.
      *
      * A From URL source whose SAS passes can still be refused for its {@code x-ms-copy-source-authorization}
-     * ({@link #sasCopySourceBearerRefusal}).
+     * ({@link #sasCopySourceAuthorizationRefusal}).
      *
      * @param fromUrl whether the operation is one of the From URL family, which reads a private source only with
      *                the source's own credential in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob
@@ -1691,21 +1691,26 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (denied.isPresent()) {
             return cannotVerifyCopySourceSas(denied.get().getStatus());
         }
-        return sasCopySourceBearerRefusal(request, source, fromUrl);
+        return sasCopySourceAuthorizationRefusal(request, fromUrl);
     }
 
     /**
-     * With {@code strict-storage-access}, a From URL source whose SAS passed its checks but whose
-     * {@code x-ms-copy-source-authorization} is a well-formed {@code Bearer <token>} that the source refuses. A live
-     * probe against Azure on 2026-12-13 sent a valid source SAS with {@code Bearer garbage} and got
-     * {@code 400 CannotVerifyCopySource}, source status 400 and source error code {@code InvalidAuthenticationInfo},
-     * with the malformed-header message, while the SAS alone copied. Every refused token gets that answer here,
-     * although only a token that is not a JWT was probed. The check runs after the SAS's own checks, so a SAS that
-     * fails them keeps its {@code 403} whatever the header holds; that combination was not probed. Every other header
-     * shape next to a SAS (blank, {@code Bearer} with no token, another scheme) was not probed either and is left to
-     * the SAS alone.
+     * With {@code strict-storage-access}, a From URL source whose SAS passed its checks but which also carries an
+     * {@code x-ms-copy-source-authorization}. Azure looks at the header even though the SAS alone would do, and
+     * refuses every non-blank value, a valid Bearer token included (live probe 2026-12-13, Put Blob From URL, with
+     * Put Block From URL and Copy Blob From URL sent {@code Basic}):
+     * <ul>
+     *   <li>{@code Bearer} with a token, well-formed or not: {@code 400}, source error code
+     *   {@code InvalidAuthenticationInfo}</li>
+     *   <li>{@code Bearer} with no token, and {@code SharedKey}: {@code 400} with no source error code</li>
+     *   <li>any other scheme ({@code Basic}, {@code Negotiate}, {@code Digest}): {@code 403} with no source error
+     *   code</li>
+     * </ul>
+     * An empty or blank header counts as absent and the SAS copies. The messages were not captured; these are the
+     * ones the same answers carry without a SAS. The check runs after the SAS's own checks, so a SAS that fails them
+     * keeps its {@code 403} whatever the header holds; that combination was not probed.
      */
-    private Response sasCopySourceBearerRefusal(AzureRequest request, CopySource source, boolean fromUrl) {
+    private Response sasCopySourceAuthorizationRefusal(AzureRequest request, boolean fromUrl) {
         if (!fromUrl) {
             return null;
         }
@@ -1719,11 +1724,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authorization.isBlank()) {
             return null;
         }
-        if (!isWellFormedBearer(authorization)) {
-            return null;
+        if (isSharedKeyScheme(authorization)) {
+            return copySourceRefused(request, Response.Status.BAD_REQUEST.getStatusCode(), null,
+                    COPY_SOURCE_MALFORMED_MESSAGE);
         }
-        if (accessGate.acceptsCopySourceBearer(request, source.account())) {
-            return null;
+        if (hasNonBearerScheme(authorization)) {
+            return copySourceRefused(request, Response.Status.FORBIDDEN.getStatusCode(), null,
+                    COPY_SOURCE_UNVERIFIABLE_MESSAGE);
+        }
+        if (isBearerWithoutToken(authorization)) {
+            return copySourceRefused(request, Response.Status.BAD_REQUEST.getStatusCode(), null,
+                    COPY_SOURCE_MALFORMED_MESSAGE);
         }
         return copySourceRefused(request, Response.Status.BAD_REQUEST.getStatusCode(), "InvalidAuthenticationInfo",
                 COPY_SOURCE_MALFORMED_MESSAGE);

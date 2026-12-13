@@ -228,12 +228,19 @@ class BlobContainerLeaseTest {
         given().put(BASE + "?restype=container&comp=undelete").then().statusCode(501);
     }
 
-    /** After a release no lease is held, so a renew with the released ID is a mismatch (live probe 2026-12-13). */
+    /**
+     * With no lease held, after a release or never taken, a renew and a release of a container are mismatches (live
+     * probe 2026-12-13).
+     */
     @Test
     void renewingAReleasedLeaseIsALeaseIdMismatch() {
+        lease(CONTAINER, "release", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999").then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
         String id = acquire(CONTAINER, "-1");
         lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(200);
         lease(CONTAINER, "renew", "x-ms-lease-id", id).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(409)
                 .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
     }
 

@@ -125,8 +125,10 @@ its messages. The permissions follow Azure's account SAS table:
 
 A `comp` the Queue service does not have is a malformed request for any credential, with or without strict storage
 access: `400 InvalidQueryParameterValue` naming it at the service, and `400 InvalidUri` on a queue, where it does not
-create the queue (live probe, 2026-12-13, at the service with `GET` and on a queue with `PUT`). An account SAS needs
-only `ss=q` and the level's `srt` to get that far. Any other request shape floci-az does not route has no permission
+create the queue (live probe, 2026-12-13: `GET` at the service, `GET`, `PUT`, `POST` and `DELETE` on a queue, which
+need not exist). An account SAS needs only `ss=q` to get that far, whatever resource types and permissions it
+grants, and a queue service SAS for that queue whatever permissions it grants; one for another queue fails its
+signature with `403 AuthenticationFailed`, and one at the service fails as it does for any operation there. Any other request shape floci-az does not route has no permission
 mapped, so an account SAS gets `403 AuthorizationFailure` there whatever it grants, where a key-signed request gets
 `501 NotImplemented`.
 
@@ -134,9 +136,9 @@ Get Queue Service Stats (`GET ?restype=service&comp=stats`) exists only on the s
 geo-redundant account. floci-az has no secondary endpoint and acts as the primary, which Azure answers with
 `400 InvalidQueryParameterValue` (`QueryParameterName` `comp`, `QueryParameterValue` `stats`) for any credential:
 Shared Key, a Bearer token or an account SAS (live probe, 2026-12-13). floci-az answers the same, with or without
-strict storage access. Under strict storage access the account SAS check still runs first, with the permission the
-secondary endpoint needs (`srt=s`, `sp=r`), so an account SAS without them gets the `403` mismatch instead. How the
-primary answers such a SAS has not been probed.
+strict storage access. An account SAS needs only `ss=q` to get that answer, whatever resource types and permissions
+it grants, and a queue service SAS fails authentication there, as for any operation at the service (live probe,
+2026-12-13).
 
 An account SAS that starts in the future or has expired is refused with `403 AuthenticationFailed`.
 

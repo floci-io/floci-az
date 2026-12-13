@@ -100,12 +100,42 @@ public class BlobLeaseTest {
             .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
     }
 
+    /**
+     * Live probe 2026-12-13: on a blob, a renew where no lease is held (never leased, or released) is the blob
+     * operation's missing lease, 412, and a release there is a mismatch.
+     */
     @Test
-    void renewWithoutALeaseIsALeaseIdMismatch() {
-        // Live probe 2026-12-13: Azure answers a renew where no lease is held as a mismatch.
+    void renewWithoutALeaseIsABlobOperationWithNoLeaseAndReleaseIsAMismatch() {
         leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(412)
+            .header("x-ms-error-code", equalTo("LeaseNotPresentWithBlobOperation"));
+        leaseOp("release", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
             .then().statusCode(409)
             .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
+        String id = acquire();
+        leaseOp("release", "x-ms-lease-id", id).then().statusCode(200);
+        leaseOp("renew", "x-ms-lease-id", id)
+            .then().statusCode(412)
+            .header("x-ms-error-code", equalTo("LeaseNotPresentWithBlobOperation"));
+    }
+
+    /**
+     * Live probe 2026-12-13: a breaking blob lease answers every acquire LeaseAlreadyPresent, its own ID included, and
+     * every renew LeaseIsBrokenAndCannotBeRenewed, another ID included.
+     */
+    @Test
+    void aBreakingBlobLeaseRefusesEveryAcquireAndRenewAlike() {
+        String id = acquire();
+        leaseOp("break", "x-ms-lease-break-period", "60").then().statusCode(202);
+        leaseOp("acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", id)
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseAlreadyPresent"));
+        leaseOp("acquire", "x-ms-lease-duration", "-1")
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseAlreadyPresent"));
+        leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIsBrokenAndCannotBeRenewed"));
+        leaseOp("break", "x-ms-lease-break-period", "0").then().statusCode(202);
+        leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIsBrokenAndCannotBeRenewed"));
     }
 
     @Test
