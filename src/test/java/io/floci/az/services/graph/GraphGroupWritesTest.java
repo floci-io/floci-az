@@ -138,7 +138,8 @@ class GraphGroupWritesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"has space", "at@sign", "semi;colon", "(paren)", "back`tick", "comma,", "quote\"",
+    @ValueSource(strings = {"has space", "at@sign", "semi;colon", "(paren)", "comma,", "quote\"",
+            "back\\slash", "[bracket]", "<angle>", "co:lon",
             "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", "ünicode", ""})
     void aMailNicknameOutsideGraphsAliasRulesIsRefused(String mailNickname) {
         Map<String, Object> body = securityGroup();
@@ -152,7 +153,7 @@ class GraphGroupWritesTest {
     @Test
     void aMailNicknameOfSixtyFourAllowedCharactersIsAccepted() {
         Map<String, Object> body = securityGroup();
-        String nickname = ("ops_team-1.x!#$%&'*+=?^{|}~" + "a".repeat(64)).substring(0, GraphGroups.MAX_MAIL_NICKNAME);
+        String nickname = ("ops_team-1.x!#$%&'*+=?^`{|}~" + "a".repeat(64)).substring(0, GraphGroups.MAX_MAIL_NICKNAME);
         body.put("mailNickname", nickname);
         String id = create(body);
         assertEquals(nickname, store.get(TENANT, DirectoryEntitySet.GROUPS, id).orElseThrow().text("mailNickname"));

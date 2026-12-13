@@ -77,7 +77,7 @@ accepts on create); read-only ones such as `id`, `mail` or `securityIdentifier` 
 - A missing required property answers `400 Request_BadRequest`,
   `A value is required for property '{name}' of resource 'Group'.`
 - A `displayName` over 256 characters, a `mailNickname` over 64 characters or outside Graph's alias
-  characters (printable ASCII without `` @ () \ [] " ; : <> , ``, space and backtick), or a flag that is
+  characters (printable ASCII without `` @ () \ [] " ; : <> , `` and space), or a flag that is
   not a boolean answers `400`, `Invalid value specified for property '{name}' of resource 'Group'.`
 - `mailEnabled: true` without `"Unified"` in `groupTypes` answers `400`, as Graph does not create
   mail-enabled security or distribution groups.
