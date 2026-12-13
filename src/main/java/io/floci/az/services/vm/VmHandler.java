@@ -875,11 +875,16 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
     // ── Readiness poller (non-mocked mode) ───────────────────────────────────────
 
+    /**
+     * Marks each {@code Creating} VM whose container is running {@code Succeeded}. A VM with no container yet is
+     * skipped: its container cannot be running, and its PUT holds its lock until the start returns, so waiting on it
+     * would stall every other VM's readiness behind one slow image pull.
+     */
     private void startReadinessPoller() {
         poller.scheduleAtFixedRate(() -> {
             try {
                 scanAll().stream()
-                        .filter(vm -> "Creating".equals(vm.getProvisioningState()))
+                        .filter(vm -> "Creating".equals(vm.getProvisioningState()) && vm.getContainerId() != null)
                         .forEach(vm -> markSucceededOnceRunning(vmId(vm)));
             } catch (Exception e) {
                 LOG.error("Error in VM readiness poller", e);

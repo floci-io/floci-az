@@ -217,6 +217,25 @@ class VmDisksTest {
     }
 
     @Test
+    void aCopyCannotTakeASizeItsSkuDoesNotAllow() {
+        putDisk(DISK, EMPTY_DISK.replace("Standard_LRS", "PremiumV2_LRS")
+            .replace("\"diskSizeGB\": 4", "\"diskSizeGB\": 40000"), 200);
+        given().contentType(ContentType.JSON).body(copyOf(DISK, null).replace("{\"location\"",
+                "{\"sku\":{\"name\":\"Standard_LRS\"},\"location\""))
+            .when().put(DISKS + "/copy" + API)
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidParameter"))
+            .body("error.message", equalTo("The value 40000 of parameter 'disk.diskSizeGb' is out of range. The "
+                + "value must be between '1' and '32767', inclusive."));
+        given().when().get(DISKS + "/copy" + API).then().statusCode(404);
+        given().contentType(ContentType.JSON).body(copyOf(DISK, null).replace("{\"location\"",
+                "{\"sku\":{\"name\":\"PremiumV2_LRS\"},\"location\""))
+            .when().put(DISKS + "/copy" + API)
+            .then().statusCode(200)
+            .body("properties.diskSizeGB", equalTo(40000));
+    }
+
+    @Test
     void aSizeOutsideTheRangeAzureAcceptsIsRefused() {
         for (String size : List.of("-1", "0", "32768")) {
             given().contentType(ContentType.JSON).body(EMPTY_DISK.replace("\"diskSizeGB\": 4", "\"diskSizeGB\": " + size))

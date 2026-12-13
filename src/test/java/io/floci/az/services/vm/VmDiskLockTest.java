@@ -1,5 +1,6 @@
 package io.floci.az.services.vm;
 
+import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
 import io.floci.az.testing.VmContainersProfile;
 import io.quarkus.test.InjectMock;
@@ -22,11 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.when;
 
 /**
  * What the disk lock holds and what it does not: a disk write's read, checks and write run with no other disk write
  * in progress, so none stores over a version it did not check; and a VM write releases it before starting the VM's
- * container, so a slow start holds up no disk.
+ * container, so a slow start holds up no disk, and the readiness poller does not wait on it either.
  */
 @QuarkusTest
 @TestProfile(VmContainersProfile.class)
@@ -82,6 +84,49 @@ class VmDiskLockTest {
         holder.get(10, TimeUnit.SECONDS);
         assertThat(patch.get(10, TimeUnit.SECONDS), anyOf(equalTo(200), equalTo(400)));
         assertThat(put.get(10, TimeUnit.SECONDS), equalTo(200));
+    }
+
+    @Test
+    void aVmWhoseContainerIsStartingHoldsUpNoOtherVmsReadiness() throws Exception {
+        String slow = VM;
+        String quick = GROUP + "/providers/Microsoft.Compute/virtualMachines/vm-quick";
+        // Two VMs whose locks are different stripes, so only the poller could make one wait on the other.
+        assertThat(Math.floorMod(ArmResourceId.parse(slow).orElseThrow().canonicalKey().hashCode(), 64),
+            not(equalTo(Math.floorMod(ArmResourceId.parse(quick).orElseThrow().canonicalKey().hashCode(), 64))));
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            VirtualMachine vm = invocation.getArgument(0);
+            if ("vm1".equals(vm.getName())) {
+                starting.countDown();
+                started.await(60, TimeUnit.SECONDS);
+            } else {
+                vm.setContainerId("container-" + vm.getName());
+            }
+            return null;
+        }).when(containerManager).startVm(any(VirtualMachine.class));
+        when(containerManager.isRunning(any(VirtualMachine.class)))
+            .thenAnswer(invocation -> ((VirtualMachine) invocation.getArgument(0)).getContainerId() != null);
+        String body = "{\"location\":\"eastus\",\"properties\":{\"hardwareProfile\":{\"vmSize\":\"Standard_B1s\"}}}";
+
+        CompletableFuture<Integer> slowPut = CompletableFuture.supplyAsync(() -> given().contentType(ContentType.JSON)
+            .body(body).when().put(slow + "?api-version=2024-03-01").statusCode());
+        try {
+            assertThat(starting.await(10, TimeUnit.SECONDS), equalTo(true));
+            given().contentType(ContentType.JSON).body(body).when().put(quick + "?api-version=2024-03-01")
+                .then().statusCode(201);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            String state = null;
+            while (System.nanoTime() < deadline && !"Succeeded".equals(state)) {
+                Thread.sleep(250);
+                state = given().when().get(quick + "?api-version=2024-03-01").then().statusCode(200)
+                    .extract().path("properties.provisioningState");
+            }
+            assertThat(state, equalTo("Succeeded"));
+        } finally {
+            started.countDown();
+        }
+        assertThat(slowPut.get(10, TimeUnit.SECONDS), equalTo(201));
     }
 
     @Test

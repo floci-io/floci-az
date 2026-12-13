@@ -157,6 +157,10 @@ public class VmDisks implements StoreIndexSource {
             Response refused = existing.map(stored -> refusedChange(id, stored.value(), properties)).orElse(null);
             if (refused == null && existing.isEmpty()) {
                 refused = copySource(id, properties);
+                if (refused == null) {
+                    // A copy sent no size takes its source's, which this disk's sku may not allow.
+                    refused = sizeOutOfRange(body, properties);
+                }
             }
             if (refused != null) {
                 return Written.refusedWith(refused);
