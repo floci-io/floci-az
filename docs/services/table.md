@@ -111,10 +111,11 @@ were probed against Azure on 2026-12-13 unless noted. On a table that does not e
 answers `404 TableNotFound` before the range is looked at, whether its keys are inside the range or not. On a
 table that exists, a point read (Get Entity) of keys outside the range answers exactly as a read of an entity that
 does not exist: `404 ResourceNotFound`, with the same headers and body. An insert, update, merge, upsert or delete
-outside the range gets `403 AuthorizationFailure`. Insert Entity takes its keys from the body. A single update
-takes them from the path, ignores any keys the body names and keeps the entity at the path's keys, so a body
-naming keys outside the range does not refuse an update whose path is inside it. Merge and upsert follow the same
-rule here, which was not probed separately. A query returns only the entities inside the range that match its
+outside the range gets `403 AuthorizationFailure`. Insert Entity takes its keys from the body. An update, merge
+or upsert takes them from the path, ignores any keys the body names and keeps the entity at the path's keys, so a
+body naming keys outside the range does not refuse a write whose path is inside it, and a body naming keys inside
+it does not let in a write whose path is outside. This holds alone and in a `$batch`, with or without a key range.
+A query returns only the entities inside the range that match its
 filter. In a `$batch`, an operation outside the range fails the changeset: the batch answers `202`, the failed
 operation `403 AuthorizationFailure` with its index before the message (`0:This request is not authorized...`),
 and nothing in the changeset is applied.

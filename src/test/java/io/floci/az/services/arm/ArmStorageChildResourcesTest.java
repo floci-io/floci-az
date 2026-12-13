@@ -360,6 +360,41 @@ class ArmStorageChildResourcesTest {
         given().when().delete(account + API).then().statusCode(200);
     }
 
+    /** Azure deletes all of an account's data with it (live probe 2026-12-13), and only that account's. */
+    @Test
+    void deletingAnAccountDeletesItsQueuesAndTablesButNotAnotherAccounts() {
+        String base = "/subscriptions/sub-children/resourceGroups/rg-children/providers/Microsoft.Storage/storageAccounts/";
+        for (String name : new String[] {"wipeacct", "wipeacct2"}) {
+            given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .when().put(base + name + API).then().statusCode(200);
+            given().when().put("/" + name + "-queue/jobs").then().statusCode(201);
+            given().contentType("application/xml").body("<QueueMessage><MessageText>m</MessageText></QueueMessage>")
+                .when().post("/" + name + "-queue/jobs/messages").then().statusCode(201);
+            given().contentType("application/json").body("{\"TableName\":\"rows\"}")
+                .when().post("/" + name + "-table/Tables").then().statusCode(201);
+            given().contentType("application/json").body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
+                .when().post("/" + name + "-table/rows").then().statusCode(201);
+        }
+
+        given().when().delete(base + "wipeacct" + API).then().statusCode(200);
+
+        given().when().get("/wipeacct-queue/jobs?comp=metadata").then().statusCode(404);
+        given().when().get("/wipeacct-table/rows(PartitionKey='p',RowKey='r')").then().statusCode(404);
+        given().when().get("/wipeacct-table/Tables").then().statusCode(200).body("value.size()", equalTo(0));
+        given().contentType("application/json").body("{\"TableName\":\"rows\"}")
+            .when().post("/wipeacct-table/Tables").then().statusCode(201);
+        given().when().get("/wipeacct-table/rows()").then().statusCode(200).body("value.size()", equalTo(0));
+        given().when().put("/wipeacct-queue/jobs").then().statusCode(201);
+        given().when().get("/wipeacct-queue/jobs/messages").then().statusCode(200)
+            .body(not(containsString("<MessageText>")));
+
+        given().when().get("/wipeacct2-queue/jobs/messages?peekonly=true").then().statusCode(200)
+            .body(containsString("<MessageText>m</MessageText>"));
+        given().when().get("/wipeacct2-table/rows(PartitionKey='p',RowKey='r')").then().statusCode(200);
+
+        given().when().delete(base + "wipeacct2" + API).then().statusCode(200);
+    }
+
     @Test
     void aQueueAnswersTheSpecsStatusesAndItsDeleteReachesTheDataPlane() {
         String queue = ACCOUNT + "/queueServices/default/queues/";

@@ -298,6 +298,18 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
+    /** Deletes every queue of an account and their messages, for an ARM delete of the storage account. */
+    public void deleteQueues(String accountName) {
+        String accountPrefix = NS_PREFIX + accountName + "/";
+        synchronized (queueRecordLock) {
+            store.keys().stream()
+                    .filter(k -> k.startsWith(accountPrefix))
+                    .map(k -> k.substring(accountPrefix.length()))
+                    .toList()
+                    .forEach(queueName -> removeQueue(accountName, queueName));
+        }
+    }
+
     private void removeQueue(String accountName, String queueName) {
         synchronized (queueRecordLock) {
             store.delete(nsKey(accountName, queueName));

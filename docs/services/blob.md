@@ -405,10 +405,11 @@ PUT and PATCH answer `allowBlobPublicAccess: false`. The stored account keeps th
 switch off (or on) changes both planes at the next request or start, persisted accounts included, and a re-PUT
 that leaves the property out makes it unset again. Without the switch an unset property allows public levels and
 the ARM resource leaves it out. An account with no ARM resource (data plane only, such as `devstoreaccount1`)
-allows public levels either way. Deleting the ARM account deletes its containers and their blobs, as Azure
-deletes all of a deleted account's data, with or without the switch, and allows public levels again for the name.
-This holds for an account named like a data-plane-only account too: deleting an ARM account named
-`devstoreaccount1` removes that account's containers.
+allows public levels either way. Deleting the ARM account deletes its containers, queues and tables with their
+blobs, messages and entities, with or without the switch, and allows public levels again for the name. Azure does
+the same: probed on 2026-12-13, an account recreated under a deleted one's name is empty. This holds for an account
+named like a data-plane-only account too: deleting an ARM account named `devstoreaccount1` removes that account's
+containers, queues and tables.
 
 With the switch, each sub-request of a Blob Batch is checked with its own credential: its own `Authorization`
 header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the

@@ -524,6 +524,22 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return Response.noContent().build();
     }
 
+    /** Deletes every table of an account and their entities, for an ARM delete of the storage account. */
+    public void deleteTables(String accountName) {
+        String accountPrefix = NS_PREFIX + accountName + "/";
+        synchronized (writeLock) {
+            List<String> tableKeys = store.keys().stream().filter(k -> k.startsWith(accountPrefix)).toList();
+            for (String tableKey : tableKeys) {
+                store.delete(tableKey);
+                String entityPrefix = accountName + "/" + tableKey.substring(accountPrefix.length()) + "/";
+                store.keys().stream()
+                        .filter(k -> k.startsWith(entityPrefix))
+                        .toList()
+                        .forEach(store::delete);
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Table ACL (stored access policies)
     // -------------------------------------------------------------------------
@@ -1514,8 +1530,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * The keys a {@code $batch} operation acts on, for the access gate and the executors alike so that both read the
      * same entity: an insert takes the body's keys, a delete the path's, and an update or merge the path's when the
-     * path names both, otherwise the body's, as a single update does (Azure ignores the body's keys there, live probe
-     * 2026-12-13; the batch case follows it unprobed).
+     * path names both, otherwise the body's, as a single update does. Azure ignores the body's keys for both, in a batch
+     * as alone (live probe 2026-12-13).
      */
     static BatchKeys batchOperationKeys(String method, String pkRkPart, Map<String, Object> body) {
         if (isBatchInsert(method, pkRkPart)) {

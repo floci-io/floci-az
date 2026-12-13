@@ -23,6 +23,7 @@ import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.queue.QueueServiceHandler;
+import io.floci.az.services.table.TableServiceHandler;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -131,6 +132,7 @@ public class StorageAccountArmService
     private final EmulatorConfig config;
     private final BlobServiceHandler blobHandler;
     private final QueueServiceHandler queueHandler;
+    private final TableServiceHandler tableHandler;
 
     private final CloudDefaults defaults;
     private final StorageAccountKeys keys;
@@ -138,7 +140,7 @@ public class StorageAccountArmService
     @Inject
     public StorageAccountArmService(StorageFactory storageFactory, GlobalNameRegistry names, EmulatorConfig config,
                                     BlobServiceHandler blobHandler, QueueServiceHandler queueHandler,
-                                    CloudDefaults defaults, StorageAccountKeys keys) {
+                                    TableServiceHandler tableHandler, CloudDefaults defaults, StorageAccountKeys keys) {
         this.defaults = defaults;
         this.keys = keys;
         // Typed, so the account's child documents can share the backend: accounts were only ever written under
@@ -153,6 +155,7 @@ public class StorageAccountArmService
         this.config = config;
         this.blobHandler = blobHandler;
         this.queueHandler = queueHandler;
+        this.tableHandler = tableHandler;
     }
 
     @SuppressWarnings("unchecked")
@@ -696,8 +699,9 @@ public class StorageAccountArmService
 
     /**
      * {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it, and
-     * so do its containers and their blobs, as Azure deletes all of a deleted account's data: a container must not
-     * outlive the account and serve its stored public level to anonymous callers under a later account.
+     * so do its containers, queues and tables with their blobs, messages and entities. Azure deletes all of it (live
+     * probe 2026-12-13: an account recreated under the same name is empty), and a container must not outlive the
+     * account and serve its stored public level to anonymous callers under a later account.
      */
     private synchronized Response delete(ArmResourceId id) {
         // Keys are held by account name, so only a delete that found the account in this scope drops them.
@@ -706,6 +710,8 @@ public class StorageAccountArmService
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
             blobHandler.deleteContainers(account);
+            queueHandler.deleteQueues(account);
+            tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
         });
