@@ -3,6 +3,7 @@ package io.floci.az.services.vm;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -152,7 +153,7 @@ class VmDisksTest {
     }
 
     @Test
-    void anEmptyDiskNeedsASizeButACopyDoesNot() {
+    void anEmptyDiskNeedsASize() {
         given().contentType(ContentType.JSON)
             .body("{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Empty\"}}}")
             .when().put(DISK + API)
@@ -162,12 +163,108 @@ class VmDisksTest {
             .body("error.target", equalTo("disk.diskSizeGb"));
         putDisk(DISK, EMPTY_DISK, 200);
         given().contentType(ContentType.JSON)
-            .body("{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Copy\","
-                + "\"sourceResourceId\":\"" + DISK + "\"}}}")
+            .body("{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Empty\"}}}")
+            .when().put(DISK + API)
+            .then().statusCode(400)
+            .body("error.target", equalTo("disk.diskSizeGb"));
+    }
+
+    private static String copyOf(String source, String size) {
+        return "{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Copy\","
+            + "\"sourceResourceId\":\"" + source + "\"}" + (size == null ? "" : ",\"diskSizeGB\":" + size) + "}}";
+    }
+
+    @Test
+    void aCopyTakesItsSourcesSizeAndUniqueId() {
+        String source = given().contentType(ContentType.JSON).body(EMPTY_DISK)
+            .when().put(DISK + API).then().statusCode(200).extract().path("properties.uniqueId");
+        given().contentType(ContentType.JSON).body(copyOf(DISK, null))
             .when().put(DISKS + "/copy" + API)
             .then().statusCode(200)
-            .body("properties", not(hasKey("diskSizeGB")))
-            .body("properties", not(hasKey("diskSizeBytes")));
+            .body("properties.diskSizeGB", equalTo(4))
+            .body("properties.diskSizeBytes", equalTo(4294967296L))
+            .body("properties.creationData.sourceResourceId", equalTo(DISK))
+            .body("properties.creationData.sourceUniqueId", equalTo(source));
+
+        // A replacement that sends neither keeps both, since it cannot change them.
+        given().contentType(ContentType.JSON).body(copyOf(DISK, null))
+            .when().put(DISKS + "/copy" + API)
+            .then().statusCode(200)
+            .body("properties.diskSizeGB", equalTo(4))
+            .body("properties.creationData.sourceUniqueId", equalTo(source));
+    }
+
+    @Test
+    void aCopyCannotBeSmallerThanItsSourceOrOfADiskThatDoesNotExist() {
+        putDisk(DISK, EMPTY_DISK, 200);
+        given().contentType(ContentType.JSON).body(copyOf(DISK, "2"))
+            .when().put(DISKS + "/copy" + API)
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidParameter"))
+            .body("error.message", equalTo("Resource " + DISKS + "/copy which is target of a copy cannot have a "
+                + "smaller size than the source resource " + DISK))
+            .body("error.target", equalTo("disk.diskSizeGb"));
+        given().contentType(ContentType.JSON).body(copyOf(DISKS + "/missing", null))
+            .when().put(DISKS + "/copy" + API)
+            .then().statusCode(404)
+            .body("error.code", equalTo("NotFound"))
+            .body("error.message", equalTo("Resource missing is not found."));
+        given().when().get(DISKS + "/copy" + API).then().statusCode(404);
+        given().contentType(ContentType.JSON).body(copyOf(DISK, "8"))
+            .when().put(DISKS + "/copy" + API)
+            .then().statusCode(200)
+            .body("properties.diskSizeGB", equalTo(8));
+    }
+
+    @Test
+    void aSizeOutsideTheRangeAzureAcceptsIsRefused() {
+        for (String size : List.of("-1", "0", "32768")) {
+            given().contentType(ContentType.JSON).body(EMPTY_DISK.replace("\"diskSizeGB\": 4", "\"diskSizeGB\": " + size))
+                .when().put(DISK + API)
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidParameter"))
+                .body("error.message", equalTo("The value " + size + " of parameter 'disk.diskSizeGb' is out of "
+                    + "range. The value must be between '1' and '32767', inclusive."))
+                .body("error.target", equalTo("disk.diskSizeGb"));
+        }
+        given().contentType(ContentType.JSON).body(EMPTY_DISK.replace("\"diskSizeGB\": 4", "\"diskSizeGB\": 2147483648"))
+            .when().put(DISK + API)
+            .then().statusCode(400)
+            .body("error.code", equalTo("BadRequest"))
+            .body("error.message", startsWith("JSON integer 2147483648 is too large or small for an Int32."))
+            .body("error.target", equalTo("diskDescription.properties.diskSizeGB"));
+        given().when().get(DISK + API).then().statusCode(404);
+
+        putDisk(DISK, EMPTY_DISK, 200);
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"diskSizeGB\":32768}}")
+            .when().patch(DISK + API)
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidParameter"));
+        given().when().get(DISK + API).then().body("properties.diskSizeGB", equalTo(4));
+        putDisk(DISKS + "/v2", EMPTY_DISK.replace("Standard_LRS", "PremiumV2_LRS")
+            .replace("\"diskSizeGB\": 4", "\"diskSizeGB\": 40000"), 200);
+    }
+
+    @Test
+    void creationDataCannotChange() {
+        putDisk(DISK, EMPTY_DISK, 200);
+        putDisk(DISKS + "/source", EMPTY_DISK, 200);
+        String copy = "{\"createOption\":\"Copy\",\"sourceResourceId\":\"" + DISKS + "/source\"}";
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"creationData\":" + copy + "}}")
+            .when().patch(DISK + API)
+            .then().statusCode(409)
+            .body("error.code", equalTo("PropertyChangeNotAllowed"))
+            .body("error.message", equalTo("Changing property 'creationData' is not allowed."))
+            .body("error.target", equalTo("creationData"));
+        given().contentType(ContentType.JSON)
+            .body("{\"location\":\"eastus\",\"properties\":{\"creationData\":" + copy + ",\"diskSizeGB\":4}}")
+            .when().put(DISK + API)
+            .then().statusCode(409)
+            .body("error.code", equalTo("PropertyChangeNotAllowed"));
+        given().when().get(DISK + API).then().body("properties.creationData.createOption", equalTo("Empty"));
+        given().contentType(ContentType.JSON).body(EMPTY_DISK.replace("\"Empty\"", "\"empty\""))
+            .when().put(DISK + API)
+            .then().statusCode(200);
     }
 
     @Test
@@ -236,16 +333,35 @@ class VmDisksTest {
     }
 
     @Test
-    void aPatchChangesTheSkuAndRemovesAMemberSentAsNull() {
-        putDisk(DISK, EMPTY_DISK.replace("\"diskSizeGB\": 4", "\"diskSizeGB\": 4, \"burstingEnabled\": true"), 200);
+    void aPatchChangesTheSkuAndLeavesAMemberSentAsNullAsItWas() {
+        putDisk(DISK, EMPTY_DISK.replace("\"location\": \"eastus\",", "\"location\": \"eastus\", \"tags\": {\"a\": \"b\"},"), 200);
         given().contentType(ContentType.JSON)
-            .body("{\"sku\":{\"name\":\"StandardSSD_LRS\"},\"properties\":{\"burstingEnabled\":null}}")
+            .body("{\"sku\":{\"name\":\"StandardSSD_LRS\"},\"properties\":{\"networkAccessPolicy\":null}}")
             .when().patch(DISK + API)
             .then().statusCode(200)
             .body("sku.name", equalTo("StandardSSD_LRS"))
             .body("sku.tier", equalTo("Standard"))
-            .body("properties", not(hasKey("burstingEnabled")))
+            .body("properties.networkAccessPolicy", equalTo("AllowAll"))
             .body("properties.diskSizeGB", equalTo(4));
+        given().contentType(ContentType.JSON).body("{\"tags\":null,\"sku\":null}")
+            .when().patch(DISK + API)
+            .then().statusCode(200)
+            .body("tags.a", equalTo("b"))
+            .body("sku.name", equalTo("StandardSSD_LRS"));
+    }
+
+    @Test
+    void aSizeSentAsNullDoesNotClearItSoTheDiskStillCannotShrink() {
+        putDisk(DISK, EMPTY_DISK.replace("\"diskSizeGB\": 4", "\"diskSizeGB\": 8"), 200);
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"diskSizeGB\":null}}")
+            .when().patch(DISK + API)
+            .then().statusCode(200)
+            .body("properties.diskSizeGB", equalTo(8))
+            .body("properties.diskSizeBytes", equalTo(8589934592L));
+        given().contentType(ContentType.JSON).body("{\"properties\":{\"diskSizeGB\":4}}")
+            .when().patch(DISK + API)
+            .then().statusCode(400)
+            .body("error.code", equalTo("BadRequest"));
     }
 
     @Test
@@ -379,6 +495,88 @@ class VmDisksTest {
             .when().put(GROUP + "/providers/Microsoft.Compute/virtualMachines/vm2" + VM_API)
             .then().statusCode(404);
         given().when().get(GROUP + "/providers/Microsoft.Compute/virtualMachines/vm2" + VM_API).then().statusCode(404);
+    }
+
+    private static void refusedAttach(Map<String, Object> dataDisk, int status, String code, String message,
+                                      String target) {
+        ValidatableResponse refused = given().contentType(ContentType.JSON)
+            .body(vmBody(List.of(dataDisk)))
+            .when().put(VM + VM_API)
+            .then().statusCode(status)
+            .body("error.code", equalTo(code))
+            .body("error.message", equalTo(message));
+        if (target != null) {
+            refused.body("error.target", equalTo(target));
+        }
+        given().when().get(VM + VM_API).then().statusCode(200).body("properties.storageProfile.dataDisks", empty());
+    }
+
+    @Test
+    void aDataDiskWhoseIdIsNotADisksIdIsRefusedAsAzureRefusesIt() {
+        putVm(List.of(), 201);
+        refusedAttach(attached("bad", "not-an-id"), 400, "LinkedInvalidPropertyId", "Property id 'not-an-id' at "
+            + "path 'properties.storageProfile.dataDisks[0].managedDisk.id' is invalid. Expect fully qualified "
+            + "resource Id that start with '/subscriptions/{subscriptionId}' or "
+            + "'/providers/{resourceProviderNamespace}/'.", null);
+        refusedAttach(attached("nic", GROUP + "/providers/Microsoft.Network/networkInterfaces/nic1"), 400,
+            "InvalidParameter", "Entity not of expected type", DISKS + "/nic");
+    }
+
+    @Test
+    void aDataDiskWithNoManagedDiskIdIsRefusedWhetherOrNotItsNameIsADisk() {
+        putVm(List.of(), 201);
+        Map<String, Object> byName = Map.of("name", "data1", "lun", 0, "createOption", "Attach");
+        refusedAttach(byName, 404, "NotFound", "Disk " + DISK + " is not found.", DISK);
+        putDisk(DISK, EMPTY_DISK, 200);
+        refusedAttach(byName, 400, "InvalidParameter", "Required parameter 'dataDisk.managedDisk' is missing (null).",
+            "dataDisk.managedDisk");
+        given().when().get(DISK + API).then().body("properties.diskState", equalTo("Unattached"));
+    }
+
+    @Test
+    void aDiskInAnotherRegionIsNotFoundToTheVm() {
+        putVm(List.of(), 201);
+        putDisk(DISK, EMPTY_DISK.replace("eastus", "westus"), 200);
+        refusedAttach(attached("data1", DISK), 404, "NotFound", "Disk data1 is not found.", DISK);
+        given().when().get(DISK + API).then().body("properties.diskState", equalTo("Unattached"));
+        putDisk(DISKS + "/near", EMPTY_DISK.replace("eastus", "East US"), 200);
+        putVm(List.of(attached("near", DISKS + "/near")), 200);
+    }
+
+    @Test
+    void aDiskInASubscriptionThatDoesNotExistIsRefusedAsALinkedWrite() {
+        putVm(List.of(), 201);
+        String elsewhere = "/subscriptions/0fe1d4a8-0000-4000-8000-00000000d15c/resourceGroups/" + RG
+            + "/providers/Microsoft.Compute/disks/data1";
+        refusedAttach(attached("data1", elsewhere), 403, "LinkedAuthorizationFailed", "The client has permission "
+            + "to perform action 'Microsoft.Compute/disks/write' on scope '" + VM + "', however the linked "
+            + "subscription '0fe1d4a8-0000-4000-8000-00000000d15c' was not found. ", null);
+    }
+
+    @Test
+    void aDiskAnotherVmHasAttachedCannotBeAttachedUnlessItIsShared() {
+        putDisk(DISK, EMPTY_DISK, 200);
+        putVm(List.of(attached("data1", DISK)), 201);
+        String vm2 = GROUP + "/providers/Microsoft.Compute/virtualMachines/vm2";
+        given().contentType(ContentType.JSON).body(vmBody(List.of(attached("data1", DISK))))
+            .when().put(vm2 + VM_API)
+            .then().statusCode(409)
+            .body("error.code", equalTo("ConflictingUserInput"))
+            .body("error.message", equalTo("A disk with name data1 already exists in Resource Group "
+                + RG.toUpperCase() + " and is attached to VM " + VM + ". 'Name' is an optional property for a disk "
+                + "and a unique name will be generated if not provided."))
+            .body("error.target", equalTo(DISK));
+        given().when().get(vm2 + VM_API).then().statusCode(404);
+        given().when().get(DISK + API).then().body("managedBy", equalTo(VM));
+
+        // The VM that holds it sends it back, as azurerm does on every attachment.
+        putVm(List.of(attached("data1", DISK)), 200);
+
+        putDisk(DISKS + "/shared", EMPTY_DISK.replace("\"diskSizeGB\": 4", "\"diskSizeGB\": 4, \"maxShares\": 2"), 200);
+        putVm(List.of(attached("data1", DISK), attached("shared", DISKS + "/shared")), 200);
+        given().contentType(ContentType.JSON).body(vmBody(List.of(attached("shared", DISKS + "/shared"))))
+            .when().put(vm2 + VM_API)
+            .then().statusCode(201);
     }
 
     @Test

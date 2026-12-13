@@ -32,8 +32,10 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -211,7 +213,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             if (scope.resourceGroup() == null && disk.group(1) != null) {
                 return armNotFound("Unsupported Microsoft.Compute path: " + tail);
             }
-            return disks.handle(req, method, scope, disk.group(1), this::holderOf);
+            return disks.handle(req, method, scope, disk.group(1), this::holders);
         }
 
         // ── List in subscription ───────────────────────────────────────────────
@@ -276,7 +278,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
             ArmResourceId id = vmId(sub, rg, vmName);
             synchronized (lockFor(id)) {
-                return disks.exclusively(() -> createOrUpdate(id, sub, rg, vmName, location, tags, properties));
+                return createOrUpdate(id, sub, rg, vmName, location, tags, properties);
             }
         } catch (Exception e) {
             LOG.errorf(e, "Error creating/updating VM %s", vmName);
@@ -285,14 +287,42 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     }
 
     /**
-     * Writes the VM, under its lock and with no disk delete running, so a disk it attaches cannot be deleted between
-     * the check that it exists and the write that attaches it.
+     * Writes the VM under its lock. The check of the disks it attaches and the write that records them run with no
+     * disk write or delete in progress, so a disk cannot be deleted, or attached elsewhere, between the two. A
+     * container the VM needs is started after that, so a slow start holds up no other VM's or disk's write.
      */
     private Response createOrUpdate(ArmResourceId id, String sub, String rg, String vmName, String location,
                                     Map<String, String> tags, Map<String, Object> properties) {
-        Response missingDisk = missingDataDisk(properties);
-        if (missingDisk != null) {
-            return missingDisk;
+        VmWrite write = disks.exclusively(() -> record(id, sub, rg, vmName, location, tags, properties));
+        if (write.refused() != null) {
+            return write.refused();
+        }
+        VirtualMachine vm = write.vm();
+        if (write.provision()) {
+            // Real mode: launch a backing container; the readiness poller flips the VM to
+            // Succeeded once it is running. A PUT on a Failed VM retries provisioning.
+            startContainer(vm);
+            store.put(vm);
+        }
+        return Response.status(write.created() ? 201 : 200)
+                .entity(toArmResponse(vm, false))
+                .type("application/json")
+                .build();
+    }
+
+    /** The outcome of {@link #record}: the VM as stored, or the error that refused the write. */
+    private record VmWrite(VirtualMachine vm, boolean created, boolean provision, Response refused) {
+        static VmWrite refusedWith(Response error) {
+            return new VmWrite(null, false, false, error);
+        }
+    }
+
+    /** Checks the disks the VM attaches and stores it; a VM whose container is to start is stored {@code Creating}. */
+    private VmWrite record(ArmResourceId id, String sub, String rg, String vmName, String location,
+                           Map<String, String> tags, Map<String, Object> properties) {
+        Response refused = refusedDataDisk(id, location, properties);
+        if (refused != null) {
+            return VmWrite.refusedWith(refused);
         }
         Optional<VirtualMachine> existing = getVm(id);
         boolean isNew = existing.isEmpty();
@@ -309,6 +339,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         vm.setTags(tags.isEmpty() ? null : tags);
         vm.setProperties(properties);
 
+        boolean provision = false;
         if (config.services().vm().mocked()) {
             // Mocked mode: VM is provisioned and powered on immediately (no Docker).
             vm.setProvisioningState("Succeeded");
@@ -316,48 +347,107 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                 vm.setPowerState(PowerState.RUNNING.code());
             }
         } else if (isNew || FAILED.equals(vm.getProvisioningState())) {
-            // Real mode: launch a backing container; the readiness poller flips the VM to
-            // Succeeded once it is running. A PUT on a Failed VM retries provisioning.
-            provisionContainer(vm);
+            vm.setProvisioningState("Creating");
+            vm.setPowerState(PowerState.STARTING.code());
+            provision = true;
         } else {
             // Real mode update: keep the existing container and power state.
             vm.setProvisioningState("Succeeded");
         }
 
         store.put(vm);
-        return Response.status(isNew ? 201 : 200)
-                .entity(toArmResponse(vm, false))
-                .type("application/json")
-                .build();
+        return new VmWrite(vm, isNew, provision, null);
     }
 
     /**
-     * The 404 Azure answers a VM write with when a data disk it attaches ({@code createOption} {@code Attach}) names
-     * a managed disk that does not exist, or null when every one exists.
+     * The refusal Azure answers a VM write with for a data disk it attaches ({@code createOption} {@code Attach}),
+     * or null when every one can be attached. Each was seen on Azure:
+     * <ul>
+     *   <li>a {@code managedDisk.id} that is not a resource id: 400 {@code LinkedInvalidPropertyId};</li>
+     *   <li>one that names a resource that is not a disk: 400 {@code InvalidParameter}, with the disk the entry's name
+     *       would name as its target;</li>
+     *   <li>one in another subscription: 403 {@code LinkedAuthorizationFailed} when that subscription is not known,
+     *       and the read-only refusal when it does not allow writes, since an attach is a write on the disk;</li>
+     *   <li>a disk that does not exist, or is in another region: 404 {@code NotFound};</li>
+     *   <li>no {@code managedDisk.id}: 404 {@code NotFound} naming the disk the entry's name names in the VM's
+     *       resource group when there is none, and 400 {@code InvalidParameter} when there is;</li>
+     *   <li>a disk another VM has attached: 409 {@code ConflictingUserInput}, unless its {@code maxShares} lets more
+     *       than one VM share it.</li>
+     * </ul>
      */
-    private Response missingDataDisk(Map<String, Object> properties) {
-        for (Map<?, ?> dataDisk : dataDisks(properties)) {
+    private Response refusedDataDisk(ArmResourceId vmId, String location, Map<String, Object> properties) {
+        List<Map<?, ?>> dataDisks = dataDisks(properties);
+        Map<String, String> holders = null;
+        for (int index = 0; index < dataDisks.size(); index++) {
+            Map<?, ?> dataDisk = dataDisks.get(index);
             if (!ATTACH.equalsIgnoreCase(String.valueOf(dataDisk.get("createOption")))) {
                 continue;
             }
+            String entryName = dataDisk.get("name") instanceof String named ? named : null;
             Optional<String> sentId = managedDiskId(dataDisk);
-            Optional<ArmResourceId> diskId = sentId.flatMap(ArmResourceId::parse)
-                    .filter(parsed -> VmDisks.TYPE.equalsIgnoreCase(parsed.typePath()) && parsed.name() != null);
-            if (diskId.isPresent() && !disks.exists(diskId.get())) {
-                return VmDisks.attachTargetNotFound(sentId.get(), diskId.get());
+            ArmResourceId diskId;
+            if (sentId.isPresent()) {
+                Optional<ArmResourceId> parsed = sentId.flatMap(ArmResourceId::parse);
+                if (parsed.isEmpty() || parsed.get().subscriptionId() == null) {
+                    return ArmErrors.error(400, "LinkedInvalidPropertyId", "Property id '" + sentId.get()
+                            + "' at path 'properties.storageProfile.dataDisks[" + index + "].managedDisk.id' is "
+                            + "invalid. Expect fully qualified resource Id that start with "
+                            + "'/subscriptions/{subscriptionId}' or '/providers/{resourceProviderNamespace}/'.");
+                }
+                if (!VmDisks.TYPE.equalsIgnoreCase(parsed.get().typePath()) || parsed.get().name() == null) {
+                    return VmDisks.notADisk(entryName == null ? null
+                            : VmDisks.diskId(vmId.subscriptionId(), vmId.resourceGroup(), entryName).id());
+                }
+                diskId = parsed.get();
+                Response linked = disks.linkRefused(vmId, diskId);
+                if (linked != null) {
+                    return linked;
+                }
+            } else if (entryName != null) {
+                diskId = VmDisks.diskId(vmId.subscriptionId(), vmId.resourceGroup(), entryName);
+            } else {
+                continue;
+            }
+            Optional<String> diskLocation = disks.location(diskId);
+            if (diskLocation.isEmpty() || !sameLocation(diskLocation.get(), location)) {
+                return sentId.isPresent() ? VmDisks.attachTargetNotFound(sentId.get(), diskId)
+                        : VmDisks.attachByNameNotFound(diskId);
+            }
+            if (sentId.isEmpty()) {
+                return VmDisks.managedDiskMissing();
+            }
+            if (holders == null) {
+                holders = holders();
+            }
+            String holder = holders.get(diskId.canonicalKey());
+            if (holder != null && !holder.equalsIgnoreCase(vmId.id()) && !disks.shareable(diskId)) {
+                return VmDisks.attachedElsewhere(diskId, holder);
             }
         }
         return null;
     }
 
-    /** The id of the VM whose OS disk or a data disk is the managed disk {@code diskId}, if any. */
-    Optional<String> holderOf(ArmResourceId diskId) {
-        String key = diskId.canonicalKey();
-        return scanAll().stream()
-                .filter(vm -> referencedDisks(vm.getProperties()).stream()
-                        .anyMatch(referenced -> referenced.canonicalKey().equals(key)))
-                .map(VirtualMachine::armId)
-                .findFirst();
+    /** Whether two locations are the same region, as Azure compares them: without case or spaces. */
+    private static boolean sameLocation(String one, String other) {
+        return other != null && squash(one).equals(squash(other));
+    }
+
+    private static String squash(String location) {
+        return location.replace(" ", "").toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The id of the VM each managed disk is attached to, as its OS disk or a data disk, keyed by the disk id's
+     * {@link ArmResourceId#canonicalKey()}: one pass over the VMs, however many disks a request answers.
+     */
+    Map<String, String> holders() {
+        Map<String, String> holders = new HashMap<>();
+        for (VirtualMachine vm : scanAll()) {
+            for (ArmResourceId disk : referencedDisks(vm.getProperties())) {
+                holders.putIfAbsent(disk.canonicalKey(), vm.armId());
+            }
+        }
+        return holders;
     }
 
     /** Every managed disk a VM's storage profile points at: its OS disk and its data disks. */
@@ -405,6 +495,11 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     private void provisionContainer(VirtualMachine vm) {
         vm.setProvisioningState("Creating");
         vm.setPowerState(PowerState.STARTING.code());
+        startContainer(vm);
+    }
+
+    /** Starts the container of a VM that is {@code Creating}; a failure leaves it as {@link #provisionContainer} says. */
+    private void startContainer(VirtualMachine vm) {
         try {
             containerManager.startVm(vm);
         } catch (Exception e) {

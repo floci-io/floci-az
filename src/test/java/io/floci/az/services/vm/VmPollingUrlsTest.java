@@ -6,6 +6,7 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.cloud.CloudDefaults;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
@@ -50,7 +51,7 @@ class VmPollingUrlsTest {
         when(factory.<StoredObject>create("vm-extensions")).thenReturn(new InMemoryStorage<String, StoredObject>());
         when(factory.<StoredObject>create("vm-disks")).thenReturn(new InMemoryStorage<String, StoredObject>());
         handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
-                new VmDisks(config, factory));
+                new VmDisks(config, factory, mock(AzureDirectory.class)));
     }
 
     @AfterEach

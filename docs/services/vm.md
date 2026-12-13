@@ -158,27 +158,46 @@ it. The behaviour below was checked against Azure.
 
 - A PUT answers `200`, for a new disk and for a replaced one, with `provisioningState: Succeeded`. Azure answers `202`
   and finishes later; the spec allows `200`, and clients read the state from the body. A replaced disk keeps its
-  `uniqueId` and `timeCreated`.
+  `uniqueId` and `timeCreated`, and its `diskSizeGB` and `creationData` members when it is sent none.
+- A `Copy` of a disk takes the source's `diskSizeGB` when it is sent none, and the source's `uniqueId` as
+  `creationData.sourceUniqueId`. A copy smaller than its source answers `400 InvalidParameter`, and one of a disk that
+  does not exist `404 NotFound`.
 - Azure's defaults are filled in: `sku` `Standard_LRS` when none is sent, `encryption.type`
   `EncryptionAtRestWithPlatformKey`, `networkAccessPolicy` `AllowAll` and `publicNetworkAccess` `Enabled`. Every disk
   answers `timeCreated`, `uniqueId`, `diskState` and, when it has a size, `diskSizeBytes`. `sku.tier` is `Standard`
   for `Standard_LRS`, `StandardSSD_LRS` and `StandardSSD_ZRS`, and `Premium` for `Premium_LRS` and `Premium_ZRS`; it
   is left out for `UltraSSD_LRS` and `PremiumV2_LRS`. The read-only members a client sends back are ignored.
-- A PATCH replaces the properties it sends, removes one sent as `null`, and replaces `sku` and `tags` when it sends
-  them.
-- A disk can grow but not shrink: a PUT or PATCH with a smaller `diskSizeGB` answers `400 BadRequest`.
+- A PATCH replaces the properties it sends, and `sku` and `tags` when it sends them. A member sent as `null` is left
+  as it was, as Azure leaves it.
+- A disk can grow but not shrink: a PUT or PATCH with a smaller `diskSizeGB` answers `400 BadRequest`. Its
+  `creationData` cannot change: a PUT or PATCH that sends a different one answers `409 PropertyChangeNotAllowed`.
+- `diskSizeGB` must be from 1 to 32767 (`400 InvalidParameter`), and a value past a 32-bit integer answers
+  `400 BadRequest`. The upper bound is not checked for `UltraSSD_LRS` and `PremiumV2_LRS`, whose larger one was not
+  seen.
+- A disk's writes and deletes run one at a time, so a write never checks one version of a disk and stores over
+  another.
 - DELETE answers `200`, or `204` when there was nothing to delete.
 - A VM attaches a disk with a data disk whose `createOption` is `Attach` and whose `managedDisk.id` is the disk's.
   While it does, the disk answers `managedBy` (the VM's id) and `diskState: Attached`, and a DELETE of the disk answers
   `409 OperationNotAllowed`. Removing the data disk from the VM, or deleting the VM, leaves it `Unattached`.
-- A VM PUT that attaches a disk that does not exist answers `404 NotFound` with the disk's id as `target`, and leaves
-  the VM as it was.
+- A VM PUT that attaches a disk Azure would not attach is refused, and leaves the VM as it was:
+    - a disk that does not exist, or is in another region: `404 NotFound`, with the disk's id as `target`;
+    - a data disk with no `managedDisk.id`: `404 NotFound` naming the disk its `name` would be in the VM's resource
+      group when there is none, and `400 InvalidParameter` when there is;
+    - a `managedDisk.id` that is not a resource id: `400 LinkedInvalidPropertyId`; one of a resource that is not a
+      disk: `400 InvalidParameter`;
+    - a disk in another subscription: `403 LinkedAuthorizationFailed` when that subscription is not known, and the
+      read-only refusal when it does not allow writes, since an attach is a write on the disk;
+    - a disk another VM has attached: `409 ConflictingUserInput`, unless its `maxShares` is above 1. A disk shared that
+      way answers one of its VMs as `managedBy`.
 - A VM answers each data disk with `deleteOption: Detach` and `toBeDetached: false` when it did not set them, and an
   attached disk with that disk's current `diskSizeGB`. The data disk list is otherwise answered as it was sent, so a
   client that reads the VM, appends a data disk and writes it back keeps the others.
 - With `parity-overrides.resource-group-delete`, deleting the resource group deletes its VMs and the disks attached to
-  them: a disk that answers `409` while its VM is still there is deleted once the VM is gone. Disks are listed by the
-  generic resource listings only under that override.
+  them: a disk that answers `409` while its VM is still there is deleted once the VM is gone. A disk a VM in another
+  group has attached blocks the delete, as on Azure: the group and what was left in it stay, and the delete's poll
+  answers `409 ResourceGroupDeletionBlocked`. Disks are listed by the generic resource listings only under that
+  override.
 - `400 InvalidParameter` for a disk with no `creationData`, a `creationData` with no `createOption`, an `Empty` disk
   with no `diskSizeGB`, and a `sku.name` Azure does not offer for disks. `400 LocationRequired` for a disk with no
   `location`.
