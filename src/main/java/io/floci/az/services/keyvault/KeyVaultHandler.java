@@ -26,6 +26,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -95,10 +96,12 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
         LOG.debugf("KeyVault %s /%s", method, path);
 
-        // Managed HSM flavor: strip the port from the request authority so {account}.managedhsm.azure.net:4577 still matches.
+        // Managed HSM flavor: strip the port and lowercase (DNS labels are case-insensitive, RFC 4343)
+        // so {account}.managedhsm.azure.net:4577 still matches in any casing.
         String host = RequestUrls.resolveAuthority(req);
         String hostWithoutPort = host != null
-                ? (host.contains(":") ? host.substring(0, host.indexOf(':')) : host) : null;
+                ? (host.contains(":") ? host.substring(0, host.indexOf(':')) : host).toLowerCase(Locale.ROOT)
+                : null;
         String accountSuffix = req.headers().getHeaderString("x-floci-account-suffix");
         // Two host forms reach this handler: the Azure one, {account}.managedhsm.azure.net, and the
         // emulator's host-service-marker form, {account}.managedhsm.{whatever-resolves-here}. The
