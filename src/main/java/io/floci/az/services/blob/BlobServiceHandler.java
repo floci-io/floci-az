@@ -16,8 +16,10 @@ import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
+import io.floci.az.core.auth.StorageServiceVersion;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -109,6 +111,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * The message of a From URL copy whose {@code x-ms-copy-source-authorization} names a scheme other than
      * {@code Bearer}, as Azure words it (live probe, 2026-12-13).
      */
+    private static final String COPY_SOURCE_AUTHORIZATION_HEADER = "x-ms-copy-source-authorization";
+    /** The first service version that reports a refused copy source's status and error code. */
+    private static final String COPY_SOURCE_DETAILS_VERSION = "2024-02-04";
     private static final String COPY_SOURCE_UNVERIFIABLE_MESSAGE = "Server failed to authenticate the request. "
             + "Make sure the value of Authorization header is formed correctly including the signature.";
     /** Container record metadata: the stored access policies, as the {@code SignedIdentifiers} document. */
@@ -718,7 +723,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * Set Container ACL replaces both halves of the container's access policy: the public access level (no
      * {@code x-ms-blob-public-access} header, or an empty or blank one, makes the container private, a value other
      * than {@code blob} or {@code container} is refused before anything changes) and the stored access policies (an
-     * empty body removes them all, which revokes every SAS signed against one).
+     * empty body removes them all, which revokes every SAS signed against one). The checks run in the order a live
+     * probe against Azure on 2026-12-13 showed on an account that disallows public access: a bad header value
+     * ({@code 400 InvalidHeaderValue}), then the header against the account ({@code 409 PublicAccessNotPermitted}),
+     * then the body ({@code 400 InvalidXmlDocument}), so an empty header with a malformed body answers 409 there.
      */
     private Response setContainerAcl(AzureRequest request, String containerName) {
         Response authFailure = refuseAnySas(request);
@@ -730,6 +738,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (badLevel.isPresent()) {
             return badLevel.get();
         }
+        Optional<Response> notPermitted = publicAccessNotPermittedRefusal(request.accountName(), publicAccess);
+        if (notPermitted.isPresent()) {
+            return notPermitted.get();
+        }
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
             identifiers = SignedIdentifiers.parse(
@@ -740,10 +752,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         if (!SignedIdentifiers.isValid(identifiers, CONTAINER_POLICY_PERMISSIONS)) {
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
-        }
-        Optional<Response> notPermitted = publicAccessNotPermittedRefusal(request.accountName(), publicAccess);
-        if (notPermitted.isPresent()) {
-            return notPermitted.get();
         }
         Optional<String> level = publicAccessLevelOf(publicAccess);
         String key = nsKey(request.accountName(), containerName);
@@ -866,12 +874,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /**
      * Get and Set Container ACL take no SAS of any kind: Learn's pages for both authorize them with Microsoft Entra ID
-     * or Shared Key only, and the account SAS operation table has no row for them. Azurite answers an account SAS
-     * there with AuthorizationFailure too.
+     * or Shared Key only, and the account SAS operation table has no row for them. A live probe against Azure on
+     * 2026-12-13 refused an account SAS, even {@code ss=b srt=c sp=rwdl}, with
+     * {@code 403 AuthorizationPermissionMismatch} on both (Azurite answers AuthorizationFailure there), and a service
+     * or user delegation SAS with {@code 403 AuthorizationFailure}.
      */
     private static Response refuseAnySas(AzureRequest request) {
-        if (storageSas(request).isEmpty()) {
+        Optional<StorageSasToken> token = storageSas(request);
+        if (token.isEmpty()) {
             return null;
+        }
+        if (token.get().isAccountSas()) {
+            return StorageAccessRefusal.permissionMismatch().toXml();
         }
         return BlobAccessGate.authorizationFailure();
     }
@@ -909,7 +923,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (!token.get().isAccountSas()) {
             return BlobAccessGate.authorizationFailure();
         }
-        String[] permissions = BlobAccessGate.leasePermissions(request, token.get().version());
+        String[] permissions = BlobAccessGate.leasePermissions(request, token.get());
         return sasAuthorization.authorizeAccountSas(request, containerName, null, token.get(), permissions)
                 .orElse(null);
     }
@@ -1632,6 +1646,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * without a SAS needs no check by default; with {@code strict-storage-access} see
      * {@link #authorizeCopySourceWithoutSas}.
      *
+     * A From URL source whose SAS passes can still be refused for its {@code x-ms-copy-source-authorization}
+     * ({@link #sasCopySourceBearerRefusal}).
+     *
      * @param fromUrl whether the operation is one of the From URL family, which reads a private source only with
      *                the source's own credential in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob
      *                takes no such header and reads a same-account source with the destination's credential
@@ -1653,9 +1670,47 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 new SyntheticHttpHeaders(Map.of()), InputStream.nullInputStream(), query, source.query(), null,
                 request.secure(), request.host(), request.remoteAddress(), path, null, request.authority())
                 .withScope(request.scope());
-        return sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get())
-                .map(denied -> cannotVerifyCopySourceSas(denied.getStatus()))
-                .orElse(null);
+        Optional<Response> denied =
+                sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get());
+        if (denied.isPresent()) {
+            return cannotVerifyCopySourceSas(denied.get().getStatus());
+        }
+        return sasCopySourceBearerRefusal(request, source, fromUrl);
+    }
+
+    /**
+     * With {@code strict-storage-access}, a From URL source whose SAS passed its checks but whose
+     * {@code x-ms-copy-source-authorization} is a well-formed {@code Bearer <token>} that the source refuses. A live
+     * probe against Azure on 2026-12-13 sent a valid source SAS with {@code Bearer garbage} and got
+     * {@code 400 CannotVerifyCopySource}, source status 400 and source error code {@code InvalidAuthenticationInfo},
+     * with the malformed-header message, while the SAS alone copied. Every refused token gets that answer here,
+     * although only a token that is not a JWT was probed. The check runs after the SAS's own checks, so a SAS that
+     * fails them keeps its {@code 403} whatever the header holds; that combination was not probed. Every other header
+     * shape next to a SAS (blank, {@code Bearer} with no token, another scheme) was not probed either and is left to
+     * the SAS alone.
+     */
+    private Response sasCopySourceBearerRefusal(AzureRequest request, CopySource source, boolean fromUrl) {
+        if (!fromUrl) {
+            return null;
+        }
+        if (!config.strictStorageAccess()) {
+            return null;
+        }
+        String authorization = request.headers().getHeaderString(COPY_SOURCE_AUTHORIZATION_HEADER);
+        if (authorization == null) {
+            return null;
+        }
+        if (authorization.isBlank()) {
+            return null;
+        }
+        if (!isWellFormedBearer(authorization)) {
+            return null;
+        }
+        if (accessGate.acceptsCopySourceBearer(request, source.account())) {
+            return null;
+        }
+        return copySourceRefused(request, Response.Status.BAD_REQUEST.getStatusCode(), "InvalidAuthenticationInfo",
+                COPY_SOURCE_MALFORMED_MESSAGE);
     }
 
     /**
@@ -1715,38 +1770,46 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * source. With no such header the service reads the source anonymously, and the SDKs' live-recorded tests
      * expect that read's {@code 401 NoAuthenticationInformation} back in the copy-source headers. A live probe on
      * 2026-12-13 got that 401 also on a source account whose {@code allowBlobPublicAccess} is false, for a private
-     * container and for one that kept a stored public access level. A token that is
+     * container and for one that kept a stored public access level, and the same 401 and body for an empty or blank
+     * header, which counts as absent. A token that is
      * sent but refused gets {@code 401 InvalidAuthenticationInfo} (Java SDK recording
      * {@code OAuthCopySourceTests.blockBlobUploadFromURLSourceOauthFail}), and a header that is not
      * {@code Bearer <token>} gets {@code 400 InvalidAuthenticationInfo} (.NET SDK recording
      * {@code SyncCopyFromUri_SourceBearerTokenFail}). A live probe on 2026-12-13 answered {@code Bearer} with no
      * token with the same 400 and message but no source error code, in neither the header nor the body. The same
-     * probe answered {@code Basic abc} with {@code 403} and no source error code, with the Shared Key signature
-     * message, identically for all three operations. Only {@code Basic} was probed; every scheme other than
-     * {@code Bearer} gets that answer here.
+     * probe answered another scheme with {@code 403} and the Shared Key signature message, identically for all three
+     * operations: {@code SharedKey} with the source error code {@code AuthenticationFailed}, and {@code Basic},
+     * {@code Negotiate} and {@code Digest} with no source error code. Schemes outside those probed get the
+     * {@code Basic} answer here.
      */
     private Response authorizeFromUrlCopySourceWithoutSas(AzureRequest request, CopySource source) {
-        String authorization = request.headers().getHeaderString("x-ms-copy-source-authorization");
+        String authorization = request.headers().getHeaderString(COPY_SOURCE_AUTHORIZATION_HEADER);
         if (authorization == null) {
-            return copySourceRefused(Response.Status.UNAUTHORIZED.getStatusCode(), "NoAuthenticationInformation",
-                    COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
+            return copySourceUnauthenticated(request);
+        }
+        if (authorization.isBlank()) {
+            return copySourceUnauthenticated(request);
+        }
+        if (isSharedKeyScheme(authorization)) {
+            return copySourceRefused(request, Response.Status.FORBIDDEN.getStatusCode(), "AuthenticationFailed",
+                    COPY_SOURCE_UNVERIFIABLE_MESSAGE);
         }
         if (hasNonBearerScheme(authorization)) {
-            return copySourceRefused(Response.Status.FORBIDDEN.getStatusCode(), null,
+            return copySourceRefused(request, Response.Status.FORBIDDEN.getStatusCode(), null,
                     COPY_SOURCE_UNVERIFIABLE_MESSAGE);
         }
         if (isBearerWithoutToken(authorization)) {
-            return copySourceRefused(Response.Status.BAD_REQUEST.getStatusCode(), null,
+            return copySourceRefused(request, Response.Status.BAD_REQUEST.getStatusCode(), null,
                     COPY_SOURCE_MALFORMED_MESSAGE);
         }
         if (!isWellFormedBearer(authorization)) {
-            return copySourceRefused(Response.Status.BAD_REQUEST.getStatusCode(), "InvalidAuthenticationInfo",
-                    COPY_SOURCE_MALFORMED_MESSAGE);
+            return copySourceRefused(request, Response.Status.BAD_REQUEST.getStatusCode(),
+                    "InvalidAuthenticationInfo", COPY_SOURCE_MALFORMED_MESSAGE);
         }
         if (accessGate.acceptsCopySourceBearer(request, source.account())) {
             return null;
         }
-        return copySourceRefused(Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
+        return copySourceRefused(request, Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
                 COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
     }
 
@@ -1764,7 +1827,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /**
      * The value names a scheme, its first whitespace-separated word, other than {@code Bearer} (case-insensitive). A
-     * blank value names no scheme and stays with the malformed-header answer.
+     * blank value names no scheme; the caller has already taken it as absent.
      */
     private static boolean hasNonBearerScheme(String authorization) {
         String trimmed = authorization.trim();
@@ -1773,6 +1836,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         String scheme = trimmed.split("\\s+", 2)[0];
         return !"Bearer".equalsIgnoreCase(scheme);
+    }
+
+    /** A From URL source read with no credential: {@code 401 NoAuthenticationInformation}. */
+    private static Response copySourceUnauthenticated(AzureRequest request) {
+        return copySourceRefused(request, Response.Status.UNAUTHORIZED.getStatusCode(), "NoAuthenticationInformation",
+                COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
+    }
+
+    /** The value's scheme, its first whitespace-separated word, is {@code SharedKey} (case-insensitive). */
+    private static boolean isSharedKeyScheme(String authorization) {
+        String scheme = authorization.trim().split("\\s+", 2)[0];
+        return "SharedKey".equalsIgnoreCase(scheme);
     }
 
     /** The value is the scheme {@code Bearer} alone, with no token after it. */
@@ -1786,8 +1861,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@code x-ms-copy-source-error-code} and, as the service writes them, in the error body. A null
      * {@code sourceErrorCode} leaves out both the header and the {@code CopySourceErrorCode} element, as Azure does
      * when the source read failed before it produced an error code.
+     *
+     * <p>Learn's Copy API error response section dates the copy-source headers and elements from version 2024-02-04.
+     * A live probe against Azure on 2026-12-13 agreed: at {@code x-ms-version} 2023-11-03, 2021-08-06 and 2020-10-02
+     * the same refusal had the same status but neither the headers nor the elements, only {@code Code} and
+     * {@code Message}, and at 2024-08-04 and 2025-11-05 both. A request without {@code x-ms-version} is read as the
+     * current version ({@link StorageServiceVersion#of}), as Shared Key reads it, and gets them.</p>
      */
-    private static Response copySourceRefused(int status, String sourceErrorCode, String message) {
+    private static Response copySourceRefused(AzureRequest request, int status, String sourceErrorCode,
+                                              String message) {
+        if (!StorageServiceVersion.atLeast(request, COPY_SOURCE_DETAILS_VERSION)) {
+            return cannotVerifyCopySource(status, message);
+        }
         String xml = new XmlBuilder()
                 .start("Error")
                 .elem("Code", "CannotVerifyCopySource")

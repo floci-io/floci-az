@@ -42,11 +42,14 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   or blank value as private: Create Container answered `201` with no level, and Set answered `200` and cleared a
   `container` level. On an account whose `allowBlobPublicAccess` is `false` the header's presence is refused
   with `409 PublicAccessNotPermitted`, an empty or blank value included, after the value check (so `foo` there is
-  still the `400`); Set without the header answers `200`. A body that does not parse, more than five
-  policies, a policy with a blank `Id`, or a permission letter outside `racwdxyltfmeopi` is
-  `400 InvalidXmlDocument`. A Set that succeeds gives the container a new ETag and Last-Modified. Microsoft Learn authorizes both with
-  Microsoft Entra ID or Shared Key only, so Shared Key and Bearer reach them and any SAS (account, service or user
-  delegation) gets `403 AuthorizationFailure`, with or without `strict-storage-access`
+  still the `400`) and before the body is read (so an empty header or `container` with a malformed body is the
+  `409` there, as the same probe showed); Set without the header answers `200`. A body that does not parse, more
+  than five policies, a policy with a blank `Id`, or a permission letter outside `racwdxyltfmeopi` is
+  `400 InvalidXmlDocument`. A Set that succeeds gives the container a new ETag and Last-Modified. Microsoft Learn
+  authorizes both with Microsoft Entra ID or Shared Key only, so Shared Key and Bearer reach them and no SAS does,
+  with or without `strict-storage-access`: an account SAS, even `ss=b srt=c sp=rwdl`, gets
+  `403 AuthorizationPermissionMismatch` and a service or user delegation SAS `403 AuthorizationFailure`, as a live
+  probe against Azure on 2026-12-13 answered
 - **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
   acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite; without it `400 MissingRequiredHeader`), renew,
   change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses acquire and change
@@ -54,8 +57,11 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   shorter `x-ms-lease-break-period` brings the break forward, one with no period keeps the running break (as
   Azurite does; Learn has no row for it), and a break on a broken lease answers `202`
   with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container, with or
-  without `strict-storage-access`: the account SAS needs `ss=b`, `srt=c` and `w` (a break also takes `d` from SAS
-  version 2017-07-29; otherwise `403 AuthorizationPermissionMismatch`), and a service or user delegation SAS gets
+  without `strict-storage-access`: the account SAS needs `ss=b`, `srt=c` and `w` (a break also takes `d` from
+  version 2017-07-29; otherwise `403 AuthorizationPermissionMismatch`). That version is the request's
+  `x-ms-version`, or the SAS's `sv` when the request sends none: a live probe against Azure on 2026-12-13 broke a
+  lease with an `sv=2017-04-17` SAS at `x-ms-version` 2025-11-05 and refused an `sv=2022-11-02` SAS at 2017-04-17.
+  A service or user delegation SAS gets
   `403 AuthorizationFailure`, as in Azurite. While the lease is active (leased or breaking), Delete
   Container needs the lease ID: none gives `412 LeaseIdMissing`, another gives
   `412 LeaseIdMismatchWithContainerOperation`. Get Container Properties and Get/Set Container ACL go
@@ -411,7 +417,8 @@ source container's public access level allows it. Otherwise the From URL operati
 From URL and Copy Blob From URL, which is Copy Blob with `x-ms-requires-sync: true`) read it only with a Bearer
 token for the source account in `x-ms-copy-source-authorization`, as Learn's pages for the three operations
 require. The destination request's own Shared Key or Bearer token is not used for the source, even in the same
-account. Without that header the copy gets `401 CannotVerifyCopySource` with `x-ms-copy-source-status-code: 401`
+account. Without that header, or with an empty or blank one (a live probe against Azure on 2026-12-13 got the
+same answer and body), the copy gets `401 CannotVerifyCopySource` with `x-ms-copy-source-status-code: 401`
 and `x-ms-copy-source-error-code: NoAuthenticationInformation` (and in the error body, as the Storage spec's
 `StorageError` carries them), the answer the Azure SDKs' live-recorded tests expect. The same `401` answers when
 the source account's `allowBlobPublicAccess` is `false`, both for a private source container and for one that
@@ -425,10 +432,25 @@ error code `InvalidAuthenticationInfo` and the message "Authentication informati
 format", as the .NET SDK's live recording `SyncCopyFromUri_SourceBearerTokenFail` shows. `Bearer` with no token
 gets the same `400` and message with no source error code: neither `x-ms-copy-source-error-code` nor a
 `CopySourceErrorCode` element, as a live probe against Azure on 2026-12-13 showed for all three From URL
-operations. A scheme other than `Bearer` gets `403 CannotVerifyCopySource` with source status `403`, no source
-error code, and the message "Server failed to authenticate the request. Make sure the value of Authorization
-header is formed correctly including the signature.", as the same live probe on 2026-12-13 showed for `Basic abc`
-on all three From URL operations. Only `Basic` was probed; floci-az answers every non-`Bearer` scheme that way.
+operations. A scheme other than `Bearer` gets `403 CannotVerifyCopySource` with source status `403` and the
+message "Server failed to authenticate the request. Make sure the value of Authorization header is formed
+correctly including the signature.", as the same live probe on 2026-12-13 showed on all three From URL
+operations: `SharedKey` (for example `SharedKey account:abc`) with source error code `AuthenticationFailed`, and
+`Basic`, `Negotiate` and `Digest` with no source error code. The scheme matches case-insensitively, and a scheme
+outside those probed gets the `Basic` answer. A source URL that carries a SAS is read with that SAS, but a
+well-formed `Bearer` header beside it whose token the source refuses still fails the From URL operations, once
+the SAS itself passes, with
+`400 CannotVerifyCopySource`, source status `400`, source error code `InvalidAuthenticationInfo` and the
+"Authentication information is not given in the correct format" message: a live probe against Azure on
+2026-12-13 got that for a valid source SAS with `Bearer garbage`, and the SAS alone copied. Only a token that is
+not a JWT was probed there, and a SAS that fails its own checks keeps its `403` whatever the header holds (not
+probed); any other header beside a source SAS (blank, `Bearer` with no token, another scheme) is unprobed and left
+to the SAS alone. The copy-source status and error code, in the headers and as the
+`CopySourceStatusCode`, `CopySourceErrorCode` and `CopySourceErrorMessage` elements, are sent from `x-ms-version`
+2024-02-04 on, as Learn's [Copy API error response](https://learn.microsoft.com/en-us/rest/api/storageservices/status-and-error-codes2)
+section dates them; a live probe against Azure on 2026-12-13 left them out at 2023-11-03, 2021-08-06 and
+2020-10-02, with the same status and a body of only `Code` and `Message`. A request without `x-ms-version` is read
+as the current version, as Shared Key reads it, and gets them.
 Asynchronous Copy Blob takes no such header: it reads the source with
 the destination request's Shared Key or Bearer token when both are in the same account, and otherwise gets
 `403 CannotVerifyCopySource`. Azurite refuses Put Blob and Put Block From URL here with a 403 and allows Copy Blob
@@ -436,9 +458,9 @@ From URL.
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
-Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d` from SAS version
-2017-07-29, as Learn's account SAS footnote gives it; Lease Container is checked this way without the switch
-too), and a Data Lake rename
+Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d` from version
+2017-07-29, as Learn's account SAS footnote gives it, counting the request's `x-ms-version`, or the SAS's `sv` when
+the request sends none; Lease Container is checked this way without the switch too), and a Data Lake rename
 `c` or `w` together with `d`.
 
 With the switch, a service or user delegation SAS never reaches a container's own operations. Learn's Create a
@@ -450,23 +472,30 @@ create, delete, get and set properties answer `403 AuthorizationFailure` whateve
 permission. Lease Container, container metadata and the container ACL refuse a service or user delegation SAS in
 every mode. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
-permission table: Lease Blob needs `w`, except a break, which `w` or, from SAS version 2017-07-29, `d` allows.
-Data Lake Lease Path checks any SAS the same way, account SAS included, with or without the switch, so an
-account SAS older than 2017-07-29 with only `d` cannot break a path's lease. A Data Lake rename needs Move
+permission table: Lease Blob needs `w`, except a break, which `w` or, from version 2017-07-29, `d` allows (the
+request's `x-ms-version`, or the SAS's `sv` without one). Data Lake Lease Path checks any SAS the same way,
+account SAS included, with or without the switch, so an account SAS older than 2017-07-29 with only `d` cannot
+break a path's lease on a request that sends no newer `x-ms-version`. A Data Lake rename needs Move
 (`m`, SAS version 2020-02-10 or later) or Write (`w`) on the destination, and Move or Read and Delete (`r` and `d`)
-on the source, so a container SAS of `rdw` renames, as in Learn's `Move-AzDataLakeGen2Item` example and Hadoop
-ABFS's tests. The source is checked with the SAS
-in its `x-ms-rename-source` value (`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, or
-with the request's own SAS when the source carries none. A rename whose request carries an account SAS has its
-source checked the same way: Learn gives only the header's format, and the clients send the source's SAS
-whenever they authorize with one. A SAS that is short of the permission gets
+on the source, so a container SAS of read, write and delete renames, as in Learn's `Move-AzDataLakeGen2Item`
+example and Hadoop ABFS's tests. The source must carry its own SAS in its `x-ms-rename-source` value
+(`/{filesystem}/{path}?{sas}`), as the Azure SDKs and Hadoop ABFS send it, and is checked with that SAS. A rename
+whose request carries any SAS (account, service or user delegation) and whose source carries none gets
+`403 AuthorizationPermissionMismatch` before anything moves, whatever the destination's SAS grants: a live probe
+against Azure on 2026-12-13 got that for a bare source under a container SAS (`m`, `cwd`, `rw`, `racwdlm`), a
+directory SAS, a blob SAS (`m`) and an account SAS (`srt=o`, `wd` or `cd`), and renamed once the source carried a
+SAS of its own (a source SAS of `m` alone with a destination SAS of `m` alone was enough, at container, directory
+and blob scope). A user delegation SAS was not probed and follows the same rule, as does a source whose query
+holds no SAS (only the bare path was probed). A rename authorized by Shared Key or Bearer takes a bare source. A
+SAS that is short of the permission gets
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
 
 The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
-The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-keys`
-([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch
+The 403 codes follow Azurite where no live probe of Azure says otherwise (the account SAS on the container ACL
+above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `AuthorizationFailure`). Shared Key date checks stay with
+`strict-storage-keys` ([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch
 ([Queue](queue.md#access-checks), [Table](table.md#access-checks)).
 
 ## Intentional deviations

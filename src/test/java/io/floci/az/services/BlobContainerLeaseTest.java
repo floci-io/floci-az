@@ -477,6 +477,32 @@ class BlobContainerLeaseTest {
         given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "leased");
     }
 
+    /**
+     * The request's {@code x-ms-version}, not the SAS's {@code sv}, decides whether Delete breaks a lease: a live probe
+     * against Azure on 2026-12-13 broke the lease with an {@code sv=2017-04-17} SAS at {@code x-ms-version 2025-11-05}.
+     */
+    @Test
+    void anOldAccountSasWithDeleteBreaksTheContainerLeaseOnARequestOfANewerVersion() {
+        acquire(CONTAINER, "-1");
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").version("2017-04-17").query();
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0", "x-ms-version", "2025-11-05").then().statusCode(202);
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "broken");
+    }
+
+    /** Probed on 2026-12-13: an {@code sv=2022-11-02} SAS with Delete was refused at x-ms-version 2017-04-17. */
+    @Test
+    void aNewAccountSasWithDeleteCannotBreakTheContainerLeaseOnARequestOfAnOlderVersion() {
+        acquire(CONTAINER, "-1");
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").version("2022-11-02").query();
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0", "x-ms-version", "2017-04-17").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "leased");
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0", "x-ms-version", "2017-07-29").then().statusCode(202);
+    }
+
     @Test
     void anAccountSasWithDeleteCannotAcquireTheContainerLease() {
         Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").query();

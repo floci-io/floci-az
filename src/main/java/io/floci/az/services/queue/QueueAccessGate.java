@@ -50,6 +50,7 @@ public class QueueAccessGate {
         LIST_QUEUES('s', NO_SERVICE_SAS, "l"),
         SERVICE_READ('s', NO_SERVICE_SAS, "r"),
         SERVICE_WRITE('s', NO_SERVICE_SAS, "w"),
+        GET_SERVICE_STATS('s', NO_SERVICE_SAS, "r"),
         SERVICE_OTHER('s', NO_SERVICE_SAS),
         CREATE_QUEUE('c', NO_SERVICE_SAS, "c", "w"),
         DELETE_QUEUE('c', NO_SERVICE_SAS, "d"),
@@ -266,6 +267,9 @@ public class QueueAccessGate {
         boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
         if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
             return Operation.LIST_QUEUES;
+        }
+        if (QueueServiceHandler.isGetServiceStats(method, query)) {
+            return Operation.GET_SERVICE_STATS;
         }
         if (!"service".equals(query.get("restype")) || !"properties".equals(query.get("comp"))) {
             return Operation.SERVICE_OTHER;

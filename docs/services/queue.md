@@ -111,6 +111,7 @@ its messages. The permissions follow Azure's account SAS table:
 | List Queues | `l` |
 | Get Queue Service Properties | `r` |
 | Set Queue Service Properties | `w` |
+| Get Queue Service Stats | `r` (see below) |
 | Create Queue | `c` or `w` |
 | Delete Queue | `d` |
 | Get Queue Properties, Get Queue Metadata | `r` |
@@ -123,8 +124,15 @@ its messages. The permissions follow Azure's account SAS table:
 | Clear Messages | `d` |
 
 A request shape floci-az does not route has no permission mapped, so an account SAS gets `403 AuthorizationFailure`
-there whatever it grants, where a key-signed request gets `501 NotImplemented`. This includes Get Queue Service
-Stats: Azure grants it to an account SAS with `srt=s` and `sp=r`, but floci-az does not implement it.
+there whatever it grants, where a key-signed request gets `501 NotImplemented`.
+
+Get Queue Service Stats (`GET ?restype=service&comp=stats`) exists only on the secondary endpoint of a
+geo-redundant account. floci-az has no secondary endpoint and acts as the primary, which Azure answers with
+`400 InvalidQueryParameterValue` (`QueryParameterName` `comp`, `QueryParameterValue` `stats`) for any credential:
+Shared Key, a Bearer token or an account SAS (live probe, 2026-12-13). floci-az answers the same, with or without
+strict storage access. Under strict storage access the account SAS check still runs first, with the permission the
+secondary endpoint needs (`srt=s`, `sp=r`), so an account SAS without them gets the `403` mismatch instead. How the
+primary answers such a SAS has not been probed.
 
 An account SAS that starts in the future or has expired is refused with `403 AuthenticationFailed`.
 

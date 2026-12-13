@@ -106,15 +106,18 @@ A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If
 or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. A SAS can set a
 key range: entities are ordered by PartitionKey, then RowKey, and the range runs from (`spk`, `srk`) to (`epk`,
 `erk`), both ends inclusive. A missing start or end leaves that side open. Azure requires `spk` with `srk` and
-`epk` with `erk`, but documents no error for a SAS that breaks this; such a SAS gets `403 AuthenticationFailed`
-here, for every operation, and that answer was not probed against Azure. A point read (Get Entity) of keys outside
-the range answers exactly as a read of an entity that does not exist: `404 ResourceNotFound`, with the same headers
-and body, or `404 TableNotFound` when the table is missing. That is what Azure answers in the .NET Tables SDK live
-recording `ValidateSasCredentialsWithRowKeyAndPartitionKeyRanges`, where the same read with Shared Key returns
-`200`. An insert, update, merge, delete and every write in a `$batch` must name keys inside the range, else
-`403 AuthorizationFailure`. Only the insert has live evidence (the Python Tables SDK recording
-`test_sas_add_outside_range`); updates, merges, deletes and batches follow it unprobed. A single update or merge is checked twice, with the keys in its path and with the keys
-in its body, and both must be inside. A query returns only the entities inside the range that match its filter.
+`epk` with `erk`; a SAS that breaks this gets `403 AuthenticationFailed` for every operation. The answers below
+were probed against Azure on 2026-12-13 unless noted. On a table that does not exist, every entity operation
+answers `404 TableNotFound` before the range is looked at, whether its keys are inside the range or not. On a
+table that exists, a point read (Get Entity) of keys outside the range answers exactly as a read of an entity that
+does not exist: `404 ResourceNotFound`, with the same headers and body. An insert, update, merge, upsert or delete
+outside the range gets `403 AuthorizationFailure`. Insert Entity takes its keys from the body. A single update
+takes them from the path, ignores any keys the body names and keeps the entity at the path's keys, so a body
+naming keys outside the range does not refuse an update whose path is inside it. Merge and upsert follow the same
+rule here, which was not probed separately. A query returns only the entities inside the range that match its
+filter. In a `$batch`, an operation outside the range fails the changeset: the batch answers `202`, the failed
+operation `403 AuthorizationFailure` with its index before the message (`0:This request is not authorized...`),
+and nothing in the changeset is applied.
 
 An account SAS needs the permission Azure's account SAS table gives each operation: Get Table Service Properties
 `r`, Set Table Service Properties `w`, Query Tables `l`, Create Table `c` or `w`, Delete Table `d`, and for

@@ -506,6 +506,47 @@ public class TableServiceTest {
     }
 
     @Test
+    void anUpdateKeepsThePathKeysAndIgnoresTheBodyKeys() {
+        createTable("PathKeys");
+        insertEntity("PathKeys", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .header("If-Match", "*")
+            .body("{\"PartitionKey\":\"other\",\"RowKey\":\"other\",\"v\":2}")
+            .when().put("/{account}/PathKeys(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/PathKeys()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("p"))
+            .body("value[0].RowKey", equalTo("r"))
+            .body("value[0].v", equalTo(2));
+    }
+
+    @Test
+    void aDoubledQuoteInAPathKeyNamesTheEntityWithOneQuote() {
+        createTable("Quotes");
+        insertEntity("Quotes", "{\"PartitionKey\":\"O'Brien\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .header("If-Match", "*")
+            .body("{\"PartitionKey\":\"O'Brien\",\"RowKey\":\"r\",\"v\":2}")
+            .when().put("/{account}/Quotes(PartitionKey='O''Brien',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/Quotes()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("O'Brien"))
+            .body("value[0].v", equalTo(2));
+    }
+
+    @Test
     void entitiesWhoseKeysConcatenateIdenticallyStayDistinct() {
         createTable("Collide");
 

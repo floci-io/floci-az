@@ -274,6 +274,87 @@ class TableStrictAuthTest {
         given().queryParams(sas).header("If-Match", "*")
                 .delete(BASE + "/rangewrite(PartitionKey='z',RowKey='1')")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).contentType(JSON).header("If-Match", "*")
+                .body("{\"PartitionKey\":\"a\",\"RowKey\":\"1\",\"v\":\"merged\"}")
+                .request("MERGE", BASE + "/rangewrite(PartitionKey='z',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).contentType(JSON)
+                .body("{\"PartitionKey\":\"a\",\"RowKey\":\"1\",\"v\":\"upserted\"}")
+                .put(BASE + "/rangewrite(PartitionKey='y',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).contentType(JSON)
+                .body("{\"PartitionKey\":\"x\",\"RowKey\":\"9\",\"v\":\"upserted\"}")
+                .put(BASE + "/rangewrite")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+
+        signed("GET", "rangewrite", null, null, DEV_KEY).get(BASE + "/rangewrite")
+                .then().statusCode(200)
+                .body("value.size()", equalTo(1))
+                .body("value[0].PartitionKey", equalTo("z"))
+                .body(not(containsString("merged")))
+                .body(not(containsString("upserted")));
+    }
+
+    /**
+     * Probed live on 2026-12-13: Update Entity at a path inside the key range with a body naming keys outside it
+     * answers 204, ignores the body's keys and keeps the entity at the path's keys. Merge follows the same rule. Only
+     * Insert Entity, whose keys come from the body, is refused for body keys outside the range.
+     */
+    @Test
+    void anUpdateOrMergeInsideTheKeyRangeKeepsThePathKeysWhateverTheBodyNames() {
+        createTable("pathkeys");
+        insert("pathkeys", "c", "1");
+        Map<String, String> sas = serviceSas("pathkeys", "raud",
+                Map.of("spk", "b", "srk", "5", "epk", "d", "erk", "5"));
+
+        given().queryParams(sas).contentType(JSON).header("If-Match", "*")
+                .body("{\"PartitionKey\":\"x\",\"RowKey\":\"1\",\"v\":\"put\"}")
+                .put(BASE + "/pathkeys(PartitionKey='c',RowKey='1')")
+                .then().statusCode(204);
+        given().queryParams(sas).contentType(JSON).header("If-Match", "*")
+                .body("{\"PartitionKey\":\"x\",\"RowKey\":\"1\",\"w\":\"merged\"}")
+                .request("MERGE", BASE + "/pathkeys(PartitionKey='c',RowKey='1')")
+                .then().statusCode(204);
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"x\",\"RowKey\":\"2\"}")
+                .post(BASE + "/pathkeys").then().statusCode(403).body(containsString("AuthorizationFailure"));
+
+        signed("GET", "pathkeys", null, null, DEV_KEY).get(BASE + "/pathkeys")
+                .then().statusCode(200)
+                .body("value.size()", equalTo(1))
+                .body("value[0].PartitionKey", equalTo("c"))
+                .body("value[0].RowKey", equalTo("1"))
+                .body("value[0].v", equalTo("put"))
+                .body("value[0].w", equalTo("merged"));
+    }
+
+    /**
+     * Probed live on 2026-12-13 with a ranged SAS: on a table that does not exist, writes inside and outside the
+     * range and point reads all answer 404 TableNotFound, so the table lookup comes before the key range check.
+     */
+    @Test
+    void aWriteOutsideTheKeyRangeOnAMissingTableIsNotFound() {
+        Map<String, String> ranged = serviceSas("ghost", "raud",
+                Map.of("spk", "b", "srk", "5", "epk", "d", "erk", "5"));
+
+        given().queryParams(ranged).contentType(JSON).body("{\"PartitionKey\":\"x\",\"RowKey\":\"2\"}")
+                .post(BASE + "/ghost").then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(ranged).contentType(JSON).body("{\"PartitionKey\":\"c\",\"RowKey\":\"2\"}")
+                .post(BASE + "/ghost").then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(ranged).header("If-Match", "*")
+                .delete(BASE + "/ghost(PartitionKey='x',RowKey='1')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(ranged).contentType(JSON).header("If-Match", "*")
+                .body("{\"PartitionKey\":\"x\",\"RowKey\":\"1\"}")
+                .put(BASE + "/ghost(PartitionKey='x',RowKey='1')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(ranged).contentType(JSON).header("If-Match", "*")
+                .body("{\"v\":\"merged\"}")
+                .request("MERGE", BASE + "/ghost(PartitionKey='x',RowKey='1')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(ranged).get(BASE + "/ghost(PartitionKey='x',RowKey='1')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(ranged).get(BASE + "/ghost(PartitionKey='b',RowKey='5')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
     }
 
     @Test
@@ -346,14 +427,8 @@ class TableStrictAuthTest {
 
     @Test
     void accessIsCheckedBeforeTheTableIsLookedUp() {
-        Map<String, String> ranged = serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b"));
-
-        given().queryParams(ranged).contentType(JSON).body("{\"PartitionKey\":\"z\",\"RowKey\":\"1\"}")
-                .post(BASE + "/ghost").then().statusCode(403).body(containsString("AuthorizationFailure"));
-        given().queryParams(ranged).contentType(JSON).header("If-Match", "*")
-                .body("{\"PartitionKey\":\"z\",\"RowKey\":\"1\"}")
-                .put(BASE + "/ghost(PartitionKey='a',RowKey='1')")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(serviceSas("ghost", "r", Map.of("srk", "1"))).get(BASE + "/ghost")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
         given().queryParams(serviceSas("tablea", "r", Map.of())).get(BASE + "/ghost")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(serviceSas("ghost", "r", Map.of()))
@@ -472,6 +547,7 @@ class TableStrictAuthTest {
 
         batch(sas, "DELETE", "rangedel(PartitionKey='z',RowKey='r')", "{\"PartitionKey\":\"b\",\"RowKey\":\"r\"}")
                 .then().statusCode(202).body(containsString("403 Forbidden"))
+                .body(containsString("0:This request is not authorized"))
                 .body(containsString("AuthorizationFailure"));
         signed("GET", "rangedel", null, null, DEV_KEY).get(BASE + "/rangedel")
                 .then().statusCode(200).body(containsString("\"PartitionKey\":\"z\""));
@@ -499,6 +575,29 @@ class TableStrictAuthTest {
                 .then().statusCode(202).body(not(containsString("403 Forbidden")));
         signed("GET", "rangemerge", null, null, DEV_KEY).get(BASE + "/rangemerge")
                 .then().statusCode(200).body(containsString("\"v\":\"ok\""));
+    }
+
+    @Test
+    void aBatchMergeTakesThePathKeysOverTheBodyKeys() {
+        createTable("rangepath");
+        insert("rangepath", "z", "r");
+        insert("rangepath", "b", "r");
+        Map<String, String> sas = serviceSas("rangepath", "au", Map.of("spk", "a", "epk", "m"));
+
+        batch(sas, "MERGE", "rangepath(PartitionKey='z',RowKey='r')",
+                "{\"PartitionKey\":\"b\",\"RowKey\":\"r\",\"v\":\"escape\"}")
+                .then().statusCode(202).body(containsString("403 Forbidden"))
+                .body(containsString("AuthorizationFailure"));
+        signed("GET", "rangepath", null, null, DEV_KEY).get(BASE + "/rangepath")
+                .then().statusCode(200).body(not(containsString("escape")));
+
+        batch(sas, "MERGE", "rangepath(PartitionKey='b',RowKey='r')",
+                "{\"PartitionKey\":\"z\",\"RowKey\":\"r\",\"v\":\"inside\"}")
+                .then().statusCode(202).body(not(containsString("403 Forbidden")));
+        signed("GET", "rangepath", null, null, DEV_KEY).get(BASE + "/rangepath")
+                .then().statusCode(200)
+                .body("value.find { it.PartitionKey == 'b' }.v", equalTo("inside"))
+                .body("value.find { it.PartitionKey == 'z' }.v", nullValue());
     }
 
     @Test

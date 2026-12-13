@@ -93,9 +93,10 @@ class BlobStrictCopySourceTest {
     }
 
     /**
-     * A scheme other than {@code Bearer} is 403 with no source error code and the Shared Key signature message, as a
-     * live probe on 2026-12-13 showed for {@code Basic abc} on Put Blob From URL, Put Block From URL and Copy Blob
-     * From URL alike.
+     * A scheme other than {@code Bearer} or {@code SharedKey} is 403 with no source error code and the Shared Key
+     * signature message, as a live probe on 2026-12-13 showed for {@code Basic abc} on Put Blob From URL, Put Block
+     * From URL and Copy Blob From URL alike. {@code SharedKey} adds a source error code
+     * ({@link #aSharedKeyCopySourceAuthorizationIsForbiddenWithAuthenticationFailed}).
      */
     @Test
     void aNonBearerCopySourceAuthorizationIsForbiddenWithoutASourceErrorCode() {
@@ -137,6 +138,102 @@ class BlobStrictCopySourceTest {
         response.body(containsString("<Message>Authentication information is not given in the correct format."))
                 .body(containsString("<CopySourceErrorMessage>Authentication information is not given in the "
                         + "correct format. Check the value of Authorization header.</CopySourceErrorMessage>"));
+    }
+
+    /**
+     * An empty or blank copy-source authorization counts as absent: a live probe against Azure on 2026-12-13 got the
+     * same 401 NoAuthenticationInformation and body as with no header.
+     */
+    @Test
+    void anEmptyOrBlankCopySourceAuthorizationIsTreatedAsAbsent() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+
+        for (String value : new String[] {"", "   "}) {
+            assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                    .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", value)
+                    .put("/" + ACCOUNT + "/cs-dst/blank.txt").then());
+        }
+    }
+
+    /**
+     * {@code SharedKey} is 403 with the source error code {@code AuthenticationFailed} and the same message as
+     * {@code Basic}, while {@code Negotiate} and {@code Digest} are 403 with no source error code, as a live probe
+     * against Azure on 2026-12-13 showed. The scheme matches case-insensitively.
+     */
+    @Test
+    void aSharedKeyCopySourceAuthorizationIsForbiddenWithAuthenticationFailed() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String message = "Server failed to authenticate the request. Make sure the value of Authorization header is "
+                + "formed correctly including the signature.";
+
+        for (String value : new String[] {"SharedKey " + ACCOUNT + ":abc", "sharedkey " + ACCOUNT + ":abc"}) {
+            ValidatableResponse response = given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                    .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", value)
+                    .put("/" + ACCOUNT + "/cs-dst/shared-key.txt").then();
+            assertSourceRefused(response, 403, "AuthenticationFailed");
+            response.body(containsString("<Message>" + message + "</Message>"));
+        }
+        for (String value : new String[] {"Negotiate abc", "Digest abc"}) {
+            assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                    .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", value)
+                    .put("/" + ACCOUNT + "/cs-dst/other-scheme.txt").then(), 403, null);
+        }
+    }
+
+    /**
+     * A source URL with a valid SAS and {@code Bearer garbage} beside it: a live probe against Azure on 2026-12-13 got
+     * 400 with source status 400 and source error code {@code InvalidAuthenticationInfo}, while the SAS alone copied.
+     * Asynchronous Copy Blob takes no copy-source authorization, so the header does not refuse it.
+     */
+    @Test
+    void aRefusedCopySourceBearerTokenBesideASourceSasIsABadRequest() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String sasSource = SOURCE + "?" + queryString(accountSas("b", "o", "r").query());
+
+        ValidatableResponse response = given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", sasSource).header("x-ms-copy-source-authorization", "Bearer garbage")
+                .put("/" + ACCOUNT + "/cs-dst/sas-and-garbage.txt").then();
+        assertSourceRefused(response, 400, "InvalidAuthenticationInfo");
+        response.body(containsString("<Message>Authentication information is not given in the correct format. "
+                + "Check the value of Authorization header.</Message>"));
+        assertSourceRefused(given().queryParams(destination).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source", sasSource).header("x-ms-copy-source-authorization", "Bearer garbage")
+                .put("/" + ACCOUNT + "/cs-dst/sync-sas-and-garbage.txt").then(), 400, "InvalidAuthenticationInfo");
+
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", sasSource)
+                .put("/" + ACCOUNT + "/cs-dst/sas-only.txt").then().statusCode(201);
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", sasSource)
+                .header("x-ms-copy-source-authorization", "Bearer " + tokenFor("https://storage.azure.com"))
+                .put("/" + ACCOUNT + "/cs-dst/sas-and-token.txt").then().statusCode(201);
+        given().queryParams(destination).header("x-ms-copy-source", sasSource)
+                .header("x-ms-copy-source-authorization", "Bearer garbage")
+                .put("/" + ACCOUNT + "/cs-dst/async-sas-and-garbage.txt").then().statusCode(202);
+    }
+
+    /**
+     * Learn dates the copy-source status and error code, in the headers and the body, from version 2024-02-04, and a
+     * live probe against Azure on 2026-12-13 left them out of the same refusal at 2023-11-03, with the same status. A
+     * request without {@code x-ms-version} is read as the current version and gets them.
+     */
+    @Test
+    void theCopySourceStatusAndErrorCodeAreReportedFromVersion20240204() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+
+        given().queryParams(destination).header("x-ms-version", "2023-11-03").header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE).put("/" + ACCOUNT + "/cs-dst/old.txt").then().statusCode(401)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .header("x-ms-copy-source-status-code", nullValue())
+                .header("x-ms-copy-source-error-code", nullValue())
+                .body(containsString("<Code>CannotVerifyCopySource</Code>"))
+                .body(containsString("<Message>Server failed to authenticate the request."))
+                .body(not(containsString("<CopySourceStatusCode>")))
+                .body(not(containsString("<CopySourceErrorCode>")))
+                .body(not(containsString("<CopySourceErrorMessage>")));
+        assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-version", "2024-02-04")
+                .header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", SOURCE)
+                .put("/" + ACCOUNT + "/cs-dst/new.txt").then());
+        assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE).put("/" + ACCOUNT + "/cs-dst/latest.txt").then());
     }
 
     @Test

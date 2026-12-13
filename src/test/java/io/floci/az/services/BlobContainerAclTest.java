@@ -214,14 +214,25 @@ class BlobContainerAclTest {
         given().queryParams(sas).put(ACL).then().statusCode(403);
     }
 
-    /** Learn's Get and Set Container ACL pages take Microsoft Entra ID or Shared Key only, not an account SAS. */
+    /**
+     * Learn's Get and Set Container ACL pages take Microsoft Entra ID or Shared Key only, not an account SAS. A live
+     * probe against Azure on 2026-12-13 answered an account SAS there, even {@code ss=b srt=c sp=rwdl}, with
+     * AuthorizationPermissionMismatch.
+     */
     @Test
     void anAccountSasCannotReadOrChangeTheAcl() {
         Map<String, String> sas = StorageSigning.accountSas("b", "sco", "rwdlacup").query();
         given().queryParams(sas).get(ACL).then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure");
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch")
+                .body(containsString("This request is not authorized to perform this operation using this "
+                        + "permission."));
         given().queryParams(sas).put(ACL).then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure");
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        Map<String, String> containerOnly = StorageSigning.accountSas("b", "c", "rwdl").query();
+        given().queryParams(containerOnly).get(ACL).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().queryParams(containerOnly).put(ACL).then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
         given().queryParams(sas).get(BASE + "?restype=container&comp=metadata").then().statusCode(200);
     }
 

@@ -114,6 +114,35 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
     }
 
+    /** Whether the request is Get Queue Service Stats ({@code GET ?restype=service&comp=stats} on the service). */
+    static boolean isGetServiceStats(String method, Map<String, String> query) {
+        return "GET".equalsIgnoreCase(method)
+                && "service".equals(query.get("restype"))
+                && "stats".equals(query.get("comp"));
+    }
+
+    /**
+     * Get Queue Service Stats exists only on the secondary endpoint of a geo-redundant account. floci-az has one
+     * endpoint, which acts as the primary, and Azure's primary answers the request this way for any credential
+     * (live probe, 2026-12-13).
+     */
+    private static Response serviceStatsOnPrimary() {
+        String body = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+                .start("Error")
+                .elem("Code", "InvalidQueryParameterValue")
+                .elem("Message", "Value for one of the query parameters specified in the request URI is invalid.")
+                .elem("QueryParameterName", "comp")
+                .elem("QueryParameterValue", "stats")
+                .end("Error")
+                .build();
+        return Response.status(Response.Status.BAD_REQUEST)
+                .type(MediaType.APPLICATION_XML)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .entity(body)
+                .build();
+    }
+
     @Override
     public Response handle(AzureRequest request) {
         String path = request.resourcePath();
@@ -129,6 +158,8 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (refusal.isPresent()) {
             response = refusal.get().toXml();
+        } else if ((path.isEmpty() || path.equals("/")) && isGetServiceStats(method, query)) {
+            response = serviceStatsOnPrimary();
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listQueues(request);

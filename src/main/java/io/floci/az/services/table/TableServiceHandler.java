@@ -233,18 +233,41 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return getEntity(request, tableName, pkRkPart);
     }
 
-    /** Delete Entity, once the table is known to exist; runs inside the write lock. */
+    /**
+     * Delete Entity, once the table is known to exist and the path keys are in the SAS key range; runs inside the
+     * write lock.
+     */
     private Response deleteEntityInTable(AzureRequest request, String tableName, String pkRkPart) {
         if (!tableExists(request.accountName(), tableName)) {
             return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
+        Optional<StorageAccessRefusal> outsideRange = pathKeyRangeRefusal(request, pkRkPart);
+        if (outsideRange.isPresent()) {
+            return outsideRange.get().toOData();
+        }
         return deleteEntity(request, tableName, pkRkPart);
     }
 
+    /** Insert, Update, Merge or an upsert, once the table is known to exist; runs inside the write lock. */
+    private Response writeEntityInTable(AzureRequest request, String tableName, String pkRkPart, String method,
+                                        byte[] body) {
+        if (!tableExists(request.accountName(), tableName)) {
+            return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+        }
+        Optional<StorageAccessRefusal> outsideRange = writeKeyRangeRefusal(request, pkRkPart, body);
+        if (outsideRange.isPresent()) {
+            return outsideRange.get().toOData();
+        }
+        if ("POST".equalsIgnoreCase(method) && pkRkPart.isEmpty()) {
+            return insertEntity(request, tableName, body);
+        }
+        return updateEntity(request, tableName, pkRkPart, method, body);
+    }
+
     /**
-     * Entity operations against a table that does not exist answer 404 TableNotFound, as Azure does.
-     * Writes check inside the write lock so a concurrent Delete Table cannot slip between the check
-     * and the write.
+     * Entity operations against a table that does not exist answer 404 TableNotFound, as Azure does, before the
+     * SAS key range is checked: a live probe got 404 TableNotFound for writes outside the range on a missing table.
+     * Writes check inside the write lock so a concurrent Delete Table cannot slip between the check and the write.
      */
     private Response handleEntity(AzureRequest request, String tableName, String pkRkPart) {
         String method = effectiveMethod(request.method(), request.headers().getHeaderString(X_HTTP_METHOD));
@@ -255,20 +278,36 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             return mutate(() -> deleteEntityInTable(request, tableName, pkRkPart));
         }
         byte[] body = readBody(request);
-        // Azure checks the SAS key range before it looks for the table; the path keys were checked by the gate.
-        Optional<StorageAccessRefusal> outsideRange = bodyKeyRangeRefusal(request, body);
-        if (outsideRange.isPresent()) {
-            return outsideRange.get().toOData();
+        return mutate(() -> writeEntityInTable(request, tableName, pkRkPart, method, body));
+    }
+
+    /**
+     * The key range refusal for a write. The keys checked are the keys the write stores under: the path's when the
+     * path names an entity (Azure ignores the body's keys on Update and Merge Entity and keeps the path's), otherwise
+     * the body's, as for Insert Entity.
+     */
+    private Optional<StorageAccessRefusal> writeKeyRangeRefusal(AzureRequest request, String pkRkPart, byte[] body) {
+        if (!pathNamesEntity(pkRkPart)) {
+            return bodyKeyRangeRefusal(request, body);
         }
-        return mutate(() -> {
-            if (!tableExists(request.accountName(), tableName)) {
-                return tableNotFound().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
-            }
-            if ("POST".equalsIgnoreCase(method) && pkRkPart.isEmpty()) {
-                return insertEntity(request, tableName, body);
-            }
-            return updateEntity(request, tableName, pkRkPart, method, body);
-        });
+        return pathKeyRangeRefusal(request, pkRkPart);
+    }
+
+    /** The key range refusal for the keys an entity path names, which Delete Entity always acts on. */
+    private Optional<StorageAccessRefusal> pathKeyRangeRefusal(AzureRequest request, String pkRkPart) {
+        if (pkRkPart.isEmpty()) {
+            return Optional.empty();
+        }
+        return accessGate.keyRangeRefusal(request, extractValue(pkRkPart, "PartitionKey"),
+                extractValue(pkRkPart, "RowKey"));
+    }
+
+    /** Whether an entity path's parentheses name both a partition key and a row key. */
+    private static boolean pathNamesEntity(String pkRkPart) {
+        if (extractValue(pkRkPart, "PartitionKey").isEmpty()) {
+            return false;
+        }
+        return !extractValue(pkRkPart, "RowKey").isEmpty();
     }
 
     private static byte[] readBody(AzureRequest request) {
@@ -284,8 +323,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The key range refusal for the partition and row keys an entity body names. A body that is not JSON or lacks
-     * either key is left for the operation to answer, after the table lookup, as before.
+     * The key range refusal for the partition and row keys an entity body names, for a write whose path names no
+     * entity. A body that is not JSON or lacks either key is left for the operation to answer.
      */
     private Optional<StorageAccessRefusal> bodyKeyRangeRefusal(AzureRequest request, byte[] body) {
         // Only a service SAS with a key range can refuse here, so no other write pays for parsing the body twice.
@@ -784,14 +823,15 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                                   byte[] body) {
         try {
             Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
-            String pk = (String) incoming.get("PartitionKey");
-            String rk = (String) incoming.get("RowKey");
-            if (pk == null || rk == null) {
-                pk = extractValue(pkRkPart, "PartitionKey");
-                rk = extractValue(pkRkPart, "RowKey");
-                incoming.put("PartitionKey", pk);
-                incoming.put("RowKey", rk);
+            // Azure keeps the path's keys and ignores any the body names; the body's serve only a path without them.
+            String pk = extractValue(pkRkPart, "PartitionKey");
+            String rk = extractValue(pkRkPart, "RowKey");
+            if (!pathNamesEntity(pkRkPart)) {
+                pk = Objects.requireNonNullElse(stringOrNull(incoming.get("PartitionKey")), "");
+                rk = Objects.requireNonNullElse(stringOrNull(incoming.get("RowKey")), "");
             }
+            incoming.put("PartitionKey", pk);
+            incoming.put("RowKey", rk);
             if (pk.isEmpty() || rk.isEmpty()) {
                 return new AzureErrorResponse("PropertiesNeedValue",
                         "PartitionKey and RowKey are required.")
@@ -1473,8 +1513,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
     /**
      * The keys a {@code $batch} operation acts on, for the access gate and the executors alike so that both read the
-     * same entity: an insert takes the body's keys, a delete the path's, and an update or merge the body's when the
-     * body names both, otherwise the path's.
+     * same entity: an insert takes the body's keys, a delete the path's, and an update or merge the path's when the
+     * path names both, otherwise the body's, as a single update does (Azure ignores the body's keys there, live probe
+     * 2026-12-13; the batch case follows it unprobed).
      */
     static BatchKeys batchOperationKeys(String method, String pkRkPart, Map<String, Object> body) {
         if (isBatchInsert(method, pkRkPart)) {
@@ -1482,6 +1523,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         }
         BatchKeys fromPath = new BatchKeys(extractValue(pkRkPart, "PartitionKey"), extractValue(pkRkPart, "RowKey"));
         if ("DELETE".equalsIgnoreCase(method)) {
+            return fromPath;
+        }
+        if (fromPath.complete()) {
             return fromPath;
         }
         BatchKeys fromBody = bodyKeys(body);
@@ -1505,13 +1549,33 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return null;
     }
 
+    /**
+     * The value of {@code key='...'} in an entity path's parentheses, with OData's doubled quote ({@code ''}) read
+     * as one quote, or empty when the key is missing or its literal is not closed. Update and Merge store under these
+     * keys, so {@code PartitionKey='O''Brien'} must name the entity an insert stored as {@code O'Brien}.
+     */
     static String extractValue(String part, String key) {
         int start = part.indexOf(key + "='");
-        if (start == -1) return "";
-        start += key.length() + 2;
-        int end = part.indexOf("'", start);
-        if (end == -1) return "";
-        return part.substring(start, end);
+        if (start == -1) {
+            return "";
+        }
+        StringBuilder value = new StringBuilder();
+        int i = start + key.length() + 2;
+        while (i < part.length()) {
+            char c = part.charAt(i);
+            if (c != '\'') {
+                value.append(c);
+                i++;
+                continue;
+            }
+            if (i + 1 < part.length() && part.charAt(i + 1) == '\'') {
+                value.append('\'');
+                i += 2;
+                continue;
+            }
+            return value.toString();
+        }
+        return "";
     }
 
     private static String nsKey(String accountName, String tableName) {

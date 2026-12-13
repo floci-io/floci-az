@@ -30,9 +30,11 @@ import java.util.stream.Stream;
 /**
  * {@code parity-overrides.strict-storage-access} for the Table service: the credential check Azure makes before any
  * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, or an account SAS
- * granting the Table service, the resource type and the operation's permission), a table service SAS whose signature, table, permissions and key range cover the operation, or a Bearer token this
+ * granting the Table service, the resource type and the operation's permission), a table service SAS whose signature, table and permissions cover the operation, or a Bearer token this
  * emulator's Entra issued for storage. Tables have no public access, so an anonymous request is always refused.
- * Without the switch every request passes, as before.
+ * Without the switch every request passes, as before. A service SAS's key range is checked by the handler with
+ * {@link #keyRangeRefusal}, after the table lookup, except in a {@code $batch} where {@link #batchOperationRefusal}
+ * checks it.
  */
 @ApplicationScoped
 public class TableAccessGate {
@@ -294,13 +296,6 @@ public class TableAccessGate {
         return requiredPermissions(method, insert, request.headers().getHeaderString("If-Match"));
     }
 
-    /** Whether an entity request is a read, with its method override applied. */
-    private static boolean isPointRead(AzureRequest request) {
-        String method = TableServiceHandler.effectiveMethod(request.method(),
-                request.headers().getHeaderString("X-HTTP-Method"));
-        return "GET".equalsIgnoreCase(method);
-    }
-
     /** What is inside an entity path's parentheses ({@code PartitionKey='p',RowKey='r'}), or empty. */
     private static String entityKeys(String path) {
         int paren = path.indexOf('(');
@@ -357,15 +352,9 @@ public class TableAccessGate {
         if (!effective.get().grantsAll(entityPermissions(request, pkRkPart))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
-        if (pkRkPart.isEmpty()) {
-            return Optional.empty();
-        }
-        // Azure answers a point read outside the key range as a missing entity; the handler does the same.
-        if (isPointRead(request)) {
-            return Optional.empty();
-        }
-        return keyRangeRefusal(request, TableServiceHandler.extractValue(pkRkPart, "PartitionKey"),
-                TableServiceHandler.extractValue(pkRkPart, "RowKey"));
+        // The key range is the handler's: Azure answers a point read outside it as a missing entity, and a write
+        // outside it on a missing table as TableNotFound, so the range is checked after the table lookup.
+        return Optional.empty();
     }
 
     /**
@@ -416,8 +405,8 @@ public class TableAccessGate {
 
     /**
      * Learn's service SAS page says {@code srk} must accompany {@code spk} and {@code erk} must accompany
-     * {@code epk}. It documents no error for a SAS that breaks this; {@code AuthenticationFailed} is assumed, not
-     * probed against Azure.
+     * {@code epk}. Azure answers a SAS that breaks this with 403 {@code AuthenticationFailed} for every operation
+     * (probed live on 2026-12-13).
      */
     private static boolean rowKeyBoundWithoutPartitionKey(Map<String, String> query) {
         if (boundWithout(query, "srk", "spk")) {

@@ -322,17 +322,12 @@ class QueueStrictAuthTest {
                 .then().statusCode(200);
     }
 
-    /**
-     * A shape the service does not route has no account SAS permission mapped, so no account SAS reaches it. Azure
-     * grants Get Queue Service Stats to {@code sp=r}, but floci-az does not implement it.
-     */
+    /** A shape the service does not route has no account SAS permission mapped, so no account SAS reaches it. */
     @Test
     void anAccountSasWithEveryPermissionDoesNotReachAnUnroutedOperation() {
         String base = "/" + ENDPOINT;
         createQueue("unrouted-q");
 
-        given().queryParams(accountSas("q", "s")).get(base + "?restype=service&comp=stats")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("q", "s")).delete(base + "?restype=service&comp=properties")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("q", "c")).post(base + "/unrouted-q")
@@ -341,6 +336,39 @@ class QueueStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("q", "o")).put(base + "/unrouted-q/messages")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    /**
+     * Get Queue Service Stats exists only on the secondary endpoint. floci-az acts as the primary, which Azure answers
+     * with {@code 400 InvalidQueryParameterValue} naming {@code comp} for any credential (live probe, 2026-12-13).
+     */
+    @Test
+    void getQueueServiceStatsIsAnInvalidQueryParameterOnThePrimaryForAnyCredential() {
+        String stats = "/" + ENDPOINT + "?restype=service&comp=stats";
+
+        expectStatsOnPrimary(signed("GET", "", Map.of("restype", "service", "comp", "stats"), null, DEV_KEY)
+                .get(stats));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "s", "r")).get(stats));
+        expectStatsOnPrimary(given().auth().oauth2(tokenFor("https://storage.azure.com")).get(stats));
+    }
+
+    /** The gate still checks the permission first: Get Queue Service Stats needs {@code srt=s} and {@code sp=r}. */
+    @Test
+    void getQueueServiceStatsNeedsTheServiceResourceTypeAndReadPermission() {
+        String stats = "/" + ENDPOINT + "?restype=service&comp=stats";
+
+        given().queryParams(accountSas("q", "s", "l")).get(stats)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "c", "r")).get(stats)
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+    }
+
+    private static void expectStatsOnPrimary(io.restassured.response.Response response) {
+        response.then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .body(containsString("<Code>InvalidQueryParameterValue</Code>"))
+                .body(containsString("<QueryParameterName>comp</QueryParameterName>"))
+                .body(containsString("<QueryParameterValue>stats</QueryParameterValue>"));
     }
 
     @Test
