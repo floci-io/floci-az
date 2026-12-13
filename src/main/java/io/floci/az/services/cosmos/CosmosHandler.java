@@ -19,6 +19,7 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
@@ -2469,8 +2470,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     /**
      * Parses the body of an item write, which must be one JSON value of the expected shape: anything else is
-     * refused, so that it is never stored as an empty item. The body is parsed as it is read, so one that is invalid
-     * near its start is refused without reading the rest.
+     * refused, so that it is never stored as an empty item. The body is parsed as it is read and the stream is left
+     * open, so one that is invalid near its start is refused without waiting for the rest of the upload.
      *
      * @throws Refusal 413 when more than {@link #MAX_ITEM_BYTES} had been read when the body went past a limit of the
      *                 JSON parser, such as its longest string; 400 for any other body that does not parse, an empty
@@ -2481,7 +2482,10 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 req.bodyStream() == null ? InputStream.nullInputStream() : req.bodyStream());
         T parsed;
         try {
-            parsed = MAPPER.readerFor(type).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(body);
+            // Jackson must not close the request stream: closing it reads the rest of the upload first, which would
+            // hold the refusal, and every other document request, until the client has sent all of it.
+            parsed = MAPPER.readerFor(type).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .without(StreamReadFeature.AUTO_CLOSE_SOURCE).readValue(body);
         } catch (StreamConstraintsException e) {
             // The parser also limits nesting, which a small body can exceed: that one is not too large.
             throw body.count() > MAX_ITEM_BYTES ? itemTooLarge() : invalidBody();
