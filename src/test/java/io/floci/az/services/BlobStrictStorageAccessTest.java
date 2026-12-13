@@ -228,6 +228,23 @@ class BlobStrictStorageAccessTest {
         given().delete("/" + ACCOUNT + "/pub-blob/a.txt").then().statusCode(401);
     }
 
+    /**
+     * A malformed {@code X-Forwarded-Proto} must not turn the gate's answer into a server error: a public read is
+     * still served, and a refused one still gets its challenged 401, with the transport's scheme.
+     */
+    @Test
+    void aForwardedProtoOfOnlyCommasKeepsTheGatesAnswers() {
+        createContainer("pub-comma", "blob");
+        putBlob("pub-comma", "a.txt", "hello");
+
+        given().header("X-Forwarded-Proto", ",").get("/" + ACCOUNT + "/pub-comma/a.txt").then().statusCode(200)
+                .body(equalTo("hello"));
+        given().header("X-Forwarded-Proto", ",").get("/" + ACCOUNT + "/pub-comma?restype=container&comp=list")
+                .then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+    }
+
     @Test
     void containerLevelPublicAccessAlsoAllowsAnonymousListing() {
         createContainer("pub-cont", "container");

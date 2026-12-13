@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * {@code parity-overrides.strict-storage-access} for the Blob data plane: the credential check Azure makes before
@@ -87,7 +88,8 @@ public class BlobAccessGate {
         if (auth.type() == AuthType.BEARER) {
             return bearerRefusal(request);
         }
-        Response refused = publicAccessAllowed ? noAuthenticationInformation(request) : authorizationFailure();
+        Supplier<Response> refused = publicAccessAllowed
+                ? () -> noAuthenticationInformation(request) : BlobAccessGate::authorizationFailure;
         return anonymousRefusal(request, container, blob, publicLevel, refused);
     }
 
@@ -376,23 +378,23 @@ public class BlobAccessGate {
      * 400 InvalidUri (floci-io/floci-az#955) and the gate cannot produce. All of these Data Lake answers were probed at both
      * levels on 2026-12-12. Everything else, including
      * any write and a blob's sub-resources ({@code comp}) other than its metadata and committed block list, is
-     * refused with {@code refused}.
+     * refused with what {@code refused} builds, only once the request is refused.
      */
     private static Optional<Response> anonymousRefusal(AzureRequest request, String container, String blob,
                                                        Function<String, Optional<String>> publicLevel,
-                                                       Response refused) {
+                                                       Supplier<Response> refused) {
         if (!"GET".equalsIgnoreCase(request.method()) && !"HEAD".equalsIgnoreCase(request.method())) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         if (isDataLakeCheckAccess(request)) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         if (container.isEmpty()) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         Optional<String> level = publicLevel.apply(container);
         if (level.isEmpty()) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         Map<String, String> query = request.queryParams();
         if (blob != null) {
@@ -402,19 +404,19 @@ public class BlobAccessGate {
             return Optional.empty();
         }
         if (!"container".equals(level.get())) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         if (isAnonymousDataLakeFilesystemRead(request)) {
             return Optional.empty();
         }
         if (!"container".equals(query.get("restype"))) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         String comp = query.get("comp");
         if (comp == null || "list".equals(comp)) {
             return Optional.empty();
         }
-        return Optional.of(refused);
+        return Optional.of(refused.get());
     }
 
     /**
@@ -480,19 +482,19 @@ public class BlobAccessGate {
      * {@code comp}), Get Blob Metadata, and Get Block List for the committed list only, which is all Learn's Get Block
      * List page lets an anonymous request return. Tags and every other sub-resource stay refused.
      */
-    private static Optional<Response> anonymousBlobReadRefusal(Map<String, String> query, Response refused) {
+    private static Optional<Response> anonymousBlobReadRefusal(Map<String, String> query, Supplier<Response> refused) {
         String comp = query.get("comp");
         if (comp == null || "metadata".equals(comp)) {
             return Optional.empty();
         }
         if (!"blocklist".equals(comp)) {
-            return Optional.of(refused);
+            return Optional.of(refused.get());
         }
         String listType = query.get("blocklisttype");
         if (listType == null || "committed".equalsIgnoreCase(listType)) {
             return Optional.empty();
         }
-        return Optional.of(refused);
+        return Optional.of(refused.get());
     }
 
     /**

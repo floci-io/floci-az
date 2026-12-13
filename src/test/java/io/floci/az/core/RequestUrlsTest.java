@@ -47,6 +47,15 @@ class RequestUrlsTest {
     }
 
     @Test
+    void aForwardedProtoOfOnlyCommasFallsBackToTheTransportScheme() {
+        AzureRequest plain = request(headers(Map.of("X-Forwarded-Proto", ",")), false, "floci.test:4577");
+        AzureRequest secure = request(headers(Map.of("X-Forwarded-Proto", ",,https")), true, "floci.test:4577");
+
+        assertEquals("http://floci.test:4577", RequestUrls.resolveBaseUrl(plain, config()));
+        assertEquals("https://floci.test:4577", RequestUrls.resolveBaseUrl(secure, config()));
+    }
+
+    @Test
     void noAuthorityFallsBackToTheConfiguredBaseUrl() {
         AzureRequest request = request(headers(Map.of()), true, null);
 
