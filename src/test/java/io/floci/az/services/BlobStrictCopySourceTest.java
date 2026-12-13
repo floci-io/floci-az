@@ -3,29 +3,46 @@ package io.floci.az.services;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import static io.floci.az.testing.StorageSigning.ACCOUNT;
+import static io.floci.az.testing.StorageSigning.DEV_KEY;
 import static io.floci.az.testing.StorageSigning.accountSas;
+import static io.floci.az.testing.StorageSigning.hmac;
+import static io.floci.az.testing.StorageSigning.now;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * {@code parity-overrides.strict-storage-access}: the From URL operations read a private copy source with the Bearer
- * token in {@code x-ms-copy-source-authorization}, whatever credential the destination request carries.
- * Asynchronous Copy Blob takes no such header.
+ * token in {@code x-ms-copy-source-authorization}, whatever credential the destination request carries: the
+ * destination's own Shared Key or Bearer token never reaches the source. Asynchronous Copy Blob takes no such header
+ * and reads a same-account source with the destination's credential.
  */
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
 class BlobStrictCopySourceTest {
 
     private static final String SOURCE = "http://localhost/" + ACCOUNT + "/cs-src/a.txt";
+    private static final String VERSION = "2025-01-05";
+    private static final String BLOCK_ID = "YmxvY2stMDAx";
+    private static final String ARM_ACCOUNT = "/subscriptions/sub-strict/resourceGroups/rg-strict"
+            + "/providers/Microsoft.Storage/storageAccounts/" + ACCOUNT;
+    private static final String ARM_API = "?api-version=2023-01-01";
 
     @BeforeEach
     void reset() {
@@ -44,15 +61,82 @@ class BlobStrictCopySourceTest {
         given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", SOURCE)
                 .header("x-ms-copy-source-authorization", "Bearer " + tokenFor("https://storage.azure.com"))
                 .put("/" + ACCOUNT + "/cs-dst/by-token.txt").then().statusCode(201);
-        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", SOURCE)
+        // A refused token is 401 InvalidAuthenticationInfo, as the Java SDK's live recording
+        // OAuthCopySourceTests.blockBlobUploadFromURLSourceOauthFail shows for "Bearer garbage".
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE)
                 .header("x-ms-copy-source-authorization", "Bearer junk")
-                .put("/" + ACCOUNT + "/cs-dst/by-junk.txt").then().statusCode(403)
-                .body(containsString("CannotVerifyCopySource"));
-        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", SOURCE)
+                .put("/" + ACCOUNT + "/cs-dst/by-junk.txt").then(), 401, "InvalidAuthenticationInfo");
+        // No live recording covers a well-formed token for another account's audience; it is refused like any
+        // other token the source does not accept.
+        assertSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE)
                 .header("x-ms-copy-source-authorization",
                         "Bearer " + tokenFor("https://othersacct.blob.core.windows.net"))
-                .put("/" + ACCOUNT + "/cs-dst/other-account.txt").then().statusCode(403)
-                .body(containsString("CannotVerifyCopySource"));
+                .put("/" + ACCOUNT + "/cs-dst/other-account.txt").then(), 401, "InvalidAuthenticationInfo");
+    }
+
+    /**
+     * A {@code Bearer} copy-source authorization that is not {@code Bearer <token>} is answered with 400, as the
+     * .NET SDK's live recording {@code SyncCopyFromUri_SourceBearerTokenFail} shows for {@code Bearer auth token}.
+     */
+    @Test
+    void aMalformedCopySourceAuthorizationIsABadRequest() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+
+        ValidatableResponse response = given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", "Bearer auth token")
+                .put("/" + ACCOUNT + "/cs-dst/malformed.txt").then();
+
+        assertSourceRefused(response, 400, "InvalidAuthenticationInfo");
+        response.body(containsString("Authentication information is not given in the correct format."));
+    }
+
+    /**
+     * A scheme other than {@code Bearer} is 403 with no source error code and the Shared Key signature message, as a
+     * live probe on 2026-12-13 showed for {@code Basic abc} on Put Blob From URL, Put Block From URL and Copy Blob
+     * From URL alike.
+     */
+    @Test
+    void aNonBearerCopySourceAuthorizationIsForbiddenWithoutASourceErrorCode() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String message = "Server failed to authenticate the request. Make sure the value of Authorization header is "
+                + "formed correctly including the signature.";
+
+        List<ValidatableResponse> responses = List.of(
+                given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                        .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", "Basic abc")
+                        .put("/" + ACCOUNT + "/cs-dst/put-blob.txt").then(),
+                given().queryParams(destination).queryParam("comp", "block").queryParam("blockid", BLOCK_ID)
+                        .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", "Basic abc")
+                        .put("/" + ACCOUNT + "/cs-dst/put-block.txt").then(),
+                given().queryParams(destination).header("x-ms-requires-sync", "true")
+                        .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", "Basic abc")
+                        .put("/" + ACCOUNT + "/cs-dst/sync.txt").then());
+
+        for (ValidatableResponse response : responses) {
+            assertSourceRefused(response, 403, null);
+            response.body(containsString("<Message>" + message + "</Message>"))
+                    .body(containsString("<CopySourceErrorMessage>" + message + "</CopySourceErrorMessage>"));
+        }
+    }
+
+    /**
+     * {@code Bearer} with no token is the same 400 with no source error code, in neither the header nor the body,
+     * as a live probe on 2026-12-13 showed for Put Blob From URL, Put Block From URL and Copy Blob From URL.
+     */
+    @Test
+    void aBearerSchemeWithNoTokenIsABadRequestWithoutASourceErrorCode() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+
+        ValidatableResponse response = given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", "Bearer")
+                .put("/" + ACCOUNT + "/cs-dst/malformed.txt").then();
+
+        assertSourceRefused(response, 400, null);
+        response.body(containsString("<Message>Authentication information is not given in the correct format."))
+                .body(containsString("<CopySourceErrorMessage>Authentication information is not given in the "
+                        + "correct format. Check the value of Authorization header.</CopySourceErrorMessage>"));
     }
 
     @Test
@@ -101,6 +185,146 @@ class BlobStrictCopySourceTest {
         given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("X-Forwarded-Proto", "https")
                 .header("x-ms-copy-source", source)
                 .put("/" + ACCOUNT + "/cs-dst/relative-https.txt").then().statusCode(201);
+    }
+
+    @Test
+    void putBlobFromUrlDoesNotReadAPrivateSourceWithTheDestinationsSharedKey() {
+        TreeMap<String, String> headers = new TreeMap<>(Map.of("x-ms-blob-type", "BlockBlob",
+                "x-ms-copy-source", SOURCE));
+
+        assertAnonymousSourceRefused(signed(headers, "/cs-dst/by-key.txt", Map.of())
+                .put("/" + ACCOUNT + "/cs-dst/by-key.txt").then());
+    }
+
+    @Test
+    void putBlockFromUrlDoesNotReadAPrivateSourceWithTheDestinationsSharedKey() {
+        Map<String, String> query = Map.of("comp", "block", "blockid", BLOCK_ID);
+
+        assertAnonymousSourceRefused(signed(new TreeMap<>(Map.of("x-ms-copy-source", SOURCE)), "/cs-dst/block.txt",
+                query).queryParams(query).put("/" + ACCOUNT + "/cs-dst/block.txt").then());
+    }
+
+    @Test
+    void copyBlobFromUrlDoesNotReadAPrivateSourceWithTheDestinationsSharedKey() {
+        TreeMap<String, String> headers = new TreeMap<>(Map.of("x-ms-requires-sync", "true",
+                "x-ms-copy-source", SOURCE));
+
+        assertAnonymousSourceRefused(signed(headers, "/cs-dst/sync-by-key.txt", Map.of())
+                .put("/" + ACCOUNT + "/cs-dst/sync-by-key.txt").then());
+    }
+
+    @Test
+    void theFromUrlOperationsDoNotReadAPrivateSourceWithTheDestinationsBearerToken() {
+        String token = tokenFor("https://storage.azure.com");
+
+        assertAnonymousSourceRefused(given().auth().oauth2(token).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE).put("/" + ACCOUNT + "/cs-dst/put-blob.txt").then());
+        assertAnonymousSourceRefused(given().auth().oauth2(token).queryParam("comp", "block")
+                .queryParam("blockid", BLOCK_ID).header("x-ms-copy-source", SOURCE)
+                .put("/" + ACCOUNT + "/cs-dst/put-block.txt").then());
+        assertAnonymousSourceRefused(given().auth().oauth2(token).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source", SOURCE).put("/" + ACCOUNT + "/cs-dst/sync.txt").then());
+    }
+
+    @Test
+    void aBearerDestinationReadsAPrivateSourceWithTheCopySourceBearerToken() {
+        String token = tokenFor("https://storage.azure.com");
+        String sourceToken = "Bearer " + token;
+
+        given().auth().oauth2(token).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", SOURCE)
+                .header("x-ms-copy-source-authorization", sourceToken)
+                .put("/" + ACCOUNT + "/cs-dst/put-blob.txt").then().statusCode(201);
+        given().auth().oauth2(token).queryParam("comp", "block").queryParam("blockid", BLOCK_ID)
+                .header("x-ms-copy-source", SOURCE).header("x-ms-copy-source-authorization", sourceToken)
+                .put("/" + ACCOUNT + "/cs-dst/put-block.txt").then().statusCode(201);
+        given().auth().oauth2(token).header("x-ms-requires-sync", "true").header("x-ms-copy-source", SOURCE)
+                .header("x-ms-copy-source-authorization", sourceToken)
+                .put("/" + ACCOUNT + "/cs-dst/sync.txt").then().statusCode(202);
+    }
+
+    /**
+     * On a source account whose {@code allowBlobPublicAccess} is false the anonymous read of the source is
+     * {@code 401 NoAuthenticationInformation}, as a live probe against Azure on 2026-12-13 showed, both for a private
+     * container and for one that kept a stored public access level. A copy-source Bearer token still reads it.
+     */
+    @Test
+    void theFromUrlOperationsGetNoAuthenticationInformationWhenTheSourceAccountDisallowsPublicAccess() {
+        String token = tokenFor("https://storage.azure.com");
+        given().auth().oauth2(token).header("x-ms-blob-public-access", "container")
+                .put("/" + ACCOUNT + "/cs-pub?restype=container").then().statusCode(201);
+        given().auth().oauth2(token).header("x-ms-blob-type", "BlockBlob").body("public".getBytes())
+                .put("/" + ACCOUNT + "/cs-pub/p.txt").then().statusCode(201);
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String publicSource = "http://localhost/" + ACCOUNT + "/cs-pub/p.txt";
+
+        assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", SOURCE).put("/" + ACCOUNT + "/cs-dst/put-blob.txt").then());
+        assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", publicSource).put("/" + ACCOUNT + "/cs-dst/put-blob-pub.txt").then());
+        assertAnonymousSourceRefused(given().queryParams(destination).queryParam("comp", "block")
+                .queryParam("blockid", BLOCK_ID).header("x-ms-copy-source", publicSource)
+                .put("/" + ACCOUNT + "/cs-dst/put-block.txt").then());
+        assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source", SOURCE).put("/" + ACCOUNT + "/cs-dst/sync-private.txt").then());
+        assertAnonymousSourceRefused(given().queryParams(destination).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source", publicSource).put("/" + ACCOUNT + "/cs-dst/sync.txt").then());
+        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", SOURCE)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .put("/" + ACCOUNT + "/cs-dst/by-token.txt").then().statusCode(201);
+    }
+
+    @Test
+    void asynchronousCopyBlobStillReadsASameAccountSourceWithTheDestinationsCredential() {
+        given().auth().oauth2(tokenFor("https://storage.azure.com")).header("x-ms-copy-source", SOURCE)
+                .put("/" + ACCOUNT + "/cs-dst/async-by-token.txt").then().statusCode(202);
+        signed(new TreeMap<>(Map.of("x-ms-copy-source", SOURCE)), "/cs-dst/async-by-key.txt", Map.of())
+                .put("/" + ACCOUNT + "/cs-dst/async-by-key.txt").then().statusCode(202);
+    }
+
+    /**
+     * Azure reads the source of a From URL operation anonymously when the request names no source credential, and
+     * the SDKs' live-recorded tests expect that read's answer in the copy-source headers.
+     */
+    private static void assertAnonymousSourceRefused(ValidatableResponse response) {
+        assertSourceRefused(response, 401, "NoAuthenticationInformation");
+        response.body(containsString("<Message>Server failed to authenticate the request."));
+    }
+
+    /**
+     * A From URL copy refused because the source refused its read with {@code status} and {@code sourceCode}. A null
+     * {@code sourceCode} asserts that the response carries no source error code, in the header or the body.
+     */
+    private static void assertSourceRefused(ValidatableResponse response, int status, String sourceCode) {
+        response.statusCode(status)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .header("x-ms-copy-source-status-code", String.valueOf(status))
+                .body(containsString("<CopySourceStatusCode>" + status + "</CopySourceStatusCode>"));
+        if (sourceCode == null) {
+            response.header("x-ms-copy-source-error-code", nullValue())
+                    .body(not(containsString("<CopySourceErrorCode>")));
+            return;
+        }
+        response.header("x-ms-copy-source-error-code", sourceCode)
+                .body(containsString("<CopySourceErrorCode>" + sourceCode + "</CopySourceErrorCode>"));
+    }
+
+    /** A request with these x-ms- headers, signed with the development account key over {@code resource}. */
+    private static RequestSpecification signed(TreeMap<String, String> msHeaders, String resource,
+                                               Map<String, String> query) {
+        msHeaders.put("x-ms-date", now());
+        msHeaders.put("x-ms-version", VERSION);
+        StringBuilder toSign = new StringBuilder("PUT\n\n\n\n\n\n\n\n\n\n\n\n");
+        msHeaders.forEach((name, value) -> toSign.append(name).append(':').append(value).append('\n'));
+        toSign.append('/').append(ACCOUNT).append('/').append(ACCOUNT).append(resource);
+        new TreeMap<>(query).forEach((name, value) -> toSign.append('\n').append(name).append(':').append(value));
+
+        RequestSpecification spec = given().config(RestAssured.config().encoderConfig(
+                EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)));
+        msHeaders.forEach(spec::header);
+        return spec.header("Authorization", "SharedKey " + ACCOUNT + ":" + hmac(DEV_KEY, toSign.toString()));
     }
 
     private static String queryString(Map<String, String> query) {

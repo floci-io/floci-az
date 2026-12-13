@@ -210,10 +210,14 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
-    void anUnknownPublicAccessValueStaysPrivate() {
-        createContainer("odd-level", "everyone");
-        putBlob("odd-level", "a.txt", "secret");
-        given().get("/" + ACCOUNT + "/odd-level/a.txt").then().statusCode(401);
+    void anUnknownPublicAccessValueIsRefusedAndCreatesNoContainer() {
+        TreeMap<String, String> ms = new TreeMap<>();
+        ms.put("x-ms-blob-public-access", "everyone");
+        signedWith(ms, "PUT", "/odd-level", Map.of("restype", "container"), null, DEV_KEY)
+                .put("/" + ACCOUNT + "/odd-level?restype=container").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue");
+        signed("GET", "/odd-level", Map.of("restype", "container"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/odd-level?restype=container").then().statusCode(404);
     }
 
     @Test
@@ -856,6 +860,46 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(201);
     }
 
+    /**
+     * Behind a {@code %2F}-encoded slash a {@code ..} is not resolved by the HTTP layer, only once the path is
+     * decoded. The gate checks the blob the handler acts on, so the directory SAS is checked against {@code other/f}.
+     */
+    @Test
+    void aDirectorySasCannotLeaseOutsideItsDirectoryThroughEncodedSlashes() {
+        createContainer("dot-enc", null);
+        putBlob("dot-enc", "dir/f", "inside");
+        putBlob("dot-enc", "other/f", "outside");
+        String sas = queryString(directorySas("dot-enc", "dir", "w"));
+
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-enc/dir%2F..%2Fother%2Ff?comp=lease&" + sas).then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        signed("GET", "/dot-enc/other/f", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/dot-enc/other/f")
+                .then().statusCode(200).header("x-ms-lease-state", "available");
+
+        // A dot segment that stays inside the signed directory still reaches the blob it resolves to.
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-enc/dir%2F.%2Ff?comp=lease&" + sas).then().statusCode(201);
+        signed("GET", "/dot-enc/dir/f", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/dot-enc/dir/f")
+                .then().statusCode(200).header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void aDirectorySasCannotRenameOutsideItsDirectoryThroughEncodedSlashes() {
+        createContainer("dot-enc-ren", null);
+        putBlob("dot-enc-ren", "dir/old.txt", "moved");
+        // The destination's parent must exist, or the rename stops at 404 whatever the gate decided.
+        putBlob("dot-enc-ren", "other/keep.txt", "parent");
+        String sas = queryString(directorySas("dot-enc-ren", "dir", "m"));
+
+        given().urlEncodingEnabled(false).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/dot-enc-ren/dir/old.txt")
+                .put("/dot-enc-ren/dir%2F..%2Fother%2Fnew.txt?" + sas)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        signed("GET", "/dot-enc-ren/other/new.txt", Map.of(), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/dot-enc-ren/other/new.txt").then().statusCode(404);
+        signed("GET", "/dot-enc-ren/dir/old.txt", Map.of(), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/dot-enc-ren/dir/old.txt").then().statusCode(200);
+    }
+
     @Test
     void aDirectorySasListsThePathsUnderItsDirectory() {
         createContainer("dir-list", null);
@@ -1016,6 +1060,10 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(400).body(containsString("InvalidSourceUri"));
     }
 
+    /**
+     * An account that disallows public access refuses an anonymous request as a private container does: 401
+     * NoAuthenticationInformation with the challenge, on the blob and Data Lake hosts alike.
+     */
     @Test
     void anAccountThatDisallowsPublicAccessRefusesAnonymousReads() {
         createContainer("no-pub", "container");
@@ -1026,22 +1074,98 @@ class BlobStrictStorageAccessTest {
                 .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure")
-                .header("WWW-Authenticate", nullValue());
-        given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
-        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+        given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
         given().header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .get("/no-pub?resource=filesystem&recursive=false").then().statusCode(403);
+                .get("/no-pub?resource=filesystem&recursive=false").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .head("/no-pub/?action=getStatus").then().statusCode(401)
+                .header("WWW-Authenticate", CHALLENGE);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
-                .put("/" + ACCOUNT + "/no-pub/b.txt").then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure");
+                .put("/" + ACCOUNT + "/no-pub/b.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
         signed("GET", "/no-pub/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/no-pub/a.txt")
                 .then().statusCode(200);
 
         given().contentType("application/json").body("{\"properties\":{\"allowBlobPublicAccess\":true}}")
                 .patch(ARM_ACCOUNT + ARM_API).then().statusCode(200);
         given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+    }
+
+    /**
+     * The case probed against Azure on 2026-12-13: a container at level {@code blob}, then the account's
+     * {@code allowBlobPublicAccess} set to false. The anonymous read got 401 NoAuthenticationInformation with the
+     * Bearer challenge, and Get Container ACL with a key still returned the stored level.
+     */
+    @Test
+    void anAnonymousBlobReadOnAnAccountThatDisallowsPublicAccessGetsTheChallengeAndKeepsTheStoredLevel() {
+        createContainer("probe-pub", "blob");
+        putBlob("probe-pub", "a.txt", "hello");
+        given().get("/" + ACCOUNT + "/probe-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        given().get("/" + ACCOUNT + "/probe-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE)
+                .body(containsString("Server failed to authenticate the request. Please refer to the information in "
+                        + "the www-authenticate header."));
+        signed("GET", "/probe-pub", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/probe-pub?restype=container&comp=acl").then().statusCode(200)
+                .header("x-ms-blob-public-access", "blob");
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13, on an account whose {@code allowBlobPublicAccess} is false: an empty or
+     * blank {@code x-ms-blob-public-access} got 409 PublicAccessNotPermitted on Create Container and Set Container
+     * ACL, although that value means private; {@code foo} got 400 InvalidHeaderValue on both, the value check running
+     * before the account check; and Set Container ACL without the header answered 200.
+     */
+    @Test
+    void anAccountThatDisallowsPublicAccessRefusesEveryPresentPublicAccessHeader() {
+        createContainer("hdr-private", null);
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        Map<String, String> create = Map.of("restype", "container");
+        Map<String, String> acl = Map.of("restype", "container", "comp", "acl");
+        String createPath = "/" + ACCOUNT + "/hdr-new?restype=container";
+        String aclPath = "/" + ACCOUNT + "/hdr-private?restype=container&comp=acl";
+
+        for (String value : new String[] {"", "   "}) {
+            signedWithPublicAccess(value, "PUT", "/hdr-new", create).put(createPath).then().statusCode(409)
+                    .header("x-ms-error-code", "PublicAccessNotPermitted")
+                    .body(containsString("Public access is not permitted on this storage account."));
+            signedWithPublicAccess(value, "PUT", "/hdr-private", acl).put(aclPath).then().statusCode(409)
+                    .header("x-ms-error-code", "PublicAccessNotPermitted")
+                    .body(containsString("Public access is not permitted on this storage account."));
+        }
+        signed("GET", "/hdr-new", create, null, DEV_KEY).get(createPath).then().statusCode(404);
+
+        signedWithPublicAccess("foo", "PUT", "/hdr-new", create).put(createPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue")
+                .body(containsString("<HeaderName>x-ms-blob-public-access</HeaderName>"))
+                .body(containsString("<HeaderValue>foo</HeaderValue>"));
+        signedWithPublicAccess("foo", "PUT", "/hdr-private", acl).put(aclPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue")
+                .body(containsString("<HeaderValue>foo</HeaderValue>"));
+        signed("PUT", "/hdr-private", acl, null, DEV_KEY).put(aclPath).then().statusCode(200);
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
     }
 
     /**
@@ -1060,8 +1184,9 @@ class BlobStrictStorageAccessTest {
         given().get(ARM_ACCOUNT + ARM_API).then().statusCode(200)
                 .body("properties.allowBlobPublicAccess", equalTo(false));
 
-        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
+        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
         signedWith(new TreeMap<>(Map.of("x-ms-blob-public-access", "blob")), "PUT", "/unset-new",
                 Map.of("restype", "container"), null, DEV_KEY)
                 .put("/" + ACCOUNT + "/unset-new?restype=container").then().statusCode(409)
@@ -1082,40 +1207,44 @@ class BlobStrictStorageAccessTest {
     }
 
     /**
-     * Deleting the ARM account turns public access back on, as for any account with no ARM resource, but the data
-     * plane keeps its containers. A container that kept a public level while the account disallowed it is private
-     * after the delete, so anonymous callers still cannot read it.
+     * Deleting the ARM account deletes its containers and their blobs, as Azure deletes all of a deleted account's
+     * data, whether the account allowed public access or not. No container is left to serve its stored public level
+     * to anonymous callers once public access is allowed again.
      */
     @Test
-    void deletingAnArmAccountKeepsItsBlockedContainersPrivate() {
+    void deletingAnArmAccountDeletesItsContainers() {
         createContainer("del-pub", "blob");
         putBlob("del-pub", "a.txt", "hello");
         given().contentType("application/json").body("{\"location\":\"eastus\"}")
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
-        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation");
 
         given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        // Public access is allowed again, so the private container's refusal is the 401 one.
-        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(401)
-                .body(containsString("NoAuthenticationInformation"));
         signed("GET", "/del-pub", Map.of("restype", "container"), null, DEV_KEY)
-                .get("/" + ACCOUNT + "/del-pub?restype=container").then().statusCode(200)
-                .header("x-ms-blob-public-access", nullValue());
+                .get("/" + ACCOUNT + "/del-pub?restype=container").then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
     }
 
-    /** An account that allowed public access leaves its containers' levels as they are when it is deleted. */
+    /** An account that allowed public access loses its public containers on delete too. */
     @Test
-    void deletingAnArmAccountThatAllowedPublicAccessKeepsTheLevels() {
+    void deletingAnArmAccountThatAllowedPublicAccessDeletesItsContainers() {
         createContainer("del-open", "blob");
         putBlob("del-open", "a.txt", "hello");
         given().contentType("application/json")
                 .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":true}}")
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        given().get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(200).body(equalTo("hello"));
 
         given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        given().get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(200).body(equalTo("hello"));
+        signed("GET", "/del-open", Map.of("restype", "container"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/del-open?restype=container").then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
+        createContainer("del-open", null);
+        signed("GET", "/del-open/a.txt", Map.of(), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(404);
     }
 
     /** Learn's Blob Batch page: a service or user delegation SAS on a container batch needs Write. */
@@ -1325,6 +1454,24 @@ class BlobStrictStorageAccessTest {
             spec.contentType(contentType).body(body);
         }
         return spec;
+    }
+
+    /**
+     * A bodiless request carrying {@code x-ms-blob-public-access} exactly as {@code value}, signed with the dev key over
+     * its trimmed value, the form the service canonicalizes it to, so a blank value still authenticates.
+     */
+    private static RequestSpecification signedWithPublicAccess(String value, String method, String resource,
+                                                               Map<String, String> query) {
+        TreeMap<String, String> msHeaders = new TreeMap<>(Map.of("x-ms-blob-public-access", value.trim()));
+        msHeaders.put("x-ms-date", now());
+        msHeaders.put("x-ms-version", VERSION);
+        String authorization = sharedKey(method, msHeaders, resource, query, "", "", DEV_KEY);
+        return given().config(RestAssured.config().encoderConfig(
+                        EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .header("x-ms-blob-public-access", value)
+                .header("x-ms-date", msHeaders.get("x-ms-date"))
+                .header("x-ms-version", VERSION)
+                .header("Authorization", authorization);
     }
 
     /** The {@code Authorization} value for a request with these x-ms- headers, signed with {@code key}. */

@@ -33,8 +33,16 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   container's `properties.metadata` is the same metadata: a PUT or PATCH with it replaces it, one without it leaves
   it. Data Lake filesystem properties (`x-ms-properties`) are stored apart from it
 - **Container ACL**: Get and Set Container ACL (`?restype=container&comp=acl`) keep the public access
-  level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header
-  makes the container private, and an empty body removes every policy. A body that does not parse, more than five
+  level and up to five stored access policies. Set replaces both: no `x-ms-blob-public-access` header, or an
+  empty or blank one, makes the container private, and an empty body removes every policy. On Set and on Create
+  Container, a non-blank header value other than `blob` or `container` is `400 InvalidHeaderValue` with
+  `HeaderName` and `HeaderValue`, and nothing changes. Azure answers `off` on Create Container this way
+  ([azure-cli#13100](https://github.com/Azure/azure-cli/issues/13100)), and a live probe against Azure on
+  2026-12-13 got the same `400` for `foo` on both operations and for `off` on Set. That probe also took an empty
+  or blank value as private: Create Container answered `201` with no level, and Set answered `200` and cleared a
+  `container` level. On an account whose `allowBlobPublicAccess` is `false` the header's presence is refused
+  with `409 PublicAccessNotPermitted`, an empty or blank value included, after the value check (so `foo` there is
+  still the `400`); Set without the header answers `200`. A body that does not parse, more than five
   policies, a policy with a blank `Id`, or a permission letter outside `racwdxyltfmeopi` is
   `400 InvalidXmlDocument`. A Set that succeeds gives the container a new ETag and Last-Modified. Microsoft Learn authorizes both with
   Microsoft Entra ID or Shared Key only, so Shared Key and Bearer reach them and any SAS (account, service or user
@@ -45,15 +53,17 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   (`409 LeaseIsBreakingAndCannotBeAcquired`, `409 LeaseIsBreakingAndCannotBeChanged`); a second break with a
   shorter `x-ms-lease-break-period` brings the break forward, one with no period keeps the running break (as
   Azurite does; Learn has no row for it), and a break on a broken lease answers `202`
-  with `x-ms-lease-time: 0`. With `strict-storage-access` only an account key, a Bearer token or an account SAS
-  can lease a container, and a service or user delegation SAS gets `403 AuthorizationFailure`. While the lease is active (leased or breaking), Delete
+  with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container, with or
+  without `strict-storage-access`: the account SAS needs `ss=b`, `srt=c` and `w` (a break also takes `d` from SAS
+  version 2017-07-29; otherwise `403 AuthorizationPermissionMismatch`), and a service or user delegation SAS gets
+  `403 AuthorizationFailure`, as in Azurite. While the lease is active (leased or breaking), Delete
   Container needs the lease ID: none gives `412 LeaseIdMissing`, another gives
   `412 LeaseIdMismatchWithContainerOperation`. Get Container Properties and Get/Set Container ACL go
   ahead without a lease ID; when one is sent it must match the active lease
   (`412 LeaseIdMismatchWithContainerOperation`, or `412 LeaseNotPresentWithContainerOperation` when
   there is none). A container lease and the leases of its blobs are independent. A Data Lake
   filesystem delete (`DELETE ?resource=filesystem`) sends no lease ID, so it gets `412 LeaseIdMissing`
-  while the container's lease is active. Lease Container and Delete Container take `If-Modified-Since` and
+  while the container's lease is active. Lease Container, Delete Container and Set Container ACL take `If-Modified-Since` and
   `If-Unmodified-Since`, compared with the container's Last-Modified to the second: a failed condition is
   `412 ConditionNotMet`, and a date that does not parse is ignored.
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
@@ -323,7 +333,7 @@ runs:
 | Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed`. An account SAS must also grant the Blob service (`ss`), the level (`srt`) and the operation's permission (`sp`) as Azure's account SAS table lists it, else `403 AuthorizationServiceMismatch`, `AuthorizationResourceTypeMismatch` or `AuthorizationPermissionMismatch` |
 | Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container), or on a container's creation, deletion, lease, properties or metadata, is `403 AuthorizationFailure` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.{suffix}` or `https://{account}.dfs.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo` carrying the `WWW-Authenticate: Bearer` challenge. Role assignments are not checked |
-| None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `401 NoAuthenticationInformation` carrying the `WWW-Authenticate: Bearer` challenge, or `403 AuthorizationFailure` when the account's `allowBlobPublicAccess` is `false` |
+| None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `401 NoAuthenticationInformation` carrying the `WWW-Authenticate: Bearer` challenge. When the account's `allowBlobPublicAccess` is `false` no level allows anything, and the refusal is the same `401` |
 
 <a id="bearer-challenge"></a>The `WWW-Authenticate` challenge on these `401`s is
 `Bearer authorization_uri={base URL}/{tenant}/oauth2/authorize resource_id=https://storage.azure.com`.
@@ -345,7 +355,8 @@ AuthorizationPermissionMismatch` or `AuthorizationResourceTypeMismatch`. Each su
 its own credential.
 
 A container's public access level is the `x-ms-blob-public-access` header of Create Container or of the
-latest Set Container ACL (`blob` or `container`; any other value or none makes it private), or the
+latest Set Container ACL (`blob` or `container`, compared case-insensitively; no header, or an empty or blank
+one, makes it private), or the
 `properties.publicAccess` (`None`, `Blob`, `Container`) of the ARM container resource
 (`Microsoft.Storage/storageAccounts/blobServices/containers`, PUT or PATCH). All of them write the same stored
 level, so Get Container Properties, Get Container ACL, List Containers and the ARM container GET and list read
@@ -364,40 +375,70 @@ included) and the root path's `getStatus` and `getAccessControl` were served at 
 filesystem `HEAD` were served at `container` and refused with `401` at `blob`; the filesystem `HEAD` returns
 `x-ms-properties` to an anonymous caller, unlike Get Container Properties on the blob host, which omits
 `x-ms-meta-*`. The root path's plain `HEAD` (`HEAD /{filesystem}/`) answered `400 InvalidUri` at both levels, which
-the gate cannot produce, so floci-az refuses it anonymously (`401`, or `403` as below) instead of serving it; the
+the gate cannot produce, so floci-az refuses it anonymously (`401`) instead of serving it; the
 `400` itself is tracked in [floci-az#955](https://github.com/floci-io/floci-az/issues/955). A path's ACL has no effect
 on these anonymous reads, as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
 page says of anonymous read access to a container.
 
-The `403 AuthorizationFailure` for an account that disallows public access is the emulator's behaviour, not a probe
-result.
+An account that disallows public access refuses an anonymous request as a private container does, with
+`401 NoAuthenticationInformation` and the `WWW-Authenticate: Bearer` challenge, on the blob and Data Lake hosts
+alike. A live probe against Azure on 2026-12-13 got that answer: a container at level `blob`, then the account's
+`allowBlobPublicAccess` set to `false`, and an anonymous `GET` of a blob in it answered `401`
+`NoAuthenticationInformation` with the challenge, while Get Container ACL with a key still returned
+`x-ms-blob-public-access: blob`.
 
 An ARM storage account whose `properties.allowBlobPublicAccess` is `false` allows no public level: Create
-Container or Set Container ACL with `blob` or `container`, and an ARM container PUT or PATCH with `Blob` or
-`Container`, get `409 PublicAccessNotPermitted`, and with the switch an anonymous request to any of its
-containers is refused with `403 AuthorizationFailure`. Containers keep their stored level and serve it again once the
+Container or Set Container ACL with any `x-ms-blob-public-access` header that passes the value check (`blob`,
+`container`, or an empty or blank value, which means private; a live probe against Azure on 2026-12-13 got this
+`409` for `container` and for an empty or blank value), and an ARM container PUT or PATCH with `Blob` or `Container`, get `409 PublicAccessNotPermitted`,
+whether or not the switch is on. With the switch an anonymous request to any of its
+containers is refused with `401 NoAuthenticationInformation`, as above. Containers keep their stored level and serve it again once the
 property is `true`. With `parity-overrides.strict-storage-access` an ARM account that leaves the property unset
 counts as `false`, as Azure has defaulted it to `false` for new accounts since late 2023, and its ARM GET, list,
 PUT and PATCH answer `allowBlobPublicAccess: false`. The stored account keeps the property unset, so turning the
 switch off (or on) changes both planes at the next request or start, persisted accounts included, and a re-PUT
 that leaves the property out makes it unset again. Without the switch an unset property allows public levels and
 the ARM resource leaves it out. An account with no ARM resource (data plane only, such as `devstoreaccount1`)
-allows public levels either way. Deleting the ARM account leaves its containers in the data plane and allows
-public levels again, so with the switch, deleting an account that disallowed public access first makes each of
-its containers private; their former levels are not kept.
+allows public levels either way. Deleting the ARM account deletes its containers and their blobs, as Azure
+deletes all of a deleted account's data, with or without the switch, and allows public levels again for the name.
+This holds for an account named like a data-plane-only account too: deleting an ARM account named
+`devstoreaccount1` removes that account's containers.
 
 With the switch, each sub-request of a Blob Batch is checked with its own credential: its own `Authorization`
 header, signed over its own headers and path, or a SAS in its own URL. A sub-request with neither runs with the
-batch's SAS, if it has one, and is refused otherwise. A copy source without a SAS (Copy Blob, Put Blob From URL,
-Put Block From URL) is read with the destination request's Shared Key or Bearer token when both are in the same
-account, with a Bearer token for the source account in `x-ms-copy-source-authorization` (Put Blob From URL, Put
-Block From URL and Copy Blob From URL; asynchronous Copy Blob takes no such header), or anonymously when the source
-container's public access level allows it; else the copy gets `403 CannotVerifyCopySource`.
+batch's SAS, if it has one, and is refused otherwise. A copy source without a SAS is read anonymously when the
+source container's public access level allows it. Otherwise the From URL operations (Put Blob From URL, Put Block
+From URL and Copy Blob From URL, which is Copy Blob with `x-ms-requires-sync: true`) read it only with a Bearer
+token for the source account in `x-ms-copy-source-authorization`, as Learn's pages for the three operations
+require. The destination request's own Shared Key or Bearer token is not used for the source, even in the same
+account. Without that header the copy gets `401 CannotVerifyCopySource` with `x-ms-copy-source-status-code: 401`
+and `x-ms-copy-source-error-code: NoAuthenticationInformation` (and in the error body, as the Storage spec's
+`StorageError` carries them), the answer the Azure SDKs' live-recorded tests expect. The same `401` answers when
+the source account's `allowBlobPublicAccess` is `false`, both for a private source container and for one that
+kept a stored public level, since the account setting overrides that level: a live probe against Azure on
+2026-12-13 got that `401` in both cases. A token that is sent but
+refused gets `401 CannotVerifyCopySource` with source error code `InvalidAuthenticationInfo`, as the Java SDK's
+live recording `OAuthCopySourceTests.blockBlobUploadFromURLSourceOauthFail` shows; a token for another account's
+audience is answered the same way, which no recording covers. A `Bearer` header value that is not
+`Bearer <token>` (extra space-separated parts) gets `400 CannotVerifyCopySource` with source status `400`, source
+error code `InvalidAuthenticationInfo` and the message "Authentication information is not given in the correct
+format", as the .NET SDK's live recording `SyncCopyFromUri_SourceBearerTokenFail` shows. `Bearer` with no token
+gets the same `400` and message with no source error code: neither `x-ms-copy-source-error-code` nor a
+`CopySourceErrorCode` element, as a live probe against Azure on 2026-12-13 showed for all three From URL
+operations. A scheme other than `Bearer` gets `403 CannotVerifyCopySource` with source status `403`, no source
+error code, and the message "Server failed to authenticate the request. Make sure the value of Authorization
+header is formed correctly including the signature.", as the same live probe on 2026-12-13 showed for `Basic abc`
+on all three From URL operations. Only `Basic` was probed; floci-az answers every non-`Bearer` scheme that way.
+Asynchronous Copy Blob takes no such header: it reads the source with
+the destination request's Shared Key or Bearer token when both are in the same account, and otherwise gets
+`403 CannotVerifyCopySource`. Azurite refuses Put Blob and Put Block From URL here with a 403 and allows Copy Blob
+From URL.
 
 Most operations check a SAS's permission where they run, with or without the switch. With the switch, an account
 SAS is also checked for the operations that have no check of their own: Get Blob Service Properties needs `r`,
 Set Blob Service Properties `w`, Lease Container and Lease Blob `w` (a break also takes `d` from SAS version
-2017-07-29, as Learn's account SAS footnote gives it), and a Data Lake rename
+2017-07-29, as Learn's account SAS footnote gives it; Lease Container is checked this way without the switch
+too), and a Data Lake rename
 `c` or `w` together with `d`.
 
 With the switch, a service or user delegation SAS never reaches a container's own operations. Learn's Create a
@@ -406,7 +447,8 @@ container, or read or write its properties and metadata (Lease Container's own p
 only SAS it takes), so Create, Delete and Get Container Properties, Lease Container, and the Data Lake filesystem
 create, delete, get and set properties answer `403 AuthorizationFailure` whatever the SAS grants; a blob SAS
 (`sr=b`) is refused there as well. Without the switch those operations take a container SAS that grants their
-permission. Container metadata and the container ACL refuse a service or user delegation SAS in every mode. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
+permission. Lease Container, container metadata and the container ACL refuse a service or user delegation SAS in
+every mode. List Blobs, List Paths, Find Blobs by Tags and Blob Batch keep their own permission checks.
 A service or user delegation SAS is also checked for two blob operations, following Azure's service SAS
 permission table: Lease Blob needs `w`, except a break, which `w` or, from SAS version 2017-07-29, `d` allows.
 Data Lake Lease Path checks any SAS the same way, account SAS included, with or without the switch, so an
@@ -439,9 +481,9 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
   turns the [access checks](#access-checks) on. A refused anonymous request gets Azure's answer from service
   version 2019-12-12, `401 NoAuthenticationInformation` with the `WWW-Authenticate: Bearer` challenge, whatever
   its `x-ms-version`; older versions get `409` or `404` from Azure. Under an account whose
-  `allowBlobPublicAccess` is `false` it gets `403 AuthorizationFailure` instead, as Learn's
-  [Configure anonymous read access](https://learn.microsoft.com/azure/storage/blobs/anonymous-read-access-configure)
-  page gives it (its page on preventing anonymous access says `401`). Azure's default for a new account (public
+  `allowBlobPublicAccess` is `false` it gets the same `401`, as a live probe against Azure on 2026-12-13 did, although
+  Learn's [Configure anonymous read access](https://learn.microsoft.com/azure/storage/blobs/anonymous-read-access-configure)
+  page gives `403` (its page on preventing anonymous access says `401`). Azure's default for a new account (public
   access off) applies only with that switch and only to ARM accounts; otherwise unset means allowed.
 - **ADLS large-operation behavior is simplified** - directory rename and recursive delete complete
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.

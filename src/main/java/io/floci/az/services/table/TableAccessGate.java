@@ -226,7 +226,9 @@ public class TableAccessGate {
     /**
      * An account SAS: signed by one of the account's keys, granting the Table service ({@code ss}), the level the
      * request addresses ({@code srt}) and the operation's permission ({@code sp}) as Azure's account SAS table lists
-     * it. The operations of a {@code $batch} are checked one by one in {@link #batchOperationRefusal}.
+     * it. The ACL operations are not in that table, and neither is a shape the service does not route: no account SAS
+     * reaches them, whatever it grants. A {@code $batch} needs no permission of its own, only the Table service and the
+     * object level; its operations are checked one by one in {@link #batchOperationRefusal}.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(AzureRequest request, AuthContext auth,
                                                                     StorageSasToken token, Target target) {
@@ -241,7 +243,13 @@ public class TableAccessGate {
             // refuses an account SAS there too.
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
+        if (target == Target.BATCH) {
+            return StorageAccessRefusal.accountScopeRefusal(token, 't', resourceType(target), sas -> true);
+        }
         String[] permissions = accountPermissions(request, target);
+        if (permissions.length == 0) {
+            return Optional.of(StorageAccessRefusal.authorizationFailure());
+        }
         return StorageAccessRefusal.accountScopeRefusal(token, 't', resourceType(target),
                 sas -> sas.grantsAnyOf(permissions));
     }
@@ -250,8 +258,10 @@ public class TableAccessGate {
      * The permission sets an account SAS may grant for the request, any one of which will do: Get and Set Table
      * Service Properties {@code r} and {@code w}, Query Tables {@code l}, Create Table {@code c} or {@code w},
      * Delete Table {@code d}, and the entity permissions of {@link #requiredPermissions}. The ACL operations are not in
-     * Azure's table and no account SAS reaches them ({@link #accountSasRefusal}). A batch needs none of its own, and
-     * neither does a shape the service does not route.
+     * Azure's table and no account SAS reaches them; a batch needs none of its own. {@link #accountSasRefusal} settles
+     * both before it asks, so their empty lists are never read. For any other target an empty list is a shape the
+     * service does not route, which {@link #accountSasRefusal} refuses rather than let
+     * {@link StorageSasToken#grantsAnyOf} pass it.
      */
     static String[] accountPermissions(AzureRequest request, Target target) {
         String method = request.method();
@@ -284,6 +294,13 @@ public class TableAccessGate {
         return requiredPermissions(method, insert, request.headers().getHeaderString("If-Match"));
     }
 
+    /** Whether an entity request is a read, with its method override applied. */
+    private static boolean isPointRead(AzureRequest request) {
+        String method = TableServiceHandler.effectiveMethod(request.method(),
+                request.headers().getHeaderString("X-HTTP-Method"));
+        return "GET".equalsIgnoreCase(method);
+    }
+
     /** What is inside an entity path's parentheses ({@code PartitionKey='p',RowKey='r'}), or empty. */
     private static String entityKeys(String path) {
         int paren = path.indexOf('(');
@@ -312,6 +329,9 @@ public class TableAccessGate {
     private Optional<StorageAccessRefusal> serviceSasRefusal(
             AzureRequest request, StorageSasToken token, Target target,
             Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
+        if (rowKeyBoundWithoutPartitionKey(request.queryParams())) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
         if (target != Target.ENTITY && target != Target.BATCH) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
@@ -338,6 +358,10 @@ public class TableAccessGate {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
         }
         if (pkRkPart.isEmpty()) {
+            return Optional.empty();
+        }
+        // Azure answers a point read outside the key range as a missing entity; the handler does the same.
+        if (isPointRead(request)) {
             return Optional.empty();
         }
         return keyRangeRefusal(request, TableServiceHandler.extractValue(pkRkPart, "PartitionKey"),
@@ -388,6 +412,26 @@ public class TableAccessGate {
             return Optional.empty();
         }
         return auth.storageSas();
+    }
+
+    /**
+     * Learn's service SAS page says {@code srk} must accompany {@code spk} and {@code erk} must accompany
+     * {@code epk}. It documents no error for a SAS that breaks this; {@code AuthenticationFailed} is assumed, not
+     * probed against Azure.
+     */
+    private static boolean rowKeyBoundWithoutPartitionKey(Map<String, String> query) {
+        if (boundWithout(query, "srk", "spk")) {
+            return true;
+        }
+        return boundWithout(query, "erk", "epk");
+    }
+
+    /** Whether the query sets the {@code rowKeyParam} bound but leaves out its {@code partitionKeyParam}. */
+    private static boolean boundWithout(Map<String, String> query, String rowKeyParam, String partitionKeyParam) {
+        if (raw(query, rowKeyParam).isEmpty()) {
+            return false;
+        }
+        return raw(query, partitionKeyParam).isEmpty();
     }
 
     private static boolean atOrAfter(String pk, String rk, String startPk, String startRk) {

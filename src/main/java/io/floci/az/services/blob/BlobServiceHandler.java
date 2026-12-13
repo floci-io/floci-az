@@ -98,6 +98,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String CREATION_TIME_KEY = "CreationTime";
     /** Container record metadata: the {@code x-ms-blob-public-access} level, absent when the container is private. */
     private static final String PUBLIC_ACCESS_KEY = "PublicAccess";
+    private static final String PUBLIC_ACCESS_HEADER = "x-ms-blob-public-access";
+    /** The message of a From URL copy whose source read was refused as unauthenticated (401), as Azure words it. */
+    private static final String COPY_SOURCE_UNAUTHENTICATED_MESSAGE = "Server failed to authenticate the request. "
+            + "Please refer to the information in the www-authenticate header.";
+    /** The message of a From URL copy whose {@code x-ms-copy-source-authorization} is malformed, as Azure words it. */
+    private static final String COPY_SOURCE_MALFORMED_MESSAGE = "Authentication information is not given in the "
+            + "correct format. Check the value of Authorization header.";
+    /**
+     * The message of a From URL copy whose {@code x-ms-copy-source-authorization} names a scheme other than
+     * {@code Bearer}, as Azure words it (live probe, 2026-12-13).
+     */
+    private static final String COPY_SOURCE_UNVERIFIABLE_MESSAGE = "Server failed to authenticate the request. "
+            + "Make sure the value of Authorization header is formed correctly including the signature.";
     /** Container record metadata: the stored access policies, as the {@code SignedIdentifiers} document. */
     static final String SIGNED_IDENTIFIERS_KEY = "SignedIdentifiers";
     /** The permission letters a container's stored access policy may grant. */
@@ -199,9 +212,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         LOGGER.infof("BlobService handling: %s %s", method, path);
 
-        Optional<Response> refusal = accessGate.refusal(request, path,
-                container -> publicAccessLevel(request.accountName(), container),
-                publicAccessAllowed(request.accountName()));
+        // The gate and the operation must see the same blob: a %2F-encoded "..", which the HTTP layer does not
+        // resolve, would otherwise pass a directory SAS check on one path and act on another.
+        String resolvedPath = resolveDotSegments(path);
+        String gatedPath = resolvedPath == null ? path : resolvedPath;
+        Optional<Response> refusal = accessGate.refusal(request, gatedPath,
+                container -> publicAccessLevel(request.accountName(), container));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
@@ -230,31 +246,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 response = notImplemented();
             }
         } else {
-            String[] parts = path.split("/", 2);
+            String[] parts = gatedPath.split("/", 2);
             String containerName = parts[0];
             String blobName = parts.length > 1 ? parts[1] : "";
-            boolean invalidBlobName = false;
-            if (!blobName.isEmpty() && !blobName.equals("/")) {
-                List<String> normalizedSegments = new ArrayList<>();
-                for (String segment : blobName.split("/", -1)) {
-                    if (segment.equals(".")) {
-                        continue;
-                    }
-                    if (segment.equals("..")) {
-                        if (normalizedSegments.isEmpty()) {
-                            invalidBlobName = true;
-                            break;
-                        }
-                        normalizedSegments.removeLast();
-                    } else {
-                        normalizedSegments.add(segment);
-                    }
-                }
-                blobName = String.join("/", normalizedSegments);
-                if (blobName.isEmpty()) {
-                    invalidBlobName = true;
-                }
-            }
+            boolean invalidBlobName = resolvedPath == null;
 
             String comp = query.get("comp");
             String action = query.get("action");
@@ -472,6 +467,45 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .toDataLakeJsonResponse(501);
     }
 
+    /**
+     * The resource path ({@code container/blob}) with the blob name's {@code .} and {@code ..} segments resolved, or
+     * null when the name climbs above the container or resolves to nothing, which the handler answers with
+     * 400 InvalidUri. The HTTP layer resolves literal dot segments before routing, but not those behind a
+     * {@code %2F}-encoded slash, which are only segments once the path is decoded. A path without dot segments comes
+     * back unchanged, as does a container or service path and the {@code container//} form.
+     */
+    static String resolveDotSegments(String path) {
+        String[] parts = path.split("/", 2);
+        if (parts.length < 2) {
+            return path;
+        }
+        if (parts[1].isEmpty()) {
+            return path;
+        }
+        if (parts[1].equals("/")) {
+            return path;
+        }
+        List<String> segments = new ArrayList<>();
+        for (String segment : parts[1].split("/", -1)) {
+            if (segment.equals(".")) {
+                continue;
+            }
+            if (!segment.equals("..")) {
+                segments.add(segment);
+                continue;
+            }
+            if (segments.isEmpty()) {
+                return null;
+            }
+            segments.removeLast();
+        }
+        String blob = String.join("/", segments);
+        if (blob.isEmpty()) {
+            return null;
+        }
+        return parts[0] + "/" + blob;
+    }
+
     private static Response normalizeDataLakeErrorResponse(Response response) {
         if (response.getMediaType() != null
                 && response.getMediaType().isCompatible(MediaType.APPLICATION_JSON_TYPE)) {
@@ -623,6 +657,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * operations only check a lease ID they are given. The ETag and Last-Modified of the container are echoed.
      */
     private Response leaseContainer(AzureRequest request, String containerName) {
+        Response authFailure = authorizeContainerLease(request, containerName);
+        if (authFailure != null) {
+            return authFailure;
+        }
         String key = nsKey(request.accountName(), containerName);
         return leaseService.exclusively(() -> {
             Optional<StoredObject> container = readContainer(key);
@@ -678,13 +716,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /**
      * Set Container ACL replaces both halves of the container's access policy: the public access level (no
-     * {@code x-ms-blob-public-access} header makes the container private) and the stored access policies (an empty
-     * body removes them all, which revokes every SAS signed against one).
+     * {@code x-ms-blob-public-access} header, or an empty or blank one, makes the container private, a value other
+     * than {@code blob} or {@code container} is refused before anything changes) and the stored access policies (an
+     * empty body removes them all, which revokes every SAS signed against one).
      */
     private Response setContainerAcl(AzureRequest request, String containerName) {
         Response authFailure = refuseAnySas(request);
         if (authFailure != null) {
             return authFailure;
+        }
+        String publicAccess = request.headers().getHeaderString(PUBLIC_ACCESS_HEADER);
+        Optional<Response> badLevel = publicAccessHeaderRefusal(publicAccess);
+        if (badLevel.isPresent()) {
+            return badLevel.get();
         }
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
@@ -697,15 +741,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (!SignedIdentifiers.isValid(identifiers, CONTAINER_POLICY_PERMISSIONS)) {
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
-        Optional<String> level = publicAccessLevelOf(request.headers().getHeaderString("x-ms-blob-public-access"));
-        if (level.isPresent() && !publicAccessAllowed(request.accountName())) {
-            return publicAccessNotPermitted();
+        Optional<Response> notPermitted = publicAccessNotPermittedRefusal(request.accountName(), publicAccess);
+        if (notPermitted.isPresent()) {
+            return notPermitted.get();
         }
+        Optional<String> level = publicAccessLevelOf(publicAccess);
         String key = nsKey(request.accountName(), containerName);
         return leaseService.exclusively(() -> {
             Optional<StoredObject> current = readContainer(key);
             if (current.isEmpty()) {
                 return containerNotFound();
+            }
+            Response conditionFailure = validateContainerDateConditions(request, current.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
             }
             Response leaseFailure = leaseService.validateContainerLeaseId(request,
                     BlobLeaseService.containerKey(request.accountName(), containerName));
@@ -846,6 +895,25 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return authorizeRead(request, containerName, null);
     }
 
+    /**
+     * Lease Container takes an account SAS only (Learn's Lease Container page): {@code ss=b}, {@code srt=c} and Write
+     * ({@code w}), or for a break from version 2017-07-29 Write or Delete ({@code d}), the rule
+     * {@code strict-storage-access} applies before the request gets here. A service or user delegation SAS gets
+     * AuthorizationFailure, as in Azurite.
+     */
+    private Response authorizeContainerLease(AzureRequest request, String containerName) {
+        Optional<StorageSasToken> token = storageSas(request);
+        if (token.isEmpty()) {
+            return null;
+        }
+        if (!token.get().isAccountSas()) {
+            return BlobAccessGate.authorizationFailure();
+        }
+        String[] permissions = BlobAccessGate.leasePermissions(request, token.get().version());
+        return sasAuthorization.authorizeAccountSas(request, containerName, null, token.get(), permissions)
+                .orElse(null);
+    }
+
     /** Setting a public access level on a container of an account whose {@code allowBlobPublicAccess} is false. */
     private static Response publicAccessNotPermitted() {
         return new AzureErrorResponse("PublicAccessNotPermitted", "Public access is not permitted on this storage account.")
@@ -862,9 +930,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        String publicAccess = request.headers().getHeaderString("x-ms-blob-public-access");
-        if (publicAccessLevelOf(publicAccess).isPresent() && !publicAccessAllowed(request.accountName())) {
-            return publicAccessNotPermitted();
+        String publicAccess = request.headers().getHeaderString(PUBLIC_ACCESS_HEADER);
+        Optional<Response> badLevel = publicAccessHeaderRefusal(publicAccess);
+        if (badLevel.isPresent()) {
+            return badLevel.get();
+        }
+        Optional<Response> notPermitted = publicAccessNotPermittedRefusal(request.accountName(), publicAccess);
+        if (notPermitted.isPresent()) {
+            return notPermitted.get();
         }
         List<Map.Entry<String, String>> entries = ContainerMetadata.fromHeaders(request);
         Optional<AzureErrorResponse> invalid = ContainerMetadata.refusal(entries);
@@ -1025,6 +1098,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             outcome.set(ContainerDeletion.DELETED);
         });
         return outcome.get();
+    }
+
+    /**
+     * Deletes every container of the account and everything in them, for a storage account delete: Azure deletes
+     * all of a deleted account's data. A container's lease does not keep it, as nothing of the account is left.
+     */
+    public void deleteContainers(String accountName) {
+        leaseService.exclusively(() -> {
+            for (String containerName : containerNames(accountName)) {
+                removeContainer(accountName, containerName);
+            }
+        });
     }
 
     private void removeContainer(String accountName, String containerName) {
@@ -1438,7 +1523,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * blob, or a snapshot of one, held by this handler, and the request's {@code x-ms-source-if-*} conditions must
      * hold for it. Failures take the answers Azurite gives these two operations: a source that cannot be read is
      * {@code CannotVerifyCopySource} with the status the read got, a failed source condition is
-     * {@code 412 SourceConditionNotMet}.
+     * {@code 412 SourceConditionNotMet}. Under {@code strict-storage-access} a private source named with no source
+     * credential is Azure's {@code 401}, not Azurite's 403 ({@link #authorizeFromUrlCopySourceWithoutSas}).
      */
     private CopySourceRead readCopySource(AzureRequest request) {
         Optional<CopySource> parsedSource =
@@ -1546,8 +1632,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * without a SAS needs no check by default; with {@code strict-storage-access} see
      * {@link #authorizeCopySourceWithoutSas}.
      *
-     * @param fromUrl whether the operation is one of the From URL family, which takes the source's own credential
-     *                in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob does not
+     * @param fromUrl whether the operation is one of the From URL family, which reads a private source only with
+     *                the source's own credential in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob
+     *                takes no such header and reads a same-account source with the destination's credential
      */
     private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl) {
         Map<String, String> query = source.singleQuery();
@@ -1594,10 +1681,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * With {@code strict-storage-access}, a copy source that carries no SAS is read as Azure reads it: by the
-     * destination request's own identity when that is the account key (Shared Key) or a Bearer token and the source
-     * is in the same account, by a Bearer token for the source account in {@code x-ms-copy-source-authorization}
-     * on a From URL operation, else anonymously, which only a source container with a public access level allows.
+     * With {@code strict-storage-access}, a copy source that carries no SAS is read as Azure reads it. A source
+     * container with a public access level is read anonymously by every copy. Otherwise a From URL operation reads
+     * the source only with a Bearer token for the source account in {@code x-ms-copy-source-authorization}
+     * ({@link #authorizeFromUrlCopySourceWithoutSas}), and asynchronous Copy Blob with the destination request's own
+     * identity when that is the account key (Shared Key) or a Bearer token and the source is in the same account.
      */
     private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source, boolean fromUrl) {
         if (!config.strictStorageAccess()) {
@@ -1606,8 +1694,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (publicAccessLevel(source.account(), source.container()).isPresent()) {
             return null;
         }
-        if (fromUrl && accessGate.acceptsCopySourceBearer(request, source.account())) {
-            return null;
+        if (fromUrl) {
+            return authorizeFromUrlCopySourceWithoutSas(request, source);
         }
         AuthContext auth = request.authContext();
         boolean sameAccount = source.account().equals(request.accountName());
@@ -1618,6 +1706,106 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return null;
         }
         return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+    }
+
+    /**
+     * A From URL operation's private source without a SAS. Learn's Put Blob From URL, Put Block From URL and Copy
+     * Blob From URL pages require a public source, a SAS, or a Bearer token in
+     * {@code x-ms-copy-source-authorization}: the destination's own Shared Key or Bearer token never reaches the
+     * source. With no such header the service reads the source anonymously, and the SDKs' live-recorded tests
+     * expect that read's {@code 401 NoAuthenticationInformation} back in the copy-source headers. A live probe on
+     * 2026-12-13 got that 401 also on a source account whose {@code allowBlobPublicAccess} is false, for a private
+     * container and for one that kept a stored public access level. A token that is
+     * sent but refused gets {@code 401 InvalidAuthenticationInfo} (Java SDK recording
+     * {@code OAuthCopySourceTests.blockBlobUploadFromURLSourceOauthFail}), and a header that is not
+     * {@code Bearer <token>} gets {@code 400 InvalidAuthenticationInfo} (.NET SDK recording
+     * {@code SyncCopyFromUri_SourceBearerTokenFail}). A live probe on 2026-12-13 answered {@code Bearer} with no
+     * token with the same 400 and message but no source error code, in neither the header nor the body. The same
+     * probe answered {@code Basic abc} with {@code 403} and no source error code, with the Shared Key signature
+     * message, identically for all three operations. Only {@code Basic} was probed; every scheme other than
+     * {@code Bearer} gets that answer here.
+     */
+    private Response authorizeFromUrlCopySourceWithoutSas(AzureRequest request, CopySource source) {
+        String authorization = request.headers().getHeaderString("x-ms-copy-source-authorization");
+        if (authorization == null) {
+            return copySourceRefused(Response.Status.UNAUTHORIZED.getStatusCode(), "NoAuthenticationInformation",
+                    COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
+        }
+        if (hasNonBearerScheme(authorization)) {
+            return copySourceRefused(Response.Status.FORBIDDEN.getStatusCode(), null,
+                    COPY_SOURCE_UNVERIFIABLE_MESSAGE);
+        }
+        if (isBearerWithoutToken(authorization)) {
+            return copySourceRefused(Response.Status.BAD_REQUEST.getStatusCode(), null,
+                    COPY_SOURCE_MALFORMED_MESSAGE);
+        }
+        if (!isWellFormedBearer(authorization)) {
+            return copySourceRefused(Response.Status.BAD_REQUEST.getStatusCode(), "InvalidAuthenticationInfo",
+                    COPY_SOURCE_MALFORMED_MESSAGE);
+        }
+        if (accessGate.acceptsCopySourceBearer(request, source.account())) {
+            return null;
+        }
+        return copySourceRefused(Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
+                COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
+    }
+
+    /**
+     * Whether an {@code x-ms-copy-source-authorization} value is the scheme {@code Bearer} followed by exactly one
+     * token. A missing token or extra whitespace-separated parts is the malformed header Azure answers with 400.
+     */
+    private static boolean isWellFormedBearer(String authorization) {
+        String[] parts = authorization.trim().split("\\s+");
+        if (parts.length != 2) {
+            return false;
+        }
+        return "Bearer".equalsIgnoreCase(parts[0]);
+    }
+
+    /**
+     * The value names a scheme, its first whitespace-separated word, other than {@code Bearer} (case-insensitive). A
+     * blank value names no scheme and stays with the malformed-header answer.
+     */
+    private static boolean hasNonBearerScheme(String authorization) {
+        String trimmed = authorization.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        String scheme = trimmed.split("\\s+", 2)[0];
+        return !"Bearer".equalsIgnoreCase(scheme);
+    }
+
+    /** The value is the scheme {@code Bearer} alone, with no token after it. */
+    private static boolean isBearerWithoutToken(String authorization) {
+        return "Bearer".equalsIgnoreCase(authorization.trim());
+    }
+
+    /**
+     * The answer to a From URL copy whose source refused the read: {@code CannotVerifyCopySource} with the source
+     * read's status, with that status and the source's error code in {@code x-ms-copy-source-status-code} and
+     * {@code x-ms-copy-source-error-code} and, as the service writes them, in the error body. A null
+     * {@code sourceErrorCode} leaves out both the header and the {@code CopySourceErrorCode} element, as Azure does
+     * when the source read failed before it produced an error code.
+     */
+    private static Response copySourceRefused(int status, String sourceErrorCode, String message) {
+        String xml = new XmlBuilder()
+                .start("Error")
+                .elem("Code", "CannotVerifyCopySource")
+                .elem("Message", message)
+                .elem("CopySourceStatusCode", status)
+                .elem("CopySourceErrorCode", sourceErrorCode)
+                .elem("CopySourceErrorMessage", message)
+                .end("Error")
+                .build();
+        Response.ResponseBuilder response = Response.status(status)
+                .type(MediaType.APPLICATION_XML)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .header("x-ms-copy-source-status-code", status)
+                .entity(xml);
+        if (sourceErrorCode != null) {
+            response.header("x-ms-copy-source-error-code", sourceErrorCode);
+        }
+        return response.build();
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {
@@ -3556,8 +3744,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return Optional.of(AuthenticationFailed.xml(auth.failureDetail()));
         }
         return accessGate.refusal(subRequest, path,
-                container -> publicAccessLevel(subRequest.accountName(), container),
-                publicAccessAllowed(subRequest.accountName()));
+                container -> publicAccessLevel(subRequest.accountName(), container));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {
@@ -5112,13 +5299,53 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * A new container's record, with the ETag and Last-Modified it keeps until the container changes, the
      * {@code x-ms-blob-public-access} level it was created with and its user metadata. Only {@code blob} and
-     * {@code container} are levels; any other value leaves the container private.
+     * {@code container} are levels; any other value leaves the container private. Create Container has already
+     * refused such a value; the ARM path passes its own {@code None} here.
      */
     private StoredObject newContainerRecord(String publicAccess, Map<String, String> userMetadata) {
         Map<String, String> metadata = new HashMap<>();
         publicAccessLevelOf(publicAccess).ifPresent(level -> metadata.put(PUBLIC_ACCESS_KEY, level));
         replaceUserMetadata(metadata, userMetadata);
         return new StoredObject("", new byte[0], metadata, Instant.now(), etags.next());
+    }
+
+    /**
+     * The {@code 400 InvalidHeaderValue} Create Container and Set Container ACL answer for an
+     * {@code x-ms-blob-public-access} header that names no level, or empty when the header is absent, empty or blank
+     * (both mean private), or names {@code blob} or {@code container}. A live probe against Azure on 2026-12-13 got
+     * this 400 for {@code foo} on both operations and for {@code off} on Set Container ACL (azure-cli#13100 shows
+     * {@code off} refused on Create Container), ahead of the account's
+     * {@code allowBlobPublicAccess} check, and took an empty or blank value as private. ARM's {@code None} never
+     * reaches here: the ARM container path calls {@link #publicAccessLevelOf} directly.
+     */
+    private static Optional<Response> publicAccessHeaderRefusal(String header) {
+        if (header == null) {
+            return Optional.empty();
+        }
+        if (header.isBlank()) {
+            return Optional.empty();
+        }
+        if (publicAccessLevelOf(header).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(BlobTagException.invalidHeader(PUBLIC_ACCESS_HEADER, header).toResponse());
+    }
+
+    /**
+     * The {@code 409 PublicAccessNotPermitted} Create Container and Set Container ACL answer when the request carries
+     * an {@code x-ms-blob-public-access} header and the account's {@code allowBlobPublicAccess} is false, or empty
+     * otherwise. The header's presence is what counts: a live probe against Azure on 2026-12-13 got this 409 for an
+     * empty or blank value too, although that value means private, while Set Container ACL without the header
+     * answered 200.
+     */
+    private Optional<Response> publicAccessNotPermittedRefusal(String accountName, String header) {
+        if (header == null) {
+            return Optional.empty();
+        }
+        if (publicAccessAllowed(accountName)) {
+            return Optional.empty();
+        }
+        return Optional.of(publicAccessNotPermitted());
     }
 
     /** The level an {@code x-ms-blob-public-access} header names: only {@code blob} and {@code container} are levels. */

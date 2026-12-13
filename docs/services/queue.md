@@ -122,6 +122,10 @@ its messages. The permissions follow Azure's account SAS table:
 | Update Message | `u` |
 | Clear Messages | `d` |
 
+A request shape floci-az does not route has no permission mapped, so an account SAS gets `403 AuthorizationFailure`
+there whatever it grants, where a key-signed request gets `501 NotImplemented`. This includes Get Queue Service
+Stats: Azure grants it to an account SAS with `srt=s` and `sp=r`, but floci-az does not implement it.
+
 An account SAS that starts in the future or has expired is refused with `403 AuthenticationFailed`.
 
 A service SAS reaches only one queue's properties, metadata and messages. On the service itself and

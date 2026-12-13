@@ -322,6 +322,27 @@ class QueueStrictAuthTest {
                 .then().statusCode(200);
     }
 
+    /**
+     * A shape the service does not route has no account SAS permission mapped, so no account SAS reaches it. Azure
+     * grants Get Queue Service Stats to {@code sp=r}, but floci-az does not implement it.
+     */
+    @Test
+    void anAccountSasWithEveryPermissionDoesNotReachAnUnroutedOperation() {
+        String base = "/" + ENDPOINT;
+        createQueue("unrouted-q");
+
+        given().queryParams(accountSas("q", "s")).get(base + "?restype=service&comp=stats")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "s")).delete(base + "?restype=service&comp=properties")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "c")).post(base + "/unrouted-q")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "o")).get(base + "/unrouted-q/elsewhere")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "o")).put(base + "/unrouted-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
     @Test
     void aServiceSasOutsideItsTimeWindowIsRefused() {
         createQueue("svc-window-q");

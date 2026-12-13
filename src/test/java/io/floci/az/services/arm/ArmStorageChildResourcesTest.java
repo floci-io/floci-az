@@ -399,4 +399,41 @@ class ArmStorageChildResourcesTest {
         given().when().get("/childacct-queue/withmessages/messages?peekonly=true").then().statusCode(200)
             .body(not(containsString("kept?")));
     }
+
+    /**
+     * Azure deletes all of a deleted account's data, so an account delete takes every container and its blobs with
+     * it, a leased one too, with strict storage access off as well as on. A new account of the same name starts empty.
+     */
+    @Test
+    void deletingTheAccountDeletesItsContainersAndTheirBlobs() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/wipedacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().header("x-ms-blob-public-access", "blob")
+            .when().put("/wipedacct/public?restype=container").then().statusCode(201);
+        given().header("x-ms-blob-type", "BlockBlob").body("kept?")
+            .when().put("/wipedacct/public/old.txt").then().statusCode(201);
+        given().when().put("/wipedacct/leased?restype=container").then().statusCode(201);
+        given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "-1")
+            .when().put("/wipedacct/leased?restype=container&comp=lease").then().statusCode(201);
+
+        given().when().delete(account + API).then().statusCode(200);
+
+        given().when().get("/wipedacct/public?restype=container").then().statusCode(404)
+            .header("x-ms-error-code", "ContainerNotFound");
+        given().when().get("/wipedacct/leased?restype=container").then().statusCode(404)
+            .header("x-ms-error-code", "ContainerNotFound");
+
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().when().get(account + "/blobServices/default/containers" + API).then().statusCode(200)
+            .body("value.size()", equalTo(0));
+        given().when().put("/wipedacct/public?restype=container").then().statusCode(201);
+        given().when().get("/wipedacct/public/old.txt").then().statusCode(404);
+        given().when().get("/wipedacct/public?restype=container").then().statusCode(200)
+            .header("x-ms-blob-public-access", nullValue());
+
+        given().when().delete(account + API).then().statusCode(200);
+    }
 }

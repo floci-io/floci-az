@@ -113,6 +113,70 @@ class BlobContainerAclTest {
     }
 
     @Test
+    void createContainerRefusesAPublicAccessValueThatNamesNoLevel() {
+        for (String value : new String[] {"off", "foo"}) {
+            String name = "acl-bad-" + value;
+            given().header("x-ms-blob-public-access", value)
+                    .put("/devstoreaccount1/" + name + "?restype=container").then().statusCode(400)
+                    .header("x-ms-error-code", "InvalidHeaderValue")
+                    .body(containsString("<Code>InvalidHeaderValue</Code>"))
+                    .body(containsString("<HeaderName>x-ms-blob-public-access</HeaderName>"))
+                    .body(containsString("<HeaderValue>" + value + "</HeaderValue>"));
+
+            given().get("/devstoreaccount1/" + name + "?restype=container").then().statusCode(404);
+        }
+    }
+
+    @Test
+    void setAclRefusesAPublicAccessValueThatNamesNoLevelAndKeepsTheLevel() {
+        given().header("x-ms-blob-public-access", "container").body(policies(policy("p1", "r", future())))
+                .put(ACL).then().statusCode(200);
+
+        given().header("x-ms-blob-public-access", "foo").body(policies(""))
+                .put(ACL).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue")
+                .body(containsString("<HeaderName>x-ms-blob-public-access</HeaderName>"))
+                .body(containsString("<HeaderValue>foo</HeaderValue>"));
+
+        given().get(ACL).then().statusCode(200)
+                .header("x-ms-blob-public-access", "container")
+                .body(containsString("<Id>p1</Id>"));
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13, on an account that allows public access: Create Container with an
+     * empty or blank {@code x-ms-blob-public-access} answered 201 and left the container private.
+     */
+    @Test
+    void createContainerTakesAnEmptyOrBlankPublicAccessValueAsPrivate() {
+        String[][] cases = {{"acl-empty", ""}, {"acl-blank", "   "}};
+        for (String[] entry : cases) {
+            String path = "/devstoreaccount1/" + entry[0] + "?restype=container";
+            given().header("x-ms-blob-public-access", entry[1]).put(path).then().statusCode(201);
+
+            given().get("/devstoreaccount1/" + entry[0] + "?restype=container&comp=acl").then().statusCode(200)
+                    .header("x-ms-blob-public-access", nullValue());
+        }
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13, on an account that allows public access: Set Container ACL with an
+     * empty or blank {@code x-ms-blob-public-access} on a container at level {@code container} answered 200 and made
+     * it private.
+     */
+    @Test
+    void setAclWithAnEmptyOrBlankPublicAccessValueMakesTheContainerPrivate() {
+        for (String value : new String[] {"", "   "}) {
+            given().header("x-ms-blob-public-access", "container").put(ACL).then().statusCode(200);
+
+            given().header("x-ms-blob-public-access", value).put(ACL).then().statusCode(200);
+
+            given().get(ACL).then().statusCode(200)
+                    .header("x-ms-blob-public-access", nullValue());
+        }
+    }
+
+    @Test
     void setAclChangesTheContainerETag() {
         String before = given().get(BASE + "?restype=container").then().extract().header("ETag");
 

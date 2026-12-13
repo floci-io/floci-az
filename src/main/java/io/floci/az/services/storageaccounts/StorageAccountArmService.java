@@ -694,38 +694,24 @@ public class StorageAccountArmService
         return tags;
     }
 
-    /** {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it. */
+    /**
+     * {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it, and
+     * so do its containers and their blobs, as Azure deletes all of a deleted account's data: a container must not
+     * outlive the account and serve its stored public level to anonymous callers under a later account.
+     */
     private synchronized Response delete(ArmResourceId id) {
         // Keys are held by account name, so only a delete that found the account in this scope drops them.
         accounts.delete(id).ifPresent(stored -> {
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
-            closePublicContainers(account);
+            blobHandler.deleteContainers(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
         });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();
-    }
-
-    /**
-     * Before a deleted account's public access goes back on, the default for an account with no ARM resource: under
-     * strict storage access, a container that kept a public level while the account disallowed it becomes private.
-     * The data plane keeps a deleted account's containers, and an anonymous caller must not read through a level the
-     * account never let it use. The level is stored, so this holds after a restart too.
-     */
-    private void closePublicContainers(String account) {
-        if (!config.strictStorageAccess()) {
-            return;
-        }
-        if (blobHandler.publicAccessAllowed(account)) {
-            return;
-        }
-        for (String container : blobHandler.containerNames(account)) {
-            blobHandler.updateContainer(account, container, "", null);
-        }
     }
 
     /**

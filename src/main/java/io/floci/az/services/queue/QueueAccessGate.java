@@ -37,30 +37,34 @@ public class QueueAccessGate {
     private static final String SHARED_KEY_MISMATCH =
             "The MAC signature found in the HTTP request is not the same as any computed signature.";
 
+    /** The service SAS permission of an operation no service SAS reaches. */
+    private static final char NO_SERVICE_SAS = 0;
+
     /**
      * What a request does, as far as access goes: the account SAS resource type it addresses ({@code s}, {@code c}
-     * or {@code o}), the service SAS permission it needs, or {@code 0} when no service SAS reaches it, and the
-     * account SAS permissions that grant it (any one of them; none for a shape the service does not route).
+     * or {@code o}), the service SAS permission it needs, or {@link #NO_SERVICE_SAS} when no service SAS reaches it,
+     * and the account SAS permissions that grant it (any one of them; none when no account SAS reaches it: the ACL
+     * operations and the shapes the service does not route).
      */
     enum Operation {
-        LIST_QUEUES('s', (char) 0, "l"),
-        SERVICE_READ('s', (char) 0, "r"),
-        SERVICE_WRITE('s', (char) 0, "w"),
-        SERVICE_OTHER('s', (char) 0),
-        CREATE_QUEUE('c', (char) 0, "c", "w"),
-        DELETE_QUEUE('c', (char) 0, "d"),
-        SET_QUEUE_METADATA('c', (char) 0, "w"),
-        GET_QUEUE_ACL('c', (char) 0),
-        SET_QUEUE_ACL('c', (char) 0),
+        LIST_QUEUES('s', NO_SERVICE_SAS, "l"),
+        SERVICE_READ('s', NO_SERVICE_SAS, "r"),
+        SERVICE_WRITE('s', NO_SERVICE_SAS, "w"),
+        SERVICE_OTHER('s', NO_SERVICE_SAS),
+        CREATE_QUEUE('c', NO_SERVICE_SAS, "c", "w"),
+        DELETE_QUEUE('c', NO_SERVICE_SAS, "d"),
+        SET_QUEUE_METADATA('c', NO_SERVICE_SAS, "w"),
+        GET_QUEUE_ACL('c', NO_SERVICE_SAS),
+        SET_QUEUE_ACL('c', NO_SERVICE_SAS),
         QUEUE_READ('c', 'r', "r"),
-        QUEUE_OTHER('c', (char) 0),
+        QUEUE_OTHER('c', NO_SERVICE_SAS),
         PEEK_MESSAGES('o', 'r', "r"),
         PUT_MESSAGE('o', 'a', "a"),
         UPDATE_MESSAGE('o', 'u', "u"),
         GET_MESSAGES('o', 'p', "p"),
         DELETE_MESSAGE('o', 'p', "p"),
-        CLEAR_MESSAGES('o', (char) 0, "d"),
-        MESSAGES_OTHER('o', (char) 0);
+        CLEAR_MESSAGES('o', NO_SERVICE_SAS, "d"),
+        MESSAGES_OTHER('o', NO_SERVICE_SAS);
 
         private final char resourceType;
         private final char permission;
@@ -81,13 +85,17 @@ public class QueueAccessGate {
             return resourceType;
         }
 
-        /** Get and Set Queue ACL, which Learn authorizes with Microsoft Entra ID or Shared Key only. */
-        boolean isAcl() {
-            return this == GET_QUEUE_ACL || this == SET_QUEUE_ACL;
+        /**
+         * Whether any account SAS reaches this operation. Get and Set Queue ACL do not: Learn authorizes them with
+         * Microsoft Entra ID or Shared Key only. Nor does a shape the service does not route: floci-az maps no
+         * permission to it.
+         */
+        boolean reachableByAccountSas() {
+            return accountPermissions.length > 0;
         }
 
         boolean reachableByServiceSas() {
-            return permission != 0;
+            return permission != NO_SERVICE_SAS;
         }
 
         char permission() {
@@ -171,6 +179,7 @@ public class QueueAccessGate {
      * level the request addresses ({@code srt}), then the operation's permission ({@code sp}) as Azure's account SAS
      * table lists it. The ACL operations are not in that table: Learn's Get and Set Queue ACL pages authorize them with
      * Microsoft Entra ID or Shared Key only, so an account SAS gets {@code AuthorizationFailure} there, as in Azurite.
+     * A shape the service does not route has no permission mapped and gets the same answer, whatever the SAS grants.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
@@ -181,7 +190,7 @@ public class QueueAccessGate {
         if (unsigned.isPresent()) {
             return unsigned;
         }
-        if (operation.isAcl()) {
+        if (!operation.reachableByAccountSas()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
         return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(),

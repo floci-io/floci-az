@@ -296,6 +296,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         try {
             entity = objectMapper.readValue(body, Map.class);
         } catch (JacksonException e) {
+            LOGGER.debugv("Skipping the SAS key range check, entity body is not a JSON object: {0}", e.getMessage());
             return Optional.empty();
         }
         if (entity == null) {
@@ -590,14 +591,23 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 .toODataResponse(Response.Status.CONFLICT.getStatusCode());
     }
 
+    private static Response entityNotFound() {
+        return new AzureErrorResponse("ResourceNotFound", "The specified resource does not exist.")
+                .toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+    }
+
     private Response getEntity(AzureRequest request, String tableName, String pkRkPart) {
         String pk = extractValue(pkRkPart, "PartitionKey");
         String rk = extractValue(pkRkPart, "RowKey");
+        // Azure answers a point read outside the SAS key range as it answers a missing entity (.NET Tables live
+        // recording ValidateSasCredentialsWithRowKeyAndPartitionKeyRanges), not with AuthorizationFailure.
+        if (accessGate.keyRangeRefusal(request, pk, rk).isPresent()) {
+            return entityNotFound();
+        }
         Optional<StoredObject> object = store.get(objKey(request.accountName(), tableName, TableEntityKeys.entityKey(pk, rk)));
 
         if (object.isEmpty()) {
-            return new AzureErrorResponse("ResourceNotFound", "The specified resource does not exist.")
-                    .toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+            return entityNotFound();
         }
 
         try {

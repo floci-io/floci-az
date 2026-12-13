@@ -63,11 +63,14 @@ public class BlobAccessGate {
      * The refusal for a request that carries no credential the Blob service accepts, or empty when it may go on.
      *
      * @param path        the resource path after the account ({@code container/blob}, or empty at the service)
-     * @param publicLevel the public access level of a container in this account, empty when private or missing
-     * @param publicAccessAllowed whether the account's {@code allowBlobPublicAccess} lets any container be public
+     * @param publicLevel the public access level of a container in this account, empty when private or missing, and
+     *                    empty for every container when the account's {@code allowBlobPublicAccess} is false. It
+     *                    alone decides: a live probe against Azure on 2026-12-13 refused an anonymous read on an
+     *                    account that disallows public access with the same {@code 401 NoAuthenticationInformation}
+     *                    and challenge as a private container
      */
-    public Optional<Response> refusal(AzureRequest request, String path, Function<String, Optional<String>> publicLevel,
-                                      boolean publicAccessAllowed) {
+    public Optional<Response> refusal(AzureRequest request, String path,
+                                      Function<String, Optional<String>> publicLevel) {
         if (!config.strictStorageAccess()) {
             return Optional.empty();
         }
@@ -88,9 +91,7 @@ public class BlobAccessGate {
         if (auth.type() == AuthType.BEARER) {
             return bearerRefusal(request);
         }
-        Supplier<Response> refused = publicAccessAllowed
-                ? () -> noAuthenticationInformation(request) : BlobAccessGate::authorizationFailure;
-        return anonymousRefusal(request, container, blob, publicLevel, refused);
+        return anonymousRefusal(request, container, blob, publicLevel, () -> noAuthenticationInformation(request));
     }
 
     private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob) {
@@ -218,9 +219,10 @@ public class BlobAccessGate {
 
     /**
      * Lease Container or Lease Blob with an account SAS: Write ({@code w}), or for a break Write or, from version
-     * 2017-07-29, Delete ({@code d}) (Create an account SAS, footnote 1).
+     * 2017-07-29, Delete ({@code d}) (Create an account SAS, footnote 1). The handler applies the same rule to Lease
+     * Container without the switch.
      */
-    private static String[] leasePermissions(AzureRequest request, String version) {
+    static String[] leasePermissions(AzureRequest request, String version) {
         if (!isBreakLease(request)) {
             return new String[] {"w"};
         }
@@ -497,18 +499,16 @@ public class BlobAccessGate {
         return Optional.of(refused.get());
     }
 
-    /**
-     * What Azure and Azurite answer a request no credential authorizes, and what Azure answers an anonymous request on
-     * an account whose {@code allowBlobPublicAccess} is false.
-     */
+    /** What Azure and Azurite answer a request no credential authorizes. */
     static Response authorizationFailure() {
         return StorageAccessRefusal.authorizationFailure().toXml();
     }
 
     /**
-     * What Azure answers an anonymous request it refuses on an account that allows public access: {@code 401}, from
-     * service version 2019-12-12, the first that supports the bearer challenge. Learn's "Prevent anonymous read access"
-     * page gives the status; the Java SDK's recorded tests give the code and message.
+     * What Azure answers an anonymous request it refuses: {@code 401}, from service version 2019-12-12, the first that
+     * supports the bearer challenge. Learn's "Prevent anonymous read access" page gives the status; the Java SDK's
+     * recorded tests give the code and message. An account whose {@code allowBlobPublicAccess} is false gets the same
+     * answer, even for a container that kept a stored public level: a live probe against Azure on 2026-12-13.
      */
     Response noAuthenticationInformation(AzureRequest request) {
         return StorageAccessRefusal.noAuthenticationInformation(StorageChallenge.header(request, config)).toXml();

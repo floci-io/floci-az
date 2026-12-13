@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +28,7 @@ import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -224,19 +226,128 @@ class TableStrictAuthTest {
 
         given().queryParams(sas).get(BASE + "/ranged(PartitionKey='a',RowKey='1')").then().statusCode(200);
         given().queryParams(sas).get(BASE + "/ranged(PartitionKey='z',RowKey='1')")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+                .then().statusCode(404).body(containsString("ResourceNotFound"));
         given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"b\",\"RowKey\":\"2\"}")
                 .post(BASE + "/ranged").then().statusCode(201);
         given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"c\",\"RowKey\":\"2\"}")
                 .post(BASE + "/ranged").then().statusCode(403).body(containsString("AuthorizationFailure"));
     }
 
+    /**
+     * Azure answers a point read outside the key range as a missing entity: the .NET Tables live recording
+     * ValidateSasCredentialsWithRowKeyAndPartitionKeyRanges gets 404 ResourceNotFound for an entity that Shared Key
+     * reads with 200. Status, headers and body match a read of an entity that does not exist.
+     */
+    @Test
+    void aPointReadOutsideTheKeyRangeLooksLikeAMissingEntity() {
+        createTable("rangeread");
+        insert("rangeread", "p", "02");
+        Map<String, String> sas = serviceSas("rangeread", "r",
+                Map.of("spk", "p", "srk", "01", "epk", "p", "erk", "01"));
+
+        given().queryParams(serviceSas("rangeread", "r", Map.of()))
+                .get(BASE + "/rangeread(PartitionKey='p',RowKey='02')").then().statusCode(200);
+        Response outside = given().queryParams(sas)
+                .get(BASE + "/rangeread(PartitionKey='p',RowKey='02')");
+        Response missing = given().queryParams(sas)
+                .get(BASE + "/rangeread(PartitionKey='p',RowKey='01')");
+
+        missing.then().statusCode(404).body("'odata.error'.code", equalTo("ResourceNotFound"));
+        outside.then().statusCode(missing.statusCode())
+                .contentType(equalTo(missing.contentType()))
+                .header("x-ms-error-code", equalTo(missing.header("x-ms-error-code")))
+                .header("DataServiceVersion", equalTo(missing.header("DataServiceVersion")))
+                .body("'odata.error'.code", equalTo("ResourceNotFound"))
+                .body("'odata.error'.message.value", equalTo(missing.<String>path("'odata.error'.message.value")));
+    }
+
+    @Test
+    void aWriteOutsideTheKeyRangeIsStillRefused() {
+        createTable("rangewrite");
+        insert("rangewrite", "z", "1");
+        Map<String, String> sas = serviceSas("rangewrite", "raud", Map.of("spk", "a", "epk", "b"));
+
+        given().queryParams(sas).contentType(JSON).header("If-Match", "*")
+                .body("{\"PartitionKey\":\"z\",\"RowKey\":\"1\"}")
+                .put(BASE + "/rangewrite(PartitionKey='z',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(sas).header("If-Match", "*")
+                .delete(BASE + "/rangewrite(PartitionKey='z',RowKey='1')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void aStartRowKeyWithoutAStartPartitionKeyIsRefused() {
+        createTable("startrow");
+        insert("startrow", "a", "5");
+        Map<String, String> sas = serviceSas("startrow", "r", Map.of("srk", "1"));
+
+        given().queryParams(sas).get(BASE + "/startrow(PartitionKey='a',RowKey='5')")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(sas).get(BASE + "/startrow")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void anEndRowKeyWithoutAnEndPartitionKeyIsRefused() {
+        createTable("endrow");
+        insert("endrow", "a", "5");
+        Map<String, String> sas = serviceSas("endrow", "r", Map.of("spk", "a", "erk", "9"));
+
+        given().queryParams(sas).get(BASE + "/endrow(PartitionKey='a',RowKey='5')")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(sas).get(BASE + "/endrow")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    @Test
+    void theStartRowKeyIsInclusiveAtTheStartPartitionKey() {
+        createTable("startbound");
+        insert("startbound", "b", "5");
+        insert("startbound", "b", "4");
+        Map<String, String> sas = serviceSas("startbound", "ra",
+                Map.of("spk", "b", "srk", "5", "epk", "d", "erk", "5"));
+
+        given().queryParams(sas).get(BASE + "/startbound(PartitionKey='b',RowKey='5')").then().statusCode(200);
+        given().queryParams(sas).get(BASE + "/startbound(PartitionKey='b',RowKey='4')")
+                .then().statusCode(404).body(containsString("ResourceNotFound"));
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"b\",\"RowKey\":\"3\"}")
+                .post(BASE + "/startbound").then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void theEndRowKeyIsInclusiveAtTheEndPartitionKey() {
+        createTable("endbound");
+        insert("endbound", "d", "5");
+        insert("endbound", "d", "6");
+        Map<String, String> sas = serviceSas("endbound", "ra",
+                Map.of("spk", "b", "srk", "5", "epk", "d", "erk", "5"));
+
+        given().queryParams(sas).get(BASE + "/endbound(PartitionKey='d',RowKey='5')").then().statusCode(200);
+        given().queryParams(sas).get(BASE + "/endbound(PartitionKey='d',RowKey='6')")
+                .then().statusCode(404).body(containsString("ResourceNotFound"));
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"d\",\"RowKey\":\"7\"}")
+                .post(BASE + "/endbound").then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    @Test
+    void aPartitionKeyStrictlyInsideTheRangeIgnoresTheRowKeyBounds() {
+        createTable("midbound");
+        insert("midbound", "c", "0");
+        insert("midbound", "c", "9");
+        Map<String, String> sas = serviceSas("midbound", "ra",
+                Map.of("spk", "b", "srk", "5", "epk", "d", "erk", "5"));
+
+        given().queryParams(sas).get(BASE + "/midbound(PartitionKey='c',RowKey='0')").then().statusCode(200);
+        given().queryParams(sas).get(BASE + "/midbound(PartitionKey='c',RowKey='9')").then().statusCode(200);
+        given().queryParams(sas).contentType(JSON).body("{\"PartitionKey\":\"c\",\"RowKey\":\"1\"}")
+                .post(BASE + "/midbound").then().statusCode(201);
+    }
+
     @Test
     void accessIsCheckedBeforeTheTableIsLookedUp() {
         Map<String, String> ranged = serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b"));
 
-        given().queryParams(ranged).get(BASE + "/ghost(PartitionKey='z',RowKey='1')")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(ranged).contentType(JSON).body("{\"PartitionKey\":\"z\",\"RowKey\":\"1\"}")
                 .post(BASE + "/ghost").then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(ranged).contentType(JSON).header("If-Match", "*")
@@ -262,6 +373,9 @@ class TableStrictAuthTest {
     void aGrantedRequestOnAMissingTableIsNotFound() {
         given().queryParams(serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b")))
                 .get(BASE + "/ghost(PartitionKey='a',RowKey='1')")
+                .then().statusCode(404).body(containsString("TableNotFound"));
+        given().queryParams(serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b")))
+                .get(BASE + "/ghost(PartitionKey='z',RowKey='1')")
                 .then().statusCode(404).body(containsString("TableNotFound"));
         given().queryParams(serviceSas("ghost", "raud", Map.of("spk", "a", "epk", "b")))
                 .contentType(JSON).body("{\"PartitionKey\":\"a\",\"RowKey\":\"1\"}")
@@ -385,6 +499,84 @@ class TableStrictAuthTest {
                 .then().statusCode(202).body(not(containsString("403 Forbidden")));
         signed("GET", "rangemerge", null, null, DEV_KEY).get(BASE + "/rangemerge")
                 .then().statusCode(200).body(containsString("\"v\":\"ok\""));
+    }
+
+    @Test
+    void aBatchStraddlingTheEndRowKeyIsRefusedWholeAndAppliesNothing() {
+        createTable("straddle");
+        insert("straddle", "d", "3");
+        Map<String, String> sas = serviceSas("straddle", "ad",
+                Map.of("spk", "d", "srk", "1", "epk", "d", "erk", "5"));
+        String batch = "--batch_r\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_r\r\n\r\n"
+                + "--changeset_r\r\n" + operation("POST", "straddle", "{\"PartitionKey\":\"d\",\"RowKey\":\"2\"}")
+                + "--changeset_r\r\n" + operation("DELETE", "straddle(PartitionKey='d',RowKey='3')", "")
+                + "--changeset_r\r\n" + operation("POST", "straddle", "{\"PartitionKey\":\"d\",\"RowKey\":\"7\"}")
+                + "--changeset_r--\r\n--batch_r--\r\n";
+
+        given().queryParams(sas).contentType("multipart/mixed; boundary=batch_r")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch")
+                .then().statusCode(202)
+                .body(containsString("403 Forbidden"))
+                .body(containsString("2:This request is not authorized"))
+                .body(containsString("AuthorizationFailure"));
+
+        signed("GET", "straddle", null, null, DEV_KEY).get(BASE + "/straddle")
+                .then().statusCode(200)
+                .body(containsString("\"RowKey\":\"3\""))
+                .body(not(containsString("\"RowKey\":\"2\"")))
+                .body(not(containsString("\"RowKey\":\"7\"")));
+    }
+
+    @Test
+    void aBatchStraddlingTheStartRowKeyIsRefusedWholeAndAppliesNothing() {
+        createTable("straddlestart");
+        Map<String, String> sas = serviceSas("straddlestart", "a",
+                Map.of("spk", "d", "srk", "3", "epk", "d", "erk", "5"));
+        String batch = "--batch_t\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_t\r\n\r\n"
+                + "--changeset_t\r\n"
+                + operation("POST", "straddlestart", "{\"PartitionKey\":\"d\",\"RowKey\":\"3\"}")
+                + "--changeset_t\r\n"
+                + operation("POST", "straddlestart", "{\"PartitionKey\":\"d\",\"RowKey\":\"2\"}")
+                + "--changeset_t--\r\n--batch_t--\r\n";
+
+        given().queryParams(sas).contentType("multipart/mixed; boundary=batch_t")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch")
+                .then().statusCode(202)
+                .body(containsString("403 Forbidden"))
+                .body(containsString("1:This request is not authorized"))
+                .body(containsString("AuthorizationFailure"));
+
+        signed("GET", "straddlestart", null, null, DEV_KEY).get(BASE + "/straddlestart")
+                .then().statusCode(200)
+                .body(not(containsString("\"RowKey\":\"3\"")))
+                .body(not(containsString("\"RowKey\":\"2\"")));
+    }
+
+    @Test
+    void aBatchWhollyInsideTheKeyRangeRunsEveryOperation() {
+        createTable("inrange");
+        insert("inrange", "d", "3");
+        Map<String, String> sas = serviceSas("inrange", "ad",
+                Map.of("spk", "d", "srk", "1", "epk", "d", "erk", "5"));
+        String batch = "--batch_i\r\n"
+                + "Content-Type: multipart/mixed; boundary=changeset_i\r\n\r\n"
+                + "--changeset_i\r\n" + operation("POST", "inrange", "{\"PartitionKey\":\"d\",\"RowKey\":\"1\"}")
+                + "--changeset_i\r\n" + operation("DELETE", "inrange(PartitionKey='d',RowKey='3')", "")
+                + "--changeset_i\r\n" + operation("POST", "inrange", "{\"PartitionKey\":\"d\",\"RowKey\":\"5\"}")
+                + "--changeset_i--\r\n--batch_i--\r\n";
+
+        given().queryParams(sas).contentType("multipart/mixed; boundary=batch_i")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "/$batch")
+                .then().statusCode(202)
+                .body(not(containsString("403 Forbidden")));
+
+        signed("GET", "inrange", null, null, DEV_KEY).get(BASE + "/inrange")
+                .then().statusCode(200)
+                .body(containsString("\"RowKey\":\"1\""))
+                .body(containsString("\"RowKey\":\"5\""))
+                .body(not(containsString("\"RowKey\":\"3\"")));
     }
 
     @Test
@@ -517,6 +709,37 @@ class TableStrictAuthTest {
                 .body(containsString("AuthorizationPermissionMismatch"));
         signed("GET", "acctbatch", null, null, DEV_KEY).get(BASE + "/acctbatch")
                 .then().statusCode(200).body(containsString("seed")).body(not(containsString("\"new\"")));
+    }
+
+    /** A batch needs no permission of its own, but still the Table service and the object level. */
+    @Test
+    void anAccountSasReachesABatchOnlyForTheTableServiceAtTheObjectLevel() {
+        createTable("scopedbatch");
+        String insert = "{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}";
+
+        batch(accountSas("t", "sc", "rwdlacu", hourFromNow(), DEV_KEY), "POST", "scopedbatch", insert)
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
+        batch(accountSas("b", "o", "rwdlacu", hourFromNow(), DEV_KEY), "POST", "scopedbatch", insert)
+                .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
+        batch(accountSas("t", "o", "a", hourFromNow(), DEV_KEY), "POST", "scopedbatch", insert)
+                .then().statusCode(202).body(not(containsString("AuthorizationPermissionMismatch")));
+        signed("GET", "scopedbatch", null, null, DEV_KEY).get(BASE + "/scopedbatch")
+                .then().statusCode(200).body(containsString("\"new\""));
+    }
+
+    /** A Tables shape the service does not route is in no account SAS operation table, so no account SAS reaches it. */
+    @Test
+    void anAccountSasWithEveryPermissionDoesNotReachAnUnroutedTablesOperation() {
+        createTable("unrouted");
+
+        given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"TableName\":\"unrouted\"}").put(BASE + "/Tables('unrouted')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{\"TableName\":\"unrouted\"}").patch(BASE + "/Tables('unrouted')")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).head(BASE + "/Tables")
+                .then().statusCode(403);
     }
 
     @Test

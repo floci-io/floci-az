@@ -105,9 +105,15 @@ string-to-sign follows the SAS's own `sv`: from 2012-02-12 the resource is `/{ac
 A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`. A replace
 or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. A SAS can set a
 key range: entities are ordered by PartitionKey, then RowKey, and the range runs from (`spk`, `srk`) to (`epk`,
-`erk`), both ends inclusive. `srk` counts only with `spk`, and `erk` only with `epk`; a missing start or end leaves
-that side open. A point operation, an insert and every write in a `$batch` must name keys inside the range, else
-`403 AuthorizationFailure`. A single update or merge is checked twice, with the keys in its path and with the keys
+`erk`), both ends inclusive. A missing start or end leaves that side open. Azure requires `spk` with `srk` and
+`epk` with `erk`, but documents no error for a SAS that breaks this; such a SAS gets `403 AuthenticationFailed`
+here, for every operation, and that answer was not probed against Azure. A point read (Get Entity) of keys outside
+the range answers exactly as a read of an entity that does not exist: `404 ResourceNotFound`, with the same headers
+and body, or `404 TableNotFound` when the table is missing. That is what Azure answers in the .NET Tables SDK live
+recording `ValidateSasCredentialsWithRowKeyAndPartitionKeyRanges`, where the same read with Shared Key returns
+`200`. An insert, update, merge, delete and every write in a `$batch` must name keys inside the range, else
+`403 AuthorizationFailure`. Only the insert has live evidence (the Python Tables SDK recording
+`test_sas_add_outside_range`); updates, merges, deletes and batches follow it unprobed. A single update or merge is checked twice, with the keys in its path and with the keys
 in its body, and both must be inside. A query returns only the entities inside the range that match its filter.
 
 An account SAS needs the permission Azure's account SAS table gives each operation: Get Table Service Properties
@@ -115,7 +121,9 @@ An account SAS needs the permission Azure's account SAS table gives each operati
 entities the same letters as a table service SAS (query `r`, insert `a`, update and merge `u`, delete `d`, upserts
 `a` and `u`). No account SAS reaches Get or Set Table ACL, whatever it grants: Microsoft Learn's pages for both
 authorize them with Microsoft Entra ID or Shared Key only, and Azure's account SAS table has no row for them, so a
-signed account SAS gets `403 AuthorizationFailure` there, as in Azurite. Query Tables needs `srt=c` because that is the level Azure's operation table (and Azurite)
+signed account SAS gets `403 AuthorizationFailure` there, as in Azurite. A `/Tables` method floci-az does not route
+(`PUT`, `PATCH`, `MERGE`, `HEAD`) gets the same answer, where a key-signed request gets `501 NotImplemented`. A
+`$batch` needs no permission of its own, only `ss=t` and `srt=o`; each of its operations needs its own permission. Query Tables needs `srt=c` because that is the level Azure's operation table (and Azurite)
 gives it, even though the `srt` description on the same Microsoft Learn page lists table listing as a service-level
 API; an account SAS with only `srt=s` gets `403 AuthorizationResourceTypeMismatch`. An account SAS that starts in the future or has expired is refused with
 `403 AuthenticationFailed`.
