@@ -57,8 +57,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses an
   acquire with another ID as `409 LeaseAlreadyPresent`, an acquire with its own ID as
   `409 LeaseIsBreakingAndCannotBeAcquired`, and a change as `409 LeaseIsBreakingAndCannotBeChanged`; a renew where
-  no lease is held, released or never taken, is `409 LeaseIdMismatchWithLeaseOperation` (live probe, 2026-12-13,
-  for both). A second break with a
+  no lease is held, released or never taken, is `409 LeaseIdMismatchWithLeaseOperation`. A live probe on 2026-12-13
+  covered the acquire with another ID and a renew after a release; an acquire with no ID or its own ID was not
+  probed. A second break with a
   shorter `x-ms-lease-break-period` brings the break forward, one with a longer period or none keeps the running
   break (live probe, 2026-12-13; Learn has no row for it), and a break on a broken lease answers `202`
   with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container, with or
