@@ -100,7 +100,7 @@ service accepts before the operation runs:
 | Account SAS | Has permissions (`sp`) and an expiry (`se`) and is signed by one of the account's current keys, else `403 AuthenticationFailed`. Its `ss` must include `q`, else `403 AuthorizationServiceMismatch`, and its `srt` must include the level the request addresses, else `403 AuthorizationResourceTypeMismatch`. Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
 | Service SAS | Accepted for the queue it was signed for, inside its time window, when its permissions cover the operation; see below |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.queue.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo` with the `WWW-Authenticate` Bearer challenge ([its value](blob.md#bearer-challenge)). Role assignments are not checked |
-| None (anonymous) | Always `403 AuthenticationFailed`, as Azurite answers it. Queues have no public access |
+| None (anonymous) | Always `401 NoAuthenticationInformation` with the Bearer `WWW-Authenticate` challenge, as Azure answers it (live probe, 2026-12-13). Queues have no public access |
 
 The account SAS levels are `s` for the service (List Queues, Get and Set Queue Service Properties),
 `c` for a queue (Create, Delete, Get Properties, Get and Set Metadata) and `o` for
@@ -116,15 +116,19 @@ its messages. The permissions follow Azure's account SAS table:
 | Delete Queue | `d` |
 | Get Queue Properties, Get Queue Metadata | `r` |
 | Set Queue Metadata | `w` |
-| Get Queue ACL, Set Queue ACL | none: `403 AuthorizationFailure` whatever the SAS grants (Microsoft Learn authorizes them with Microsoft Entra ID or Shared Key only; Azurite refuses them too) |
+| Get Queue ACL, Set Queue ACL | none: `403 AuthorizationPermissionMismatch` whatever the SAS grants, once `ss` and `srt` pass (Microsoft Learn authorizes them with Microsoft Entra ID or Shared Key only; live probe, 2026-12-13) |
 | Put Message | `a` |
 | Peek Messages | `r` |
 | Get Messages, Delete Message | `p` |
 | Update Message | `u` |
 | Clear Messages | `d` |
 
-A request shape floci-az does not route has no permission mapped, so an account SAS gets `403 AuthorizationFailure`
-there whatever it grants, where a key-signed request gets `501 NotImplemented`.
+A `comp` the Queue service does not have is a malformed request for any credential, with or without strict storage
+access: `400 InvalidQueryParameterValue` naming it at the service, and `400 InvalidUri` on a queue, where it does not
+create the queue (live probe, 2026-12-13, at the service with `GET` and on a queue with `PUT`). An account SAS needs
+only `ss=q` and the level's `srt` to get that far. Any other request shape floci-az does not route has no permission
+mapped, so an account SAS gets `403 AuthorizationFailure` there whatever it grants, where a key-signed request gets
+`501 NotImplemented`.
 
 Get Queue Service Stats (`GET ?restype=service&comp=stats`) exists only on the secondary endpoint of a
 geo-redundant account. floci-az has no secondary endpoint and acts as the primary, which Azure answers with
@@ -136,9 +140,10 @@ primary answers such a SAS has not been probed.
 
 An account SAS that starts in the future or has expired is refused with `403 AuthenticationFailed`.
 
-A service SAS reaches only one queue's properties, metadata and messages. On the service itself and
-for Create Queue, Delete Queue, Set Metadata, Get and Set Queue ACL and Clear Messages it gets
-`403 AuthorizationFailure`. When it names a stored access policy (`si`), the queue's ACL must hold that
+A service SAS takes only `r`, `a`, `u` and `p`; one whose `sp` has any other letter gets `403 AuthenticationFailed`,
+and so does one presented at the service, which no queue SAS can be signed for (live probe, 2026-12-13).
+A service SAS reaches only one queue's properties, metadata and messages. For Create Queue, Delete Queue, Set
+Metadata, Get and Set Queue ACL and Clear Messages it gets `403 AuthorizationFailure`. When it names a stored access policy (`si`), the queue's ACL must hold that
 policy, and the policy supplies the start, expiry and permissions the SAS leaves out; a missing policy,
 or a field set in both, gets `403 AuthenticationFailed`, so removing a policy revokes every SAS signed
 against it. The SAS must then have permissions and an expiry and be inside its time window, and its
@@ -159,10 +164,10 @@ a date, gets `403 AuthenticationFailed`. Last, the operation needs its permissio
 A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
 `403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with
 `X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values
-Learn permits, and any other value, `http` included, is refused the same way. The signed IP range (`sip`) is not checked: Docker's port
-forwarding hides the client's address.
+Learn permits. Any other value, `http` included, gets `403 AuthenticationFailed` (live probe, 2026-12-13). The signed
+IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
-The 403 codes follow Azurite. Without the switch, Queue refusals stay with `strict-storage-keys`
+The 403 codes were probed against Azure on 2026-12-13. Without the switch, Queue refusals stay with `strict-storage-keys`
 ([Account keys](blob.md#account-keys)).
 
 ## Intentional deviations

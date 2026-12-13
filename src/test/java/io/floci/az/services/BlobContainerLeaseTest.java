@@ -116,8 +116,8 @@ class BlobContainerLeaseTest {
     @Test
     void leaseErrorsNameTheContainer() {
         lease(CONTAINER, "renew", "x-ms-lease-id", otherId()).then().statusCode(409)
-                .header("x-ms-error-code", "LeaseNotPresentWithLeaseOperation")
-                .body(containsString("There is currently no lease on the container."));
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation")
+                .body(containsString("did not match the lease ID for the container."));
         lease(CONTAINER, "break").then().statusCode(409)
                 .body(containsString("There is currently no lease on the container."));
 
@@ -212,12 +212,40 @@ class BlobContainerLeaseTest {
         acquire(CONTAINER, "-1");
     }
 
+    /**
+     * A container {@code comp} the Blob service does not have is {@code 400 InvalidQueryParameterValue}, for a key and
+     * an account SAS alike; one it has that floci-az does not implement stays {@code 501} (live probe 2026-12-13).
+     */
+    @Test
+    void anUnknownContainerCompIsAnInvalidQueryParameter() {
+        given().get(BASE + "?restype=container&comp=foo").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .body(containsString("<QueryParameterName>comp</QueryParameterName>"))
+                .body(containsString("<QueryParameterValue>foo</QueryParameterValue>"));
+        given().queryParams(StorageSigning.accountSas("b", "sco", "rwdl").query())
+                .get(BASE + "?restype=container&comp=foo").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue");
+        given().put(BASE + "?restype=container&comp=undelete").then().statusCode(501);
+    }
+
+    /** After a release no lease is held, so a renew with the released ID is a mismatch (live probe 2026-12-13). */
+    @Test
+    void renewingAReleasedLeaseIsALeaseIdMismatch() {
+        String id = acquire(CONTAINER, "-1");
+        lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(200);
+        lease(CONTAINER, "renew", "x-ms-lease-id", id).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+    }
+
+    /** Live probe 2026-12-13: another ID gets LeaseAlreadyPresent; only the breaking lease's own ID learns it breaks. */
     @Test
     void acquireDuringABreakIsAConflict() {
-        acquire(CONTAINER, "60");
+        String id = acquire(CONTAINER, "60");
         lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202);
 
         lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1").then().statusCode(409)
+                .header("x-ms-error-code", "LeaseAlreadyPresent");
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", id).then().statusCode(409)
                 .header("x-ms-error-code", "LeaseIsBreakingAndCannotBeAcquired");
         given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "breaking");
     }

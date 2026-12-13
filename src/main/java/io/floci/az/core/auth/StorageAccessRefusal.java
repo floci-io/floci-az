@@ -63,9 +63,13 @@ public record StorageAccessRefusal(
     /**
      * A SAS presented over a protocol its {@code spr} does not admit: one signed for HTTPS only, over plain HTTP.
      * The scheme is the one {@link RequestUrls#resolveScheme} reads, so a request a TLS-terminating proxy forwards
-     * with {@code X-Forwarded-Proto: https} counts as HTTPS.
+     * with {@code X-Forwarded-Proto: https} counts as HTTPS. An {@code spr} value Learn does not permit, such as
+     * {@code http}, is not a protocol mismatch but an unverifiable SAS: {@code 403 AuthenticationFailed}.
      */
     public static Optional<StorageAccessRefusal> protocolRefusal(AzureRequest request, StorageSasToken token) {
+        if (!token.hasPermittedProtocol()) {
+            return Optional.of(authenticationFailed(Optional.empty()));
+        }
         if (token.allowsScheme(RequestUrls.resolveScheme(request))) {
             return Optional.empty();
         }

@@ -106,12 +106,17 @@ public class BlobLeaseService {
         }
 
         BlobLease.State state = lease == null ? null : lease.stateAt(now);
+        boolean reacquireSameId = proposed != null && lease != null && proposed.equalsIgnoreCase(lease.leaseId());
+        // A breaking lease is still present: only an acquire that names its ID learns that it is breaking. Another ID
+        // gets LeaseAlreadyPresent, as Learn's lease table has it (live probe 2026-12-13).
+        if (state == BlobLease.State.BREAKING && !reacquireSameId) {
+            return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
+        }
         if (state == BlobLease.State.BREAKING) {
             return error("LeaseIsBreakingAndCannotBeAcquired",
                     "The lease ID matched, but the lease is currently in breaking state and cannot be acquired until "
                             + "it is broken.", 409, dataLake);
         }
-        boolean reacquireSameId = proposed != null && lease != null && proposed.equalsIgnoreCase(lease.leaseId());
         if (state == BlobLease.State.LEASED && !reacquireSameId) {
             return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
         }
@@ -130,7 +135,9 @@ public class BlobLeaseService {
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
         if (lease == null) {
-            return noLease(blobKey, dataLake);
+            // Renewing where no lease is held (never leased, or released) is a mismatch, not a missing lease: Azure
+            // answers a renew after a release LeaseIdMismatchWithLeaseOperation (live probe 2026-12-13).
+            return leaseIdMismatch(blobKey, dataLake);
         }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
             return leaseIdMismatch(blobKey, dataLake);

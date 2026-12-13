@@ -94,7 +94,7 @@ from `parity: strict`) every request needs a credential the service accepts befo
 | Account SAS | Has permissions (`sp`) and an expiry (`se`) and is signed by a current account key, else `403 AuthenticationFailed`. `ss` must include `t` (else `403 AuthorizationServiceMismatch`) and `srt` the level the request reaches: `s` for service properties, `c` for Query Tables, Create Table and Delete Table, `o` for entities and `$batch` (else `403 AuthorizationResourceTypeMismatch`). Its permissions (`sp`) must grant the operation, else `403 AuthorizationPermissionMismatch`; see below |
 | Table service SAS | Reaches only the entities of the table its `tn` names (any case), else `403 AuthorizationFailure`; the service, Query Tables, Create and Delete Table and the ACL are always `403 AuthorizationFailure`. Its signature, and its time window with any stored access policy applied, are checked, else `403 AuthenticationFailed`; a policy the table no longer holds revokes it. The operation needs its permission, else `403 AuthorizationPermissionMismatch` |
 | Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com` or `https://{account}.table.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo` with the `WWW-Authenticate` Bearer challenge ([its value](blob.md#bearer-challenge)). Role assignments are not checked |
-| None (anonymous) | `403 AuthorizationFailure`: tables have no public access |
+| None (anonymous) | `401 NoAuthenticationInformation` with the Bearer `WWW-Authenticate` challenge, as Azure answers it (live probe, 2026-12-13): tables have no public access |
 
 A table service SAS is signed over `sp`, `st`, `se`, `/table/{account}/{table}`, `si`, `sip`, `spr`, `sv`, `spk`,
 `srk`, `epk` and `erk`, with the table name in lower case. That layout is the one from SAS version 2015-04-05; the
@@ -102,7 +102,8 @@ string-to-sign follows the SAS's own `sv`: from 2012-02-12 the resource is `/{ac
 `spr`, from 2015-02-21 it is `/table/{account}/{table}`, and from 2015-04-05 `sip` and `spr` follow `si`. An older
 `sv`, or one that is not a date, gets `403 AuthenticationFailed`.
 
-A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`. A replace
+A table service SAS grants query `r`, insert `a`, update and merge `u` (with `If-Match`) and delete `d`; one whose
+`sp` has any other letter gets `403 AuthenticationFailed` (live probe, 2026-12-13). A replace
 or merge without `If-Match` is an upsert that may create the entity, so it needs both `a` and `u`. A SAS can set a
 key range: entities are ordered by PartitionKey, then RowKey, and the range runs from (`spk`, `srk`) to (`epk`,
 `erk`), both ends inclusive. A missing start or end leaves that side open. Azure requires `spk` with `srk` and
@@ -125,8 +126,12 @@ An account SAS needs the permission Azure's account SAS table gives each operati
 entities the same letters as a table service SAS (query `r`, insert `a`, update and merge `u`, delete `d`, upserts
 `a` and `u`). No account SAS reaches Get or Set Table ACL, whatever it grants: Microsoft Learn's pages for both
 authorize them with Microsoft Entra ID or Shared Key only, and Azure's account SAS table has no row for them, so a
-signed account SAS gets `403 AuthorizationFailure` there, as in Azurite. A `/Tables` method floci-az does not route
-(`PUT`, `PATCH`, `MERGE`, `HEAD`) gets the same answer, where a key-signed request gets `501 NotImplemented`. A
+signed account SAS gets `403 AuthorizationFailure` there, and so does a table SAS (live probe, 2026-12-13). On
+`/Tables` itself, naming no table, Azure answers `PUT`, `PATCH`, `MERGE` and `DELETE` with `405 MethodNotAllowed` and
+`HEAD` with `501`, for a key and an account SAS alike (live probe, 2026-12-13), and floci-az does the same with or
+without strict storage access; an account SAS needs only `ss=t` and `srt=c` to get that far. A `/Tables('name')`
+method floci-az does not route gets `403 AuthorizationFailure` under an account SAS and `501 NotImplemented` with a
+key. A
 `$batch` needs no permission of its own, only `ss=t` and `srt=o`; each of its operations needs its own permission. Query Tables needs `srt=c` because that is the level Azure's operation table (and Azurite)
 gives it, even though the `srt` description on the same Microsoft Learn page lists table listing as a service-level
 API; an account SAS with only `srt=s` gets `403 AuthorizationResourceTypeMismatch`. An account SAS that starts in the future or has expired is refused with
@@ -140,8 +145,8 @@ else the path keys.
 
 A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
 `403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with `X-Forwarded-Proto: https`
-counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values Learn permits, and any other
-value, `http` included, is refused the same way. The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
+counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values Learn permits; any other
+value, `http` included, gets `403 AuthenticationFailed` (live probe, 2026-12-13). The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
 ## Intentional deviations
 

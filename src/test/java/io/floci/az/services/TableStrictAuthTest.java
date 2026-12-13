@@ -31,6 +31,7 @@ import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.hamcrest.Matchers.nullValue;
 
 /**
@@ -54,16 +55,26 @@ class TableStrictAuthTest {
         given().post("/_admin/reset").then().statusCode(204);
     }
 
+    /** A table SAS takes only {@code r}, {@code a}, {@code u} and {@code d}; another letter fails authentication. */
+    @Test
+    void aTableSasWithALetterItDoesNotTakeFailsAuthentication() {
+        createTable("letters");
+        given().queryParams(serviceSas("letters", "rx", Map.of())).get(BASE + "/letters()")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(serviceSas("letters", "r", Map.of())).get(BASE + "/letters()").then().statusCode(200);
+    }
+
+    /** Live probe 2026-12-13: Azure answers an anonymous table request 401 with its Bearer challenge. */
     @Test
     void anonymousRequestsAreRefused() {
         createTable("anon");
 
         given().contentType(JSON).body("{\"TableName\":\"anon2\"}").post(BASE + "/Tables")
-                .then().statusCode(403).header("WWW-Authenticate", nullValue())
-                .body(containsString("AuthorizationFailure"));
+                .then().statusCode(401).header("WWW-Authenticate", startsWith("Bearer authorization_uri="))
+                .body(containsString("NoAuthenticationInformation"));
         given().contentType(JSON).body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}").post(BASE + "/anon")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
-        given().get(BASE + "/anon").then().statusCode(403).body(containsString("AuthorizationFailure"))
+                .then().statusCode(401).body(containsString("NoAuthenticationInformation"));
+        given().get(BASE + "/anon").then().statusCode(401).body(containsString("NoAuthenticationInformation"))
                 .header("x-ms-request-id", not(emptyOrNullString()));
     }
 
@@ -438,10 +449,11 @@ class TableStrictAuthTest {
         tampered.put("sp", "raud");
         given().queryParams(tampered).get(BASE + "/ghost").then().statusCode(403)
                 .body(containsString("AuthenticationFailed"));
-        given().get(BASE + "/ghost").then().statusCode(403).body(containsString("AuthorizationFailure"));
-        given().delete(BASE + "/Tables('ghost')").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
-        given().get(BASE + "/ghost?comp=acl").then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().get(BASE + "/ghost").then().statusCode(401).body(containsString("NoAuthenticationInformation"));
+        given().delete(BASE + "/Tables('ghost')").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
+        given().get(BASE + "/ghost?comp=acl").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
     }
 
     @Test
@@ -826,7 +838,11 @@ class TableStrictAuthTest {
                 .then().statusCode(200).body(containsString("\"new\""));
     }
 
-    /** A Tables shape the service does not route is in no account SAS operation table, so no account SAS reaches it. */
+    /**
+     * A Tables shape the service does not route that names a table is in no account SAS operation table, so no
+     * account SAS reaches it. On /Tables itself Azure answers PUT, PATCH, MERGE and DELETE 405 and HEAD 501, for a
+     * key and an account SAS alike (live probe 2026-12-13).
+     */
     @Test
     void anAccountSasWithEveryPermissionDoesNotReachAnUnroutedTablesOperation() {
         createTable("unrouted");
@@ -838,7 +854,17 @@ class TableStrictAuthTest {
                 .body("{\"TableName\":\"unrouted\"}").patch(BASE + "/Tables('unrouted')")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).head(BASE + "/Tables")
-                .then().statusCode(403);
+                .then().statusCode(501);
+        for (String method : new String[] {"PUT", "PATCH", "DELETE"}) {
+            given().queryParams(accountSas("t", "c", "rwdlacu", hourFromNow(), DEV_KEY)).contentType(JSON)
+                    .body("{}").request(method, BASE + "/Tables")
+                    .then().statusCode(405).body(containsString("MethodNotAllowed"));
+            signed(method, "Tables", JSON, "{}", DEV_KEY).request(method, BASE + "/Tables")
+                    .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        }
+        given().queryParams(accountSas("t", "s", "rwdlacu", hourFromNow(), DEV_KEY)).contentType(JSON)
+                .body("{}").put(BASE + "/Tables").then().statusCode(403)
+                .body(containsString("AuthorizationResourceTypeMismatch"));
     }
 
     @Test

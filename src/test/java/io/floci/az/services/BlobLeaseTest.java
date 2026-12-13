@@ -101,10 +101,11 @@ public class BlobLeaseTest {
     }
 
     @Test
-    void renewWithoutActiveLeaseReturnsLeaseNotPresent() {
+    void renewWithoutALeaseIsALeaseIdMismatch() {
+        // Live probe 2026-12-13: Azure answers a renew where no lease is held as a mismatch.
         leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
             .then().statusCode(409)
-            .header("x-ms-error-code", equalTo("LeaseNotPresentWithLeaseOperation"));
+            .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
     }
 
     @Test

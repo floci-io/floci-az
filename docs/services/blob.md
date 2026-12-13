@@ -13,7 +13,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 ## Features
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
-  `409 ContainerAlreadyExists`. List Containers reports each container's public access level as
+  `409 ContainerAlreadyExists`. A container `comp` the Blob service does not have is `400 InvalidQueryParameterValue`
+  naming it, for any credential (live probe, 2026-12-13); `rename` and `undelete`, which it has, answer
+  `501 NotImplemented`. List Containers reports each container's public access level as
   `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container, and each
   container's `LeaseStatus`/`LeaseState` (plus `LeaseDuration` while leased); Get Container Properties
   sends the same as `x-ms-lease-status`/`x-ms-lease-state`/`x-ms-lease-duration`. Delete Container
@@ -52,17 +54,20 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   probe against Azure on 2026-12-13 answered
 - **Lease Container**: `PUT ?restype=container&comp=lease` with `x-ms-lease-action`
   acquire (`x-ms-lease-duration` 15-60 or `-1` for infinite; without it `400 MissingRequiredHeader`), renew,
-  change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses acquire and change
-  (`409 LeaseIsBreakingAndCannotBeAcquired`, `409 LeaseIsBreakingAndCannotBeChanged`); a second break with a
-  shorter `x-ms-lease-break-period` brings the break forward, one with no period keeps the running break (as
-  Azurite does; Learn has no row for it), and a break on a broken lease answers `202`
+  change, release and break, with the same status codes and errors as Lease Blob. A breaking lease refuses an
+  acquire with another ID as `409 LeaseAlreadyPresent`, an acquire with its own ID as
+  `409 LeaseIsBreakingAndCannotBeAcquired`, and a change as `409 LeaseIsBreakingAndCannotBeChanged`; a renew where
+  no lease is held, released or never taken, is `409 LeaseIdMismatchWithLeaseOperation` (live probe, 2026-12-13,
+  for both). A second break with a
+  shorter `x-ms-lease-break-period` brings the break forward, one with a longer period or none keeps the running
+  break (live probe, 2026-12-13; Learn has no row for it), and a break on a broken lease answers `202`
   with `x-ms-lease-time: 0`. Only an account key, a Bearer token or an account SAS can lease a container, with or
   without `strict-storage-access`: the account SAS needs `ss=b`, `srt=c` and `w` (a break also takes `d` from
   version 2017-07-29; otherwise `403 AuthorizationPermissionMismatch`). That version is the request's
   `x-ms-version`, or the SAS's `sv` when the request sends none: a live probe against Azure on 2026-12-13 broke a
   lease with an `sv=2017-04-17` SAS at `x-ms-version` 2025-11-05 and refused an `sv=2022-11-02` SAS at 2017-04-17.
   A service or user delegation SAS gets
-  `403 AuthorizationFailure`, as in Azurite. While the lease is active (leased or breaking), Delete
+  `403 AuthorizationFailure` (live probe, 2026-12-13). While the lease is active (leased or breaking), Delete
   Container needs the lease ID: none gives `412 LeaseIdMissing`, another gives
   `412 LeaseIdMismatchWithContainerOperation`. Get Container Properties and Get/Set Container ACL go
   ahead without a lease ID; when one is sent it must match the active lease
@@ -120,9 +125,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `412 ConditionNotMet`, and a create-only write (`If-None-Match: *`) over an existing blob is
   `409 BlobAlreadyExists`, so an SDK upload with overwrite off fails whether or not it stages blocks. Dates are
   compared to `Last-Modified` at second precision, a blob that does not exist yet is not date-tested, and a date
-  that does not parse is ignored, as in Azurite
+  that does not parse is ignored (live probe, 2026-12-13)
 - **ETags**: sent in the quoted `0x` hex form the Blob service uses (`"0x8DC1A2B3C4D5E6F"`). List
-  Blobs reports each blob's ETag without the quotes, as Azurite does. A container keeps the ETag and
+  Blobs reports each blob's ETag without the quotes, as Azure does (live probe, 2026-12-13). A container keeps the ETag and
   `Last-Modified` from Create Container until Set Container Metadata or Set Container ACL gives it new ones, so
   Get Container Properties and List Containers repeat them
 - **Metadata**: `x-ms-meta-*` set on upload and returned on Get, round-tripped exactly
@@ -349,8 +354,8 @@ one the request addressed (on a sovereign cloud host, that storage host). The te
 
 A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;
 a request a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https`
-or `https,http` (the default), the only values Learn permits, and any other value, `http` included, is refused
-the same way. The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
+or `https,http` (the default), the only values Learn permits; any other value, `http` included, gets
+`403 AuthenticationFailed` (live probe of the Queue service, 2026-12-13). The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
 request's scheme) and a copy source's SAS (`403 CannotVerifyCopySource`; the scheme of the source URL, or of the
 copy request when the source is a path). A Blob Batch sub-request has the batch's scheme, and an
 `X-Forwarded-Proto` inside a sub-request is not read.

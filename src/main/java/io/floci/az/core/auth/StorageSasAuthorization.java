@@ -44,6 +44,18 @@ public class StorageSasAuthorization {
         return "Signature did not match. String to sign used was " + stringToSign;
     }
 
+    /**
+     * Whether every letter of a SAS's {@code sp} is one that kind of SAS takes. Azure refuses a queue or table service
+     * SAS with any other letter as {@code 403 AuthenticationFailed} (live probe 2026-12-13). An absent {@code sp}, left
+     * to a stored access policy, passes.
+     */
+    public static boolean permissionsWithin(String permissions, String allowed) {
+        if (permissions == null) {
+            return true;
+        }
+        return permissions.chars().allMatch(letter -> allowed.indexOf(letter) >= 0);
+    }
+
     public Optional<Response> authorizeRead(AzureRequest request, String container, String path, StorageSasToken token) {
         return authorize(request, container, path, token, Operation.READ);
     }

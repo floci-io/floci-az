@@ -145,6 +145,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                         "NotImplemented", "The requested operation is not implemented.")
                         .toXmlResponse(501);
             }
+        } else if (isUnsupportedTablesMethod(path, method) && !"HEAD".equalsIgnoreCase(method)) {
+            response = new AzureErrorResponse("MethodNotAllowed",
+                    "The requested method is not allowed against this resource.").toODataResponse(405);
         } else if (TableAccessGate.isTablesCollection(path)) {
             if ("GET".equalsIgnoreCase(method)) {
                 String tableName = extractTableNameFromTablesPath(path);
@@ -411,6 +414,18 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * concurrent writers must be serialised for those checks to hold. {@code $batch} takes the same
      * lock itself, after parsing, around its snapshot, execution and rollback.
      */
+    /**
+     * A method other than GET or POST on {@code /Tables} itself, naming no table. Azure answers {@code PUT},
+     * {@code PATCH}, {@code MERGE} and {@code DELETE} with {@code 405 MethodNotAllowed} and {@code HEAD} with
+     * {@code 501}, for a key and an account SAS alike (live probe 2026-12-13).
+     */
+    static boolean isUnsupportedTablesMethod(String path, String method) {
+        if (!"Tables".equals(path) && !"Tables/".equals(path)) {
+            return false;
+        }
+        return !"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method);
+    }
+
     private Response mutate(Supplier<Response> write) {
         synchronized (writeLock) {
             return write.get();

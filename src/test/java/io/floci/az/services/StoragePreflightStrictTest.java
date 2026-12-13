@@ -28,15 +28,15 @@ class StoragePreflightStrictTest extends StoragePreflightContract {
 
     @Test
     void aRefusedAnonymousQueueCallCarriesTheAllowOrigin() {
-        given().header("Origin", ORIGIN).get(QUEUE + "/messages").then().statusCode(403)
+        given().header("Origin", ORIGIN).get(QUEUE + "/messages").then().statusCode(401)
                 .header("Access-Control-Allow-Origin", equalTo(ORIGIN))
-                .body(containsString("AuthenticationFailed"));
+                .body(containsString("NoAuthenticationInformation"));
     }
 
     @Test
     void aRefusedAnonymousTableCallCarriesTheAllowOrigin() {
-        given().header("Origin", ORIGIN).get(TABLE).then().statusCode(403)
+        given().header("Origin", ORIGIN).get(TABLE).then().statusCode(401)
                 .header("Access-Control-Allow-Origin", equalTo(ORIGIN))
-                .body(containsString("AuthorizationFailure"));
+                .body(containsString("NoAuthenticationInformation"));
     }
 }

@@ -75,6 +75,9 @@ import java.util.stream.Collectors;
 public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOGGER = Logger.getLogger(BlobServiceHandler.class);
+    /** The container-level {@code comp} values the Blob REST API defines, implemented here or not. */
+    private static final Set<String> CONTAINER_COMPS =
+            Set.of("list", "blobs", "batch", "acl", "lease", "metadata", "rename", "undelete");
     private static final DateTimeFormatter RFC1123_DATE_TIME = DateTimeFormatter
             .ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
             .withZone(ZoneId.of("GMT"));
@@ -316,6 +319,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     response = leaseContainer(request, containerName);
                 } else if ("metadata".equals(comp) && "container".equals(query.get("restype"))) {
                     response = containerMetadata(request, containerName);
+                } else if (comp != null && !CONTAINER_COMPS.contains(comp)) {
+                    response = invalidComp(comp);
                 } else if (comp != null) {
                     // Container ops are multiplexed onto the same URL by `comp` (rename, undelete, ...);
                     // the ones not routed above are not implemented. This branch must stay ABOVE the
@@ -465,6 +470,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private Response notImplemented() {
         return new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
                 .toXmlResponse(501);
+    }
+
+    /**
+     * A container-level {@code comp} the Blob service does not have: Azure answers {@code 400
+     * InvalidQueryParameterValue} naming it, for a key and an account SAS alike (live probe 2026-12-13). A {@code comp}
+     * the service has but floci-az does not implement (rename, undelete) stays {@code 501}.
+     */
+    private static Response invalidComp(String comp) {
+        return new BlobTagException(400, "InvalidQueryParameterValue",
+                "Value for one of the query parameters specified in the request URI is invalid.",
+                Map.of("QueryParameterName", "comp", "QueryParameterValue", comp)).toResponse();
     }
 
     private Response dataLakeNotImplemented() {

@@ -31,7 +31,8 @@ import java.util.stream.Stream;
  * {@code parity-overrides.strict-storage-access} for the Table service: the credential check Azure makes before any
  * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, or an account SAS
  * granting the Table service, the resource type and the operation's permission), a table service SAS whose signature, table and permissions cover the operation, or a Bearer token this
- * emulator's Entra issued for storage. Tables have no public access, so an anonymous request is always refused.
+ * emulator's Entra issued for storage. Tables have no public access, so an anonymous request is always refused, with
+ * Azure's {@code 401 NoAuthenticationInformation} and its Bearer challenge (live probe 2026-12-13).
  * Without the switch every request passes, as before. A service SAS's key range is checked by the handler with
  * {@link #keyRangeRefusal}, after the table lookup, except in a {@code $batch} where {@link #batchOperationRefusal}
  * checks it.
@@ -41,8 +42,11 @@ public class TableAccessGate {
 
     /** What a Table request addresses, in the order {@link TableServiceHandler#handle} routes it. */
     enum Target {
-        BATCH, SERVICE_PROPERTIES, TABLES_READ, TABLES_WRITE, ACL, ENTITY
+        BATCH, SERVICE_PROPERTIES, TABLES_READ, TABLES_WRITE, UNSUPPORTED_TABLES_METHOD, ACL, ENTITY
     }
+
+    /** The permissions a table service SAS can grant. */
+    private static final String TABLE_SAS_PERMISSIONS = "raud";
 
     private final EmulatorConfig config;
     private final StorageAccountKeys keys;
@@ -68,7 +72,7 @@ public class TableAccessGate {
         }
         AuthContext auth = request.authContext();
         if (auth == null || auth.type() == AuthType.ANONYMOUS) {
-            return Optional.of(StorageAccessRefusal.authorizationFailure());
+            return Optional.of(StorageAccessRefusal.noAuthenticationInformation(StorageChallenge.header(request, config)));
         }
         if (auth.type() == AuthType.SHARED_KEY) {
             return keySigned(auth);
@@ -164,6 +168,9 @@ public class TableAccessGate {
         if (root && "service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
             return Target.SERVICE_PROPERTIES;
         }
+        if (TableServiceHandler.isUnsupportedTablesMethod(path, method)) {
+            return Target.UNSUPPORTED_TABLES_METHOD;
+        }
         if (isTablesCollection(path)) {
             return "GET".equalsIgnoreCase(method) ? Target.TABLES_READ : Target.TABLES_WRITE;
         }
@@ -245,7 +252,9 @@ public class TableAccessGate {
             // refuses an account SAS there too.
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
-        if (target == Target.BATCH) {
+        if (target == Target.BATCH || target == Target.UNSUPPORTED_TABLES_METHOD) {
+            // A batch's operations are checked one by one; a method /Tables does not take gets the handler's 405 or
+            // 501 whatever the SAS grants (live probe 2026-12-13).
             return StorageAccessRefusal.accountScopeRefusal(token, 't', resourceType(target), sas -> true);
         }
         String[] permissions = accountPermissions(request, target);
@@ -269,7 +278,7 @@ public class TableAccessGate {
         String method = request.method();
         boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
         return switch (target) {
-            case BATCH -> new String[0];
+            case BATCH, UNSUPPORTED_TABLES_METHOD -> new String[0];
             case TABLES_READ -> new String[] {"l"};
             case TABLES_WRITE -> tablesWritePermissions(method);
             case SERVICE_PROPERTIES -> new String[] {read ? "r" : "w"};
@@ -312,7 +321,7 @@ public class TableAccessGate {
     private static char resourceType(Target target) {
         return switch (target) {
             case SERVICE_PROPERTIES -> 's';
-            case TABLES_READ, TABLES_WRITE, ACL -> 'c';
+            case TABLES_READ, TABLES_WRITE, UNSUPPORTED_TABLES_METHOD, ACL -> 'c';
             case BATCH, ENTITY -> 'o';
         };
     }
@@ -325,6 +334,9 @@ public class TableAccessGate {
             AzureRequest request, StorageSasToken token, Target target,
             Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
         if (rowKeyBoundWithoutPartitionKey(request.queryParams())) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (!StorageSasAuthorization.permissionsWithin(token.permissions(), TABLE_SAS_PERMISSIONS)) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
         if (target != Target.ENTITY && target != Target.BATCH) {
