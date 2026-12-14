@@ -1,6 +1,8 @@
 package io.floci.az.services.keyvault;
 
+import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.RequestUrls;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
@@ -24,15 +26,20 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -99,6 +106,14 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         ".*/providers/Microsoft\\.KeyVault/locations/([^/?]+)/deletedVaults/([^/?]+)(/purge)?/?([?].*)?",
         Pattern.CASE_INSENSITIVE);
 
+    /** The poll a purge hands out in its {@code Location} header: group 1 the operation id. */
+    private static final Pattern OPERATION_RESULT_PATH = Pattern.compile(
+        "subscriptions/[^/?]+/providers/Microsoft\\.KeyVault/locations/[^/?]+/operationResults/([^/?]+)/?([?].*)?",
+        Pattern.CASE_INSENSITIVE);
+    /** How a purge's operation result writes its times, as Azure's do: {@code 2025-10-30 13:04:42Z}. */
+    private static final DateTimeFormatter OPERATION_TIME =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss'Z'").withZone(ZoneOffset.UTC);
+
     /** Where a deleted vault's document keeps the vault it replaced, for a recover. Never returned to a client. */
     private static final String ORIGINAL_VAULT = "vault";
 
@@ -121,11 +136,13 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
     private final AzureDirectory directory;
 
     private final CloudDefaults defaults;
+    private final EmulatorConfig config;
 
     @Inject
     public KeyVaultArmService(StorageFactory storageFactory, GlobalNameRegistry names, AzureDirectory directory,
-                              CloudDefaults defaults) {
+                              CloudDefaults defaults, EmulatorConfig config) {
         this.defaults = defaults;
+        this.config = config;
         this.vaults = ArmResourceStore.create(storageFactory, STORE, VAULT_TYPE, documentType(),
             KeyVaultArmService::idOf, key -> false);
         this.hsms = ArmResourceStore.create(storageFactory, STORE, HSM_TYPE, documentType(),
@@ -172,6 +189,10 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         // A deleted managed HSM is not kept, so there are none to list. `az keyvault list-deleted` lists both kinds.
         if (path.matches("subscriptions/[^/?]+/providers/(?i:Microsoft\\.KeyVault/deletedManagedHSMs)([?].*)?")) {
             return "GET".equals(method) ? Response.ok(Map.of("value", List.of())).build() : Response.status(405).build();
+        }
+        Matcher operation = OPERATION_RESULT_PATH.matcher(path);
+        if (operation.matches()) {
+            return "GET".equals(method) ? purgeOperationResult(operation.group(1)) : Response.status(405).build();
         }
         Matcher deleted = DELETED_VAULT_PATH.matcher(path);
         if (deleted.matches()) {
@@ -318,7 +339,7 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
                                   boolean purge) {
         ArmResourceId id = deletedVaultId(req, sub, location, name);
         if (purge) {
-            return "POST".equals(method) ? purgeDeletedVault(id) : Response.status(405).build();
+            return "POST".equals(method) ? purgeDeletedVault(req, sub, location, id) : Response.status(405).build();
         }
         if (!"GET".equals(method)) {
             return Response.status(405).build();
@@ -329,10 +350,15 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
     }
 
     /**
-     * {@code Vaults_PurgeDeleted}, answering the spec's 200. The spec lets only the service purge a vault with purge
-     * protection, but no public source gives the refusal's code; ARM's generic {@code Conflict} stands in.
+     * {@code Vaults_PurgeDeleted}, answered as Azure answers it in the Java SDK's recording
+     * {@code VaultTests.canEnableSoftDeleteAndPurge} (azure-sdk-assets): 202 with no body, {@code Retry-After: 0} and a
+     * {@code Location} under {@code locations/{location}/operationResults/}. The purge is done by then, so the
+     * operation answers {@code Succeeded} at once. The spec's other answer, 200, would break azurerm 4.x, which reads
+     * it as a cue to poll the deleted vault and fails on the 404 a purged vault answers. The spec lets only the service
+     * purge a vault with purge protection, but no public source gives the refusal's code; ARM's generic
+     * {@code Conflict} stands in.
      */
-    private Response purgeDeletedVault(ArmResourceId id) {
+    private Response purgeDeletedVault(AzureRequest req, String sub, String location, ArmResourceId id) {
         Optional<Stored<Map<String, Object>>> found = deletedVaults.get(id);
         if (found.isEmpty()) {
             return armNotFound("deletedVaults/" + id.name());
@@ -344,7 +370,37 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         }
         deletedVaults.delete(id);
         LOG.infov("ARM: purged deleted key vault {0}", id.name());
-        return Response.ok().build();
+        // Built from the caller's own scheme and host: a client that reached us over TLS refuses to send
+        // credentials to a downgraded http:// poll URL.
+        String apiVersion = req.queryParams() == null ? null : req.queryParams().get("api-version");
+        String query = apiVersion == null || apiVersion.isBlank() ? "" : "?api-version=" + apiVersion;
+        // The id carries the purge's time, which the operation result reports, so no operation needs storing.
+        String operationId = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            (Instant.now().getEpochSecond() + "|" + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8));
+        String monitor = RequestUrls.resolveBaseUrl(req, config) + "/subscriptions/" + sub + "/providers/" + NAMESPACE
+            + "/locations/" + CloudCatalog.normalizeLocation(cloud(req), location) + "/operationResults/" + operationId
+            + query;
+        return Response.status(202).header("Location", monitor).header("Retry-After", "0").build();
+    }
+
+    /**
+     * The operation result of a purge, which finished before its 202: Azure's final answer in the recording, with
+     * the purge's time for both {@code createdDateTime} and {@code lastActionDateTime}. An id no purge handed out is
+     * not found, an emulator choice: Azure's answer to one is not recorded.
+     */
+    private static Response purgeOperationResult(String operationId) {
+        Instant purgedAt;
+        try {
+            String decoded = new String(Base64.getUrlDecoder().decode(operationId), StandardCharsets.UTF_8);
+            purgedAt = Instant.ofEpochSecond(Long.parseLong(decoded.substring(0, decoded.indexOf('|'))));
+        } catch (IllegalArgumentException | StringIndexOutOfBoundsException e) {
+            return armNotFound("operationResults/" + operationId);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("createdDateTime", OPERATION_TIME.format(purgedAt));
+        result.put("lastActionDateTime", OPERATION_TIME.format(purgedAt));
+        result.put("status", "Succeeded");
+        return Response.ok(result).build();
     }
 
     private static Map<String, Object> deletedVaultResponse(Map<String, Object> document) {

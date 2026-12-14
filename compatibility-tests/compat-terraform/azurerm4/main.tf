@@ -1,6 +1,6 @@
 # Service Bus under azurerm 4.x, which pins Microsoft.ServiceBus 2024-01-01 and makes several fields
-# Optional with defaults it sends and compares, where 3.x (the provider the rest of this suite runs)
-# has them Optional+Computed. Kept apart from ../main.tf so the main suite stays on 3.x.
+# Optional with defaults it sends and compares. Kept apart from ../main.tf, which runs the same provider
+# line; merging the two is left to a change of its own.
 #
 # App Service plans (Microsoft.Web/serverFarms), a container web app and its deployment slots, a Node web app zip
 # deployed through its Kudu host and one that runs from a package URL also run here, so the plan-after-apply check

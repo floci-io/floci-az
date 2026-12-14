@@ -146,8 +146,7 @@ floci-az:
 ## ARM management plane (Microsoft.EventHub)
 
 `azurerm_eventhub_namespace`, the az CLI and the management SDKs create namespaces through ARM. The shapes follow
-the 2024-01-01 resource-manager spec, which azurerm 4.x calls; azurerm 3.x calls 2022-01-01-preview for namespaces and
-2021-11-01 for network rule sets and authorization rules, which send and read the same fields.
+the 2024-01-01 resource-manager spec, which azurerm 4.x calls.
 
 | Method | Path under `/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventHub/` | Operation |
 |---|---|---|

@@ -5,6 +5,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -110,10 +112,38 @@ class KeyVaultDeletedVaultsTest {
         putVault("eastus", ", \"accessPolicies\": []");
         deleteVault();
 
-        given().when().post(DELETED + "/purge" + API).then().statusCode(200);
+        given().when().post(DELETED + "/purge" + API).then().statusCode(202);
 
         given().when().get(DELETED + API).then().statusCode(404);
         given().when().post(DELETED + "/purge" + API)
+            .then().statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    /**
+     * As Azure answers in the Java SDK's recording {@code VaultTests.canEnableSoftDeleteAndPurge}. azurerm 4.x polls
+     * a purge answered with 200 as the deleted vault itself, which is gone by then.
+     */
+    @Test
+    void aPurgeHandsOutALocationWhoseOperationHasSucceeded() {
+        putVault("eastus", ", \"accessPolicies\": []");
+        deleteVault();
+
+        String location = given().when().post(DELETED + "/purge" + API)
+            .then().statusCode(202)
+            .header("Retry-After", equalTo("0"))
+            .header("Location", containsString("/subscriptions/" + SUB
+                + "/providers/Microsoft.KeyVault/locations/eastus/operationResults/"))
+            .header("Location", endsWith(API))
+            .extract().header("Location");
+
+        given().when().get(URI.create(location).getRawPath() + API)
+            .then().statusCode(200)
+            .body("status", equalTo("Succeeded"))
+            .body("createdDateTime", matchesPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}Z"))
+            .body("lastActionDateTime", matchesPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}Z"));
+        given().when().get("/subscriptions/" + SUB
+                + "/providers/Microsoft.KeyVault/locations/eastus/operationResults/not-an-operation" + API)
             .then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
     }

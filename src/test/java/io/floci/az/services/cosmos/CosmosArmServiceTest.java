@@ -109,6 +109,21 @@ class CosmosArmServiceTest {
         put(account("cosmos-alpha"), ACCOUNT_BODY).then().statusCode(200);
     }
 
+    /** azurerm 4.x sends {@code "backupPolicy": null} for an account without a {@code backup} block. */
+    @Test
+    void aPropertySentAsNullAnswersWithItsDefault() {
+        put(account("cosmos-nullbackup"), """
+                {"location": "eastus", "kind": "GlobalDocumentDB",
+                 "properties": {"databaseAccountOfferType": "Standard", "backupPolicy": null,
+                   "locations": [{"locationName": "eastus", "failoverPriority": 0}]}}
+                """).then().statusCode(200)
+                .body("properties.backupPolicy.type", equalTo("Periodic"));
+
+        given().get(account("cosmos-nullbackup") + API).then().statusCode(200)
+                .body("properties.backupPolicy.type", equalTo("Periodic"))
+                .body("properties.backupPolicy.periodicModeProperties.backupIntervalInMinutes", equalTo(240));
+    }
+
     @Test
     void accountsAreListedByResourceGroupAndBySubscription() {
         createAccount("cosmos-one");

@@ -128,8 +128,8 @@ curl -s "$BASE/instanceView?api-version=2024-11-01"
 
 ## Extensions
 
-`Microsoft.Compute/virtualMachines/extensions`, at the shapes of Compute 2024-03-01, the version azurerm 3.x and 4.x
-call. An extension is an ARM document under its VM: no extension handler runs, in mocked mode or in container-backed
+`Microsoft.Compute/virtualMachines/extensions`, at the shapes of Compute 2024-03-01, the version azurerm 4.x
+calls. An extension is an ARM document under its VM: no extension handler runs, in mocked mode or in container-backed
 mode, and every extension is `provisioningState: Succeeded`.
 
 - A PUT answers `201` for a new extension and `200` for a replaced one, synchronously. A `location` left out is the
