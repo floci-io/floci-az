@@ -77,15 +77,15 @@ class ContainerLifecycleManagerPortBindingTest {
     }
 
     @Test
-    void withoutAPublishHostPortsArePublishedOnEveryInterface() {
+    void withoutPublishLoopbackPortsArePublishedOnEveryInterface() {
         Ports.Binding fixed = bindingFor(Map.of(6379, 6380), 6379);
 
-        assertNull(fixed.getHostIp(), "no publish host must leave the host IP to Docker");
+        assertNull(fixed.getHostIp(), "publish-loopback off must leave the host IP to Docker");
     }
 
     @Test
-    void aPublishHostBindsAFixedPortToIt() {
-        when(dockerConfig.publishHost()).thenReturn(Optional.of("127.0.0.1"));
+    void publishLoopbackBindsAFixedPortToLoopback() {
+        when(dockerConfig.publishLoopback()).thenReturn(true);
 
         Ports.Binding binding = bindingFor(Map.of(5672, 5673), 5672);
 
@@ -94,8 +94,8 @@ class ContainerLifecycleManagerPortBindingTest {
     }
 
     @Test
-    void aPublishHostBindsADynamicPortToItAndLeavesThePortToDocker() {
-        when(dockerConfig.publishHost()).thenReturn(Optional.of("127.0.0.1"));
+    void publishLoopbackBindsADynamicPortToLoopbackAndLeavesThePortToDocker() {
+        when(dockerConfig.publishLoopback()).thenReturn(true);
 
         Ports.Binding binding = bindingFor(Map.of(1433, 0), 1433);
 
@@ -105,25 +105,26 @@ class ContainerLifecycleManagerPortBindingTest {
     }
 
     @Test
-    void aBlankPublishHostIsTreatedAsUnset() {
-        when(dockerConfig.publishHost()).thenReturn(Optional.of("  "));
+    void publishLoopbackLeavesARemoteDaemonsPortsOnEveryInterface() {
+        when(dockerConfig.publishLoopback()).thenReturn(true);
+        when(dockerConfig.dockerHost()).thenReturn("tcp://docker:2375");
 
-        Ports.Binding binding = bindingFor(Map.of(6379, 6380), 6379);
+        Ports.Binding binding = bindingFor(Map.of(5672, 5673), 5672);
 
-        assertNull(binding.getHostIp());
-        assertEquals("6380", binding.getHostPortSpec());
+        assertNull(binding.getHostIp(), "a remote daemon's loopback is unreachable from floci-az");
+        assertEquals("5673", binding.getHostPortSpec());
     }
 
     @Test
     void publishedBindingCoversEveryCase() {
-        assertEquals(Ports.Binding.bindIpAndPort("::1", 5673),
-                ContainerLifecycleManager.publishedBinding(Optional.of("::1"), 5673));
+        assertEquals(Ports.Binding.bindIpAndPort("127.0.0.1", 5673),
+                ContainerLifecycleManager.publishedBinding(true, 5673));
         assertEquals(Ports.Binding.bindIp("127.0.0.1"),
-                ContainerLifecycleManager.publishedBinding(Optional.of("127.0.0.1"), 0));
+                ContainerLifecycleManager.publishedBinding(true, 0));
         assertEquals(Ports.Binding.bindPort(5673),
-                ContainerLifecycleManager.publishedBinding(Optional.empty(), 5673));
+                ContainerLifecycleManager.publishedBinding(false, 5673));
         assertEquals(Ports.Binding.empty(),
-                ContainerLifecycleManager.publishedBinding(Optional.empty(), 0));
+                ContainerLifecycleManager.publishedBinding(false, 0));
     }
 
     @Test

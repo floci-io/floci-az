@@ -1451,14 +1451,14 @@ public interface EmulatorConfig {
         DockerEndpointMode endpointMode();
 
         /**
-         * Host IP that sidecar container ports are published on, for example {@code 127.0.0.1}.
-         * Unset publishes them on every interface, Docker's default, so a sidecar such as a Service
-         * Bus broker or SQL Server is reachable from other machines on the network. Set it to a
-         * loopback address when floci-az and its clients run on the same machine as the Docker
-         * daemon; with a remote daemon (see {@link #endpointMode()}) a loopback address makes the
-         * published ports unreachable.
+         * Publishes every sidecar container port on {@code 127.0.0.1} instead of every interface, so a
+         * sidecar such as a Service Bus broker or SQL Server is reachable only from the Docker host.
+         * Applies only when the Docker daemon is local, like the IoT Hub broker's loopback ports; a
+         * remote daemon's loopback is not reachable from floci-az, so there ports are published as
+         * usual. Off by default, Docker's own behaviour.
          */
-        Optional<String> publishHost();
+        @WithDefault("false")
+        boolean publishLoopback();
 
         /** Path to a directory containing Docker's config.json. */
         Optional<String> dockerConfigPath();
