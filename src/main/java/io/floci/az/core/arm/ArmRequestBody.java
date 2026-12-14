@@ -2,24 +2,29 @@ package io.floci.az.core.arm;
 
 import io.floci.az.core.JacksonConfig;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.util.Arrays;
 import java.util.Map;
 
 /**
  * The buffered body of a write request inside the {@link ArmRequestGate}, read once so that a rule can
  * inspect or amend it before the handler reads it again. {@link #json()} parses lazily and answers null
- * for a body that is not a JSON object, which the handler then rejects itself.
+ * for a body that is not a JSON object, which the handler then rejects itself. It reads only the first JSON value, and
+ * {@link #replace} keeps whatever followed that value, so a handler sees the same body whether or not a rule rewrote
+ * it.
  */
 public final class ArmRequestBody {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private byte[] bytes;
+    private byte[] trailing = new byte[0];
     private Map<String, Object> parsed;
     private boolean parseAttempted;
 
@@ -57,9 +62,10 @@ public final class ArmRequestBody {
         if (!parseAttempted) {
             parseAttempted = true;
             if (bytes.length > 0) {
-                try {
-                    Object value = MAPPER.readValue(bytes, Object.class);
+                try (JsonParser parser = MAPPER.createParser(bytes)) {
+                    Object value = MAPPER.readValue(parser, Object.class);
                     parsed = value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+                    trailing = Arrays.copyOfRange(bytes, (int) parser.currentLocation().getByteOffset(), bytes.length);
                 } catch (JacksonException e) {
                     parsed = null;
                 }
@@ -68,13 +74,21 @@ public final class ArmRequestBody {
         return parsed;
     }
 
-    /** Replaces the body with {@code content}, which the handler then reads instead of the original. */
+    /**
+     * Replaces the body's JSON value with {@code content}, which the handler then reads instead of the original. Any
+     * content that followed the original value is kept after it, so a handler that refuses such a body refuses it
+     * whether or not a rule rewrote it.
+     */
     public synchronized void replace(Map<String, Object> content) {
+        json();
+        byte[] value;
         try {
-            bytes = MAPPER.writeValueAsBytes(content);
+            value = MAPPER.writeValueAsBytes(content);
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize the replacement request body", e);
         }
+        bytes = Arrays.copyOf(value, value.length + trailing.length);
+        System.arraycopy(trailing, 0, bytes, value.length, trailing.length);
         parsed = content;
         parseAttempted = true;
     }
