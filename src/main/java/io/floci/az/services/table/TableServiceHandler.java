@@ -27,6 +27,7 @@ import tools.jackson.databind.node.ObjectNode;
 import javax.xml.stream.XMLStreamException;
 
 import java.io.IOException;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -301,16 +302,17 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         if (pkRkPart.isEmpty()) {
             return Optional.empty();
         }
-        return accessGate.keyRangeRefusal(request, extractValue(pkRkPart, "PartitionKey"),
-                extractValue(pkRkPart, "RowKey"));
+        BatchKeys path = pathKeys(pkRkPart);
+        return accessGate.keyRangeRefusal(request, Objects.requireNonNullElse(path.partitionKey(), ""),
+                Objects.requireNonNullElse(path.rowKey(), ""));
     }
 
-    /** Whether an entity path's parentheses name both a partition key and a row key. */
+    /**
+     * Whether an entity path's parentheses name both a partition key and a row key. An empty literal names the empty
+     * key, so {@code PartitionKey='',RowKey=''} names an entity and does not fall back to the body's keys.
+     */
     private static boolean pathNamesEntity(String pkRkPart) {
-        if (extractValue(pkRkPart, "PartitionKey").isEmpty()) {
-            return false;
-        }
-        return !extractValue(pkRkPart, "RowKey").isEmpty();
+        return pathKeys(pkRkPart).complete();
     }
 
     private static byte[] readBody(AzureRequest request) {
@@ -409,12 +411,6 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * Runs a write under the handler's write lock. Each write is a read-check-write against the
-     * store (existence for Insert, ETag for If-Match), and the store offers no compare-and-set, so
-     * concurrent writers must be serialised for those checks to hold. {@code $batch} takes the same
-     * lock itself, after parsing, around its snapshot, execution and rollback.
-     */
-    /**
      * A method other than GET or POST on {@code /Tables} itself, naming no table. Azure answers {@code PUT},
      * {@code PATCH}, {@code MERGE} and {@code DELETE} with {@code 405 MethodNotAllowed} and {@code HEAD} with
      * {@code 501}, for a key and an account SAS alike (live probe 2026-12-13).
@@ -426,6 +422,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return !"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method);
     }
 
+    /**
+     * Runs a write under the handler's write lock. Each write is a read-check-write against the
+     * store (existence for Insert, ETag for If-Match), and the store offers no compare-and-set, so
+     * concurrent writers must be serialised for those checks to hold. {@code $batch} takes the same
+     * lock itself, after parsing, around its snapshot, execution and rollback.
+     */
     private Response mutate(Supplier<Response> write) {
         synchronized (writeLock) {
             return write.get();
@@ -541,18 +543,30 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
     /** Deletes every table of an account and their entities, for an ARM delete of the storage account. */
     public void deleteTables(String accountName) {
-        String accountPrefix = NS_PREFIX + accountName + "/";
+        String namespacePrefix = NS_PREFIX + accountName + "/";
+        String entityPrefix = accountName + "/";
         synchronized (writeLock) {
-            List<String> tableKeys = store.keys().stream().filter(k -> k.startsWith(accountPrefix)).toList();
-            for (String tableKey : tableKeys) {
-                store.delete(tableKey);
-                String entityPrefix = accountName + "/" + tableKey.substring(accountPrefix.length()) + "/";
-                store.keys().stream()
-                        .filter(k -> k.startsWith(entityPrefix))
-                        .toList()
-                        .forEach(store::delete);
-            }
+            List<String> keys = List.copyOf(store.keys());
+            Set<String> tables = keys.stream()
+                    .filter(k -> k.startsWith(namespacePrefix))
+                    .map(k -> k.substring(namespacePrefix.length()))
+                    .collect(Collectors.toSet());
+            keys.stream()
+                    .filter(k -> k.startsWith(namespacePrefix) || isEntityOfTable(k, entityPrefix, tables))
+                    .forEach(store::delete);
         }
+    }
+
+    /** Whether a store key is an entity of one of the tables an account prefix ({@code account/}) owns. */
+    private static boolean isEntityOfTable(String storeKey, String entityPrefix, Set<String> tables) {
+        if (!storeKey.startsWith(entityPrefix)) {
+            return false;
+        }
+        int tableEnd = storeKey.indexOf('/', entityPrefix.length());
+        if (tableEnd < 0) {
+            return false;
+        }
+        return tables.contains(storeKey.substring(entityPrefix.length(), tableEnd));
     }
 
     // -------------------------------------------------------------------------
@@ -667,8 +681,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response getEntity(AzureRequest request, String tableName, String pkRkPart) {
-        String pk = extractValue(pkRkPart, "PartitionKey");
-        String rk = extractValue(pkRkPart, "RowKey");
+        BatchKeys path = pathKeys(pkRkPart);
+        String pk = Objects.requireNonNullElse(path.partitionKey(), "");
+        String rk = Objects.requireNonNullElse(path.rowKey(), "");
         // Azure answers a point read outside the SAS key range as it answers a missing entity (.NET Tables live
         // recording ValidateSasCredentialsWithRowKeyAndPartitionKeyRanges), not with AuthorizationFailure.
         if (accessGate.keyRangeRefusal(request, pk, rk).isPresent()) {
@@ -828,8 +843,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * Feature 4: deleteEntity with ETag checking and 404 when not found.
      */
     private Response deleteEntity(AzureRequest request, String tableName, String pkRkPart) {
-        String pk = extractValue(pkRkPart, "PartitionKey");
-        String rk = extractValue(pkRkPart, "RowKey");
+        BatchKeys path = pathKeys(pkRkPart);
+        String pk = Objects.requireNonNullElse(path.partitionKey(), "");
+        String rk = Objects.requireNonNullElse(path.rowKey(), "");
         String storeKey = objKey(request.accountName(), tableName, TableEntityKeys.entityKey(pk, rk));
 
         Optional<StoredObject> existing = store.get(storeKey);
@@ -855,9 +871,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         try {
             Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
             // Azure keeps the path's keys and ignores any the body names; the body's serve only a path without them.
-            String pk = extractValue(pkRkPart, "PartitionKey");
-            String rk = extractValue(pkRkPart, "RowKey");
-            if (!pathNamesEntity(pkRkPart)) {
+            BatchKeys path = pathKeys(pkRkPart);
+            String pk = Objects.requireNonNullElse(path.partitionKey(), "");
+            String rk = Objects.requireNonNullElse(path.rowKey(), "");
+            if (!path.complete()) {
                 pk = Objects.requireNonNullElse(stringOrNull(incoming.get("PartitionKey")), "");
                 rk = Objects.requireNonNullElse(stringOrNull(incoming.get("RowKey")), "");
             }
@@ -1063,6 +1080,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     if (slashIdx > 0) {
                         tablePortion = tablePortion.substring(slashIdx + 1);
                     }
+                    tablePortion = batchTargetPath(tablePortion);
 
                     // Parse tableName and pkRkPart (same logic as main routing)
                     String opTableName;
@@ -1172,7 +1190,13 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         if (isBatchInsert(method, pkRkPart)) {
             // INSERT
             return insertEntityDirect(accountName, tableName, entityBody);
-        } else if ("PUT".equalsIgnoreCase(method) || "MERGE".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
+        }
+        // Checked before the store is touched: a target naming no entity was not snapshotted for rollback.
+        Optional<Response> badTarget = batchTargetRefusal(accountName, tableName, method, pkRkPart);
+        if (badTarget.isPresent()) {
+            return badTarget.get();
+        }
+        if ("PUT".equalsIgnoreCase(method) || "MERGE".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
             return updateEntityDirect(accountName, tableName, method, pkRkPart, entityBody, ifMatch);
         } else if ("DELETE".equalsIgnoreCase(method)) {
             return deleteEntityDirect(accountName, tableName, pkRkPart, ifMatch);
@@ -1513,6 +1537,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             case 400 -> "Bad Request";
             case 403 -> "Forbidden";
             case 404 -> "Not Found";
+            case 405 -> "Method Not Allowed";
             case 409 -> "Conflict";
             case 412 -> "Precondition Failed";
             case 500 -> "Internal Server Error";
@@ -1537,33 +1562,56 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    /** A {@code $batch} insert: a POST, or a PUT with no keys in its path. */
+    /**
+     * A {@code $batch} insert: a POST. A PUT with no keys in its target is not an insert: Azure answers it
+     * {@code 405 MethodNotAllowed} (live probe 2026-12-14), see {@link #batchTargetRefusal}.
+     */
     static boolean isBatchInsert(String method, String pkRkPart) {
-        return "POST".equalsIgnoreCase(method) || ("PUT".equalsIgnoreCase(method) && pkRkPart.isEmpty());
+        return "POST".equalsIgnoreCase(method);
     }
 
     /**
-     * The keys a {@code $batch} operation acts on, for the access gate and the executors alike so that both read the
-     * same entity: an insert takes the body's keys, a delete the path's, and an update or merge the path's when the
-     * path names both, otherwise the body's, as a single update does. Azure ignores the body's keys for both, in a batch
-     * as alone (live probe 2026-12-13).
+     * Azure's answer to a {@code $batch} update, merge or delete whose target does not name an entity (live probe
+     * 2026-12-14, inside a changeset): with no key tuple, {@code /table} or {@code /table()}, {@code 405
+     * MethodNotAllowed}; with a tuple that does not name both keys, {@code 400 InvalidInput}. Either fails the
+     * changeset as any failed operation does.
+     */
+    static Optional<Response> batchTargetRefusal(String accountName, String tableName, String method,
+                                                 String pkRkPart) {
+        if (!isBatchEntityWrite(method)) {
+            return Optional.empty();
+        }
+        if (pkRkPart.isBlank()) {
+            return Optional.of(new AzureErrorResponse("MethodNotAllowed",
+                    "The requested method is not allowed on the specified resource.").toODataResponse(405));
+        }
+        if (pathKeys(pkRkPart).complete()) {
+            return Optional.empty();
+        }
+        return Optional.of(new AzureErrorResponse("InvalidInput",
+                "The number of keys specified in the URI does not match number of key properties for the resource '"
+                        + accountName + "." + tableName + "'.").toODataResponse(400));
+    }
+
+    private static boolean isBatchEntityWrite(String method) {
+        return switch (method.toUpperCase(Locale.ROOT)) {
+            case "PUT", "MERGE", "PATCH", "DELETE" -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * The keys a {@code $batch} operation acts on, for the access gate, the rollback snapshot and the executors alike so
+     * that all of them read the same entity: an insert takes the body's keys, and a delete, update or merge the path's.
+     * Azure ignores the body's keys of an update or merge, in a batch as alone (live probe 2026-12-13), and never falls
+     * back to them: a target that does not name both keys is refused before it runs (live probe 2026-12-14), see
+     * {@link #batchTargetRefusal}.
      */
     static BatchKeys batchOperationKeys(String method, String pkRkPart, Map<String, Object> body) {
         if (isBatchInsert(method, pkRkPart)) {
             return bodyKeys(body);
         }
-        BatchKeys fromPath = new BatchKeys(extractValue(pkRkPart, "PartitionKey"), extractValue(pkRkPart, "RowKey"));
-        if ("DELETE".equalsIgnoreCase(method)) {
-            return fromPath;
-        }
-        if (fromPath.complete()) {
-            return fromPath;
-        }
-        BatchKeys fromBody = bodyKeys(body);
-        if (fromBody.complete()) {
-            return fromBody;
-        }
-        return fromPath;
+        return pathKeys(pkRkPart);
     }
 
     private static BatchKeys bodyKeys(Map<String, Object> body) {
@@ -1581,17 +1629,57 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The value of {@code key='...'} in an entity path's parentheses, with OData's doubled quote ({@code ''}) read
-     * as one quote, or empty when the key is missing or its literal is not closed. Update and Merge store under these
-     * keys, so {@code PartitionKey='O''Brien'} must name the entity an insert stored as {@code O'Brien}.
+     * The keys an entity path's parentheses name ({@code PartitionKey='...',RowKey='...'}), read as an OData key
+     * tuple: each literal runs to its closing quote, with a doubled quote ({@code ''}) read as one quote, so text
+     * such as {@code RowKey=''x''} inside the PartitionKey literal belongs to that key and names nothing. Update and
+     * Merge store under these keys, so {@code PartitionKey='O''Brien'} names the entity an insert stored as
+     * {@code O'Brien}. A key the tuple does not name is null and an empty literal is the empty key; a tuple that does
+     * not parse (an unclosed or unquoted literal, a key named twice) names neither key.
      */
-    static String extractValue(String part, String key) {
-        int start = part.indexOf(key + "='");
-        if (start == -1) {
-            return "";
+    static BatchKeys pathKeys(String pkRkPart) {
+        Map<String, String> keys = parseKeyTuple(pkRkPart);
+        return new BatchKeys(keys.get("PartitionKey"), keys.get("RowKey"));
+    }
+
+    private static Map<String, String> parseKeyTuple(String part) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        if (part.isBlank()) {
+            return keys;
         }
-        StringBuilder value = new StringBuilder();
-        int i = start + key.length() + 2;
+        int i = 0;
+        while (i <= part.length()) {
+            int equals = part.indexOf('=', i);
+            if (equals < 0) {
+                return Map.of();
+            }
+            String name = part.substring(i, equals).trim();
+            int open = skipSpaces(part, equals + 1);
+            if (open >= part.length() || part.charAt(open) != '\'') {
+                return Map.of();
+            }
+            StringBuilder value = new StringBuilder();
+            int close = readQuotedLiteral(part, open + 1, value);
+            if (close < 0) {
+                return Map.of();
+            }
+            if (keys.putIfAbsent(name, value.toString()) != null) {
+                return Map.of();
+            }
+            int next = skipSpaces(part, close + 1);
+            if (next == part.length()) {
+                return keys;
+            }
+            if (part.charAt(next) != ',') {
+                return Map.of();
+            }
+            i = next + 1;
+        }
+        return Map.of();
+    }
+
+    /** Reads a quoted literal's text from {@code start} into {@code value}; the closing quote's index, or -1. */
+    private static int readQuotedLiteral(String part, int start, StringBuilder value) {
+        int i = start;
         while (i < part.length()) {
             char c = part.charAt(i);
             if (c != '\'') {
@@ -1604,9 +1692,35 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 i += 2;
                 continue;
             }
-            return value.toString();
+            return i;
         }
-        return "";
+        return -1;
+    }
+
+    private static int skipSpaces(String part, int start) {
+        int i = start;
+        while (i < part.length() && part.charAt(i) == ' ') {
+            i++;
+        }
+        return i;
+    }
+
+    /**
+     * The path of a {@code $batch} operation's request target, without its query, percent-decoded once with path
+     * semantics ({@code +} stays a plus), as the routing filter decodes a standalone request's path. SDKs encode the
+     * keys in the target (a space as {@code %20}, a percent sign as {@code %25}), so the operation, its access check
+     * and its rollback snapshot read the keys the entity was stored under. A target with a malformed escape is kept
+     * as sent.
+     */
+    static String batchTargetPath(String target) {
+        int query = target.indexOf('?');
+        String path = query < 0 ? target : target.substring(0, query);
+        try {
+            return URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            LOGGER.debugv("Keeping the $batch target {0} undecoded: {1}", path, e.getMessage());
+            return path;
+        }
     }
 
     private static String nsKey(String accountName, String tableName) {

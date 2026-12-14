@@ -704,8 +704,9 @@ public class StorageAccountArmService
      * account and serve its stored public level to anonymous callers under a later account.
      */
     private synchronized Response delete(ArmResourceId id) {
-        // Keys are held by account name, so only a delete that found the account in this scope drops them.
-        accounts.delete(id).ifPresent(stored -> {
+        // Keys are held by account name, so only a delete that found the account in this scope drops them. The record
+        // goes last: a sweep that throws leaves it in place, so a retried delete finds the account and sweeps again.
+        accounts.get(id).ifPresent(stored -> {
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
@@ -715,6 +716,7 @@ public class StorageAccountArmService
             blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
         });
+        accounts.delete(id);
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();

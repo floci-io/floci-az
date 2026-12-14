@@ -139,9 +139,15 @@ API; an account SAS with only `srt=s` gets `403 AuthorizationResourceTypeMismatc
 
 A `$batch` is checked once with its own credential. Under a SAS each operation in the change set also needs its
 permission, and under a service SAS its table and its keys in range too; a refused operation fails the change set
-as any failed operation does, with nothing applied. The keys checked are the ones the operation acts on: the path
-keys of a delete, the body keys of an insert, and for an update or merge the body keys when the body names both,
-else the path keys.
+as any failed operation does, with nothing applied. The keys checked are the ones the operation acts on: the body
+keys of an insert, and the path keys of a delete, update or merge, whatever keys the body names, as described
+above. Each operation's request target is percent-decoded once, as the path of a request outside a batch is, and
+its parentheses are read as an OData key tuple: each key literal runs to its closing quote, with a doubled quote
+read as one, so a key may hold a comma, a quote or text such as `RowKey=`. An update, merge or delete in a
+`$batch` never falls back to the body's keys (live probe, 2026-12-14): one whose target has no key tuple
+(`/table` or `/table()`) gets `405 MethodNotAllowed`, and one whose tuple does not name both keys gets
+`400 InvalidInput` ("The number of keys specified in the URI does not match number of key properties for the
+resource '{account}.{table}'."). Either fails the change set, with nothing applied. A batch insert is a `POST`.
 
 A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain HTTP with
 `403 AuthorizationProtocolMismatch`; a request that a TLS-terminating proxy forwards with `X-Forwarded-Proto: https`

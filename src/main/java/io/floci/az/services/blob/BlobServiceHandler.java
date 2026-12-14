@@ -13,6 +13,7 @@ import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
+import io.floci.az.core.XmlParser;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
@@ -110,13 +111,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /** The message of a From URL copy whose {@code x-ms-copy-source-authorization} is malformed, as Azure words it. */
     private static final String COPY_SOURCE_MALFORMED_MESSAGE = "Authentication information is not given in the "
             + "correct format. Check the value of Authorization header.";
-    /**
-     * The message of a From URL copy whose {@code x-ms-copy-source-authorization} names a scheme other than
-     * {@code Bearer}, as Azure words it (live probe, 2026-12-13).
-     */
+    /** The header a From URL copy carries the source's own credential in. */
     private static final String COPY_SOURCE_AUTHORIZATION_HEADER = "x-ms-copy-source-authorization";
     /** The first service version that reports a refused copy source's status and error code. */
     private static final String COPY_SOURCE_DETAILS_VERSION = "2024-02-04";
+    /**
+     * The message of a {@code 403} From URL copy whose {@code x-ms-copy-source-authorization} names a scheme other
+     * than {@code Bearer}, as Azure words it for a source without a SAS (live probe, 2026-12-13); a source with a SAS
+     * reuses it for the same refusal. It is also the message of a source SAS that is out of its time window or not
+     * signed by an account key (live probe, 2026-12-14), and of an asynchronous Copy Blob source it cannot read.
+     */
     private static final String COPY_SOURCE_UNVERIFIABLE_MESSAGE = "Server failed to authenticate the request. "
             + "Make sure the value of Authorization header is formed correctly including the signature.";
     /** Container record metadata: the stored access policies, as the {@code SignedIdentifiers} document. */
@@ -1328,7 +1332,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                         .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
-            CopySourceRead read = readCopySource(request);
+            CopySourceRead read = readCopySource(request, false);
             if (read.failure() != null) {
                 return read.failure();
             }
@@ -1434,7 +1438,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         CopySource copySource = parsedSource.get();
         boolean fromUrl = "true".equalsIgnoreCase(request.headers().getHeaderString("x-ms-requires-sync"));
-        Response sourceAccess = authorizeCopySource(request, copySource, fromUrl);
+        // Copy Blob From URL copies past an HTTPS-only source SAS on an http source (live probe 2026-12-14);
+        // asynchronous Copy Blob was not probed and keeps the check.
+        Response sourceAccess = authorizeCopySource(request, copySource, fromUrl, !fromUrl);
         if (sourceAccess != null) {
             return sourceAccess;
         }
@@ -1555,15 +1561,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@code CannotVerifyCopySource} with the status the read got, a failed source condition is
      * {@code 412 SourceConditionNotMet}. Under {@code strict-storage-access} a private source named with no source
      * credential is Azure's {@code 401}, not Azurite's 403 ({@link #authorizeFromUrlCopySourceWithoutSas}).
+     *
+     * @param checksSourceProtocol whether the source SAS's {@code spr} must admit the source's scheme: true for Put
+     *                             Block From URL only ({@link #copySourceProtocolRefused})
      */
-    private CopySourceRead readCopySource(AzureRequest request) {
+    private CopySourceRead readCopySource(AzureRequest request, boolean checksSourceProtocol) {
         Optional<CopySource> parsedSource =
                 CopySource.parse(request.headers().getHeaderString("x-ms-copy-source"));
         if (parsedSource.isEmpty()) {
             return CopySourceRead.failed(invalidHeaderValue());
         }
         CopySource copySource = parsedSource.get();
-        Response sourceAccess = authorizeCopySource(request, copySource, true);
+        Response sourceAccess = authorizeCopySource(request, copySource, true, checksSourceProtocol);
         if (sourceAccess != null) {
             return CopySourceRead.failed(sourceAccess);
         }
@@ -1663,23 +1672,34 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@link #authorizeCopySourceWithoutSas}.
      *
      * A From URL source whose SAS passes can still be refused for its {@code x-ms-copy-source-authorization}
-     * ({@link #sasCopySourceAuthorizationRefusal}).
+     * ({@link #sasCopySourceAuthorizationRefusal}). A From URL source whose SAS fails is answered with the source
+     * read's own status, error code and message ({@link #sasCopySourceRefused}).
      *
      * @param fromUrl whether the operation is one of the From URL family, which reads a private source only with
      *                the source's own credential in {@code x-ms-copy-source-authorization}; asynchronous Copy Blob
      *                takes no such header and reads a same-account source with the destination's credential
+     * @param checksSourceProtocol whether the operation refuses a source SAS whose {@code spr} does not admit the
+     *                             scheme the source is read over: Put Block From URL and asynchronous Copy Blob
+     *                             ({@link #copySourceProtocolRefused})
      */
-    private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl) {
+    private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl,
+                                         boolean checksSourceProtocol) {
         Map<String, String> query = source.singleQuery();
         Optional<StorageSasToken> token = StorageSasToken.from(query);
         if (token.isEmpty()) {
             return authorizeCopySourceWithoutSas(request, source, fromUrl);
         }
         if (!token.get().isValidAt(Instant.now())) {
-            return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+            return sasCopySourceRefused(request, fromUrl, Response.Status.FORBIDDEN.getStatusCode(),
+                    "AuthenticationFailed", COPY_SOURCE_UNVERIFIABLE_MESSAGE);
         }
-        if (copySourceProtocolRefused(request, source, token.get())) {
-            return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+        if (copySourceProtocolUnpermitted(token.get())) {
+            return sasCopySourceRefused(request, fromUrl, Response.Status.FORBIDDEN.getStatusCode(),
+                    "AuthenticationFailed", COPY_SOURCE_UNVERIFIABLE_MESSAGE);
+        }
+        if (copySourceProtocolRefused(request, source, token.get(), checksSourceProtocol)) {
+            StorageAccessRefusal refusal = StorageAccessRefusal.mismatch("AuthorizationProtocolMismatch", "protocol");
+            return sasCopySourceRefused(request, fromUrl, refusal.status(), refusal.code(), refusal.message());
         }
         String path = source.container() + "/" + source.blob();
         AzureRequest sourceRead = new AzureRequest("GET", source.account(), request.serviceType(), path,
@@ -1689,9 +1709,45 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Optional<Response> denied =
                 sasAuthorization.authorizeRead(sourceRead, source.container(), source.blob(), token.get());
         if (denied.isPresent()) {
-            return cannotVerifyCopySourceSas(denied.get().getStatus());
+            return sasCopySourceRefused(request, fromUrl, denied.get().getStatus(),
+                    denied.get().getHeaderString("x-ms-error-code"), sourceErrorMessage(denied.get()));
         }
         return sasCopySourceAuthorizationRefusal(request, fromUrl);
+    }
+
+    /**
+     * A copy source whose SAS the source refused. A live probe on 2026-12-14 (Put Blob From URL, Put Block From URL
+     * and Copy Blob From URL, a block blob source with a blob service SAS) answered each refusal with
+     * {@code 403 CannotVerifyCopySource} carrying the message the source read got, at every version, and from
+     * 2024-02-04 on the source's status and error code as {@link #copySourceRefused} writes them: an expired or
+     * not-yet-valid SAS and a bad signature {@code AuthenticationFailed} with the Shared Key signature message, a SAS
+     * without {@code r} {@code AuthorizationPermissionMismatch} with "This request is not authorized to perform this
+     * operation using this permission.", and an HTTPS-only SAS on an {@code http} source (Put Block From URL only)
+     * {@code AuthorizationProtocolMismatch}. Those are the codes and messages a direct read with the same SAS gets.
+     * Asynchronous Copy Blob was not probed and keeps the Shared Key signature message with no source details.
+     */
+    private static Response sasCopySourceRefused(AzureRequest request, boolean fromUrl, int status,
+                                                 String sourceErrorCode, String message) {
+        if (!fromUrl) {
+            return cannotVerifyCopySourceSas(status);
+        }
+        return copySourceRefused(request, status, sourceErrorCode, message);
+    }
+
+    /**
+     * The first line of a refused source read's {@code Message}: the source's own message without the
+     * {@code RequestId} and {@code Time} lines Azure appends, as {@code CopySourceErrorMessage} carries it.
+     */
+    private static String sourceErrorMessage(Response denied) {
+        if (!(denied.getEntity() instanceof String xml)) {
+            return COPY_SOURCE_UNVERIFIABLE_MESSAGE;
+        }
+        String message = XmlParser.extractFirst(xml, "Message", COPY_SOURCE_UNVERIFIABLE_MESSAGE);
+        int lineEnd = message.indexOf('\n');
+        if (lineEnd < 0) {
+            return message;
+        }
+        return message.substring(0, lineEnd);
     }
 
     /**
@@ -1708,7 +1764,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * </ul>
      * An empty or blank header counts as absent and the SAS copies. The messages were not captured; these are the
      * ones the same answers carry without a SAS. The check runs after the SAS's own checks, so a SAS that fails them
-     * keeps its {@code 403} whatever the header holds; that combination was not probed.
+     * gets that refusal ({@link #sasCopySourceRefused}, live probe 2026-12-14 without the header) whatever the header
+     * holds; a failing SAS together with the header was not probed.
      */
     private Response sasCopySourceAuthorizationRefusal(AzureRequest request, boolean fromUrl) {
         if (!fromUrl) {
@@ -1741,10 +1798,30 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * With {@code strict-storage-access}, whether the source's SAS was signed for a protocol ({@code spr}) the source
-     * is not read over: Azure reads the source itself, so an HTTPS-only SAS on an {@code http://} source fails.
+     * With {@code strict-storage-access}, whether the source's SAS carries an {@code spr} Learn does not permit, such
+     * as {@code http}. A direct read with such a SAS is {@code 403 AuthenticationFailed} (live probe of the Queue
+     * service, 2026-12-13), and every copy source refusal the 2026-12-14 probe covered mirrored the direct read, so
+     * every copy operation refuses it that way; the copy case itself was not probed.
      */
-    private boolean copySourceProtocolRefused(AzureRequest request, CopySource source, StorageSasToken token) {
+    private boolean copySourceProtocolUnpermitted(StorageSasToken token) {
+        if (!config.strictStorageAccess()) {
+            return false;
+        }
+        return !token.hasPermittedProtocol();
+    }
+
+    /**
+     * With {@code strict-storage-access}, whether the source's SAS was signed for a protocol ({@code spr}) the source
+     * is not read over. A live probe on 2026-12-14 with an HTTPS-only SAS on an {@code http://} source refused only
+     * Put Block From URL ({@code 403}, source error code {@code AuthorizationProtocolMismatch}); Put Blob From URL and
+     * Copy Blob From URL copied, at 2023-11-03 and 2025-11-05 alike. Asynchronous Copy Blob was not probed and keeps
+     * the check.
+     */
+    private boolean copySourceProtocolRefused(AzureRequest request, CopySource source, StorageSasToken token,
+                                              boolean checksSourceProtocol) {
+        if (!checksSourceProtocol) {
+            return false;
+        }
         if (!config.strictStorageAccess()) {
             return false;
         }
@@ -1921,8 +1998,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {
-        return cannotVerifyCopySource(status, "Server failed to authenticate the request. Make sure the value of "
-                + "Authorization header is formed correctly including the signature.");
+        return cannotVerifyCopySource(status, COPY_SOURCE_UNVERIFIABLE_MESSAGE);
     }
 
     // ── ADLS Gen2 filesystem/path compatibility for Hadoop ABFS 3.3.4 ───────
@@ -4626,7 +4702,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                         .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
-            CopySourceRead read = readCopySource(request);
+            CopySourceRead read = readCopySource(request, true);
             if (read.failure() != null) {
                 return read.failure();
             }

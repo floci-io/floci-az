@@ -156,7 +156,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `x-ms-copy-source-tag-option: COPY` keeps the source's.
   A SAS on the source URL is checked as a read of the source, as Azurite checks it, and a failed check
   is `CannotVerifyCopySource` with the status the read got; a SAS outside its start and expiry times
-  (`st`, `se`) is `403 CannotVerifyCopySource`. The `x-ms-source-if-match`,
+  (`st`, `se`) is `403 CannotVerifyCopySource`. For Copy Blob From URL the answer carries the source's
+  message and, from `x-ms-version` 2024-02-04, its status and error code (see Access checks below);
+  asynchronous Copy Blob keeps the Shared Key signature message with no source details. The `x-ms-source-if-match`,
   `-if-none-match`, `-if-modified-since` and `-if-unmodified-since` conditions are checked against the
   source (`412 SourceConditionNotMet`). Both answer `202` with `x-ms-copy-status: success`
 - **Put Blob From URL and Put Block From URL**: `PUT` with `x-ms-copy-source` and
@@ -358,7 +360,13 @@ a request a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` count
 or `https,http` (the default), the only values Learn permits; any other value, `http` included, gets
 `403 AuthenticationFailed` (live probe of the Queue service, 2026-12-13). The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
 request's scheme) and a copy source's SAS (`403 CannotVerifyCopySource`; the scheme of the source URL, or of the
-copy request when the source is a path). A Blob Batch sub-request has the batch's scheme, and an
+copy request when the source is a path) for Put Block From URL and asynchronous Copy Blob. A live probe on
+2026-12-14, with source and destination in the same account (containers `src` and `dst`, one northeurope
+account, so a cross-account copy was not probed), refused Put Block From URL with `403 CannotVerifyCopySource` and source error code
+`AuthorizationProtocolMismatch`, while Put Blob From URL and Copy Blob From URL copied from an `http://` source
+with an HTTPS-only SAS. Asynchronous Copy Blob was not probed and keeps the check. A copy source SAS whose `spr` is
+not a permitted value is refused by every copy operation with source error code `AuthenticationFailed`, as a
+direct read is (the copy case was not probed). A Blob Batch sub-request has the batch's scheme, and an
 `X-Forwarded-Proto` inside a sub-request is not read.
 
 A Blob Batch parent request with a SAS needs Write (`w`), as Learn's Blob Batch page lists it: a service or user
@@ -451,7 +459,18 @@ whatever the header holds (live probe, 2026-12-13): `Bearer` with a token, a val
 "Authentication information is not given in the correct format" message; `Bearer` with no token and `SharedKey`
 get `400` with no source error code; any other scheme gets `403` with none. An empty or blank header is ignored
 and the SAS copies. The messages of the last two were not captured, so floci-az sends the ones the same answers
-carry without a SAS. A SAS that fails its own checks keeps its `403` whatever the header holds (not probed). The copy-source status and error code, in the headers and as the
+carry without a SAS. A source SAS that fails its own checks gets that refusal whatever the header holds (a
+failing SAS together with the header was not probed). A live probe on 2026-12-14 (Put Blob From URL, Put Block
+From URL and Copy Blob From URL, a block blob source with a blob service SAS, source and destination in two
+containers of one northeurope account; a cross-account copy was not probed) answered each source SAS refusal with
+`403 CannotVerifyCopySource` and the message the source read got, at every version, and from 2024-02-04 on with
+source status `403` and the source's error code, the same code and message a direct read with that SAS gets: an
+expired SAS, one not yet valid (`st` in the future) and one with a bad signature get `AuthenticationFailed` and the
+"Server failed to authenticate the request" signature message; a SAS without Read (`r`) gets
+`AuthorizationPermissionMismatch` and "This request is not authorized to perform this operation using this
+permission."; an HTTPS-only SAS on an `http://` source gets `AuthorizationProtocolMismatch` and the protocol message,
+on Put Block From URL only. Asynchronous Copy Blob was not probed and keeps `403 CannotVerifyCopySource` with the
+signature message and no source details. The copy-source status and error code, in the headers and as the
 `CopySourceStatusCode`, `CopySourceErrorCode` and `CopySourceErrorMessage` elements, are sent from `x-ms-version`
 2024-02-04 on, as Learn's [Copy API error response](https://learn.microsoft.com/en-us/rest/api/storageservices/status-and-error-codes2)
 section dates them; a live probe against Azure on 2026-12-13 left them out at 2023-11-03, 2021-08-06 and

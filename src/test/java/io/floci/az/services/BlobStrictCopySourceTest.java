@@ -18,8 +18,10 @@ import java.util.TreeMap;
 
 import static io.floci.az.testing.StorageSigning.ACCOUNT;
 import static io.floci.az.testing.StorageSigning.DEV_KEY;
+import static io.floci.az.testing.StorageSigning.OTHER_KEY;
 import static io.floci.az.testing.StorageSigning.accountSas;
 import static io.floci.az.testing.StorageSigning.hmac;
+import static io.floci.az.testing.StorageSigning.inSeconds;
 import static io.floci.az.testing.StorageSigning.now;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
@@ -43,6 +45,12 @@ class BlobStrictCopySourceTest {
     private static final String ARM_ACCOUNT = "/subscriptions/sub-strict/resourceGroups/rg-strict"
             + "/providers/Microsoft.Storage/storageAccounts/" + ACCOUNT;
     private static final String ARM_API = "?api-version=2023-01-01";
+    private static final String UNVERIFIABLE_MESSAGE = "Server failed to authenticate the request. Make sure the "
+            + "value of Authorization header is formed correctly including the signature.";
+    private static final String PERMISSION_MESSAGE =
+            "This request is not authorized to perform this operation using this permission.";
+    private static final String PROTOCOL_MESSAGE =
+            "This request is not authorized to perform this operation using this protocol.";
 
     @BeforeEach
     void reset() {
@@ -283,22 +291,59 @@ class BlobStrictCopySourceTest {
     }
 
     /**
-     * Azure reads a copy source itself, over the scheme of the source URL, so a source SAS signed for HTTPS only fails
-     * on an {@code http://} source URL.
+     * A live probe on 2026-12-14 with a source SAS signed for HTTPS only on an {@code http://} source URL refused Put
+     * Block From URL with 403 and source error code {@code AuthorizationProtocolMismatch}, and the source's protocol
+     * message at every version. An {@code https://} source URL stages the block.
      */
     @Test
-    void aCopySourceSasForHttpsOnlyNeedsAnHttpsSourceUrl() {
+    void putBlockFromUrlRefusesAnHttpsOnlySourceSasOnAnHttpSourceUrl() {
         Map<String, String> destination = accountSas("b", "o", "cw").query();
         String httpsOnly = queryString(accountSas("b", "o", "r").protocol("https").query());
         String path = "/" + ACCOUNT + "/cs-src/a.txt";
 
-        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
-                .header("x-ms-copy-source", "http://localhost" + path + "?" + httpsOnly)
-                .put("/" + ACCOUNT + "/cs-dst/over-http.txt").then().statusCode(403)
-                .body(containsString("CannotVerifyCopySource"));
-        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob")
-                .header("x-ms-copy-source", "https://localhost" + path + "?" + httpsOnly)
-                .put("/" + ACCOUNT + "/cs-dst/over-https.txt").then().statusCode(201);
+        ValidatableResponse refused = putBlockFromUrl(destination, "http://localhost" + path + "?" + httpsOnly,
+                "2025-11-05");
+        assertSourceRefused(refused, 403, "AuthorizationProtocolMismatch");
+        assertSourceMessage(refused, PROTOCOL_MESSAGE);
+        assertLegacySourceRefusal(putBlockFromUrl(destination, "http://localhost" + path + "?" + httpsOnly,
+                "2023-11-03"), PROTOCOL_MESSAGE);
+        putBlockFromUrl(destination, "https://localhost" + path + "?" + httpsOnly, "2025-11-05").statusCode(201);
+    }
+
+    /**
+     * The same live probe copied with an HTTPS-only source SAS on an {@code http://} source URL for Put Blob From URL
+     * (201) and Copy Blob From URL (202), at 2023-11-03 and 2025-11-05 alike: only Put Block From URL checks it.
+     */
+    @Test
+    void putBlobFromUrlAndCopyBlobFromUrlCopyWithAnHttpsOnlySourceSasOnAnHttpSourceUrl() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String source = "http://localhost/" + ACCOUNT + "/cs-src/a.txt?"
+                + queryString(accountSas("b", "o", "r").protocol("https").query());
+
+        for (String version : List.of("2023-11-03", "2025-11-05")) {
+            given().queryParams(destination).header("x-ms-version", version).header("x-ms-blob-type", "BlockBlob")
+                    .header("x-ms-copy-source", source)
+                    .put("/" + ACCOUNT + "/cs-dst/put-blob-" + version + ".txt").then().statusCode(201);
+            given().queryParams(destination).header("x-ms-version", version).header("x-ms-requires-sync", "true")
+                    .header("x-ms-copy-source", source)
+                    .put("/" + ACCOUNT + "/cs-dst/sync-" + version + ".txt").then().statusCode(202);
+        }
+    }
+
+    /**
+     * An {@code spr} Learn does not permit, such as {@code http}, makes a direct read {@code 403 AuthenticationFailed}
+     * (live probe of the Queue service, 2026-12-13). The copy case was not probed; every From URL operation refuses it
+     * as it refuses the other source SAS that cannot be verified.
+     */
+    @Test
+    void aSourceSasWithAnUnpermittedProtocolReportsAuthenticationFailedFromTheSource() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String source = sasSource(accountSas("b", "o", "r").protocol("http").query());
+
+        for (ValidatableResponse response : fromUrlOperations(destination, source, "2025-11-05")) {
+            assertSourceRefused(response, 403, "AuthenticationFailed");
+            assertSourceMessage(response, UNVERIFIABLE_MESSAGE);
+        }
     }
 
     /** A copy source given as a path is read over the copy request's own scheme. */
@@ -308,12 +353,95 @@ class BlobStrictCopySourceTest {
         String source = "/" + ACCOUNT + "/cs-src/a.txt?"
                 + queryString(accountSas("b", "o", "r").protocol("https").query());
 
-        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
-                .put("/" + ACCOUNT + "/cs-dst/relative-http.txt").then().statusCode(403)
-                .body(containsString("CannotVerifyCopySource"));
-        given().queryParams(destination).header("x-ms-blob-type", "BlockBlob").header("X-Forwarded-Proto", "https")
-                .header("x-ms-copy-source", source)
+        assertSourceRefused(putBlockFromUrl(destination, source, "2025-11-05"), 403, "AuthorizationProtocolMismatch");
+        given().queryParams(destination).queryParam("comp", "block").queryParam("blockid", BLOCK_ID)
+                .header("X-Forwarded-Proto", "https").header("x-ms-copy-source", source)
                 .put("/" + ACCOUNT + "/cs-dst/relative-https.txt").then().statusCode(201);
+    }
+
+    /**
+     * A live probe on 2026-12-14 answered a source SAS that is expired, not yet valid or signed by no account key
+     * with 403 {@code CannotVerifyCopySource}, the Shared Key signature message, and from 2024-02-04 source status 403
+     * and source error code {@code AuthenticationFailed}, on Put Blob From URL, Put Block From URL and Copy Blob From
+     * URL alike.
+     */
+    @Test
+    void aSourceSasThatCannotBeVerifiedReportsAuthenticationFailedFromTheSource() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        List<String> sources = List.of(
+                sasSource(accountSas("b", "o", "r").start(inSeconds(-7200)).expiry(inSeconds(-3600)).query()),
+                sasSource(accountSas("b", "o", "r").start(inSeconds(3600)).expiry(inSeconds(7200)).query()),
+                sasSource(accountSas("b", "o", "r").query(OTHER_KEY)));
+
+        for (String source : sources) {
+            for (ValidatableResponse response : fromUrlOperations(destination, source, "2025-11-05")) {
+                assertSourceRefused(response, 403, "AuthenticationFailed");
+                assertSourceMessage(response, UNVERIFIABLE_MESSAGE);
+            }
+            for (ValidatableResponse response : fromUrlOperations(destination, source, "2023-11-03")) {
+                assertLegacySourceRefusal(response, UNVERIFIABLE_MESSAGE);
+            }
+        }
+    }
+
+    /**
+     * A live probe on 2026-12-14 answered a source SAS without Read ({@code r}) with 403 {@code CannotVerifyCopySource}
+     * and the source's permission message at both 2023-11-03 and 2025-11-05, not the Shared Key signature message,
+     * and at 2025-11-05 with source status 403 and source error code {@code AuthorizationPermissionMismatch}.
+     */
+    @Test
+    void aSourceSasWithoutReadReportsThePermissionMismatchFromTheSource() {
+        Map<String, String> destination = accountSas("b", "o", "cw").query();
+        String source = sasSource(accountSas("b", "o", "w").query());
+
+        for (ValidatableResponse response : fromUrlOperations(destination, source, "2025-11-05")) {
+            assertSourceRefused(response, 403, "AuthorizationPermissionMismatch");
+            assertSourceMessage(response, PERMISSION_MESSAGE);
+        }
+        for (ValidatableResponse response : fromUrlOperations(destination, source, "2023-11-03")) {
+            assertLegacySourceRefusal(response, PERMISSION_MESSAGE);
+        }
+    }
+
+    private static String sasSource(Map<String, String> sas) {
+        return SOURCE + "?" + queryString(sas);
+    }
+
+    /** Put Blob From URL, Put Block From URL and Copy Blob From URL of {@code source} at {@code version}. */
+    private static List<ValidatableResponse> fromUrlOperations(Map<String, String> destination, String source,
+                                                               String version) {
+        return List.of(
+                given().queryParams(destination).header("x-ms-version", version).header("x-ms-blob-type", "BlockBlob")
+                        .header("x-ms-copy-source", source).put("/" + ACCOUNT + "/cs-dst/put-blob.txt").then(),
+                putBlockFromUrl(destination, source, version),
+                given().queryParams(destination).header("x-ms-version", version).header("x-ms-requires-sync", "true")
+                        .header("x-ms-copy-source", source).put("/" + ACCOUNT + "/cs-dst/sync.txt").then());
+    }
+
+    private static ValidatableResponse putBlockFromUrl(Map<String, String> destination, String source,
+                                                       String version) {
+        return given().queryParams(destination).queryParam("comp", "block").queryParam("blockid", BLOCK_ID)
+                .header("x-ms-version", version).header("x-ms-copy-source", source)
+                .put("/" + ACCOUNT + "/cs-dst/put-block.txt").then();
+    }
+
+    /** The source's message, as both the error's {@code Message} and its {@code CopySourceErrorMessage}. */
+    private static void assertSourceMessage(ValidatableResponse response, String message) {
+        response.body(containsString("<Message>" + message))
+                .body(containsString("<CopySourceErrorMessage>" + message + "</CopySourceErrorMessage>"));
+    }
+
+    /** A refused source SAS before 2024-02-04: 403, the source's message, and no copy-source details. */
+    private static void assertLegacySourceRefusal(ValidatableResponse response, String message) {
+        response.statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .header("x-ms-copy-source-status-code", nullValue())
+                .header("x-ms-copy-source-error-code", nullValue())
+                .body(containsString("<Code>CannotVerifyCopySource</Code>"))
+                .body(containsString("<Message>" + message))
+                .body(not(containsString("<CopySourceStatusCode>")))
+                .body(not(containsString("<CopySourceErrorCode>")))
+                .body(not(containsString("<CopySourceErrorMessage>")));
     }
 
     @Test

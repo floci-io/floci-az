@@ -553,8 +553,15 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
             // Keys sort in send order; the counter orders messages sent in the same millisecond.
             String key = String.format("%013d-%012d-%s", System.currentTimeMillis(), SEND_SEQUENCE.incrementAndGet(), messageId);
-            store.put(objKey(request.accountName(), queueName, key),
-                    new StoredObject(key, msgReq.MessageText().getBytes(), metadata, Instant.now(), messageId));
+            // A queue deleted while the body was read has had its messages swept already; removeQueue drops the
+            // record before it sweeps under this lock, so a recheck here cannot write a message the sweep missed.
+            synchronized (messageLock(request.accountName(), queueName)) {
+                if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
+                    return queueNotFound();
+                }
+                store.put(objKey(request.accountName(), queueName, key),
+                        new StoredObject(key, msgReq.MessageText().getBytes(), metadata, Instant.now(), messageId));
+            }
 
             QueueModels.QueueMessageItem item = new QueueModels.QueueMessageItem(
                     messageId, insertionTime, expirationTime, popReceipt,
