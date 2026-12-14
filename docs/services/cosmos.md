@@ -20,7 +20,7 @@ Compatible with the `azure-cosmos` SDK (Java, Python, JavaScript, .NET).
   - Named parameters (`@param`), including array values in `ARRAY_CONTAINS(@values, c.field)`;
     both membership arguments may be expressions, and `NOT ARRAY_CONTAINS(...)` excludes matches
 - **System properties**: `_rid`, `_self`, `_etag`, `_ts`, `_attachments` auto-generated on every write
-- **Partition keys**: resolved from `x-ms-documentdb-partitionkey` header or extracted from document body using the container's configured path
+- **Partition keys**: an item is identified by its id and its whole partition key (every path of a hierarchical key), read from the document at the container's configured paths; the `x-ms-documentdb-partitionkey` header must agree with it
 
 Queries with `x-ms-documentdb-partitionkey` (including .NET `QueryRequestOptions.PartitionKey`)
 are scoped to the configured logical partition before SQL filtering, aggregation, ordering and
@@ -214,6 +214,25 @@ so code that would break in production fails locally too.
 | `GET` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Get a document |
 | `PUT` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Replace a document |
 | `DELETE` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Delete a document |
+
+#### Items and partition keys
+
+An item is its id and its whole partition key, as in Azure
+([Hierarchical partition keys](https://learn.microsoft.com/en-us/azure/cosmos-db/hierarchical-partition-keys)):
+the same id under `["t","d1"]` and `["t","d2"]` is two items, and a read, replace, delete or patch sent with one
+partition key never reaches the item of the other. Partition key values keep their JSON type, with numbers compared
+by value: `"1"` and `1` are different partitions, `1` and `1.0` the same one, and the empty string, `null` and
+undefined (`{}`, or a document without the path) are three different partitions. A partition key value must be a
+string, number, boolean or `null`; an object or array at a partition key path is refused with `400`.
+
+A transactional batch works in the one logical partition its `x-ms-documentdb-partitionkey` header names, and is
+refused with `400` without that header (the SDKs always send it), unless the container's definition names no
+partition key path.
+
+Items that older floci-az versions stored under the `persistent`, `hybrid` or `wal` storage modes were kept under a
+key made of the first partition key value alone. They are still read, and the first write to one (create, upsert,
+replace, patch, or a write or delete in a batch) moves it to its key. An item of another partition that shared its
+old key is left as it is. Items the old keys had already overwritten cannot be brought back.
 
 #### Request bodies that do not parse
 

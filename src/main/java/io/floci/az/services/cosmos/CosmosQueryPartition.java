@@ -7,6 +7,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -61,25 +63,53 @@ final class CosmosQueryPartition {
         return values.toString();
     }
 
+    /**
+     * The partition segment of an item's storage key: every value of {@code header}, typed, with numbers by value,
+     * so it tells apart exactly the partitions {@link #parse} tells apart: {@code "1"} and {@code 1}, {@code null},
+     * {@code ""} and undefined ({@code {}}) are different partitions, {@code 1} and {@code 1.0} the same one. It
+     * starts with {@code '~'}, which the segments stored before it (base64url, or {@code "_"}) never contain.
+     *
+     * @throws IllegalArgumentException as {@link #parse} does for an invalid header
+     */
+    static String storageSegment(String header, Map<String, Object> container) {
+        StringBuilder canonical = new StringBuilder();
+        for (JsonNode value : values(header, container)) {
+            String tagged;
+            if (value.isObject()) {
+                tagged = "u";
+            } else if (value.isNull()) {
+                tagged = "z";
+            } else if (value.isBoolean()) {
+                tagged = value.booleanValue() ? "t" : "f";
+            } else if (value.isNumber()) {
+                tagged = "n" + value.decimalValue().stripTrailingZeros();
+            } else {
+                tagged = "s" + value.asString();
+            }
+            // Each value is a JSON string in a JSON array, so no value can run into the next.
+            canonical.append(canonical.isEmpty() ? "[" : ",").append(MAPPER.writeValueAsString(tagged));
+        }
+        canonical.append(']');
+        return "~" + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(canonical.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The first value of {@code header}, as {@link #parse} reads it, for finding items stored under a key built
+     * from that value alone.
+     *
+     * @throws IllegalArgumentException as {@link #parse} does for an invalid header
+     */
+    static JsonNode firstValue(String header, Map<String, Object> container) {
+        return values(header, container).get(0);
+    }
+
     static Predicate<Map<String, Object>> parse(String header, Map<String, Object> container) {
         if (header == null) {
             return document -> true;
         }
-        final JsonNode values;
-        try {
-            values = MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(header);
-        } catch (JacksonException e) {
-            throw new IllegalArgumentException("Invalid x-ms-documentdb-partitionkey JSON", e);
-        }
+        JsonNode values = values(header, container);
         JsonNode paths = MAPPER.valueToTree(container).path("partitionKey").path("paths");
-        if (values == null || !values.isArray() || values.isEmpty() || values.size() != paths.size()) {
-            throw new IllegalArgumentException("Partition key must contain one value for each configured path");
-        }
-        for (JsonNode value : values) {
-            if (!(value.isValueNode() || (value.isObject() && value.isEmpty()))) {
-                throw new IllegalArgumentException("Invalid partition key value");
-            }
-        }
         List<String> pointers = MAPPER.convertValue(paths,
                 MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
         return document -> {
@@ -101,5 +131,28 @@ final class CosmosQueryPartition {
             }
             return true;
         };
+    }
+
+    /** The values of {@code header}: one scalar or {@code {}} for each of the container's paths. */
+    private static JsonNode values(String header, Map<String, Object> container) {
+        if (header == null) {
+            throw new IllegalArgumentException("Partition key must contain one value for each configured path");
+        }
+        final JsonNode values;
+        try {
+            values = MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(header);
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException("Invalid x-ms-documentdb-partitionkey JSON", e);
+        }
+        JsonNode paths = MAPPER.valueToTree(container).path("partitionKey").path("paths");
+        if (values == null || !values.isArray() || values.isEmpty() || values.size() != paths.size()) {
+            throw new IllegalArgumentException("Partition key must contain one value for each configured path");
+        }
+        for (JsonNode value : values) {
+            if (!(value.isValueNode() || (value.isObject() && value.isEmpty()))) {
+                throw new IllegalArgumentException("Invalid partition key value");
+            }
+        }
+        return values;
     }
 }
