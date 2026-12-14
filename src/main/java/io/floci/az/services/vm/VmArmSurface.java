@@ -34,7 +34,8 @@ public class VmArmSurface implements ArmSurfaceProvider {
         new ArmSurface(NAMESPACE, ArmLane.FILTER, List.of(
             ArmResourceType.resourceGroup(NAMESPACE, "virtualMachines", LocationPolicy.REQUIRED)
                 .withName(VM_NAME),
-            ArmResourceType.child(NAMESPACE, "virtualMachines/extensions"))));
+            ArmResourceType.child(NAMESPACE, "virtualMachines/extensions"),
+            ArmResourceType.resourceGroup(NAMESPACE, "disks", LocationPolicy.REQUIRED))));
 
     @Override
     public List<ArmSurface> armSurfaces() {

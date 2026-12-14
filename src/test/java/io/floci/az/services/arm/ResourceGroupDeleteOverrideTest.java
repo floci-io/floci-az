@@ -9,12 +9,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * {@code parity-overrides.resource-group-delete} alone: {@code DELETE} is the long-running cascade and the
@@ -108,6 +111,70 @@ class ResourceGroupDeleteOverrideTest {
                 + "/providers/Microsoft.ApiManagement/locations/eastus/deletedservices/soft-apim-cascade" + apimApi)
             .then().statusCode(200)
             .body("properties.serviceId", equalTo(apim));
+    }
+
+    /**
+     * A disk sorts before the VM that holds it and answers 409 while attached, so the cascade must come back to it
+     * once the VM is gone. The generic listing shows the disk, which is outside the default one.
+     */
+    @Test
+    void theCascadeDeletesAVmAndTheDiskAttachedToIt() {
+        String diskApi = "?api-version=2023-04-02";
+        String disk = group("rg-disk") + "/providers/Microsoft.Compute/disks/data1";
+        String vm = group("rg-disk") + "/providers/Microsoft.Compute/virtualMachines/vm1";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-disk") + API).then().statusCode(201);
+        json("{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Empty\"},"
+                + "\"diskSizeGB\":4}}")
+            .when().put(disk + diskApi).then().statusCode(200);
+        json("{\"location\":\"eastus\",\"properties\":{\"storageProfile\":{\"dataDisks\":[{\"name\":\"data1\","
+                + "\"lun\":0,\"createOption\":\"Attach\",\"managedDisk\":{\"id\":\"" + disk + "\"}}]}}}")
+            .when().put(vm + "?api-version=2024-03-01").then().statusCode(201);
+        given().when().get(group("rg-disk") + "/resources" + API)
+            .then().statusCode(200).body("value.id", hasItem(disk));
+
+        given().when().delete(group("rg-disk") + API).then().statusCode(202);
+
+        given().when().get(vm + "?api-version=2024-03-01").then().statusCode(404);
+        given().when().get(disk + diskApi).then().statusCode(404);
+    }
+
+    /**
+     * A disk a VM in another group holds stays in use however often the cascade comes back to it, so the group's
+     * delete is blocked, as Azure blocks it: the group and the disk stay, and the poll answers 409.
+     */
+    @Test
+    void aDiskAVmInAnotherGroupHoldsBlocksItsGroupsDelete() {
+        String diskApi = "?api-version=2023-04-02";
+        String disk = group("rg-held") + "/providers/Microsoft.Compute/disks/held";
+        String vm = group("rg-holder") + "/providers/Microsoft.Compute/virtualMachines/vm1";
+        String emptyDisk = "{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Empty\"},"
+            + "\"diskSizeGB\":4}}";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-held") + API).then().statusCode(201);
+        json("{\"location\":\"eastus\"}").when().put(group("rg-holder") + API).then().statusCode(201);
+        json(emptyDisk).when().put(disk + diskApi).then().statusCode(200);
+        json(emptyDisk).when().put(group("rg-held") + "/providers/Microsoft.Compute/disks/free" + diskApi)
+            .then().statusCode(200);
+        json("{\"location\":\"eastus\",\"properties\":{\"storageProfile\":{\"dataDisks\":[{\"name\":\"held\","
+                + "\"lun\":0,\"createOption\":\"Attach\",\"managedDisk\":{\"id\":\"" + disk + "\"}}]}}}")
+            .when().put(vm + "?api-version=2024-03-01").then().statusCode(201);
+
+        String poll = given().when().delete(group("rg-held") + API).then().statusCode(202)
+            .extract().header("Location");
+        URI pollUrl = URI.create(poll);
+        given().when().get(pollUrl.getPath() + "?" + pollUrl.getRawQuery())
+            .then().statusCode(409)
+            .body("error.code", equalTo("ResourceGroupDeletionBlocked"))
+            .body("error.message", startsWith("Deletion of resource group 'rg-held' failed as resources with "
+                + "identifiers 'Microsoft.Compute/disks/held' could not be deleted. The provisioning state of the "
+                + "resource group will be rolled back."))
+            .body("error.details[0].target", equalTo(disk))
+            .body("error.details[0].message", containsString("OperationNotAllowed"));
+
+        given().when().get(group("rg-held") + API).then().statusCode(200)
+            .body("properties.provisioningState", equalTo("Succeeded"));
+        given().when().get(disk + diskApi).then().statusCode(200).body("managedBy", equalTo(vm));
+        given().when().get(group("rg-held") + "/providers/Microsoft.Compute/disks/free" + diskApi)
+            .then().statusCode(404);
     }
 
     @Test

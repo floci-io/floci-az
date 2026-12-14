@@ -3,6 +3,7 @@ package io.floci.az.services.arm;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
@@ -17,6 +18,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,7 +53,9 @@ import java.util.function.Supplier;
  * </ul>
  *
  * <p>The cascade runs before the 202 is sent, so the operation is complete by the first poll: the
- * {@code Location} answers 200 with an empty body, the shape Azure's own poll ends with.
+ * {@code Location} answers 200 with an empty body, the shape Azure's own poll ends with. A resource that stays in
+ * use, as a disk a VM in another group has attached does, blocks the delete as it does on Azure: the group and what
+ * was left in it stay, and the poll answers {@code 409 ResourceGroupDeletionBlocked} naming it.
  */
 @ApplicationScoped
 public class ResourceGroupService {
@@ -72,8 +76,12 @@ public class ResourceGroupService {
     private final boolean semantics;
     private final boolean azureDelete;
 
-    /** Guarded by itself; operation id to the subscription it ran in, oldest first. */
-    private final Map<String, String> completedDeletes = new LinkedHashMap<>();
+    /** Guarded by itself; operation id to the delete it ran, oldest first. */
+    private final Map<String, CompletedDelete> completedDeletes = new LinkedHashMap<>();
+
+    /** A delete's outcome as its poll answers it: the subscription it ran in, and its error when it failed. */
+    private record CompletedDelete(String subscriptionId, Map<String, Object> error) {
+    }
 
     @Inject
     public ResourceGroupService(EmulatorConfig config, ResourceGroups groups, Instance<ArmRouter> router,
@@ -115,12 +123,15 @@ public class ResourceGroupService {
      * asked for.
      */
     public Response operationResult(String subscriptionId, String operationId) {
-        String owner;
+        CompletedDelete delete;
         synchronized (completedDeletes) {
-            owner = completedDeletes.get(operationId);
+            delete = completedDeletes.get(operationId);
         }
-        if (owner == null || !owner.equalsIgnoreCase(subscriptionId)) {
+        if (delete == null || !delete.subscriptionId().equalsIgnoreCase(subscriptionId)) {
             return ArmErrors.notFound("Resource not found: operationresults/" + operationId);
+        }
+        if (delete.error() != null) {
+            return Response.status(409).entity(Map.of("error", delete.error())).build();
         }
         return Response.ok().build();
     }
@@ -170,15 +181,18 @@ public class ResourceGroupService {
         if (!groups.beginDelete(subscriptionId, name)) {
             return ArmErrors.resourceGroupNotFound(name);
         }
+        Map<String, Object> blocked;
         try {
-            cascade(req, subscriptionId, name, resources.get());
-            groups.remove(subscriptionId, name);
-            cleanUp(subscriptionId, name);
+            blocked = blocked(name, cascade(req, subscriptionId, name, resources.get()));
+            if (blocked == null) {
+                groups.remove(subscriptionId, name);
+                cleanUp(subscriptionId, name);
+            }
         } finally {
             groups.endDelete(subscriptionId, name);
         }
         String operationId = UUID.randomUUID().toString();
-        record(operationId, subscriptionId);
+        record(operationId, new CompletedDelete(subscriptionId, blocked));
         String location = RequestUrls.resolveBaseUrl(req, config) + "/subscriptions/" + subscriptionId
             + "/operationresults/" + operationId + apiVersionQuery(req);
         return Response.status(202)
@@ -196,10 +210,13 @@ public class ResourceGroupService {
 
     /**
      * Deletes every resource in the group, the deepest ids first so a child goes before its parent. A resource
-     * that is already gone (404) counts as deleted; any other failure is logged and the cascade goes on, so one
-     * stuck resource never leaves the group behind.
+     * that is already gone (404) counts as deleted. One that answers 409 is in use by another resource, as a managed
+     * disk is while a VM has it attached, so it is tried again once a pass has deleted something else, until a pass
+     * deletes nothing; the ones still in use then are returned with their refusals, and block the group's delete, as
+     * they do on Azure. Any other failure is logged and the cascade goes on.
      */
-    private void cascade(AzureRequest req, String subscriptionId, String name, List<String> resourceIds) {
+    private Map<ArmResourceId, Response> cascade(AzureRequest req, String subscriptionId, String name,
+                                                 List<String> resourceIds) {
         Map<String, ArmResourceId> targets = new LinkedHashMap<>();
         for (String resourceId : resourceIds) {
             ArmResourceId.parse(resourceId)
@@ -212,21 +229,61 @@ public class ResourceGroupService {
                 .thenComparing(ArmResourceId::canonicalKey))
             .toList();
         LOG.infov("ARM: deleting resource group {0} and its {1} resource(s)", name, ordered.size());
-        for (ArmResourceId id : ordered) {
-            int status = router.get().dispatchInternal("DELETE", id.id(), Map.of(), req).getStatus();
-            if (status / 100 != 2 && status != 404) {
-                LOG.warnv("ARM: deleting {0} with resource group {1} answered {2}; going on", id.id(), name, status);
+        List<ArmResourceId> pending = ordered;
+        while (!pending.isEmpty()) {
+            Map<ArmResourceId, Response> inUse = new LinkedHashMap<>();
+            for (ArmResourceId id : pending) {
+                Response answer = router.get().dispatchInternal("DELETE", id.id(), Map.of(), req);
+                int status = answer.getStatus();
+                if (status == 409) {
+                    inUse.put(id, answer);
+                } else if (status / 100 != 2 && status != 404) {
+                    LOG.warnv("ARM: deleting {0} with resource group {1} answered {2}; going on", id.id(), name,
+                        status);
+                }
             }
+            if (inUse.size() == pending.size()) {
+                inUse.keySet().forEach(id -> LOG.warnv("ARM: deleting {0} with resource group {1} answered 409; "
+                    + "the group is kept", id.id(), name));
+                return inUse;
+            }
+            pending = new ArrayList<>(inUse.keySet());
         }
+        return Map.of();
+    }
+
+    /**
+     * The error a delete that left {@code inUse} behind ends with, as Azure answers it: {@code
+     * ResourceGroupDeletionBlocked}, naming each one and carrying its refusal; or null when nothing was left.
+     */
+    private static Map<String, Object> blocked(String name, Map<ArmResourceId, Response> inUse) {
+        if (inUse.isEmpty()) {
+            return null;
+        }
+        List<Map<String, Object>> details = new ArrayList<>();
+        inUse.forEach((id, refusal) -> {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("target", id.id());
+            detail.put("message", JacksonConfig.jsonMapper().writeValueAsString(refusal.getEntity()));
+            details.add(detail);
+        });
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", "ResourceGroupDeletionBlocked");
+        error.put("message", "Deletion of resource group '" + name + "' failed as resources with identifiers '"
+            + String.join(",", inUse.keySet().stream().map(id -> id.typePath() + "/" + id.name()).toList())
+            + "' could not be deleted. The provisioning state of the resource group will be rolled back. The "
+            + "tracking Id is '" + UUID.randomUUID() + "'. Please check audit logs for more details.");
+        error.put("details", details);
+        return error;
     }
 
     private static int depth(ArmResourceId id) {
         return id.id().split("/").length;
     }
 
-    private void record(String operationId, String subscriptionId) {
+    private void record(String operationId, CompletedDelete delete) {
         synchronized (completedDeletes) {
-            completedDeletes.put(operationId, subscriptionId);
+            completedDeletes.put(operationId, delete);
             if (completedDeletes.size() > MAX_TRACKED_OPERATIONS) {
                 completedDeletes.remove(completedDeletes.keySet().iterator().next());
             }
