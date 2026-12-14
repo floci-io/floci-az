@@ -302,7 +302,9 @@ neither the operation nor the other destinations.
   `insights-activity-logs/resourceId=/SUBSCRIPTIONS/{SUBSCRIPTION ID}/y={yyyy}/m={MM}/d={dd}/h={HH}/m=00/PT1H.json`
   of the setting's storage account, one blob per hour in UTC; the container and the blob are created on first use and
   read back through the Blob service. The hour is the entry's own time, which with an immediate delivery is also the
-  time it is written; Azure's documentation names the "original generation time" without saying which.
+  time it is written; Azure's documentation names the "original generation time" without saying which. The writes
+  pass `parity-overrides.strict-storage-access` as an account key's signature does: Azure Monitor writes as a
+  trusted service, which the account's logs report as Shared Key authorization.
 - **The exported record**, the resource-log schema storage accounts and event hubs receive, is built once per entry:
   `time`, `resourceId` and `operationName` uppercased, `category`, `resultType` (`Start`, `Success`, `Failure`),
   `resultSignature` (`Started.`, `Succeeded.Created`), `durationMs` as a string (`0` on a start, the time since the

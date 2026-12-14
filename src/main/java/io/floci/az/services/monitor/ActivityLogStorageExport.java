@@ -1,9 +1,12 @@
 package io.floci.az.services.monitor;
 
+import io.floci.az.core.AuthContext;
+import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.arm.ArmResourceId;
+import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.services.blob.BlobServiceHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -85,7 +88,18 @@ public class ActivityLogStorageExport {
         requestHeaders.put("Content-Length", String.valueOf(body.length));
         InputStream stream = new ByteArrayInputStream(body);
         return blobs.handle(new AzureRequest(method, account, "blob", path, new SyntheticHttpHeaders(requestHeaders),
-            stream, query, Map.of(), null, false));
+            stream, query, Map.of(), trustedAccess(account), false));
+    }
+
+    /**
+     * Azure Monitor writes to the account as a trusted service, which the account's logs report as Shared Key
+     * authorization ("If you have disabled shared key access and you are seeing Shared Key authorization reported in
+     * the diagnostic logs, this indicates that trusted access is being used to access storage."), so the writes pass
+     * {@code strict-storage-access} as an account key's signature does.
+     */
+    private static AuthContext trustedAccess(String account) {
+        return new AuthContext(account, AuthType.SHARED_KEY, true, Optional.empty(),
+            Optional.of(StorageAccountKeys.KEY_NAMES.getFirst()), Optional.empty());
     }
 
     private static String json(Object value) {
