@@ -313,6 +313,30 @@ jobs:
           docker logs --tail 50 floci-az
           exit 1
 
+      # The image's HEALTHCHECK must follow FLOCI_AZ_PORT, not assume 4577. Every leg loads the
+      # same image, so one leg is enough; sdk-test-python is arbitrary.
+      - name: Check the health check follows FLOCI_AZ_PORT
+        if: matrix.test == 'sdk-test-python'
+        run: |
+          docker run -d --name floci-az-port -e FLOCI_AZ_PORT=10000 floci-az:test-native
+          health=starting
+          for _ in $(seq 1 90); do
+            health=$(docker inspect -f '{{.State.Health.Status}}' floci-az-port)
+            if [ "$health" = healthy ]; then
+              docker rm -f floci-az-port
+              exit 0
+            fi
+            if [ "$health" = unhealthy ]; then
+              break
+            fi
+            sleep 1
+          done
+          echo "::error::floci-az on FLOCI_AZ_PORT=10000 did not report healthy (last status: $health)"
+          docker inspect -f '{{json .State.Health}}' floci-az-port
+          docker logs --tail 50 floci-az-port
+          docker rm -f floci-az-port
+          exit 1
+
       # A static initializer runs at native build time, where FLOCI_AZ_VERSION is unset, so a
       # regression there reports "dev" from every release binary; JVM-mode tests cannot see it.
       - name: Check floci-az reports its build version
