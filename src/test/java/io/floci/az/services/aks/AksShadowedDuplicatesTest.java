@@ -9,6 +9,7 @@ import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
@@ -60,7 +61,7 @@ class AksShadowedDuplicatesTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("aks")).thenReturn(backend);
         AksClusterManager containers = mock(AksClusterManager.class);
-        AksHandler handler = new AksHandler(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containers, factory, CloudDefaults.catalogOnly());
+        AksHandler handler = new AksHandler(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containers, factory, CloudDefaults.catalogOnly(), mock(ArmIdentities.class));
 
         handler.dropShadowedClusters();
 
@@ -83,7 +84,7 @@ class AksShadowedDuplicatesTest {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         AksClusterManager containers = new AksClusterManager(mock(ContainerBuilder.class), lifecycle,
             mock(ContainerDetector.class), mock(PortAllocator.class), config);
-        AksHandler handler = new AksHandler(config, containers, factory, CloudDefaults.catalogOnly());
+        AksHandler handler = new AksHandler(config, containers, factory, CloudDefaults.catalogOnly(), mock(ArmIdentities.class));
 
         handler.dropShadowedClusters();
 

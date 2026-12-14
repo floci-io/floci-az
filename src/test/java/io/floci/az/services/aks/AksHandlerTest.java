@@ -771,6 +771,205 @@ class AksHandlerTest {
             .body("sku.tier", equalTo("Standard"));
     }
 
+    private static final String GUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+    private static Response putCluster(String name, String body) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+            .when().put(BASE + "/managedClusters/" + name + "?api-version=2025-10-01");
+    }
+
+    @Test
+    @DisplayName("A system-assigned identity gets a principal and the tenant, returned on every read")
+    void systemAssignedIdentityGetsPrincipalAndTenant() {
+        String principal = putCluster("sys-id", """
+                {"location": "eastus", "identity": {"type": "SystemAssigned"}, "properties": {"dnsPrefix": "sys"}}
+                """)
+            .then().statusCode(201)
+            .body("identity.type", equalTo("SystemAssigned"))
+            .body("identity.principalId", matchesPattern(GUID))
+            .body("identity.tenantId", matchesPattern(GUID))
+            .body("identity", not(hasKey("userAssignedIdentities")))
+            .extract().path("identity.principalId");
+
+        given().when().get(BASE + "/managedClusters/sys-id?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+        given().when().get(BASE + "/managedClusters?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("value.find { it.name == 'sys-id' }.identity.principalId", equalTo(principal));
+    }
+
+    @Test
+    @DisplayName("The system-assigned principal survives updates, a tags PATCH and a PUT without identity")
+    void identityPrincipalSurvivesUpdates() {
+        String identity = "{\"location\": \"eastus\", \"identity\": {\"type\": \"SystemAssigned\"}, "
+                + "\"properties\": {\"dnsPrefix\": \"keep\"}}";
+        String principal = putCluster("keep-id", identity).then().statusCode(201)
+            .extract().path("identity.principalId");
+
+        putCluster("keep-id", identity).then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+
+        given()
+            .contentType("application/json")
+            .body("{\"tags\":{\"env\":\"test\"}}")
+            .when().patch(BASE + "/managedClusters/keep-id?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+
+        putCluster("keep-id", """
+                {"location": "eastus", "properties": {"dnsPrefix": "keep"}}
+                """)
+            .then().statusCode(200)
+            .body("identity.type", equalTo("SystemAssigned"))
+            .body("identity.principalId", equalTo(principal));
+    }
+
+    @Test
+    @DisplayName("A user-assigned identity entry carries the identity's principal and client ids")
+    void userAssignedIdentityEntriesGetPrincipalAndClientIds() {
+        String uai = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+                + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/aks-uai";
+        Response created = given()
+            .contentType("application/json")
+            .body("{\"location\": \"eastus\"}")
+            .when().put(uai + "?api-version=2023-01-31");
+        created.then().statusCode(anyOf(is(200), is(201)));
+        String principal = created.path("properties.principalId");
+        String client = created.path("properties.clientId");
+
+        putCluster("uai", "{\"location\": \"eastus\", \"identity\": {\"type\": \"UserAssigned\", "
+                + "\"userAssignedIdentities\": {\"" + uai + "\": {}}}, \"properties\": {\"dnsPrefix\": \"uai\"}}")
+            .then().statusCode(201)
+            .body("identity.type", equalTo("UserAssigned"))
+            .body("identity", not(hasKey("principalId")))
+            .body("identity", not(hasKey("tenantId")))
+            .body("identity.userAssignedIdentities.'" + uai + "'.principalId", equalTo(principal))
+            .body("identity.userAssignedIdentities.'" + uai + "'.clientId", equalTo(client));
+    }
+
+    @Test
+    @DisplayName("An identity of type None removes the cluster's identity")
+    void identityNoneRemovesIt() {
+        putCluster("none-id", """
+                {"location": "eastus", "identity": {"type": "SystemAssigned"}, "properties": {"dnsPrefix": "none"}}
+                """)
+            .then().statusCode(201)
+            .body("identity.type", equalTo("SystemAssigned"));
+
+        putCluster("none-id", """
+                {"location": "eastus", "identity": {"type": "None"}, "properties": {"dnsPrefix": "none"}}
+                """)
+            .then().statusCode(200)
+            .body("$", not(hasKey("identity")));
+
+        given().when().get(BASE + "/managedClusters/none-id?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("$", not(hasKey("identity")));
+    }
+
+    @Test
+    @DisplayName("A malformed identity is refused and the stored identity is kept")
+    void malformedIdentityTypeIsRejected() {
+        String principal = putCluster("bad-id", """
+                {"location": "eastus", "identity": {"type": "SystemAssigned"}, "properties": {"dnsPrefix": "bad"}}
+                """)
+            .then().statusCode(201)
+            .extract().path("identity.principalId");
+
+        for (String identity : List.of("\"SystemAssigned\"", "{\"type\": \"SystemAsigned\"}")) {
+            putCluster("bad-id", "{\"location\": \"eastus\", \"identity\": " + identity
+                    + ", \"properties\": {\"dnsPrefix\": \"bad\"}}")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequest"))
+                .body("error.message", containsString("identity"));
+        }
+
+        given().when().get(BASE + "/managedClusters/bad-id?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("identity.principalId", equalTo(principal));
+    }
+
+    @Test
+    @DisplayName("A cluster created without a support plan reports KubernetesOfficial on every read")
+    void supportPlanDefaultsToKubernetesOfficial() {
+        putCluster("plan-default", """
+                {"location": "eastus", "properties": {"dnsPrefix": "plan"}}
+                """)
+            .then().statusCode(201)
+            .body("properties.supportPlan", equalTo("KubernetesOfficial"));
+
+        given().when().get(BASE + "/managedClusters/plan-default?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.supportPlan", equalTo("KubernetesOfficial"));
+    }
+
+    @Test
+    @DisplayName("The support plan a PUT sends is returned, and an update that leaves it out keeps it")
+    void supportPlanRoundTripsAndUpdatesKeepIt() {
+        putCluster("plan-lts", """
+                {"location": "eastus", "properties": {"dnsPrefix": "lts", "supportPlan": "AKSLongTermSupport"}}
+                """)
+            .then().statusCode(201)
+            .body("properties.supportPlan", equalTo("AKSLongTermSupport"));
+
+        // Left out, or sent as null, keeps the stored plan rather than the create-time default.
+        for (String props : List.of("{\"dnsPrefix\": \"lts\"}", "{\"dnsPrefix\": \"lts\", \"supportPlan\": null}")) {
+            putCluster("plan-lts", "{\"location\": \"eastus\", \"properties\": " + props + "}")
+                .then().statusCode(200)
+                .body("properties.supportPlan", equalTo("AKSLongTermSupport"));
+        }
+    }
+
+    @Test
+    @DisplayName("A cluster created without an auto-upgrade profile reports the NodeImage node OS channel only")
+    void nodeOsUpgradeChannelDefaultsToNodeImage() {
+        putCluster("os-default", """
+                {"location": "eastus", "properties": {"dnsPrefix": "os"}}
+                """)
+            .then().statusCode(201)
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("NodeImage"))
+            .body("properties.autoUpgradeProfile", not(hasKey("upgradeChannel")));
+
+        // A profile that names only the upgrade channel still gets the node OS default.
+        putCluster("os-default", """
+                {"location": "eastus", "properties": {"dnsPrefix": "os", "autoUpgradeProfile": {"upgradeChannel": "none"}}}
+                """)
+            .then().statusCode(200)
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("none"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("NodeImage"));
+    }
+
+    @Test
+    @DisplayName("The auto-upgrade profile a PUT sends is returned, and an update that leaves it out keeps it")
+    void autoUpgradeProfileRoundTrips() {
+        putCluster("os-sent", """
+                {"location": "eastus", "properties": {"dnsPrefix": "sent",
+                 "autoUpgradeProfile": {"upgradeChannel": "stable", "nodeOSUpgradeChannel": "SecurityPatch"}}}
+                """)
+            .then().statusCode(201)
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("stable"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("SecurityPatch"));
+
+        putCluster("os-sent", """
+                {"location": "eastus", "properties": {"dnsPrefix": "sent"}}
+                """)
+            .then().statusCode(200)
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("stable"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("SecurityPatch"));
+
+        // A profile that names one member keeps the other.
+        putCluster("os-sent", """
+                {"location": "eastus", "properties": {"dnsPrefix": "sent",
+                 "autoUpgradeProfile": {"nodeOSUpgradeChannel": "Unmanaged"}}}
+                """)
+            .then().statusCode(200)
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("stable"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("Unmanaged"));
+    }
+
     @Test
     @DisplayName("LIST agentPools returns value array")
     void listAgentPools() {

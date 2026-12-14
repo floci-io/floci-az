@@ -10,6 +10,7 @@ import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.Response;
@@ -64,7 +65,7 @@ class AksDeleteKeepRunningTest {
         lifecycle = mock(ContainerLifecycleManager.class);
         AksClusterManager containers = new AksClusterManager(mock(ContainerBuilder.class), lifecycle,
             mock(ContainerDetector.class), mock(PortAllocator.class), config);
-        handler = new AksHandler(config, containers, factory, CloudDefaults.catalogOnly());
+        handler = new AksHandler(config, containers, factory, CloudDefaults.catalogOnly(), mock(ArmIdentities.class));
     }
 
     @Test

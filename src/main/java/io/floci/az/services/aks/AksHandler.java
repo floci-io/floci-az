@@ -17,6 +17,7 @@ import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.services.aks.AksModels.AgentPoolProfile;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.core.storage.StorageFactory;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -78,6 +79,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     private final EmulatorConfig config;
     private final AksClusterManager clusterManager;
     private final CloudDefaults defaults;
+    private final ArmIdentities identities;
     /**
      * Every cluster, keyed by its canonical id. Before the store, clusters were kept under raw-case
      * {@code sub/rg/name}; those entries are read as they are and move to their canonical key on their next write.
@@ -93,9 +95,11 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     public AksHandler(EmulatorConfig config,
                       AksClusterManager clusterManager,
                       StorageFactory storageFactory,
-                      CloudDefaults defaults) {
+                      CloudDefaults defaults,
+                      ArmIdentities identities) {
         this.config = config;
         this.defaults = defaults;
+        this.identities = identities;
         this.clusterManager = clusterManager;
         this.store = ArmResourceStore.create(storageFactory, "aks", ManagedCluster.class, ManagedCluster::armId,
                 key -> true);
@@ -245,6 +249,11 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             if (invalid != null) {
                 return invalid;
             }
+            Object sentIdentity = plain(body.path("identity"));
+            Optional<String> malformedIdentity = ArmIdentities.malformed(sentIdentity, "a managed cluster");
+            if (malformedIdentity.isPresent()) {
+                return badRequest(malformedIdentity.get());
+            }
             String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode props = body.path("properties");
             String k8sVersion = props.path("kubernetesVersion").asString("1.29");
@@ -308,6 +317,16 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     Objects.requireNonNullElse(cluster.getSkuName(), ManagedCluster.DEFAULT_SKU_NAME)));
             cluster.setSkuTier(sku.path("tier").asString(
                     Objects.requireNonNullElse(cluster.getSkuTier(), ManagedCluster.DEFAULT_SKU_TIER)));
+            // A PUT without an identity keeps the cluster's, and its principal with it; None removes it.
+            if (sentIdentity != null) {
+                cluster.setIdentity(identities.resolve(sentIdentity, cluster.getIdentity(), req.scope()));
+            }
+            // The support plan and the auto-upgrade profile follow the SKU: a PUT keeps what it leaves out, and a
+            // new cluster gets Azure's defaults (KubernetesOfficial, a NodeImage node OS channel).
+            cluster.setSupportPlan(Objects.requireNonNullElse(nonBlankString(props.path("supportPlan")),
+                    Objects.requireNonNullElse(cluster.getSupportPlan(), ManagedCluster.DEFAULT_SUPPORT_PLAN)));
+            cluster.setAutoUpgradeProfile(updatedAutoUpgradeProfile(cluster.getAutoUpgradeProfile(),
+                    props.path("autoUpgradeProfile")));
             // A PUT without a networkProfile object keeps the cluster's: most of it can't change after creation.
             // One that sends the object keeps the stored settings it leaves out, so the create-time defaults never
             // replace what the cluster has.
@@ -616,6 +635,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         props.put("dnsPrefix", cluster.getDnsPrefix());
         props.put("fqdn", cluster.getFqdn());
         props.put("enableRBAC", true);
+        // A cluster stored before these were kept gets Azure's defaults.
+        props.put("supportPlan",
+                Objects.requireNonNullElse(cluster.getSupportPlan(), ManagedCluster.DEFAULT_SUPPORT_PLAN));
+        props.put("autoUpgradeProfile", cluster.getAutoUpgradeProfile() != null
+                ? cluster.getAutoUpgradeProfile()
+                : Map.of("nodeOSUpgradeChannel", ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL));
         props.put("nodeResourceGroup",
                 "MC_" + cluster.getResourceGroup() + "_" + cluster.getName() + "_" + cluster.getLocation());
 
@@ -652,6 +677,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         sku.put("name", Objects.requireNonNullElse(cluster.getSkuName(), ManagedCluster.DEFAULT_SKU_NAME));
         sku.put("tier", Objects.requireNonNullElse(cluster.getSkuTier(), ManagedCluster.DEFAULT_SKU_TIER));
         out.put("sku", sku);
+        if (cluster.getIdentity() != null) {
+            out.put("identity", cluster.getIdentity());
+        }
         out.put("properties", props);
         return out;
     }
@@ -931,6 +959,39 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             }
         }
         return null;
+    }
+
+    /** {@code node} as plain maps, lists and values; {@code null} when it is missing or JSON null. */
+    private static Object plain(JsonNode node) {
+        return node.isMissingNode() || node.isNull() ? null : MAPPER.convertValue(node, Object.class);
+    }
+
+    /** The node's text when it is a non-blank string, else {@code null} (left out). */
+    private static String nonBlankString(JsonNode node) {
+        return node.isString() && !node.asString().isBlank() ? node.asString() : null;
+    }
+
+    /**
+     * The auto-upgrade profile to store: the members {@code sent} names over the {@code stored} profile (a null member
+     * removes it), with Azure's {@code nodeOSUpgradeChannel} default when neither has one. A PUT that sends no object
+     * keeps the stored profile. {@code upgradeChannel} is never filled in: Azure leaves it out when it was not sent.
+     */
+    private static Map<String, Object> updatedAutoUpgradeProfile(Map<String, Object> stored, JsonNode sent) {
+        if (!sent.isObject() && stored != null) {
+            return stored;
+        }
+        Map<String, Object> profile = stored != null ? new LinkedHashMap<>(stored) : new LinkedHashMap<>();
+        if (sent.isObject()) {
+            for (Map.Entry<String, JsonNode> member : sent.properties()) {
+                if (member.getValue().isNull()) {
+                    profile.remove(member.getKey());
+                } else {
+                    profile.put(member.getKey(), MAPPER.convertValue(member.getValue(), Object.class));
+                }
+            }
+        }
+        profile.putIfAbsent("nodeOSUpgradeChannel", ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL);
+        return profile;
     }
 
     private static Response badRequest(String message) {

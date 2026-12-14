@@ -19,6 +19,10 @@ public class AksModels {
         /** Azure's {@code sku.name} and {@code sku.tier} for a cluster created without them. */
         public static final String DEFAULT_SKU_NAME = "Base";
         public static final String DEFAULT_SKU_TIER = "Free";
+        /** Azure's {@code properties.supportPlan} for a cluster created without one. */
+        public static final String DEFAULT_SUPPORT_PLAN = "KubernetesOfficial";
+        /** Azure's {@code properties.autoUpgradeProfile.nodeOSUpgradeChannel} for a cluster created without one. */
+        public static final String DEFAULT_NODE_OS_UPGRADE_CHANNEL = "NodeImage";
 
         /** Short unique ID used for Docker container naming: floci-az-aks-{instanceId}. */
         private String instanceId;
@@ -47,6 +51,15 @@ public class AksModels {
         /** {@code sku.name} and {@code sku.tier}; {@code null} on a cluster stored before they were kept. */
         private String skuName;
         private String skuTier;
+        /** The cluster's {@code identity}, as {@code ArmIdentities.resolve} returned it; {@code null} for none. */
+        private Map<String, Object> identity;
+        /** {@code properties.supportPlan}; {@code null} on a cluster stored before it was kept. */
+        private String supportPlan;
+        /**
+         * {@code properties.autoUpgradeProfile} as sent, Azure's {@code nodeOSUpgradeChannel} default filled in;
+         * {@code null} on a cluster stored before it was kept.
+         */
+        private Map<String, Object> autoUpgradeProfile;
 
         public String getInstanceId() { return instanceId; }
         public void setInstanceId(String instanceId) { this.instanceId = instanceId; }
@@ -109,6 +122,17 @@ public class AksModels {
 
         public String getSkuTier() { return skuTier; }
         public void setSkuTier(String skuTier) { this.skuTier = skuTier; }
+
+        public Map<String, Object> getIdentity() { return identity; }
+        public void setIdentity(Map<String, Object> identity) { this.identity = identity; }
+
+        public String getSupportPlan() { return supportPlan; }
+        public void setSupportPlan(String supportPlan) { this.supportPlan = supportPlan; }
+
+        public Map<String, Object> getAutoUpgradeProfile() { return autoUpgradeProfile; }
+        public void setAutoUpgradeProfile(Map<String, Object> autoUpgradeProfile) {
+            this.autoUpgradeProfile = autoUpgradeProfile;
+        }
 
         /** ARM resource ID for this cluster. */
         public String armId() {
