@@ -21,6 +21,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -32,6 +33,7 @@ import static io.floci.az.testing.StorageSigning.now;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -513,9 +515,12 @@ class BlobStrictStorageAccessTest {
         createContainer("acct-ren", null);
         putBlob("acct-ren", "old.txt", "moved");
 
-        given().queryParams(accountSas("o", "rwc")).header("Host", ACCOUNT + ".dfs.core.windows.net")
+        List<String> errorCodes = given().queryParams(accountSas("o", "rwc"))
+                .header("Host", ACCOUNT + ".dfs.core.windows.net")
                 .header("x-ms-rename-source", "/acct-ren/old.txt").put("/acct-ren/new.txt")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+                .then().statusCode(403).body("error.code", equalTo("AuthorizationPermissionMismatch"))
+                .extract().headers().getValues("x-ms-error-code");
+        assertThat(errorCodes, contains("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("o", "wd")).header("Host", ACCOUNT + ".dfs.core.windows.net")
                 .header("x-ms-rename-source", "/acct-ren/old.txt").put("/acct-ren/new.txt")
                 .then().statusCode(201);

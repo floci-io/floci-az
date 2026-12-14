@@ -483,6 +483,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         return Response.fromResponse(response)
                 .type(MediaType.APPLICATION_JSON_TYPE)
+                .header("x-ms-error-code", null)
                 .header("x-ms-error-code", code)
                 .entity(Map.of("error", Map.of(
                         "code", code,
