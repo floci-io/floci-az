@@ -218,7 +218,8 @@ so code that would break in production fails locally too.
 #### Request bodies that do not parse
 
 Create, upsert, replace and patch refuse a body that is not one JSON value of the expected shape (malformed or empty,
-the literal `null`, or with text after the value) with `400 BadRequest`, and the stored item is left as it was. A body
+the literal `null`, or with text after the value) with `400 BadRequest`, and the stored item is left as it was. A
+patch's operations, sent as `{"operations": [...]}` or as the array itself, must be an array of objects. A body
 over the item size limit that floci-az cannot parse because of its size, such as one with a string of more than
 100,000,000 characters, is refused with `413`, as any other item over the limit.
 
