@@ -315,9 +315,10 @@ jobs:
           exit 1
 
       # The image's HEALTHCHECK must follow FLOCI_AZ_PORT, not assume 4577. Every leg loads the
-      # same image, so one leg is enough; sdk-test-python is arbitrary.
+      # same image, so one leg is enough: the first, by index, so renaming or removing a suite
+      # cannot silently skip it.
       - name: Check the health check follows FLOCI_AZ_PORT
-        if: matrix.test == 'sdk-test-python'
+        if: strategy.job-index == 0
         run: |
           docker run -d --name floci-az-port -e FLOCI_AZ_PORT=10000 floci-az:test-native
           health=starting
