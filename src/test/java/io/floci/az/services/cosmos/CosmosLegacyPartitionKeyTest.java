@@ -64,6 +64,9 @@ class CosmosLegacyPartitionKeyTest {
                 + "{\"paths\":[\"/tenant\",\"/device\"],\"kind\":\"MultiHash\",\"version\":2}}").getStatus());
         assertEquals(201, call("POST", "dbs/db/colls", Map.of(),
                 "{\"id\":\"nested\",\"partitionKey\":{\"paths\":[\"/a/b\"],\"kind\":\"Hash\"}}").getStatus());
+        // TTL on, with no default expiry, so an item's own ttl applies.
+        assertEquals(201, call("POST", "dbs/db/colls", Map.of(), "{\"id\":\"ttl\",\"partitionKey\":"
+                + "{\"paths\":[\"/pk\"],\"kind\":\"Hash\"},\"defaultTtl\":-1}").getStatus());
     }
 
     @Test
@@ -143,6 +146,66 @@ class CosmosLegacyPartitionKeyTest {
         assertEquals(List.of(1, 2), values("tree"));
     }
 
+    /** A transactional batch sent without a partition key header stored every item under the empty value. */
+    @Test
+    void anItemAHeaderlessBatchStoredIsMovedByAWrite() {
+        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "");
+
+        assertEquals(200, write("PUT", FLAT + "/m", "[\"p\"]", false, "{\"id\":\"m\",\"pk\":\"p\",\"v\":2}")
+                .getStatus());
+
+        assertMoved(legacy, "flat", 2);
+    }
+
+    @Test
+    void anItemAHeaderlessBatchStoredIsMovedByABatch() {
+        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "");
+
+        assertEquals(200, batch(FLAT, "[\"p\"]",
+                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":\"p\",\"v\":2}}]")
+                .getStatus());
+
+        assertMoved(legacy, "flat", 2);
+    }
+
+    /** An expired row at the item's new key does not hide the live item under its old key from a batch. */
+    @Test
+    void aBatchFindsALiveItemUnderItsOldKeyPastAnExpiredOneAtItsNewKey() {
+        String fresh = plantedKey("ttl", "{\"id\":\"m\",\"pk\":1,\"v\":1}");
+        String legacy = moveTo(fresh, "1", true);
+        plant(fresh, Map.of("id", "m", "pk", 1, "v", 2, "ttl", 1, "_ts", 1000));
+
+        assertEquals(200, batch("dbs/db/colls/ttl/docs", "[1]", "[{\"operationType\":\"Read\",\"id\":\"m\"}]")
+                .getStatus());
+        assertEquals(409, batchStatus(batch("dbs/db/colls/ttl/docs", "[1]",
+                "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":3}}]")));
+        assertEquals(200, batch("dbs/db/colls/ttl/docs", "[1]",
+                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":4}}]")
+                .getStatus());
+
+        assertMoved(legacy, "ttl", 4);
+    }
+
+    /** An expired row under one old spelling does not hide the live item under another. */
+    @Test
+    void aBatchFindsALiveItemPastAnExpiredOneUnderAnotherOldSpelling() {
+        String fresh = plantedKey("ttl", "{\"id\":\"m\",\"pk\":1,\"v\":1}");
+        String live = moveTo(fresh, "1.0", false);
+        String expired = "acct|doc|db|ttl|" + encode("1") + "|m";
+        plant(expired, Map.of("id", "m", "pk", 1, "v", 2, "ttl", 1, "_ts", 1000));
+
+        assertEquals(409, batchStatus(batch("dbs/db/colls/ttl/docs", "[1]",
+                "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":3}}]")));
+        assertEquals(200, batch("dbs/db/colls/ttl/docs", "[1]",
+                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":4}}]")
+                .getStatus());
+
+        assertFalse(store.get(live).isPresent(), "the live item moved");
+        assertEquals(4, documentKeys("ttl").stream().map(key -> parse(store.get(key).orElseThrow()))
+                .filter(document -> !Integer.valueOf(1000).equals(document.get("_ts"))).findFirst()
+                .orElseThrow().get("v"));
+    }
+
     /** A nested first path was read from the document as a property named "a/b", so the old key held "". */
     @Test
     void anItemUnderANestedPathIsFoundUnderItsOldSpelling() {
@@ -189,6 +252,8 @@ class CosmosLegacyPartitionKeyTest {
         "1   | [1.0]",
         "1.0 | [1.0]",
         "100.0 | [1e2]",
+        "-0.0 | [0]",
+        "-0.0 | [-0.0]",
     })
     void aNumberIsFoundUnderEitherOfItsOldSpellings(String spelling, String partition) {
         String number = partition.substring(1, partition.length() - 1);
@@ -309,6 +374,46 @@ class CosmosLegacyPartitionKeyTest {
         store.put(legacy, new StoredObject(legacy, stored.data(), stored.metadata(), stored.lastModified(),
                 stored.etag()));
         return legacy;
+    }
+
+    /** Writes {@code document} through the handler, the only item in {@code container}, and returns its key. */
+    private String plantedKey(String container, String document) {
+        assertEquals(201, call("POST", "dbs/db/colls/" + container + "/docs", Map.of(), document).getStatus());
+        List<String> keys = documentKeys(container);
+        assertEquals(1, keys.size());
+        return keys.get(0);
+    }
+
+    /** Moves the item at {@code key} to its old key under {@code firstValue}; {@code keep} leaves a copy behind. */
+    private String moveTo(String key, String firstValue, boolean keep) {
+        StoredObject stored = store.get(key).orElseThrow();
+        String id = String.valueOf(parse(stored).get("id"));
+        String container = key.split("\\|")[3];
+        String legacy = "acct|doc|db|" + container + "|" + encode(firstValue) + "|" + id;
+        if (!keep) {
+            store.delete(key);
+        }
+        store.put(legacy, new StoredObject(legacy, stored.data(), stored.metadata(), stored.lastModified(),
+                stored.etag()));
+        return legacy;
+    }
+
+    private void plant(String key, Map<String, Object> document) {
+        StoredObject template = store.scan(k -> k.startsWith("acct|doc|")).stream().findFirst().orElseThrow();
+        store.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(document), template.metadata(),
+                template.lastModified(), template.etag()));
+    }
+
+    private static String encode(String value) {
+        return value.isEmpty() ? "_"
+                : Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static int batchStatus(Response response) {
+        List<Map<String, Object>> results = MAPPER.readValue(String.valueOf(response.getEntity()),
+                new TypeReference<List<Map<String, Object>>>() {});
+        return ((Number) results.get(results.size() - 1).get("statusCode")).intValue();
     }
 
     private void assertMoved(String legacy, String container, int value) {

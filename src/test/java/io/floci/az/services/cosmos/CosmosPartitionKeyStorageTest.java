@@ -9,6 +9,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.matchesPattern;
 
 /**
  * An item is its id and its whole partition key: every value, typed, with numbers compared by value. Learn,
@@ -163,6 +164,37 @@ class CosmosPartitionKeyStorageTest {
                 .post(FLAT).then().statusCode(400);
 
         given().get(FLAT).then().statusCode(200).body("_count", is(0));
+    }
+
+    /**
+     * A batch write is checked against the document it stores: in a container partitioned on {@code /id}, a create
+     * stores a number id as a string, one without an id gets a new one, and a replace takes the operation's id.
+     */
+    @Test
+    void aBatchWriteIsCheckedAgainstTheDocumentItStores() {
+        given().contentType("application/json")
+                .body("{\"id\":\"byid\",\"partitionKey\":{\"paths\":[\"/id\"],\"kind\":\"Hash\"}}")
+                .post(BASE + "/colls").then().statusCode(201);
+        String docs = BASE + "/colls/byid/docs";
+        given().contentType("application/json").header("x-ms-documentdb-partitionkey", "[\"x\"]")
+                .body("{\"id\":\"x\",\"v\":1}").post(docs).then().statusCode(201);
+
+        batch(docs, "[5]", "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":5}}]")
+                .statusCode(207).body("statusCode", contains(400));
+        batch(docs, "[{}]", "[{\"operationType\":\"Create\",\"resourceBody\":{\"v\":2}}]")
+                .statusCode(207).body("statusCode", contains(400));
+        batch(docs, "[\"y\"]", "[{\"operationType\":\"Replace\",\"id\":\"x\",\"resourceBody\":{\"id\":\"y\",\"v\":3}}]")
+                .statusCode(207).body("statusCode", contains(400));
+
+        given().get(docs).then().statusCode(200).body("_count", is(1));
+        read(docs, "[\"x\"]", "x").statusCode(200).body("v", is(1));
+    }
+
+    @Test
+    void aBatchCreateWithoutAnIdGetsANewOne() {
+        batch(FLAT, "[\"p\"]", "[{\"operationType\":\"Create\",\"resourceBody\":{\"pk\":\"p\"}}]")
+                .statusCode(200).body("[0].statusCode", is(201))
+                .body("[0].resourceBody.id", matchesPattern("[0-9a-f-]{36}"));
     }
 
     private void createD1() {

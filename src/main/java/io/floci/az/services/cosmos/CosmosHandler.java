@@ -1065,31 +1065,30 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * Every string the old storage keys could have made of the first value of {@code partition}. They held
      * {@code String.valueOf} of that value as Jackson read it, from the partition key header when the request sent
      * one, or else from the document's top-level property named by the first path, with {@code ""} for a missing or
-     * {@code null} value. So a number may be spelled as an integer or as a double ({@code 1} or {@code 1.0}), and
-     * undefined as {@code "{}"} (sent as a header) or {@code ""}.
+     * {@code null} value. So a number may be spelled as an integer or as a double ({@code 1} or {@code 1.0}, and
+     * {@code -0.0} for a negative zero), and undefined as {@code "{}"} (sent as a header). {@code ""} is always a
+     * candidate: besides undefined and {@code null}, it held every item of a transactional batch sent without a
+     * partition key header, and every item under a nested first path ({@code /a/b} was read as a property named
+     * {@code "a/b"}).
      */
     private static Set<String> legacySpellings(String partition, Map<String, Object> container) {
         JsonNode first = CosmosQueryPartition.firstValue(partition, container);
         Set<String> spellings = new LinkedHashSet<>();
         if (first.isObject()) {
             spellings.add("{}");
-            spellings.add("");
-        } else if (first.isNull()) {
-            spellings.add("");
         } else if (first.isNumber()) {
             BigDecimal number = first.decimalValue().stripTrailingZeros();
             if (number.scale() <= 0) {
                 spellings.add(number.toBigIntegerExact().toString());
             }
             spellings.add(Double.toString(number.doubleValue()));
-        } else {
+            if (number.signum() == 0) {
+                spellings.add("-0.0");
+            }
+        } else if (!first.isNull()) {
             spellings.add(first.asString());
         }
-        // A nested first path (/a/b) was read from the document as a property named "a/b", which no document has.
-        Object firstPath = ((List<?>) ((Map<?, ?>) container.get("partitionKey")).get("paths")).get(0);
-        if (String.valueOf(firstPath).indexOf('/', 1) > 0) {
-            spellings.add("");
-        }
+        spellings.add("");
         return spellings;
     }
 
@@ -1759,8 +1758,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         for (Map<String, Object> op : operations) {
             String opType = op.get("operationType") instanceof String t ? t : "";
             String docId  = op.get("id") instanceof String s ? s : null;
-            Map<String, Object> body = op.get("resourceBody") instanceof Map<?, ?> m
-                    ? (Map<String, Object>) m : null;
+            Map<String, Object> body = storedBatchBody(opType, docId, op.get("resourceBody") instanceof Map<?, ?> m
+                    ? (Map<String, Object>) m : null);
             String ifMatch = op.get("ifMatch") instanceof String value ? value : null;
             String ifNoneMatch = op.get("ifNoneMatch") instanceof String value ? value : null;
             String targetId = docId != null ? docId
@@ -1832,7 +1831,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
             legacyKeys.forEach((key, legacyKey) -> {
-                if (deletes.remove(key) || puts.containsKey(key)) {
+                if (deletes.contains(key) || puts.containsKey(key)) {
                     deletes.add(legacyKey);
                 }
             });
@@ -1857,6 +1856,33 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         } catch (JacksonException | IOException e) {
             return Response.serverError().build();
         }
+    }
+
+    /**
+     * The document a batch write stores, with the id it is stored under: a create or upsert keeps its id as a string,
+     * or gets a new one; a replace takes the operation's id. The partition is checked against this document, not the
+     * body as sent, so a container partitioned on {@code /id} files the item under the partition it is stored with.
+     * Any other operation's body is returned as it is.
+     */
+    private static Map<String, Object> storedBatchBody(String opType, String docId, Map<String, Object> body) {
+        if (body == null) {
+            return null;
+        }
+        Map<String, Object> stored = new LinkedHashMap<>(body);
+        switch (opType) {
+            case "Create", "Upsert" -> stored.put("id", body.containsKey("id")
+                    ? String.valueOf(body.get("id")) : UUID.randomUUID().toString());
+            case "Replace" -> {
+                if (docId == null) {
+                    return body;
+                }
+                stored.put("id", docId);
+            }
+            default -> {
+                return body;
+            }
+        }
+        return stored;
     }
 
     @SuppressWarnings("unchecked")
@@ -1976,8 +2002,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     /**
      * Adds to {@code items}, at its key, each item of the partition {@code partition} names that is stored under a key
-     * from before floci-az kept the whole partition key ({@link #legacyDocument}), unless {@code items} already holds
-     * one at that key.
+     * from before floci-az kept the whole partition key ({@link #legacyDocument}), unless {@code items} already holds a
+     * live one at that key: an expired row never hides a live one. An expired row added here still reads as absent
+     * ({@link #liveBatchDocument}), and goes when the batch writes the item.
      *
      * @return each added item's key, mapped to its old key
      */
@@ -1989,6 +2016,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return legacyKeys;
         }
         Predicate<Map<String, Object>> inPartition = CosmosQueryPartition.parse(partition, container);
+        Object defaultTtl = container.get("defaultTtl");
+        long now = Instant.now().getEpochSecond();
         for (String spelling : legacySpellings(partition, container)) {
             String legacyPrefix = docKey(account, dbId, collId, encodeKey(spelling), "");
             for (StoredObject object : store.scan(k -> k.startsWith(legacyPrefix))) {
@@ -1996,7 +2025,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     continue;
                 }
                 String key = docKey(account, dbId, collId, segment, object.key().substring(legacyPrefix.length()));
-                if (!items.containsKey(key)) {
+                StoredObject held = items.get(key);
+                if (held == null || CosmosTtl.isExpired(parseData(held), defaultTtl, now)) {
                     items.put(key, new StoredObject(key, object.data(), object.metadata(), object.lastModified(),
                             object.etag()));
                     legacyKeys.put(key, object.key());

@@ -230,7 +230,8 @@ refused with `400` without that header (the SDKs always send it), unless the con
 partition key path.
 
 Items that older floci-az versions stored under the `persistent`, `hybrid` or `wal` storage modes were kept under a
-key made of the first partition key value alone. They are still read, and the first write to one (create, upsert,
+key made of the first partition key value alone, or of an empty value when a transactional batch sent no partition
+key header. They are still read, and the first write to one (create, upsert,
 replace, patch, or a write or delete in a batch) moves it to its key. An item of another partition that shared its
 old key is left as it is. Items the old keys had already overwritten cannot be brought back.
 
