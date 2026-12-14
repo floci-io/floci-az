@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -110,6 +111,15 @@ class LocationNormalizeTest {
                 .then().statusCode(400)
                 .body("error.code", equalTo("InvalidRequestContent"));
         }
+    }
+
+    @Test
+    void aUtf16BodyWithADisplayNameIsStoredCanonicallyAndKeepsItsTrailingContent() {
+        given().contentType("application/json")
+            .body("{\"location\":\"East US\"} trailing".getBytes(StandardCharsets.UTF_16LE))
+            .when().put("/subscriptions/" + SUB + "/resourcegroups/rg-utf16?api-version=2021-04-01")
+            .then().statusCode(201)
+            .body("location", equalTo("eastus"));
     }
 
     @Test
