@@ -16,6 +16,8 @@ import java.util.function.Predicate;
 /** Logical partition scope applied before SQL evaluation, including aggregates and paging. */
 final class CosmosQueryPartition {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** How every {@link #storageSegment} starts: not a base64url character, so no older segment starts with it. */
+    static final String SEGMENT_MARKER = "~";
 
     private CosmosQueryPartition() {}
 
@@ -67,7 +69,8 @@ final class CosmosQueryPartition {
      * The partition segment of an item's storage key: every value of {@code header}, typed, with numbers by value,
      * so it tells apart exactly the partitions {@link #parse} tells apart: {@code "1"} and {@code 1}, {@code null},
      * {@code ""} and undefined ({@code {}}) are different partitions, {@code 1} and {@code 1.0} the same one. It
-     * starts with {@code '~'}, which the segments stored before it (base64url, or {@code "_"}) never contain.
+     * starts with {@link #SEGMENT_MARKER}, which the segments stored before it (base64url, or {@code "_"}) never
+     * contain.
      *
      * @throws IllegalArgumentException as {@link #parse} does for an invalid header
      */
@@ -90,18 +93,8 @@ final class CosmosQueryPartition {
             canonical.append(canonical.isEmpty() ? "[" : ",").append(MAPPER.writeValueAsString(tagged));
         }
         canonical.append(']');
-        return "~" + Base64.getUrlEncoder().withoutPadding()
+        return SEGMENT_MARKER + Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(canonical.toString().getBytes(StandardCharsets.UTF_8));
-    }
-
-    /**
-     * The first value of {@code header}, as {@link #parse} reads it, for finding items stored under a key built
-     * from that value alone.
-     *
-     * @throws IllegalArgumentException as {@link #parse} does for an invalid header
-     */
-    static JsonNode firstValue(String header, Map<String, Object> container) {
-        return values(header, container).get(0);
     }
 
     static Predicate<Map<String, Object>> parse(String header, Map<String, Object> container) {

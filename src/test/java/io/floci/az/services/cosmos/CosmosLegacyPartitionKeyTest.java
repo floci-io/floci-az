@@ -17,27 +17,32 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Base64;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * Items kept across an upgrade (persistent, hybrid and wal storage) may sit under the storage key floci-az built
- * before it kept the whole partition key: one made of the partition key's first value alone, as a string. A write
- * that finds such an item for its id and whole partition key replaces it and moves it to its key; an item of another
- * partition that shared the old key is left alone.
+ * before it kept the whole partition key: one made of the partition key's first value alone, as a string. They move
+ * to their keys once, as the store loads, so requests find them at their keys and need no fallback.
  */
 class CosmosLegacyPartitionKeyTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -45,17 +50,17 @@ class CosmosLegacyPartitionKeyTest {
     private static final String TREE = "dbs/db/colls/tree/docs";
 
     private final InMemoryStorage<String, StoredObject> store = spy(new InMemoryStorage<>());
+    private final StorageFactory factory = mock(StorageFactory.class);
     private CosmosHandler handler;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void setup() {
-        // Scans in key order, so a lookup that takes the first match is repeatable: an old key (base64url) sorts
-        // before the new key of the same item ('~').
-        doAnswer(invocation -> ((List<StoredObject>) invocation.callRealMethod()).stream()
-                .sorted(Comparator.comparing(StoredObject::key)).toList()).when(store).scan(any());
-        StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("cosmos")).thenReturn(store);
+        // As floci-core's factory does: the hook runs at once, over the data already loaded.
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return null;
+        }).when(factory).afterLoad(any());
         handler = new CosmosHandler(factory, mock(EmulatorConfig.class));
         assertEquals(201, call("POST", "dbs", Map.of(), "{\"id\":\"db\"}").getStatus());
         assertEquals(201, call("POST", "dbs/db/colls", Map.of(),
@@ -64,295 +69,233 @@ class CosmosLegacyPartitionKeyTest {
                 + "{\"paths\":[\"/tenant\",\"/device\"],\"kind\":\"MultiHash\",\"version\":2}}").getStatus());
         assertEquals(201, call("POST", "dbs/db/colls", Map.of(),
                 "{\"id\":\"nested\",\"partitionKey\":{\"paths\":[\"/a/b\"],\"kind\":\"Hash\"}}").getStatus());
-        // TTL on, with no default expiry, so an item's own ttl applies.
-        assertEquals(201, call("POST", "dbs/db/colls", Map.of(), "{\"id\":\"ttl\",\"partitionKey\":"
-                + "{\"paths\":[\"/pk\"],\"kind\":\"Hash\"},\"defaultTtl\":-1}").getStatus());
+        assertEquals(201, call("POST", "dbs/db/colls", Map.of(),
+                "{\"id\":\"plain\",\"partitionKey\":{\"kind\":\"Hash\"}}").getStatus());
     }
 
     @Test
-    void anUpsertReplacesTheItemAndMovesIt() {
+    void anItemMovesToItsKeyAtLoadWithItsChangeFeedPosition() {
         String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+        StoredObject before = store.get(legacy).orElseThrow();
 
-        assertEquals(201, write("POST", FLAT, "[\"p\"]", true, "{\"id\":\"m\",\"pk\":\"p\",\"v\":2}").getStatus());
+        restart();
 
-        assertMoved(legacy, "flat", 2);
-    }
-
-    @Test
-    void aCreateFindsTheItem() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
-
+        StoredObject after = assertMoved(legacy, "flat", 1);
+        assertArrayEquals(before.data(), after.data());
+        assertEquals(before.metadata(), after.metadata());
+        assertEquals("1", after.metadata().get(CosmosChangeFeed.META_LSN));
+        assertEquals(before.lastModified(), after.lastModified());
+        assertEquals(before.etag(), after.etag());
+        // Found at its key: a create conflicts, a replace keeps one item.
+        assertEquals(200, read(FLAT + "/m", "[\"p\"]"));
         assertEquals(409, write("POST", FLAT, "[\"p\"]", false, "{\"id\":\"m\",\"pk\":\"p\",\"v\":2}").getStatus());
-
-        assertTrue(store.get(legacy).isPresent());
-        assertEquals(List.of(1), values("flat"));
-    }
-
-    @Test
-    void aReplaceFindsTheItemAndMovesIt() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
-
         assertEquals(200, write("PUT", FLAT + "/m", "[\"p\"]", false, "{\"id\":\"m\",\"pk\":\"p\",\"v\":2}")
                 .getStatus());
-
-        assertMoved(legacy, "flat", 2);
+        assertEquals(List.of(2), values("flat"));
     }
 
     @Test
-    void aPatchMovesTheItem() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+    void itemsOfTwoPartitionsThatSharedAnOldKeyMoveApart() {
+        String first = legacyItem("tree", "{\"id\":\"m1\",\"tenant\":\"t\",\"device\":\"d1\"}", "t");
+        String second = legacyItem("tree", "{\"id\":\"m2\",\"tenant\":\"t\",\"device\":\"d2\"}", "t");
 
-        assertEquals(200, write("PATCH", FLAT + "/m", "[\"p\"]", false,
-                "{\"operations\":[{\"op\":\"set\",\"path\":\"/v\",\"value\":2}]}").getStatus());
+        restart();
 
-        assertMoved(legacy, "flat", 2);
-    }
-
-    @Test
-    void aReadAndADeleteFindTheItem() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
-
-        assertEquals(200, call("GET", FLAT + "/m", Map.of("x-ms-documentdb-partitionkey", "[\"p\"]"), "")
-                .getStatus());
-        assertEquals(204, call("DELETE", FLAT + "/m", Map.of("x-ms-documentdb-partitionkey", "[\"p\"]"), "")
-                .getStatus());
-
-        assertFalse(store.get(legacy).isPresent());
-        assertEquals(List.of(), values("flat"));
-    }
-
-    @Test
-    void anItemOfAnotherPartitionThatSharedTheOldKeyIsLeftAlone() {
-        String legacy = legacyItem("tree", "{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d1\",\"v\":1}", "t");
-
-        assertEquals(201, write("POST", TREE, "[\"t\",\"d2\"]", true,
-                "{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d2\",\"v\":2}").getStatus());
-        assertEquals(404, write("PUT", TREE + "/m", "[\"t\",\"d3\"]", false,
-                "{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d3\",\"v\":3}").getStatus());
-
-        assertTrue(store.get(legacy).isPresent());
-        assertEquals(List.of(1, 2), values("tree").stream().sorted().toList());
-    }
-
-    @Test
-    void aBatchInAnotherPartitionLeavesAnItemThatSharedTheOldKeyAlone() {
-        String legacy = legacyItem("tree", "{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d1\",\"v\":1}", "t");
-
-        assertEquals(207, batch(TREE, "[\"t\",\"d2\"]", "[{\"operationType\":\"Read\",\"id\":\"m\"}]").getStatus());
-        assertEquals(200, batch(TREE, "[\"t\",\"d2\"]", "[{\"operationType\":\"Upsert\",\"resourceBody\":"
-                + "{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d2\",\"v\":2}}]").getStatus());
-
-        assertTrue(store.get(legacy).isPresent());
-        assertEquals(List.of(1, 2), values("tree"));
+        assertFalse(store.get(first).isPresent());
+        assertFalse(store.get(second).isPresent());
+        assertEquals(200, read(TREE + "/m1", "[\"t\",\"d1\"]"));
+        assertEquals(404, read(TREE + "/m1", "[\"t\",\"d2\"]"));
+        assertEquals(200, read(TREE + "/m2", "[\"t\",\"d2\"]"));
+        assertEquals(404, read(TREE + "/m2", "[\"t\",\"d1\"]"));
     }
 
     /** A transactional batch sent without a partition key header stored every item under the empty value. */
     @Test
-    void anItemAHeaderlessBatchStoredIsMovedByAWrite() {
+    void anItemAHeaderlessBatchStoredMoves() {
         String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "");
 
-        assertEquals(200, write("PUT", FLAT + "/m", "[\"p\"]", false, "{\"id\":\"m\",\"pk\":\"p\",\"v\":2}")
-                .getStatus());
+        restart();
 
-        assertMoved(legacy, "flat", 2);
-    }
-
-    @Test
-    void anItemAHeaderlessBatchStoredIsMovedByABatch() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "");
-
-        assertEquals(200, batch(FLAT, "[\"p\"]",
-                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":\"p\",\"v\":2}}]")
-                .getStatus());
-
-        assertMoved(legacy, "flat", 2);
-    }
-
-    /** An expired row at the item's new key does not hide the live item under its old key from a batch. */
-    @Test
-    void aBatchFindsALiveItemUnderItsOldKeyPastAnExpiredOneAtItsNewKey() {
-        String fresh = plantedKey("ttl", "{\"id\":\"m\",\"pk\":1,\"v\":1}");
-        String legacy = moveTo(fresh, "1", true);
-        plant(fresh, Map.of("id", "m", "pk", 1, "v", 2, "ttl", 1, "_ts", 1000));
-
-        assertEquals(200, batch("dbs/db/colls/ttl/docs", "[1]", "[{\"operationType\":\"Read\",\"id\":\"m\"}]")
-                .getStatus());
-        assertEquals(409, batchStatus(batch("dbs/db/colls/ttl/docs", "[1]",
-                "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":3}}]")));
-        assertEquals(200, batch("dbs/db/colls/ttl/docs", "[1]",
-                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":4}}]")
-                .getStatus());
-
-        assertMoved(legacy, "ttl", 4);
-    }
-
-    /** An expired row under one old spelling does not hide the live item under another. */
-    @Test
-    void aBatchFindsALiveItemPastAnExpiredOneUnderAnotherOldSpelling() {
-        String fresh = plantedKey("ttl", "{\"id\":\"m\",\"pk\":1,\"v\":1}");
-        String live = moveTo(fresh, "1.0", false);
-        String expired = "acct|doc|db|ttl|" + encode("1") + "|m";
-        plant(expired, Map.of("id", "m", "pk", 1, "v", 2, "ttl", 1, "_ts", 1000));
-
-        assertEquals(409, batchStatus(batch("dbs/db/colls/ttl/docs", "[1]",
-                "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":3}}]")));
-        assertEquals(200, batch("dbs/db/colls/ttl/docs", "[1]",
-                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":1,\"v\":4}}]")
-                .getStatus());
-
-        assertFalse(store.get(live).isPresent(), "the live item moved");
-        assertEquals(4, documentKeys("ttl").stream().map(key -> parse(store.get(key).orElseThrow()))
-                .filter(document -> !Integer.valueOf(1000).equals(document.get("_ts"))).findFirst()
-                .orElseThrow().get("v"));
+        assertMoved(legacy, "flat", 1);
+        assertEquals(200, read(FLAT + "/m", "[\"p\"]"));
     }
 
     /** A nested first path was read from the document as a property named "a/b", so the old key held "". */
     @Test
-    void anItemUnderANestedPathIsFoundUnderItsOldSpelling() {
+    void anItemUnderANestedPathMoves() {
         String legacy = legacyItem("nested", "{\"id\":\"m\",\"a\":{\"b\":\"x\"},\"v\":1}", "");
 
-        write("POST", "dbs/db/colls/nested/docs", "[\"x\"]", true, "{\"id\":\"m\",\"a\":{\"b\":\"x\"},\"v\":2}");
+        restart();
 
-        assertMoved(legacy, "nested", 2);
+        assertMoved(legacy, "nested", 1);
+        assertEquals(200, read("dbs/db/colls/nested/docs/m", "[\"x\"]"));
     }
 
     /**
-     * A patch that finds an item under its old key moves it, unless the old keys let a duplicate be written at its
-     * new key: then it patches the item where it is, and both are kept.
+     * The old key held the number as Jackson read it: an integer, or a double when it was sent as one. Either way
+     * the item is found after the move by both spellings (Python sends {@code [1]}, Java {@code [1.0]}).
      */
-    @Test
-    void aPatchLeavesAnItemWhereItIsWhenADuplicateHoldsItsNewKey() {
-        String legacy = duplicatedItem();
-
-        assertEquals(200, call("PATCH", FLAT + "/m", Map.of(),
-                "{\"operations\":[{\"op\":\"set\",\"path\":\"/v\",\"value\":9}]}").getStatus());
-
-        assertEquals(9, parse(store.get(legacy).orElseThrow()).get("v"));
-        assertEquals(List.of(9, 2), values("flat"));
-    }
-
-    @Test
-    void aBatchUsesTheItemAtItsNewKeyOverADuplicateUnderItsOldKey() {
-        String legacy = duplicatedItem();
-
-        assertEquals(200, batch(FLAT, "[1]",
-                "[{\"operationType\":\"Patch\",\"id\":\"m\",\"resourceBody\":{\"operations\":"
-                + "[{\"op\":\"set\",\"path\":\"/w\",\"value\":true}]}}]").getStatus());
-
-        Map<String, Object> duplicate = parse(store.get(legacy).orElseThrow());
-        assertFalse(duplicate.containsKey("w"), "the duplicate is not patched");
-        assertEquals(List.of(1, 2), values("flat"));
-    }
-
-    /** The old key held the number as Jackson read it: an integer, or a double when it was sent as one. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "1   | [1]",
-        "1.0 | [1]",
-        "1   | [1.0]",
-        "1.0 | [1.0]",
-        "100.0 | [1e2]",
-        "-0.0 | [0]",
-        "-0.0 | [-0.0]",
+        "1     | 1    | [1.0]",
+        "1.0   | 1    | [1]",
+        "100.0 | 1e2  | [100]",
+        "-0.0  | -0.0 | [0]",
+        "-0.0  | 0    | [-0.0]",
     })
-    void aNumberIsFoundUnderEitherOfItsOldSpellings(String spelling, String partition) {
-        String number = partition.substring(1, partition.length() - 1);
+    void aNumberMovesFromEitherOfItsOldSpellings(String spelling, String number, String otherSpelling) {
         String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":" + number + ",\"v\":1}", spelling);
 
-        write("POST", FLAT, partition, true, "{\"id\":\"m\",\"pk\":" + number + ",\"v\":2}");
+        restart();
 
-        assertMoved(legacy, "flat", 2);
+        assertMoved(legacy, "flat", 1);
+        assertEquals(200, read(FLAT + "/m", "[" + number + "]"));
+        assertEquals(200, read(FLAT + "/m", otherSpelling));
     }
 
     /** Undefined was stored as "" when the request sent no header, and as "{}" when it sent [{}]. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"''", "{}"})
-    void anUndefinedPartitionIsFoundUnderEitherOfItsOldSpellings(String spelling) {
+    void anUndefinedPartitionMovesFromEitherOfItsOldSpellings(String spelling) {
         String legacy = legacyItem("flat", "{\"id\":\"m\",\"v\":1}", spelling);
 
-        write("POST", FLAT, "[{}]", true, "{\"id\":\"m\",\"v\":2}");
+        restart();
 
-        assertMoved(legacy, "flat", 2);
+        assertMoved(legacy, "flat", 1);
+        assertEquals(200, read(FLAT + "/m", "[{}]"));
+        assertEquals(404, read(FLAT + "/m", "[null]"));
     }
 
     @Test
-    void aNullPartitionIsFoundUnderItsOldSpelling() {
+    void aNullPartitionMoves() {
         String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":null,\"v\":1}", "");
 
-        write("POST", FLAT, "[null]", true, "{\"id\":\"m\",\"pk\":null,\"v\":2}");
+        restart();
 
-        assertMoved(legacy, "flat", 2);
+        assertMoved(legacy, "flat", 1);
+        assertEquals(200, read(FLAT + "/m", "[null]"));
+        assertEquals(404, read(FLAT + "/m", "[{}]"));
     }
 
-    @Test
-    void aBatchThatWritesTheItemMovesIt() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+    /**
+     * The old keys let one item be stored twice, as {@code 1} and as {@code 1.0}: the copy written later (the higher
+     * change feed position, or for items stored before positions existed, the later {@code _ts}) is kept, whichever
+     * key it was under.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "7,  5,  1, 1, 1",
+        "5,  7,  1, 1, 2",
+        "'', '', 3, 4, 2",
+        "'', '', 4, 3, 1",
+        "1,  '', 1, 9, 1",
+        "'', 1,  9, 1, 2",
+    })
+    void ofTwoCopiesOfAnItemTheLaterWriteIsKept(String firstLsn, String secondLsn, int firstTs, int secondTs,
+                                                int kept) {
+        plantLegacy("flat", "1", Map.of("id", "m", "pk", 1, "v", 1, "_ts", firstTs), firstLsn);
+        plantLegacy("flat", "1.0", Map.of("id", "m", "pk", 1, "v", 2, "_ts", secondTs), secondLsn);
 
-        assertEquals(200, batch(FLAT, "[\"p\"]",
-                "[{\"operationType\":\"Replace\",\"id\":\"m\",\"resourceBody\":{\"id\":\"m\",\"pk\":\"p\",\"v\":2}}]")
-                .getStatus());
+        restart();
 
-        assertMoved(legacy, "flat", 2);
+        assertEquals(List.of(kept), values("flat"));
+        assertEquals(200, read(FLAT + "/m", "[1]"));
     }
 
-    @Test
-    void aBatchThatOnlyReadsTheItemLeavesItWhereItIs() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+    /** An item already at its key, written after the copy under the old key, is kept; one written before is not. */
+    @ParameterizedTest
+    @CsvSource({"3, 1", "12, 2"})
+    void anOldCopyReplacesAnItemAtItsKeyOnlyWhenWrittenLater(String legacyLsn, int kept) {
+        assertEquals(201, call("POST", FLAT, Map.of(), "{\"id\":\"m\",\"pk\":1,\"v\":1}").getStatus());
+        StoredObject current = store.get(documentKeys("flat").getFirst()).orElseThrow();
+        store.put(current.key(), withLsn(current, "9"));
+        String legacy = plantLegacy("flat", "1", Map.of("id", "m", "pk", 1, "v", 2, "_ts", 1), legacyLsn);
 
-        assertEquals(200, batch(FLAT, "[\"p\"]", "[{\"operationType\":\"Read\",\"id\":\"m\"}]").getStatus());
-
-        assertTrue(store.get(legacy).isPresent());
-        assertEquals(1, documentKeys("flat").size());
-    }
-
-    @Test
-    void aBatchThatDeletesTheItemRemovesItsOldKey() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
-
-        assertEquals(200, batch(FLAT, "[\"p\"]", "[{\"operationType\":\"Delete\",\"id\":\"m\"}]").getStatus());
+        restart();
 
         assertFalse(store.get(legacy).isPresent());
-        assertEquals(List.of(), documentKeys("flat"));
+        assertEquals(List.of(kept), values("flat"));
     }
 
     @Test
-    void aBatchCreateFindsTheItem() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+    void eachContainerMovesInOneBatch() {
+        legacyItem("flat", "{\"id\":\"a\",\"pk\":\"p\"}", "p");
+        legacyItem("flat", "{\"id\":\"b\",\"pk\":\"q\"}", "q");
+        legacyItem("tree", "{\"id\":\"c\",\"tenant\":\"t\",\"device\":\"d\"}", "t");
+        clearInvocations(store);
 
-        assertEquals(207, batch(FLAT, "[\"p\"]",
-                "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":\"m\",\"pk\":\"p\",\"v\":2}}]").getStatus());
+        restart();
 
-        assertTrue(store.get(legacy).isPresent());
+        verify(store, times(2)).apply(any());
+        assertTrue(documentKeys("flat").stream().allMatch(CosmosLegacyPartitionKeyTest::isNewKey));
+        assertTrue(documentKeys("tree").stream().allMatch(CosmosLegacyPartitionKeyTest::isNewKey));
+    }
+
+    @Test
+    void itemsOfEveryAccountMove() {
+        assertEquals(201, call("other", "POST", "dbs", Map.of(), "{\"id\":\"db\"}").getStatus());
+        assertEquals(201, call("other", "POST", "dbs/db/colls", Map.of(),
+                "{\"id\":\"flat\",\"partitionKey\":{\"paths\":[\"/pk\"],\"kind\":\"Hash\"}}").getStatus());
+        String mine = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\"}", "p");
+        String theirs = plantLegacy("other", "flat", "p", Map.of("id", "m", "pk", "p"), "1");
+
+        restart();
+
+        assertFalse(store.get(mine).isPresent());
+        assertFalse(store.get(theirs).isPresent());
+        assertEquals(1, store.scan(key -> key.startsWith("other|doc|db|flat|~")).size());
+    }
+
+    @Test
+    void runningAgainMovesNothing() {
+        legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+        restart();
+        clearInvocations(store);
+
+        handler.rekeyLegacyDocuments();
+
+        verify(store, never()).apply(any());
         assertEquals(List.of(1), values("flat"));
     }
 
     @Test
-    void anInProcessUpsertMovesTheItem() {
-        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\",\"v\":1}", "p");
+    void itemsAtTheirKeysAndContainersWithoutPartitionKeyPathsAreLeftAlone() {
+        assertEquals(201, call("POST", FLAT, Map.of(), "{\"id\":\"m\",\"pk\":\"p\"}").getStatus());
+        assertEquals(201, call("POST", "dbs/db/colls/plain/docs", Map.of(), "{\"id\":\"m\"}").getStatus());
+        List<String> flat = documentKeys("flat");
+        List<String> plain = documentKeys("plain");
+        clearInvocations(store);
 
-        assertFalse(handler.upsertDocument("acct", "db", "flat", Map.of("id", "m", "pk", "p", "v", 2)).created());
+        restart();
 
-        assertMoved(legacy, "flat", 2);
+        verify(store, never()).apply(any());
+        assertEquals(flat, documentKeys("flat"));
+        assertEquals(List.of("acct|doc|db|plain|_|m"), plain);
+        assertEquals(plain, documentKeys("plain"));
+    }
+
+    /** No key holds a partition key path's object value, so that item stays; the container's others still move. */
+    @Test
+    void anItemWhosePartitionNoKeyCanHoldStaysWhereItIs() {
+        String stuck = plantLegacy("flat", "{}", Map.of("id", "o", "pk", Map.of("x", 1)), "1");
+        String legacy = legacyItem("flat", "{\"id\":\"m\",\"pk\":\"p\"}", "p");
+
+        restart();
+
+        assertTrue(store.get(stuck).isPresent());
+        assertFalse(store.get(legacy).isPresent());
+        assertEquals(200, read(FLAT + "/m", "[\"p\"]"));
     }
 
     // -----------------------------------------------------------------------
 
-    /**
-     * An item {"id":"m","pk":1} at its key ({@code v} 2), and a duplicate the old keys allowed under the key "1.0"
-     * ({@code v} 1), as an upsert sent with the partition key [1.0] made before.
-     *
-     * @return the duplicate's old key
-     */
-    private String duplicatedItem() {
-        assertEquals(201, call("POST", FLAT, Map.of(), "{\"id\":\"m\",\"pk\":1,\"v\":2}").getStatus());
-        StoredObject current = store.get(documentKeys("flat").get(0)).orElseThrow();
-        Map<String, Object> duplicate = parse(current);
-        duplicate.put("v", 1);
-        String legacy = "acct|doc|db|flat|" + Base64.getUrlEncoder().withoutPadding()
-                .encodeToString("1.0".getBytes(StandardCharsets.UTF_8)) + "|m";
-        store.put(legacy, new StoredObject(legacy, MAPPER.writeValueAsBytes(duplicate), current.metadata(),
-                current.lastModified(), current.etag()));
-        return legacy;
+    /** A new handler over the same store, as at a restart: its store has loaded, so the rekey runs. */
+    private void restart() {
+        handler = new CosmosHandler(factory, mock(EmulatorConfig.class));
+    }
+
+    private static boolean isNewKey(String key) {
+        return key.split("\\|")[4].startsWith(CosmosQueryPartition.SEGMENT_MARKER);
     }
 
     /**
@@ -362,46 +305,35 @@ class CosmosLegacyPartitionKeyTest {
      * @return the old key
      */
     private String legacyItem(String container, String document, String firstValue) {
+        List<String> before = documentKeys(container);
         assertEquals(201, call("POST", "dbs/db/colls/" + container + "/docs", Map.of(), document).getStatus());
-        List<String> keys = documentKeys(container);
-        assertEquals(1, keys.size());
-        StoredObject stored = store.get(keys.get(0)).orElseThrow();
-        String id = String.valueOf(parse(stored).get("id"));
-        String segment = firstValue.isEmpty() ? "_"
-                : Base64.getUrlEncoder().withoutPadding().encodeToString(firstValue.getBytes(StandardCharsets.UTF_8));
-        String legacy = "acct|doc|db|" + container + "|" + segment + "|" + id;
-        store.delete(stored.key());
-        store.put(legacy, new StoredObject(legacy, stored.data(), stored.metadata(), stored.lastModified(),
-                stored.etag()));
-        return legacy;
-    }
-
-    /** Writes {@code document} through the handler, the only item in {@code container}, and returns its key. */
-    private String plantedKey(String container, String document) {
-        assertEquals(201, call("POST", "dbs/db/colls/" + container + "/docs", Map.of(), document).getStatus());
-        List<String> keys = documentKeys(container);
-        assertEquals(1, keys.size());
-        return keys.get(0);
-    }
-
-    /** Moves the item at {@code key} to its old key under {@code firstValue}; {@code keep} leaves a copy behind. */
-    private String moveTo(String key, String firstValue, boolean keep) {
+        String key = documentKeys(container).stream().filter(k -> !before.contains(k)).findFirst().orElseThrow();
         StoredObject stored = store.get(key).orElseThrow();
-        String id = String.valueOf(parse(stored).get("id"));
-        String container = key.split("\\|")[3];
-        String legacy = "acct|doc|db|" + container + "|" + encode(firstValue) + "|" + id;
-        if (!keep) {
-            store.delete(key);
-        }
+        String legacy = "acct|doc|db|" + container + "|" + encode(firstValue) + "|" + parse(stored).get("id");
+        store.delete(key);
         store.put(legacy, new StoredObject(legacy, stored.data(), stored.metadata(), stored.lastModified(),
                 stored.etag()));
         return legacy;
     }
 
-    private void plant(String key, Map<String, Object> document) {
-        StoredObject template = store.scan(k -> k.startsWith("acct|doc|")).stream().findFirst().orElseThrow();
-        store.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(document), template.metadata(),
-                template.lastModified(), template.etag()));
+    private String plantLegacy(String container, String firstValue, Map<String, Object> document, String lsn) {
+        return plantLegacy("acct", container, firstValue, document, lsn);
+    }
+
+    /** Stores {@code document} under its old key, at change feed position {@code lsn} (none when empty). */
+    private String plantLegacy(String account, String container, String firstValue, Map<String, Object> document,
+                               String lsn) {
+        String key = account + "|doc|db|" + container + "|" + encode(firstValue) + "|" + document.get("id");
+        StoredObject stored = new StoredObject(key, MAPPER.writeValueAsBytes(document), Map.of(), Instant.EPOCH,
+                "etag");
+        store.put(key, lsn.isEmpty() ? stored : withLsn(stored, lsn));
+        return key;
+    }
+
+    private static StoredObject withLsn(StoredObject stored, String lsn) {
+        Map<String, String> metadata = new HashMap<>(stored.metadata() == null ? Map.of() : stored.metadata());
+        metadata.put(CosmosChangeFeed.META_LSN, lsn);
+        return new StoredObject(stored.key(), stored.data(), metadata, stored.lastModified(), stored.etag());
     }
 
     private static String encode(String value) {
@@ -409,23 +341,20 @@ class CosmosLegacyPartitionKeyTest {
                 : Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    @SuppressWarnings("unchecked")
-    private static int batchStatus(Response response) {
-        List<Map<String, Object>> results = MAPPER.readValue(String.valueOf(response.getEntity()),
-                new TypeReference<List<Map<String, Object>>>() {});
-        return ((Number) results.get(results.size() - 1).get("statusCode")).intValue();
-    }
-
-    private void assertMoved(String legacy, String container, int value) {
+    /** Asserts the item left its old key for its new one, the container's only item, and returns it. */
+    private StoredObject assertMoved(String legacy, String container, int value) {
         assertFalse(store.get(legacy).isPresent(), "the old key is gone");
         List<String> keys = documentKeys(container);
         assertEquals(1, keys.size(), "one item: " + keys);
-        assertEquals(value, parse(store.get(keys.get(0)).orElseThrow()).get("v"));
+        assertTrue(isNewKey(keys.getFirst()), keys.getFirst());
+        StoredObject moved = store.get(keys.getFirst()).orElseThrow();
+        assertEquals(value, parse(moved).get("v"));
+        return moved;
     }
 
     private List<String> documentKeys(String container) {
         String prefix = "acct|doc|db|" + container + "|";
-        return store.scan(key -> key.startsWith(prefix)).stream().map(StoredObject::key).toList();
+        return store.scan(key -> key.startsWith(prefix)).stream().map(StoredObject::key).sorted().toList();
     }
 
     private List<Object> values(String container) {
@@ -437,6 +366,10 @@ class CosmosLegacyPartitionKeyTest {
         return MAPPER.readValue(stored.data(), new TypeReference<>() {});
     }
 
+    private int read(String path, String partition) {
+        return call("GET", path, Map.of("x-ms-documentdb-partitionkey", partition), "").getStatus();
+    }
+
     private Response write(String method, String path, String partition, boolean upsert, String body) {
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         headers.put("x-ms-documentdb-partitionkey", partition);
@@ -446,18 +379,17 @@ class CosmosLegacyPartitionKeyTest {
         return call(method, path, headers, body);
     }
 
-    private Response batch(String path, String partition, String operations) {
-        return call("POST", path, Map.of("x-ms-documentdb-partitionkey", partition,
-                "x-ms-cosmos-is-batch-request", "true"), operations);
+    private Response call(String method, String path, Map<String, String> values, String body) {
+        return call("acct", method, path, values, body);
     }
 
-    private Response call(String method, String path, Map<String, String> values, String body) {
+    private Response call(String account, String method, String path, Map<String, String> values, String body) {
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         headers.putAll(values);
         HttpHeaders httpHeaders = mock(HttpHeaders.class);
         when(httpHeaders.getHeaderString(anyString())).thenAnswer(invocation -> headers.get(
                 invocation.<String>getArgument(0)));
-        return handler.handle(new AzureRequest(method, "acct", "cosmos", path, httpHeaders,
+        return handler.handle(new AzureRequest(method, account, "cosmos", path, httpHeaders,
                 new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), Map.of(), null, false));
     }
 }

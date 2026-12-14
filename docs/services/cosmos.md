@@ -231,9 +231,10 @@ partition key path.
 
 Items that older floci-az versions stored under the `persistent`, `hybrid` or `wal` storage modes were kept under a
 key made of the first partition key value alone, or of an empty value when a transactional batch sent no partition
-key header. They are still read, and the first write to one (create, upsert,
-replace, patch, or a write or delete in a batch) moves it to its key. An item of another partition that shared its
-old key is left as it is. Items the old keys had already overwritten cannot be brought back.
+key header. floci-az moves them to their keys once, when it loads the stored data at startup, one container at a
+time, with their change feed positions. Where the old keys held one item twice (stored with `1` and with `1.0`), the
+copy written last is kept. An item whose partition key path holds an object or array stays under its old key. Items
+the old keys had already overwritten cannot be brought back.
 
 #### Request bodies that do not parse
 

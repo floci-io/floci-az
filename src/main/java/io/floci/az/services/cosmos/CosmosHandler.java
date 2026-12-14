@@ -125,6 +125,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         this.config = config;
         this.store = factory.create(STORE);
         this.arm = arm;
+        factory.afterLoad(this::rekeyLegacyDocuments);
     }
 
     CosmosHandler(StorageFactory factory, EmulatorConfig config) {
@@ -849,10 +850,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             throw new Refusal(400, "BadRequest", e.getMessage());
         }
         String key = documentKey(account, dbId, collId, container, body);
-        Optional<StoredObject> existing = existingDocument(account, dbId, collId, container, key, partitionKeyHeader,
-                String.valueOf(body.get("id")));
-        writeDocument(account, dbId, collId, key, body, existing);
-        return new DocumentWrite(body, existing.isEmpty());
+        boolean created = liveDoc(store.get(key), container.get("defaultTtl")).isEmpty();
+        writeDocument(account, dbId, collId, key, body, created);
+        return new DocumentWrite(body, created);
     }
 
     /**
@@ -1027,84 +1027,95 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The live item a write to {@code key} replaces: the one stored at {@code key}, or else one stored before floci-az
-     * kept the whole partition key in storage keys ({@link #legacyDocument}). Its {@link StoredObject#key()} says
-     * which, so the write can remove the old key.
+     * Moves each item stored before floci-az kept the whole partition key to its key ({@link #documentKey}), once, as
+     * the store loads ({@link StorageFactory#afterLoad}). Old keys held the partition key's first value alone, as a
+     * string, and every item of a transactional batch sent without a partition key header under {@code "_"}; new
+     * partition segments start with {@code '~'}, which base64url never holds, so an item still to move is one of a
+     * container with partition key paths whose segment does not. Each container's items move in one batch, with
+     * their change feed positions; where two old items are one item now (an id stored as both {@code 1} and
+     * {@code 1.0}), the later write is kept. An item whose partition key path holds an object or an array, which no
+     * key can hold, stays where it is. Running again finds nothing to move.
      */
-    private Optional<StoredObject> existingDocument(String account, String dbId, String collId,
-                                                    Map<String, Object> container, String key, String partition,
-                                                    String id) {
-        Optional<StoredObject> found = liveDoc(store.get(key), container.get("defaultTtl"));
-        return found.isPresent() ? found : legacyDocument(account, dbId, collId, container, partition, id);
+    synchronized void rekeyLegacyDocuments() {
+        for (StoredObject container : store.scan(CosmosHandler::isContainerKey)) {
+            String account = container.key().substring(0, container.key().indexOf(K_COLL));
+            String names = container.key().substring(account.length() + K_COLL.length());
+            int bar = names.indexOf('|');
+            if (bar > 0) {
+                rekeyLegacyDocuments(account, names.substring(0, bar), names.substring(bar + 1),
+                        parseData(container));
+            }
+        }
     }
 
-    /**
-     * The live item {@code id} in the partition {@code partition} names, if it is stored under a key from before
-     * floci-az kept the whole partition key: one built from the partition key's first value alone, as a string. Only
-     * the keys that value could have had are read, and an item found there counts only when its whole partition key
-     * matches, so an item of another partition that shared its old key is left alone.
-     */
-    private Optional<StoredObject> legacyDocument(String account, String dbId, String collId,
-                                                  Map<String, Object> container, String partition, String id) {
+    private static boolean isContainerKey(String key) {
+        int bar = key.indexOf('|');
+        return bar > 0 && key.startsWith(K_COLL, bar);
+    }
+
+    private void rekeyLegacyDocuments(String account, String dbId, String collId, Map<String, Object> container) {
         if (!hasPartitionKeyPaths(container)) {
-            return Optional.empty();
+            return;
         }
-        Predicate<Map<String, Object>> inPartition = CosmosQueryPartition.parse(partition, container);
-        for (String spelling : legacySpellings(partition, container)) {
-            String legacyKey = docKey(account, dbId, collId, encodeKey(spelling), id);
-            Optional<StoredObject> found = liveDoc(store.get(legacyKey), container.get("defaultTtl"))
-                    .filter(object -> inPartition.test(parseData(object)));
-            if (found.isPresent()) {
-                return found;
+        String prefix = account + K_DOC + dbId + "|" + collId + "|";
+        Map<String, StoredObject> puts = new LinkedHashMap<>();
+        Set<String> deletes = new LinkedHashSet<>();
+        for (StoredObject object : store.scan(key -> key.startsWith(prefix)
+                && !key.startsWith(CosmosQueryPartition.SEGMENT_MARKER, prefix.length()))) {
+            String id = object.key().substring(object.key().indexOf('|', prefix.length()) + 1);
+            String segment;
+            try {
+                segment = CosmosQueryPartition.storageSegment(
+                        CosmosQueryPartition.headerFor(parseData(object), container), container);
+            } catch (IllegalArgumentException e) {
+                LOG.warnv("Left Cosmos DB item {0} under its old storage key: {1}", object.key(), e.getMessage());
+                continue;
             }
+            String key = prefix + segment + "|" + id;
+            StoredObject moved = new StoredObject(key, object.data(), object.metadata(), object.lastModified(),
+                    object.etag());
+            StoredObject held = puts.containsKey(key) ? puts.get(key) : store.get(key).orElse(null);
+            if (held == null || isLaterWrite(moved, held)) {
+                puts.put(key, moved);
+            }
+            deletes.add(object.key());
         }
-        return Optional.empty();
+        if (!deletes.isEmpty()) {
+            store.apply(StorageBatch.of(puts, deletes));
+            LOG.infov("Moved {0} Cosmos DB items of {1}/{2} to storage keys that hold their whole partition key",
+                    deletes.size(), dbId, collId);
+        }
     }
 
     /**
-     * Every string the old storage keys could have made of the first value of {@code partition}. They held
-     * {@code String.valueOf} of that value as Jackson read it, from the partition key header when the request sent
-     * one, or else from the document's top-level property named by the first path, with {@code ""} for a missing or
-     * {@code null} value. So a number may be spelled as an integer or as a double ({@code 1} or {@code 1.0}, and
-     * {@code -0.0} for a negative zero), and undefined as {@code "{}"} (sent as a header). {@code ""} is always a
-     * candidate: besides undefined and {@code null}, it held every item of a transactional batch sent without a
-     * partition key header, and every item under a nested first path ({@code /a/b} was read as a property named
-     * {@code "a/b"}).
+     * Whether {@code copy} of an item was written after {@code held}: it has the later change feed position, or, for
+     * items stored before positions existed (which have none), the same position and the later {@code _ts}.
      */
-    private static Set<String> legacySpellings(String partition, Map<String, Object> container) {
-        JsonNode first = CosmosQueryPartition.firstValue(partition, container);
-        Set<String> spellings = new LinkedHashSet<>();
-        if (first.isObject()) {
-            spellings.add("{}");
-        } else if (first.isNumber()) {
-            BigDecimal number = first.decimalValue().stripTrailingZeros();
-            if (number.scale() <= 0) {
-                spellings.add(number.toBigIntegerExact().toString());
-            }
-            spellings.add(Double.toString(number.doubleValue()));
-            if (number.signum() == 0) {
-                spellings.add("-0.0");
-            }
-        } else if (!first.isNull()) {
-            spellings.add(first.asString());
-        }
-        spellings.add("");
-        return spellings;
+    private boolean isLaterWrite(StoredObject copy, StoredObject held) {
+        return Comparator.comparingLong(CosmosHandler::storedLsn)
+                .thenComparingLong(object -> parseData(object).get("_ts") instanceof Number ts ? ts.longValue() : 0L)
+                .compare(copy, held) > 0;
+    }
+
+    /** The change feed position in an item's metadata, or -1 for an item stored before positions existed. */
+    private static long storedLsn(StoredObject object) {
+        String lsn = object.metadata() == null ? null : object.metadata().get(CosmosChangeFeed.META_LSN);
+        return lsn == null ? -1L : parseLong(lsn);
     }
 
     /**
-     * Writes {@code document} at {@code key} with fresh system properties, as a new item or over {@code existing}
-     * ({@link #existingDocument}), which says which for the change feed.
+     * Writes {@code document} as a new item at {@code key}, or over the live item there, with fresh system
+     * properties. {@code created} says which, for the change feed.
      *
      * @return the item's new ETag
      * @throws Refusal 413 when the item is over {@link #MAX_ITEM_BYTES}
      */
     private String writeDocument(String account, String dbId, String collId, String key,
-                                 Map<String, Object> document, Optional<StoredObject> existing) {
+                                 Map<String, Object> document, boolean created) {
         Instant now = Instant.now();
         String etag = newEtag();
         stampSystemProperties(document, dbId, collId, newRid(12), now, etag);
-        putDocument(account, dbId, collId, storedDocument(key, document, now, etag), existing);
+        putDocument(account, dbId, collId, storedDocument(key, document, now, etag), created);
         return etag;
     }
 
@@ -1148,19 +1159,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 + "The max allowable document size is 2 MB.");
     }
 
-    /**
-     * Writes one item stamped with its container's next LSN, and the new position, in one batch, as a new item or
-     * over {@code existing}, which says which for the change feed. When {@code existing} is stored under another key
-     * (one from before floci-az kept the whole partition key), the same batch removes that key: the item moves.
-     */
-    private void putDocument(String account, String dbId, String collId, StoredObject document,
-                             Optional<StoredObject> existing) {
+    /** Writes one item stamped with its container's next LSN, and the new position, in one batch. */
+    private void putDocument(String account, String dbId, String collId, StoredObject document, boolean created) {
         Map<String, StoredObject> puts = new LinkedHashMap<>();
         puts.put(document.key(), document);
-        String operation = existing.isEmpty() ? CosmosChangeFeed.OPERATION_CREATE : CosmosChangeFeed.OPERATION_REPLACE;
-        Set<String> deletes = existing.map(StoredObject::key).filter(key -> !key.equals(document.key()))
-                .map(Set::of).orElse(Set.of());
-        store.apply(StorageBatch.of(withLsns(account, dbId, collId, puts, key -> operation), deletes));
+        String operation = created ? CosmosChangeFeed.OPERATION_CREATE : CosmosChangeFeed.OPERATION_REPLACE;
+        store.apply(StorageBatch.of(withLsns(account, dbId, collId, puts, key -> operation), Set.of()));
     }
 
     /**
@@ -1228,8 +1232,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return partitionFailure;
         }
         String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
-        Optional<StoredObject> existing = existingDocument(req.accountName(), dbId, collId, collMeta, docKey,
-                documentPartition(body, collMeta), id);
+        Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
 
         Response conditionFailure = itemPreconditionFailure(req, existing.orElse(null));
         if (conditionFailure != null) return conditionFailure;
@@ -1237,7 +1240,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (!upsert && existing.isPresent())
             return errorResponse(409, "Conflict", "Document with id '" + id + "' already exists.");
 
-        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing);
+        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing.isEmpty());
         // x-ms-alt-content-path = parent container path (required by the Java SDK's SessionContainer)
         return cosmosResponse(body, Response.Status.CREATED, etag, "dbs/" + dbId + "/colls/" + collId);
     }
@@ -1262,8 +1265,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         }
         String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
 
-        Optional<StoredObject> existing = existingDocument(req.accountName(), dbId, collId, collMeta, docKey,
-                documentPartition(body, collMeta), docId);
+        Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
         if (existing.isEmpty()) return notFound(docId);
 
         Response conditionFailure = itemPreconditionFailure(req, existing.get());
@@ -1274,7 +1276,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Map<String, Object> old = parseData(existing.get());
 
         stampSystemProperties(body, dbId, collId, String.valueOf(old.getOrDefault("_rid", newRid(12))), now, etag);
-        putDocument(req.accountName(), dbId, collId, storedDocument(docKey, body, now, etag), existing);
+        putDocument(req.accountName(), dbId, collId, storedDocument(docKey, body, now, etag), false);
         return cosmosResponse(body, Response.Status.OK, etag, "dbs/" + dbId + "/colls/" + collId);
     }
 
@@ -1327,13 +1329,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         doc.put("_etag", quoted(etag));
         doc.put("_ts",   now.getEpochSecond());
 
-        // An item found under a key from before floci-az kept the whole partition key moves to its key now, unless
-        // another item (a duplicate the old keys allowed) is already there.
-        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, doc);
-        if (!docKey.equals(obj.key()) && liveDoc(store.get(docKey), collMeta.get("defaultTtl")).isPresent()) {
-            docKey = obj.key();
-        }
-        putDocument(req.accountName(), dbId, collId, storedDocument(docKey, doc, now, etag), Optional.of(obj));
+        putDocument(req.accountName(), dbId, collId, storedDocument(obj.key(), doc, now, etag), false);
         return cosmosResponse(doc, Response.Status.OK, etag,
                 "dbs/" + dbId + "/colls/" + collId);
     }
@@ -1744,10 +1740,6 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Map<String, StoredObject> original = store.scan(k -> k.startsWith(partitionPrefix)).stream()
                 .collect(Collectors.toMap(StoredObject::key, object -> object,
                         (left, right) -> left, LinkedHashMap::new));
-        // The partition's items stored before floci-az kept the whole partition key join the batch at their keys
-        // now, each mapped to its old key: one the batch writes or deletes moves, or goes, with it.
-        Map<String, String> legacyKeys = legacyPartitionItems(req.accountName(), dbId, collId, collMeta, partition,
-                pkEnc, original);
         // Ordered by last write, so the change feed stamps the batch's writes in operation order.
         Map<String, StoredObject> staged = new WriteOrderedMap<>(original);
 
@@ -1830,11 +1822,6 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .filter(entry -> !entry.getValue().equals(original.get(entry.getKey())))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
-            legacyKeys.forEach((key, legacyKey) -> {
-                if (deletes.contains(key) || puts.containsKey(key)) {
-                    deletes.add(legacyKey);
-                }
-            });
             store.apply(StorageBatch.of(withLsns(req.accountName(), dbId, collId, puts,
                     key -> lastWriteOperation.getOrDefault(key, original.containsKey(key)
                             ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE)),
@@ -1998,42 +1985,6 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         documents.remove(key);
         return batchResultOk(204, null, null);
-    }
-
-    /**
-     * Adds to {@code items}, at its key, each item of the partition {@code partition} names that is stored under a key
-     * from before floci-az kept the whole partition key ({@link #legacyDocument}), unless {@code items} already holds a
-     * live one at that key: an expired row never hides a live one. An expired row added here still reads as absent
-     * ({@link #liveBatchDocument}), and goes when the batch writes the item.
-     *
-     * @return each added item's key, mapped to its old key
-     */
-    private Map<String, String> legacyPartitionItems(String account, String dbId, String collId,
-                                                     Map<String, Object> container, String partition, String segment,
-                                                     Map<String, StoredObject> items) {
-        Map<String, String> legacyKeys = new LinkedHashMap<>();
-        if (!hasPartitionKeyPaths(container)) {
-            return legacyKeys;
-        }
-        Predicate<Map<String, Object>> inPartition = CosmosQueryPartition.parse(partition, container);
-        Object defaultTtl = container.get("defaultTtl");
-        long now = Instant.now().getEpochSecond();
-        for (String spelling : legacySpellings(partition, container)) {
-            String legacyPrefix = docKey(account, dbId, collId, encodeKey(spelling), "");
-            for (StoredObject object : store.scan(k -> k.startsWith(legacyPrefix))) {
-                if (!inPartition.test(parseData(object))) {
-                    continue;
-                }
-                String key = docKey(account, dbId, collId, segment, object.key().substring(legacyPrefix.length()));
-                StoredObject held = items.get(key);
-                if (held == null || CosmosTtl.isExpired(parseData(held), defaultTtl, now)) {
-                    items.put(key, new StoredObject(key, object.data(), object.metadata(), object.lastModified(),
-                            object.etag()));
-                    legacyKeys.put(key, object.key());
-                }
-            }
-        }
-        return legacyKeys;
     }
 
     private Optional<StoredObject> liveBatchDocument(Map<String, StoredObject> documents,
@@ -2285,24 +2236,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             }
             try {
                 Map<String, Object> container = parseData(collFound.get());
-                Predicate<Map<String, Object>> partition = CosmosQueryPartition.parse(partitionHeader, container);
+                // Refuses a header that does not name one value for each of the container's paths.
+                CosmosQueryPartition.parse(partitionHeader, container);
                 String exact = docKey(req.accountName(), dbId, collId, partitionSegment(partitionHeader, container),
                         docId);
-                Optional<StoredObject> found = liveDoc(store.get(exact), defaultTtl)
-                        .filter(object -> partition.test(parseData(object)));
-                if (found.isPresent()) {
-                    return found.get();
-                }
-                // An item stored before floci-az kept the whole partition key, under a key made of its first value
-                // alone: compare logical values, as the partition predicate does.
-                String prefix = req.accountName() + K_DOC + dbId + "|" + collId + "|";
-                return store.scan(key -> key.startsWith(prefix) && key.endsWith("|" + docId)).stream()
-                        .filter(object -> {
-                            Map<String, Object> document = parseData(object);
-                            return docId.equals(document.get("id")) && partition.test(document);
-                        })
-                        .map(object -> liveDoc(Optional.of(object), defaultTtl))
-                        .flatMap(Optional::stream).findFirst().orElse(null);
+                return liveDoc(store.get(exact), defaultTtl).orElse(null);
             } catch (IllegalArgumentException e) {
                 throw new WebApplicationException(errorResponse(400, "BadRequest", e.getMessage()));
             }
