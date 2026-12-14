@@ -24,6 +24,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.lenient;
@@ -73,6 +74,56 @@ class ContainerLifecycleManagerPortBindingTest {
         Ports.Binding binding = bindingFor(Map.of(6379, 6380), 6379);
 
         assertEquals("6380", binding.getHostPortSpec());
+    }
+
+    @Test
+    void withoutAPublishHostPortsArePublishedOnEveryInterface() {
+        Ports.Binding fixed = bindingFor(Map.of(6379, 6380), 6379);
+
+        assertNull(fixed.getHostIp(), "no publish host must leave the host IP to Docker");
+    }
+
+    @Test
+    void aPublishHostBindsAFixedPortToIt() {
+        when(dockerConfig.publishHost()).thenReturn(Optional.of("127.0.0.1"));
+
+        Ports.Binding binding = bindingFor(Map.of(5672, 5673), 5672);
+
+        assertEquals("127.0.0.1", binding.getHostIp());
+        assertEquals("5673", binding.getHostPortSpec());
+    }
+
+    @Test
+    void aPublishHostBindsADynamicPortToItAndLeavesThePortToDocker() {
+        when(dockerConfig.publishHost()).thenReturn(Optional.of("127.0.0.1"));
+
+        Ports.Binding binding = bindingFor(Map.of(1433, 0), 1433);
+
+        assertEquals("127.0.0.1", binding.getHostIp());
+        assertTrue(binding.getHostPortSpec() == null || binding.getHostPortSpec().isEmpty(),
+                "a dynamic port must be sent without a host port, got " + binding.getHostPortSpec());
+    }
+
+    @Test
+    void aBlankPublishHostIsTreatedAsUnset() {
+        when(dockerConfig.publishHost()).thenReturn(Optional.of("  "));
+
+        Ports.Binding binding = bindingFor(Map.of(6379, 6380), 6379);
+
+        assertNull(binding.getHostIp());
+        assertEquals("6380", binding.getHostPortSpec());
+    }
+
+    @Test
+    void publishedBindingCoversEveryCase() {
+        assertEquals(Ports.Binding.bindIpAndPort("::1", 5673),
+                ContainerLifecycleManager.publishedBinding(Optional.of("::1"), 5673));
+        assertEquals(Ports.Binding.bindIp("127.0.0.1"),
+                ContainerLifecycleManager.publishedBinding(Optional.of("127.0.0.1"), 0));
+        assertEquals(Ports.Binding.bindPort(5673),
+                ContainerLifecycleManager.publishedBinding(Optional.empty(), 5673));
+        assertEquals(Ports.Binding.empty(),
+                ContainerLifecycleManager.publishedBinding(Optional.empty(), 0));
     }
 
     @Test
