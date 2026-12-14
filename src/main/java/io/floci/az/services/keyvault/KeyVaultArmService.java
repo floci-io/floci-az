@@ -26,13 +26,13 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -106,10 +106,12 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         ".*/providers/Microsoft\\.KeyVault/locations/([^/?]+)/deletedVaults/([^/?]+)(/purge)?/?([?].*)?",
         Pattern.CASE_INSENSITIVE);
 
-    /** The poll a purge hands out in its {@code Location} header: group 1 the operation id. */
+    /** The poll a purge hands out in its {@code Location}: group 1 the location, group 2 the operation id. */
     private static final Pattern OPERATION_RESULT_PATH = Pattern.compile(
-        "subscriptions/[^/?]+/providers/Microsoft\\.KeyVault/locations/[^/?]+/operationResults/([^/?]+)/?([?].*)?",
+        "subscriptions/[^/?]+/providers/Microsoft\\.KeyVault/locations/([^/?]+)/operationResults/([^/?]+)/?([?].*)?",
         Pattern.CASE_INSENSITIVE);
+    /** Purge operations kept for polling; older ones are answered 404, as the resource group deletes are. */
+    private static final int MAX_TRACKED_PURGES = 1000;
     /** How a purge's operation result writes its times, as Azure's do: {@code 2025-10-30 13:04:42Z}. */
     private static final DateTimeFormatter OPERATION_TIME =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss'Z'").withZone(ZoneOffset.UTC);
@@ -137,6 +139,12 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
 
     private final CloudDefaults defaults;
     private final EmulatorConfig config;
+    /** The purges handed out, by operation id, oldest first. */
+    private final Map<String, CompletedPurge> completedPurges = new LinkedHashMap<>();
+
+    /** A purge's operation: where it was handed out, and when the purge ran. */
+    private record CompletedPurge(String subscriptionId, String location, Instant purgedAt) {
+    }
 
     @Inject
     public KeyVaultArmService(StorageFactory storageFactory, GlobalNameRegistry names, AzureDirectory directory,
@@ -192,7 +200,10 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         }
         Matcher operation = OPERATION_RESULT_PATH.matcher(path);
         if (operation.matches()) {
-            return "GET".equals(method) ? purgeOperationResult(operation.group(1)) : Response.status(405).build();
+            return "GET".equals(method)
+                ? purgeOperationResult(sub, CloudCatalog.normalizeLocation(cloud(req), operation.group(1)),
+                    operation.group(2))
+                : Response.status(405).build();
         }
         Matcher deleted = DELETED_VAULT_PATH.matcher(path);
         if (deleted.matches()) {
@@ -373,32 +384,39 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         // Built from the caller's own scheme and host: a client that reached us over TLS refuses to send
         // credentials to a downgraded http:// poll URL.
         String apiVersion = req.queryParams() == null ? null : req.queryParams().get("api-version");
-        String query = apiVersion == null || apiVersion.isBlank() ? "" : "?api-version=" + apiVersion;
-        // The id carries the purge's time, which the operation result reports, so no operation needs storing.
-        String operationId = Base64.getUrlEncoder().withoutPadding().encodeToString(
-            (Instant.now().getEpochSecond() + "|" + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8));
+        String query = apiVersion == null || apiVersion.isBlank()
+            ? "" : "?api-version=" + URLEncoder.encode(apiVersion, StandardCharsets.UTF_8);
+        String normalizedLocation = CloudCatalog.normalizeLocation(cloud(req), location);
+        String operationId = UUID.randomUUID().toString();
+        synchronized (completedPurges) {
+            completedPurges.put(operationId, new CompletedPurge(sub, normalizedLocation,
+                Instant.now().truncatedTo(ChronoUnit.SECONDS)));
+            if (completedPurges.size() > MAX_TRACKED_PURGES) {
+                completedPurges.remove(completedPurges.keySet().iterator().next());
+            }
+        }
         String monitor = RequestUrls.resolveBaseUrl(req, config) + "/subscriptions/" + sub + "/providers/" + NAMESPACE
-            + "/locations/" + CloudCatalog.normalizeLocation(cloud(req), location) + "/operationResults/" + operationId
-            + query;
+            + "/locations/" + normalizedLocation + "/operationResults/" + operationId + query;
         return Response.status(202).header("Location", monitor).header("Retry-After", "0").build();
     }
 
     /**
      * The operation result of a purge, which finished before its 202: Azure's final answer in the recording, with
-     * the purge's time for both {@code createdDateTime} and {@code lastActionDateTime}. An id no purge handed out is
-     * not found, an emulator choice: Azure's answer to one is not recorded.
+     * the purge's time for both {@code createdDateTime} and {@code lastActionDateTime}. An id no purge handed out
+     * under this subscription and location is not found, an emulator choice: Azure's answer to one is not recorded.
      */
-    private static Response purgeOperationResult(String operationId) {
-        Instant purgedAt;
-        try {
-            String decoded = new String(Base64.getUrlDecoder().decode(operationId), StandardCharsets.UTF_8);
-            purgedAt = Instant.ofEpochSecond(Long.parseLong(decoded.substring(0, decoded.indexOf('|'))));
-        } catch (IllegalArgumentException | StringIndexOutOfBoundsException e) {
+    private Response purgeOperationResult(String sub, String location, String operationId) {
+        CompletedPurge purge;
+        synchronized (completedPurges) {
+            purge = completedPurges.get(operationId);
+        }
+        if (purge == null || !purge.subscriptionId().equalsIgnoreCase(sub)
+                || !purge.location().equalsIgnoreCase(location)) {
             return armNotFound("operationResults/" + operationId);
         }
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("createdDateTime", OPERATION_TIME.format(purgedAt));
-        result.put("lastActionDateTime", OPERATION_TIME.format(purgedAt));
+        result.put("createdDateTime", OPERATION_TIME.format(purge.purgedAt()));
+        result.put("lastActionDateTime", OPERATION_TIME.format(purge.purgedAt()));
         result.put("status", "Succeeded");
         return Response.ok(result).build();
     }
@@ -747,6 +765,9 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         vaults.clear();
         hsms.clear();
         deletedVaults.clear();
+        synchronized (completedPurges) {
+            completedPurges.clear();
+        }
     }
 
     /** The cloud the request's subscription belongs to, as the routing filter resolved it; public without a scope. */

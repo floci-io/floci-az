@@ -142,10 +142,31 @@ class KeyVaultDeletedVaultsTest {
             .body("status", equalTo("Succeeded"))
             .body("createdDateTime", matchesPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}Z"))
             .body("lastActionDateTime", matchesPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}Z"));
-        given().when().get("/subscriptions/" + SUB
-                + "/providers/Microsoft.KeyVault/locations/eastus/operationResults/not-an-operation" + API)
+        given().when().get(URI.create(location).getRawPath().replace("/eastus/", "/westus/") + API)
             .then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    /** Only an operation a purge handed out answers: {@code MHw} decodes to {@code 0|}, which once passed. */
+    @Test
+    void anOperationNoPurgeHandedOutIsNotFound() {
+        for (String operationId : new String[] {"not-an-operation", "MHw", "OTk5OTk5OTk5OTk5OTk5OTk5fHg"}) {
+            given().when().get("/subscriptions/" + SUB
+                    + "/providers/Microsoft.KeyVault/locations/eastus/operationResults/" + operationId + API)
+                .then().statusCode(404)
+                .body("error.code", equalTo("ResourceNotFound"));
+        }
+    }
+
+    @Test
+    void aPurgeKeepsItsApiVersionOneQueryParameter() {
+        putVault("eastus", ", \"accessPolicies\": []");
+        deleteVault();
+
+        given().urlEncodingEnabled(false)
+            .when().post(DELETED + "/purge?api-version=2023-02-01%26x%3D1")
+            .then().statusCode(202)
+            .header("Location", endsWith("?api-version=2023-02-01%26x%3D1"));
     }
 
     @Test
