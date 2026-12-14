@@ -1,9 +1,19 @@
 package io.floci.az.services.keyvault;
 
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.StoredObject;
+import io.floci.az.core.arm.ArmTypeRegistry;
+import io.floci.az.core.arm.GlobalNameRegistry;
+import io.floci.az.core.arm.GlobalNameSource;
+import io.floci.az.core.cloud.CloudDefaults;
+import io.floci.az.core.directory.AzureDirectory;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.Response;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,17 +25,24 @@ import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Quarkus-level tests for the Key Vault keys data plane (CRUD, versions, soft-delete,
@@ -38,6 +55,18 @@ class KeyVaultKeysTest {
     private static final String BASE = "/devstoreaccount1-keyvault";
     private static final String API = "?api-version=7.4";
     private static final String AUTH = "Bearer fake";
+    /** The configured default tenant, {@code floci-az.services.entra.default-tenant-id}. */
+    private static final String DEFAULT_TENANT = "00000000-0000-0000-0000-000000000002";
+    private static final String ARM_API = "?api-version=2023-07-01";
+
+    @Inject
+    GlobalNameRegistry globalNames;
+
+    @Inject
+    AzureDirectory directory;
+
+    @Inject
+    ArmTypeRegistry armTypes;
 
     @BeforeEach
     void reset() {
@@ -419,6 +448,310 @@ class KeyVaultKeysTest {
                 .then().statusCode(200)
                 .body("type", equalTo("Microsoft.KeyVault/managedHSMs"))
                 .body("id", equalTo("https://hsm1.managedhsm.azure.net/"));
+    }
+
+    @Test
+    @DisplayName("bearer challenge names the routed vault's own tenant, the default for an unprovisioned account")
+    void challengeNamesTheRoutedAccountsTenant() {
+        String tenant = "11111111-1111-1111-1111-111111111114";
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + tenant + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/chal-vault" + ARM_API)
+                .then().statusCode(201);
+
+        // The vault's keys without credentials: the whole challenge, because its authorization URL is
+        // the authority the SDK goes on to request its token from.
+        given().when().get("/chal-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + tenant + "\", resource=\"https://vault.azure.net\""));
+
+        // An account no vault names: the configured default tenant.
+        given().when().get(BASE + "/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + DEFAULT_TENANT + "\", resource=\"https://vault.azure.net\""));
+
+        // The managed HSM flavor keeps its own audience and reads the managed HSM store, where no
+        // resource of this name exists even though a vault does.
+        given().header("Host", "chal-vault.managedhsm.azure.net:4577")
+                .when().get("/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + DEFAULT_TENANT + "\", resource=\"https://managedhsm.azure.net\""));
+    }
+
+    @Test
+    @DisplayName("bearer challenge falls back to the default tenant for blank or malformed vault tenants")
+    void challengeFallsBackToDefaultForBlankOrMalformedTenant() {
+        String expected = "Bearer authorization=\"https://login.microsoftonline.com/"
+                + DEFAULT_TENANT + "\", resource=\"https://vault.azure.net\"";
+
+        // A blank tenantId would otherwise produce an authorization URL with no tenant segment.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/blank-tenant-vault" + ARM_API)
+                .then().statusCode(201);
+
+        given().when().get("/blank-tenant-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(expected));
+
+        // A tenantId with header-breaking punctuation must not be interpolated into the quoted URL.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"11111111\\\"x\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-challenge/resourceGroups/rg-challenge"
+                        + "/providers/Microsoft.KeyVault/vaults/bad-tenant-vault" + ARM_API)
+                .then().statusCode(201);
+
+        given().when().get("/bad-tenant-vault-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(expected));
+    }
+
+    @Test
+    @DisplayName("bearer challenge preserves tenant updates, case-insensitive matching, delete/recreate, vault vs HSM, and restart rebuild")
+    void challengeTracksUpdatesDeleteRecreateVaultVsHsmAndPersistence() {
+        String vaultT1 = "11111111-1111-1111-1111-111111111121";
+        String vaultT2 = "11111111-1111-1111-1111-111111111122";
+        String vaultT3 = "11111111-1111-1111-1111-111111111123";
+        String vaultT4 = "11111111-1111-1111-1111-111111111124";
+        String hsmT1 = "22222222-2222-2222-2222-222222222221";
+        String hsmT2 = "22222222-2222-2222-2222-222222222222";
+        String hsmT3 = "22222222-2222-2222-2222-222222222223";
+
+        String vaultPath1 = "/subscriptions/sub-chal-a/resourceGroups/rg-chal-a/providers/Microsoft.KeyVault/vaults/Chal-Life";
+        String vaultPath2 = "/subscriptions/sub-chal-b/resourceGroups/rg-chal-b/providers/Microsoft.KeyVault/vaults/chal-life";
+        String hsmPath1 = "/subscriptions/sub-chal-a/resourceGroups/rg-chal-a/providers/Microsoft.KeyVault/managedHSMs/Chal-Life";
+        String hsmPath2 = "/subscriptions/sub-chal-b/resourceGroups/rg-chal-b/providers/Microsoft.KeyVault/managedHSMs/chal-life";
+
+        // Provision a vault and a managed HSM sharing the same name with distinct tenants.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + vaultT1 + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put(vaultPath1 + ARM_API).then().statusCode(201);
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"sku\":{\"family\":\"B\",\"name\":\"Standard_B1\"},"
+                        + "\"properties\":{\"tenantId\":\"" + hsmT1 + "\",\"initialAdminObjectIds\":[\"o\"]}}")
+                .when().put(hsmPath1 + ARM_API).then().statusCode(200);
+
+        // Case-insensitive name matching and strict vault vs HSM isolation.
+        given().when().get("/CHAL-LIFE-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(vaultT1, false)));
+        given().when().get("/chal-life-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(hsmT1, true)));
+
+        // Tenant updates via PATCH (Vaults_Update) and re-PUT (Vaults_CreateOrUpdate / ManagedHsms_CreateOrUpdate).
+        given().contentType(ContentType.JSON)
+                .body("{\"properties\":{\"tenantId\":\"" + vaultT2 + "\"}}")
+                .when().patch(vaultPath1 + ARM_API).then().statusCode(200);
+        given().when().get("/chal-life-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(vaultT2, false)));
+        given().when().get("/CHAL-LIFE-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(hsmT1, true)));
+
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + vaultT3 + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put(vaultPath1 + ARM_API).then().statusCode(200);
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"sku\":{\"family\":\"B\",\"name\":\"Standard_B1\"},"
+                        + "\"properties\":{\"tenantId\":\"" + hsmT2 + "\",\"initialAdminObjectIds\":[\"o\"]}}")
+                .when().put(hsmPath1 + ARM_API).then().statusCode(200);
+        given().when().get("/chal-life-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(vaultT3, false)));
+        given().when().get("/chal-life-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(hsmT2, true)));
+
+        // Simulate emulator restart over persisted storage: clear the in-memory global name registry while
+        // keeping the stored ARM documents intact.
+        globalNames.clear();
+        given().when().get("/chal-life-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(vaultT3, false)));
+        given().when().get("/chal-life-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(hsmT2, true)));
+
+        // Delete vault -> default fallback (HSM unaffected), then recreate in another subscription/RG.
+        given().when().delete(vaultPath1 + ARM_API).then().statusCode(200);
+        given().when().get("/chal-life-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(DEFAULT_TENANT, false)));
+        given().when().get("/chal-life-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(hsmT2, true)));
+
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + vaultT4 + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put(vaultPath2 + ARM_API).then().statusCode(201);
+        given().when().get("/chal-life-keyvault/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(vaultT4, false)));
+
+        // Delete and recreate HSM in another subscription/RG -> default fallback, then new tenant.
+        given().when().delete(hsmPath1 + ARM_API).then().statusCode(200);
+        given().when().get("/chal-life-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(DEFAULT_TENANT, true)));
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"sku\":{\"family\":\"B\",\"name\":\"Standard_B1\"},"
+                        + "\"properties\":{\"tenantId\":\"" + hsmT3 + "\",\"initialAdminObjectIds\":[\"o\"]}}")
+                .when().put(hsmPath2 + ARM_API).then().statusCode(200);
+        given().when().get("/chal-life-managedhsm/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(hsmT3, true)));
+    }
+
+    @Test
+    @DisplayName("mixed-case managedhsm hosts classify as Managed HSM for challenge, tenant, probe, and surface guards")
+    void mixedCaseManagedHsmHostClassification() {
+        String vaultTenant = "33333333-3333-3333-3333-333333333331";
+        String hsmTenant = "44444444-4444-4444-4444-444444444441";
+
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + vaultTenant + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-mhsm-host/resourceGroups/rg-mhsm-host"
+                        + "/providers/Microsoft.KeyVault/vaults/mhsm-case" + ARM_API)
+                .then().statusCode(201);
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"sku\":{\"family\":\"B\",\"name\":\"Standard_B1\"},"
+                        + "\"properties\":{\"tenantId\":\"" + hsmTenant + "\",\"initialAdminObjectIds\":[\"o\"]}}")
+                .when().put("/subscriptions/sub-mhsm-host/resourceGroups/rg-mhsm-host"
+                        + "/providers/Microsoft.KeyVault/managedHSMs/mhsm-case" + ARM_API)
+                .then().statusCode(200);
+
+        // Azure host suffix and host-service-marker forms in mixed/upper case must stay on the HSM flavor.
+        for (String host : List.of(
+                "mhsm-case.ManagedHSM.azure.net:4577",
+                "MHSM-CASE.MANAGEDHSM.AZURE.NET:4577",
+                "mhsm-case.ManagedHsm.localhost:4577")) {
+            given().header("Host", host)
+                    .when().get("/keys" + API)
+                    .then().statusCode(401)
+                    .header("WWW-Authenticate", equalTo(bearerChallenge(hsmTenant, true)));
+        }
+
+        // Authenticated requests on a mixed-case Managed HSM host keep HSM probe identity and block vault-only surfaces.
+        given().header("Authorization", AUTH)
+                .header("Host", "mhsm-case.ManagedHSM.azure.net:4577")
+                .when().get("/" + API)
+                .then().statusCode(200)
+                .body("type", equalTo("Microsoft.KeyVault/managedHSMs"))
+                .body("id", equalTo("https://mhsm-case.managedhsm.azure.net/"));
+        given().header("Authorization", AUTH)
+                .header("Host", "mhsm-case.ManagedHSM.azure.net:4577")
+                .when().get("/secrets" + API)
+                .then().statusCode(404)
+                .body("error.code", equalTo("NotFound"));
+
+        // When only a vault exists under that name, a mixed-case Managed HSM host must not read the vault's tenant.
+        given().contentType(ContentType.JSON)
+                .body("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\"" + vaultTenant + "\","
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":[]}}")
+                .when().put("/subscriptions/sub-mhsm-host/resourceGroups/rg-mhsm-host"
+                        + "/providers/Microsoft.KeyVault/vaults/vault-only" + ARM_API)
+                .then().statusCode(201);
+        given().header("Host", "vault-only.ManagedHSM.azure.net:4577")
+                .when().get("/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(bearerChallenge(DEFAULT_TENANT, true)));
+    }
+
+    @Test
+    @DisplayName("dataPlaneTenant uses keyed lookups and avoids store scans for both existing and missing accounts")
+    void dataPlaneTenantAvoidsStoreScansOnExistingAndMissingAccounts() {
+        String vaultTenant = "55555555-5555-5555-5555-555555555551";
+        String hsmTenant = "66666666-6666-6666-6666-666666666661";
+
+        CountingStorage backend = new CountingStorage();
+        String vaultId = "/subscriptions/sub-iso/resourceGroups/rg-iso/providers/Microsoft.KeyVault/vaults/Persisted-Vault";
+        String hsmId = "/subscriptions/sub-iso/resourceGroups/rg-iso/providers/Microsoft.KeyVault/managedHSMs/Persisted-Hsm";
+        putSyntheticDocument(backend, vaultId, "Persisted-Vault", KeyVaultArmService.VAULT_TYPE, vaultTenant);
+        putSyntheticDocument(backend, hsmId, "Persisted-Hsm", KeyVaultArmService.HSM_TYPE, hsmTenant);
+
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.<StoredObject>create(KeyVaultArmService.STORE)).thenReturn(backend);
+
+        AtomicReference<KeyVaultArmService> serviceRef = new AtomicReference<>();
+        @SuppressWarnings("unchecked")
+        Instance<GlobalNameSource> sources = mock(Instance.class);
+        when(sources.iterator()).thenAnswer(ignored -> List.<GlobalNameSource>of(serviceRef.get()).iterator());
+        GlobalNameRegistry isolatedNames = new GlobalNameRegistry(sources, directory, armTypes);
+        KeyVaultArmService isolated = new KeyVaultArmService(factory, isolatedNames, directory,
+                CloudDefaults.catalogOnly());
+        serviceRef.set(isolated);
+
+        // First call populates the registry once from persisted storage.
+        assertEquals(vaultTenant, isolated.dataPlaneTenant("Persisted-Vault", false));
+        backend.keyScans = 0;
+        backend.reads = 0;
+
+        // Existing vault and HSM lookups use a single keyed backend read with zero key scans.
+        assertEquals(vaultTenant, isolated.dataPlaneTenant("PERSISTED-VAULT", false));
+        assertEquals(0, backend.keyScans, "existing vault lookup must not scan backend keys");
+        assertEquals(1, backend.reads, "existing vault lookup must read only the vault's canonical key");
+
+        assertEquals(hsmTenant, isolated.dataPlaneTenant("persisted-hsm", true));
+        assertEquals(0, backend.keyScans, "existing HSM lookup must not scan backend keys");
+        assertEquals(2, backend.reads, "existing HSM lookup must read only the HSM's canonical key");
+
+        // Missing accounts, wrong flavor, and blank/null accounts must neither scan keys nor read the backend.
+        assertEquals(DEFAULT_TENANT, isolated.dataPlaneTenant("missing-vault", false));
+        assertEquals(DEFAULT_TENANT, isolated.dataPlaneTenant("missing-hsm", true));
+        assertEquals(DEFAULT_TENANT, isolated.dataPlaneTenant("Persisted-Vault", true));
+        assertEquals(DEFAULT_TENANT, isolated.dataPlaneTenant("Persisted-Hsm", false));
+        assertEquals(DEFAULT_TENANT, isolated.dataPlaneTenant("", false));
+        assertEquals(DEFAULT_TENANT, isolated.dataPlaneTenant(null, true));
+        assertEquals(0, backend.keyScans, "missing account lookups must not scan backend keys");
+        assertEquals(2, backend.reads, "missing account lookups must not read the backend");
+    }
+
+    private static String bearerChallenge(String tenant, boolean hsm) {
+        return "Bearer authorization=\"https://login.microsoftonline.com/" + tenant
+                + "\", resource=\"" + (hsm ? "https://managedhsm.azure.net" : "https://vault.azure.net") + "\"";
+    }
+
+    private static void putSyntheticDocument(InMemoryStorage<String, StoredObject> backend, String id, String name,
+                                             String type, String tenantId) {
+        Map<String, Object> document = new LinkedHashMap<>();
+        document.put("id", id);
+        document.put("name", name);
+        document.put("type", type);
+        document.put("properties", Map.of("tenantId", tenantId));
+        String canonicalKey = id.toLowerCase(Locale.ROOT);
+        backend.put(canonicalKey, new StoredObject(canonicalKey, toJson(document).getBytes(StandardCharsets.UTF_8),
+                Map.of(), Instant.now(), "etag"));
+    }
+
+    private static final class CountingStorage extends InMemoryStorage<String, StoredObject> {
+        int keyScans;
+        int reads;
+
+        @Override
+        public Set<String> keys() {
+            keyScans++;
+            return super.keys();
+        }
+
+        @Override
+        public Optional<StoredObject> get(String key) {
+            reads++;
+            return super.get(key);
+        }
     }
 
     // ── Managed HSM / Key Vault isolation ──────────────────────────────────────
