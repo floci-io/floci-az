@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.Suggester;
@@ -173,7 +173,7 @@ public class SearchSuggest {
                     : SearchQueries.read(req, post, SUGGEST_TYPES, SUGGEST_GET_PARAMETERS, Map.of());
             return sync.locked(cloud, service, index, () -> {
                 Map<String, Object> definition = indexes.find(cloud, service, index)
-                        .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                        .orElseThrow(() -> Refused.indexNotFound(service, index));
                 return autocomplete ? autocomplete(request, definition, cloud, service, index)
                         : suggest(request, definition, cloud, service, index);
             });
@@ -189,12 +189,12 @@ public class SearchSuggest {
         Layout layout = SearchSolrSchema.layout(definition);
         Common common = common(request, definition, layout);
         if (common.search().isEmpty() || common.search().length() > MAX_SUGGEST_TEXT) {
-            throw new Refused(SearchErrors.invalid("The search text of a suggestion must be 1 to " + MAX_SUGGEST_TEXT
-                    + " characters long."));
+            throw Refused.invalid("The search text of a suggestion must be 1 to " + MAX_SUGGEST_TEXT
+                    + " characters long.");
         }
-        List<Map<String, Object>> fields = SearchDocuments.fields(definition);
+        List<Map<String, Object>> fields = SearchJson.fields(definition);
         Optional<Map<String, Object>> selection = SearchDocuments.selection(
-                request.get("select") instanceof String select ? select : keyName(fields), fields);
+                request.get("select") instanceof String select ? select : SearchJson.keyField(fields), fields);
         Optional<String> sort = SearchOrderBy.sort((String) request.get("orderby"), definition, layout);
         List<String> words = words(common.search());
 
@@ -448,22 +448,22 @@ public class SearchSuggest {
     static Common common(Map<String, Object> request, Map<String, Object> definition, Layout layout) {
         Suggester suggester = suggester(request, definition);
         if (!(request.get("search") instanceof String search)) {
-            throw new Refused(SearchErrors.error(400, "MissingRequiredParameter",
-                    "The 'search' parameter must be specified in the request.\r\nParameter name: search"));
+            throw Refused.error(400, "MissingRequiredParameter",
+                    "The 'search' parameter must be specified in the request.\r\nParameter name: search");
         }
         int top = request.get("top") instanceof Integer sent ? sent : DEFAULT_TOP;
         if (top < 1 || top > MAX_TOP) {
-            throw new Refused(SearchErrors.invalid("The value of 'top' must be between 1 and " + MAX_TOP + "."));
+            throw Refused.invalid("The value of 'top' must be between 1 and " + MAX_TOP + ".");
         }
         if (request.get("minimumCoverage") instanceof Number coverage
                 && (coverage.doubleValue() < 0 || coverage.doubleValue() > 100)) {
-            throw new Refused(SearchErrors.invalid("The value of 'minimumCoverage' must be between 0 and 100."));
+            throw Refused.invalid("The value of 'minimumCoverage' must be between 0 and 100.");
         }
         Object pre = request.get("highlightPreTag");
         Object post = request.get("highlightPostTag");
         if ((pre == null) != (post == null)) {
-            throw new Refused(SearchErrors.invalid(
-                    "'highlightPreTag' and 'highlightPostTag' must be set together."));
+            throw Refused.invalid(
+                    "'highlightPreTag' and 'highlightPostTag' must be set together.");
         }
         List<TextField> fields = searchFields((String) request.get("searchFields"), suggester, definition);
 
@@ -486,16 +486,16 @@ public class SearchSuggest {
         if (name.isEmpty()) {
             String message = "Cannot find fields enabled for suggestions. Please provide a value for 'suggesterName'"
                     + " in the query.";
-            throw new Refused(SearchErrors.error(400, "MissingRequiredParameter",
-                    message + "\r\nParameter name: suggestions", "MissingSuggesterName", message));
+            throw Refused.error(400, "MissingRequiredParameter",
+                    message + "\r\nParameter name: suggestions", "MissingSuggesterName", message);
         }
         return SearchSolrSchema.suggesters(definition).stream()
                 .filter(suggester -> suggester.name().equals(name)).findFirst()
                 .orElseThrow(() -> {
                     String message = "The specified suggester name '" + name
                             + "' does not exist in this index definition.";
-                    return new Refused(SearchErrors.error(400, "MissingRequiredParameter",
-                            message + "\r\nParameter name: name", "MissingSuggesterName", message));
+                    return Refused.error(400, "MissingRequiredParameter",
+                            message + "\r\nParameter name: name", "MissingSuggesterName", message);
                 });
     }
 
@@ -509,16 +509,16 @@ public class SearchSuggest {
         }
         List<TextField> chosen = new ArrayList<>();
         for (String path : Arrays.stream(names.split(",")).map(String::trim).filter(p -> !p.isEmpty()).toList()) {
-            if (SearchQueries.fieldAt(SearchDocuments.fields(definition), path) == null) {
-                throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: Could not find"
+            if (SearchQueries.fieldAt(SearchJson.fields(definition), path) == null) {
+                throw Refused.error(400, SearchErrors.NO_CODE, "Invalid expression: Could not find"
                         + " a property named '" + path + "' on type 'search.document'.\r\nParameter name:"
-                        + " searchFields"));
+                        + " searchFields");
             }
             TextField field = suggester.fields().stream().filter(source -> source.path().equals(path)).findFirst()
-                    .orElseThrow(() -> new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression:"
+                    .orElseThrow(() -> Refused.error(400, SearchErrors.NO_CODE, "Invalid expression:"
                             + " '" + path + "' is not a source field of suggester '" + suggester.name() + "'. Only"
                             + " the suggester's source fields can be used in searchFields.\r\nParameter name:"
-                            + " searchFields")));
+                            + " searchFields"));
             if (!chosen.contains(field)) {
                 chosen.add(field);
             }
@@ -547,11 +547,6 @@ public class SearchSuggest {
     /** The words as a quoted phrase of the classic syntax, in which only a quote and a backslash need escaping. */
     private static String phrase(List<String> words) {
         return "\"" + String.join(" ", words).replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-    }
-
-    private static String keyName(List<Map<String, Object>> fields) {
-        return fields.stream().filter(field -> Boolean.TRUE.equals(field.get("key")))
-                .map(field -> (String) field.get("name")).findFirst().orElse("");
     }
 
     /** The first string value at a field path of a document, inside complex collections too. */

@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.VectorField;
 import io.floci.az.services.search.SearchVectors.Fused;

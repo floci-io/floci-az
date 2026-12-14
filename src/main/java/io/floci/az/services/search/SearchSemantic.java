@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -122,20 +122,20 @@ final class SearchSemantic {
     static Request read(Map<String, Object> request, Map<String, Object> definition, boolean enabled) {
         if (!enabled) {
             String message = "Semantic search is not enabled for this service.";
-            throw new Refused(SearchErrors.error(400, "FeatureNotSupportedInService", message
-                    + "\r\nParameter name: queryType", "SemanticQueriesNotAvailable", message));
+            throw Refused.error(400, "FeatureNotSupportedInService", message
+                    + "\r\nParameter name: queryType", "SemanticQueriesNotAvailable", message);
         }
         if (request.get("orderby") instanceof String orderby && !orderby.isBlank()) {
             // Learn: an orderby "results in an HTTP 400 error if you apply semantic ranking over ordered results".
             // Unrecorded: the words are floci-az's.
-            throw new Refused(SearchErrors.invalid("Sorting with 'orderby' is not supported with semantic ranking,"
-                    + " which orders the results by their reranker score.\r\nParameter name: orderby"));
+            throw Refused.invalid("Sorting with 'orderby' is not supported with semantic ranking,"
+                    + " which orders the results by their reranker score.\r\nParameter name: orderby");
         }
         if (request.get("semanticMaxWaitInMilliseconds") instanceof Integer wait && wait < MIN_MAX_WAIT) {
             String message = "The 'semanticMaxWaitInMilliseconds' parameter needs to be larger than " + MIN_MAX_WAIT
                     + ".";
-            throw new Refused(SearchErrors.error(400, "InvalidRequestParameter", message
-                    + "\r\nParameter name: semanticMaxWaitInMilliseconds", "ParameterValueOutOfRange", message));
+            throw Refused.error(400, "InvalidRequestParameter", message
+                    + "\r\nParameter name: semanticMaxWaitInMilliseconds", "ParameterValueOutOfRange", message);
         }
         Fields fields = fields(definition, (String) request.get("semanticConfiguration"));
         String query = request.get("semanticQuery") instanceof String text && !text.isBlank() ? text
@@ -175,7 +175,7 @@ final class SearchSemantic {
 
     /** The prioritized fields of the named configuration, or of the index's default when none is named. */
     static Fields fields(Map<String, Object> definition, String name) {
-        Map<String, Object> semantic = definition.get("semantic") instanceof Map<?, ?> map ? SearchVectors.cast(map)
+        Map<String, Object> semantic = definition.get("semantic") instanceof Map<?, ?> map ? SearchJson.cast(map)
                 : Map.of();
         String wanted = name != null && !name.isBlank() ? name
                 : semantic.get("defaultConfiguration") instanceof String fallback ? fallback : null;
@@ -183,14 +183,14 @@ final class SearchSemantic {
         if (wanted == null) {
             if (configurations.size() == 1 && configurations.getFirst() instanceof Map<?, ?> only) {
                 // One configuration and no default: Azure uses it.
-                return prioritized(SearchVectors.cast(only), definition);
+                return prioritized(SearchJson.cast(only), definition);
             }
             throw invalid("semanticConfiguration", "The request needs a 'semanticConfiguration', as the index has no"
                     + " default semantic configuration.");
         }
         for (Object item : configurations) {
             if (item instanceof Map<?, ?> map && wanted.equals(map.get("name"))) {
-                return prioritized(SearchVectors.cast(map), definition);
+                return prioritized(SearchJson.cast(map), definition);
             }
         }
         throw invalid("semanticConfiguration", "The semantic configuration '" + wanted + "' does not exist in the"
@@ -203,7 +203,7 @@ final class SearchSemantic {
      */
     private static Fields prioritized(Map<String, Object> configuration, Map<String, Object> definition) {
         Map<String, Object> prioritized = configuration.get("prioritizedFields") instanceof Map<?, ?> map
-                ? SearchVectors.cast(map) : Map.of();
+                ? SearchJson.cast(map) : Map.of();
         String title = prioritized.get("titleField") instanceof Map<?, ?> field
                 && field.get("fieldName") instanceof String named && retrievable(definition, named) ? named : null;
         return new Fields(title, names(prioritized.get("prioritizedContentFields"), definition),
@@ -257,8 +257,8 @@ final class SearchSemantic {
     }
 
     private static Refused invalid(String parameter, String message) {
-        return new Refused(SearchErrors.error(400, "InvalidRequestParameter", message + "\r\nParameter name: "
-                + parameter, "InvalidSemanticRequest", message));
+        return Refused.error(400, "InvalidRequestParameter", message + "\r\nParameter name: "
+                + parameter, "InvalidSemanticRequest", message);
     }
 
     // ── Reranking ────────────────────────────────────────────────────────────
