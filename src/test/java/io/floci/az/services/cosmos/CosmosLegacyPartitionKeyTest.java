@@ -202,6 +202,45 @@ class CosmosLegacyPartitionKeyTest {
         assertEquals(200, read(FLAT + "/m", "[1]"));
     }
 
+    /** Copies with no position and the same {@code _ts} (whole seconds) are told apart by their stored time. */
+    @ParameterizedTest
+    @CsvSource({"100, 200, 2", "200, 100, 1"})
+    void ofTwoCopiesWrittenInOneSecondTheLaterIsKept(long firstMillis, long secondMillis, int kept) {
+        plantLegacy("acct", "flat", "1", Map.of("id", "m", "pk", 1, "v", 1, "_ts", 5), "",
+                Instant.ofEpochMilli(firstMillis));
+        plantLegacy("acct", "flat", "1.0", Map.of("id", "m", "pk", 1, "v", 2, "_ts", 5), "",
+                Instant.ofEpochMilli(secondMillis));
+
+        restart();
+
+        assertEquals(List.of(kept), values("flat"));
+    }
+
+    /**
+     * Containers {@code c} and {@code c|child} share a key prefix: each one's items move by its own partition key
+     * paths, and an item of the child already at its key stays there.
+     */
+    @Test
+    void aContainerWhoseIdExtendsAnotherKeepsItsItems() {
+        assertEquals(201, call("POST", "dbs/db/colls", Map.of(),
+                "{\"id\":\"c\",\"partitionKey\":{\"paths\":[\"/pk\"],\"kind\":\"Hash\"}}").getStatus());
+        assertEquals(201, call("POST", "dbs/db/colls", Map.of(),
+                "{\"id\":\"c|child\",\"partitionKey\":{\"paths\":[\"/other\"],\"kind\":\"Hash\"}}")
+                .getStatus());
+        assertEquals(201, call("POST", "dbs/db/colls/c|child/docs", Map.of(), "{\"id\":\"new\",\"other\":\"o\"}")
+                .getStatus());
+        String parent = plantLegacy("c", "p", Map.of("id", "m", "pk", "p"), "1");
+        String child = plantLegacy("c|child", "o", Map.of("id", "old", "other", "o"), "2");
+
+        restart();
+
+        assertFalse(store.get(parent).isPresent());
+        assertFalse(store.get(child).isPresent());
+        assertEquals(200, read("dbs/db/colls/c/docs/m", "[\"p\"]"));
+        assertEquals(200, read("dbs/db/colls/c|child/docs/old", "[\"o\"]"));
+        assertEquals(200, read("dbs/db/colls/c|child/docs/new", "[\"o\"]"));
+    }
+
     /** An item already at its key, written after the copy under the old key, is kept; one written before is not. */
     @ParameterizedTest
     @CsvSource({"3, 1", "12, 2"})
@@ -323,8 +362,13 @@ class CosmosLegacyPartitionKeyTest {
     /** Stores {@code document} under its old key, at change feed position {@code lsn} (none when empty). */
     private String plantLegacy(String account, String container, String firstValue, Map<String, Object> document,
                                String lsn) {
+        return plantLegacy(account, container, firstValue, document, lsn, Instant.EPOCH);
+    }
+
+    private String plantLegacy(String account, String container, String firstValue, Map<String, Object> document,
+                               String lsn, Instant lastModified) {
         String key = account + "|doc|db|" + container + "|" + encode(firstValue) + "|" + document.get("id");
-        StoredObject stored = new StoredObject(key, MAPPER.writeValueAsBytes(document), Map.of(), Instant.EPOCH,
+        StoredObject stored = new StoredObject(key, MAPPER.writeValueAsBytes(document), Map.of(), lastModified,
                 "etag");
         store.put(key, lsn.isEmpty() ? stored : withLsn(stored, lsn));
         return key;

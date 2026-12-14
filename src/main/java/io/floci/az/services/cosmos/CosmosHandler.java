@@ -1037,15 +1037,23 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * key can hold, stays where it is. Running again finds nothing to move.
      */
     synchronized void rekeyLegacyDocuments() {
+        Map<String, StoredObject> containers = new LinkedHashMap<>();
         for (StoredObject container : store.scan(CosmosHandler::isContainerKey)) {
             String account = container.key().substring(0, container.key().indexOf(K_COLL));
             String names = container.key().substring(account.length() + K_COLL.length());
             int bar = names.indexOf('|');
             if (bar > 0) {
-                rekeyLegacyDocuments(account, names.substring(0, bar), names.substring(bar + 1),
-                        parseData(container));
+                containers.put(account + K_DOC + names.substring(0, bar) + "|" + names.substring(bar + 1) + "|",
+                        container);
             }
         }
+        containers.forEach((prefix, container) -> {
+            // A container whose id extends this one's past a '|' (c and c|child) shares its key prefix: its items
+            // are not this container's.
+            List<String> nested = containers.keySet().stream()
+                    .filter(other -> !other.equals(prefix) && other.startsWith(prefix)).toList();
+            rekeyLegacyDocuments(prefix, nested, parseData(container));
+        });
     }
 
     private static boolean isContainerKey(String key) {
@@ -1053,15 +1061,19 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return bar > 0 && key.startsWith(K_COLL, bar);
     }
 
-    private void rekeyLegacyDocuments(String account, String dbId, String collId, Map<String, Object> container) {
+    /**
+     * Moves the items of the container whose item keys start with {@code prefix}, leaving those under the
+     * {@code nested} prefixes of other containers alone.
+     */
+    private void rekeyLegacyDocuments(String prefix, List<String> nested, Map<String, Object> container) {
         if (!hasPartitionKeyPaths(container)) {
             return;
         }
-        String prefix = account + K_DOC + dbId + "|" + collId + "|";
         Map<String, StoredObject> puts = new LinkedHashMap<>();
         Set<String> deletes = new LinkedHashSet<>();
         for (StoredObject object : store.scan(key -> key.startsWith(prefix)
-                && !key.startsWith(CosmosQueryPartition.SEGMENT_MARKER, prefix.length()))) {
+                && !key.startsWith(CosmosQueryPartition.SEGMENT_MARKER, prefix.length())
+                && nested.stream().noneMatch(key::startsWith))) {
             String id = object.key().substring(object.key().indexOf('|', prefix.length()) + 1);
             String segment;
             try {
@@ -1082,18 +1094,20 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         }
         if (!deletes.isEmpty()) {
             store.apply(StorageBatch.of(puts, deletes));
-            LOG.infov("Moved {0} Cosmos DB items of {1}/{2} to storage keys that hold their whole partition key",
-                    deletes.size(), dbId, collId);
+            LOG.infov("Moved {0} Cosmos DB items under {1} to storage keys that hold their whole partition key",
+                    deletes.size(), prefix);
         }
     }
 
     /**
      * Whether {@code copy} of an item was written after {@code held}: it has the later change feed position, or, for
-     * items stored before positions existed (which have none), the same position and the later {@code _ts}.
+     * items stored before positions existed (which have none), the same position and the later {@code _ts}, then
+     * the later stored time ({@code _ts} counts whole seconds).
      */
     private boolean isLaterWrite(StoredObject copy, StoredObject held) {
         return Comparator.comparingLong(CosmosHandler::storedLsn)
                 .thenComparingLong(object -> parseData(object).get("_ts") instanceof Number ts ? ts.longValue() : 0L)
+                .thenComparing(StoredObject::lastModified, Comparator.nullsFirst(Comparator.naturalOrder()))
                 .compare(copy, held) > 0;
     }
 
