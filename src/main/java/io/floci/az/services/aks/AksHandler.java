@@ -75,6 +75,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static final String TYPE = "Microsoft.ContainerService/managedClusters";
     private static final String PROVIDER_PREFIX = "/providers/Microsoft.ContainerService/";
+    private static final String UPGRADE_CHANNEL = "upgradeChannel";
+    private static final String NODE_OS_UPGRADE_CHANNEL = "nodeOSUpgradeChannel";
+    /** The legacy cluster upgrade channel that also fixes the node OS channel at NodeImage. */
+    private static final String LEGACY_NODE_IMAGE_CHANNEL = "node-image";
 
     private final EmulatorConfig config;
     private final AksClusterManager clusterManager;
@@ -250,9 +254,14 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 return invalid;
             }
             Object sentIdentity = plain(body.path("identity"));
-            Optional<String> malformedIdentity = ArmIdentities.malformed(sentIdentity, "a managed cluster");
+            Optional<String> malformedIdentity = ArmIdentities.malformed(sentIdentity, "a managed cluster")
+                    .or(() -> unsupportedIdentity(sentIdentity));
             if (malformedIdentity.isPresent()) {
                 return badRequest(malformedIdentity.get());
+            }
+            Optional<String> malformedProperties = malformedSupportPlanOrUpgradeProfile(body.path("properties"));
+            if (malformedProperties.isPresent()) {
+                return badRequest(malformedProperties.get());
             }
             String location = body.path("location").asString(defaults.defaultLocation(req.scope()));
             JsonNode props = body.path("properties");
@@ -261,6 +270,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             Map<String, String> tags = parseTags(body.path("tags"));
 
             Optional<ManagedCluster> existing = getCluster(clusterId(sub, rg, clusterName));
+            Map<String, Object> autoUpgradeProfile = updatedAutoUpgradeProfile(
+                    existing.map(ManagedCluster::getAutoUpgradeProfile).orElse(null), props.path("autoUpgradeProfile"));
+            Optional<String> lockedChannel = lockedNodeOsChannel(autoUpgradeProfile, props.path("autoUpgradeProfile"));
+            if (lockedChannel.isPresent()) {
+                return badRequest(lockedChannel.get());
+            }
 
             List<AgentPoolProfile> pools = new ArrayList<>();
             JsonNode poolsNode = props.path("agentPoolProfiles");
@@ -325,8 +340,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             // new cluster gets Azure's defaults (KubernetesOfficial, a NodeImage node OS channel).
             cluster.setSupportPlan(Objects.requireNonNullElse(nonBlankString(props.path("supportPlan")),
                     Objects.requireNonNullElse(cluster.getSupportPlan(), ManagedCluster.DEFAULT_SUPPORT_PLAN)));
-            cluster.setAutoUpgradeProfile(updatedAutoUpgradeProfile(cluster.getAutoUpgradeProfile(),
-                    props.path("autoUpgradeProfile")));
+            cluster.setAutoUpgradeProfile(autoUpgradeProfile);
             // A PUT without a networkProfile object keeps the cluster's: most of it can't change after creation.
             // One that sends the object keeps the stored settings it leaves out, so the create-time defaults never
             // replace what the cluster has.
@@ -990,8 +1004,93 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 }
             }
         }
-        profile.putIfAbsent("nodeOSUpgradeChannel", ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL);
+        profile.putIfAbsent(NODE_OS_UPGRADE_CHANNEL, ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL);
+        // The legacy node-image cluster channel sets the node OS channel to NodeImage.
+        if (LEGACY_NODE_IMAGE_CHANNEL.equals(profile.get(UPGRADE_CHANNEL))) {
+            profile.put(NODE_OS_UPGRADE_CHANNEL, ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL);
+        }
         return profile;
+    }
+
+    /**
+     * Why the PUT cannot set its node OS channel: it asks for one other than NodeImage while the legacy
+     * {@code node-image} cluster channel stays selected, which Azure does not allow.
+     */
+    private static Optional<String> lockedNodeOsChannel(Map<String, Object> profile, JsonNode sent) {
+        JsonNode channel = sent.path(NODE_OS_UPGRADE_CHANNEL);
+        if (LEGACY_NODE_IMAGE_CHANNEL.equals(profile.get(UPGRADE_CHANNEL)) && channel.isString()
+                && !ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL.equals(channel.asString())) {
+            return Optional.of("The node OS upgrade channel '" + channel.asString() + "' cannot be set while the "
+                    + "cluster upgrade channel is 'node-image': that channel keeps the node OS channel at 'NodeImage'.");
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why a managed cluster cannot take the identity block {@link ArmIdentities#malformed} accepted: AKS has no
+     * combined {@code SystemAssigned, UserAssigned} type, {@code userAssignedIdentities} must be an object of objects,
+     * and a cluster's control plane takes one user-assigned identity at most.
+     */
+    private static Optional<String> unsupportedIdentity(Object sent) {
+        if (!(sent instanceof Map<?, ?> identity)) {
+            return Optional.empty();
+        }
+        if (ArmIdentities.type(identity.get("type")).filter(ArmIdentities.SYSTEM_AND_USER_ASSIGNED::equals)
+                .isPresent()) {
+            return Optional.of("The identity type '" + identity.get("type") + "' is not supported for a managed "
+                    + "cluster: it must be one of None, SystemAssigned, UserAssigned.");
+        }
+        Object assigned = identity.get("userAssignedIdentities");
+        if (assigned == null) {
+            return Optional.empty();
+        }
+        if (!(assigned instanceof Map<?, ?> entries)) {
+            return Optional.of("The property 'identity.userAssignedIdentities' must be an object.");
+        }
+        long kept = 0;
+        for (Object value : entries.values()) {
+            if (value == null) {
+                continue;
+            }
+            if (!(value instanceof Map<?, ?>)) {
+                return Optional.of("Each entry of 'identity.userAssignedIdentities' must be an object or null.");
+            }
+            kept++;
+        }
+        if (kept > 1) {
+            return Optional.of("Only one user assigned identity is allowed for a managed cluster.");
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why the PUT's {@code supportPlan} or {@code autoUpgradeProfile} is not one a client could read back: a plan or
+     * channel that is sent but is not a non-empty string, or a profile that is not an object. A missing or null value
+     * counts as left out. The values themselves are not checked against the enums, which the spec declares
+     * extensible ({@code modelAsString}).
+     */
+    private static Optional<String> malformedSupportPlanOrUpgradeProfile(JsonNode props) {
+        if (!isNonBlankStringOrAbsent(props.path("supportPlan"))) {
+            return Optional.of("The property 'properties.supportPlan' must be a non-empty string.");
+        }
+        JsonNode profile = props.path("autoUpgradeProfile");
+        if (profile.isMissingNode() || profile.isNull()) {
+            return Optional.empty();
+        }
+        if (!profile.isObject()) {
+            return Optional.of("The property 'properties.autoUpgradeProfile' must be an object.");
+        }
+        for (String member : List.of(UPGRADE_CHANNEL, NODE_OS_UPGRADE_CHANNEL)) {
+            if (!isNonBlankStringOrAbsent(profile.path(member))) {
+                return Optional.of("The property 'properties.autoUpgradeProfile." + member
+                        + "' must be a non-empty string.");
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isNonBlankStringOrAbsent(JsonNode value) {
+        return value.isMissingNode() || value.isNull() || (value.isString() && !value.asString().isBlank());
     }
 
     private static Response badRequest(String message) {

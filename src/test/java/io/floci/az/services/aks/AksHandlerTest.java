@@ -971,6 +971,106 @@ class AksHandlerTest {
     }
 
     @Test
+    @DisplayName("A malformed support plan or auto-upgrade profile is refused and the stored values are kept")
+    void malformedSupportPlanOrUpgradeProfileIsRejected() {
+        putCluster("bad-props", """
+                {"location": "eastus", "properties": {"dnsPrefix": "bad", "supportPlan": "AKSLongTermSupport",
+                 "autoUpgradeProfile": {"upgradeChannel": "stable", "nodeOSUpgradeChannel": "SecurityPatch"}}}
+                """)
+            .then().statusCode(201);
+
+        for (String props : List.of("\"supportPlan\": 5", "\"supportPlan\": \" \"", "\"supportPlan\": {}",
+                "\"autoUpgradeProfile\": \"stable\"", "\"autoUpgradeProfile\": []",
+                "\"autoUpgradeProfile\": {\"nodeOSUpgradeChannel\": {}}",
+                "\"autoUpgradeProfile\": {\"nodeOSUpgradeChannel\": 1}",
+                "\"autoUpgradeProfile\": {\"upgradeChannel\": \"\"}")) {
+            putCluster("bad-props", "{\"location\": \"eastus\", \"properties\": {\"dnsPrefix\": \"bad\", " + props + "}}")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequest"));
+        }
+
+        given().when().get(BASE + "/managedClusters/bad-props?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.supportPlan", equalTo("AKSLongTermSupport"))
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("stable"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("SecurityPatch"));
+    }
+
+    @Test
+    @DisplayName("A managed cluster refuses the combined identity type, a malformed assignment map and two identities")
+    void unsupportedIdentityIsRejected() {
+        String principal = putCluster("one-id", """
+                {"location": "eastus", "identity": {"type": "SystemAssigned"}, "properties": {"dnsPrefix": "one"}}
+                """)
+            .then().statusCode(201)
+            .extract().path("identity.principalId");
+
+        String uai = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+                + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/";
+        for (String name : List.of("first", "second")) {
+            given()
+                .contentType("application/json")
+                .body("{\"location\": \"eastus\"}")
+                .when().put(uai + name + "?api-version=2023-01-31")
+                .then().statusCode(anyOf(is(200), is(201)));
+        }
+
+        for (String identity : List.of(
+                "{\"type\": \"SystemAssigned, UserAssigned\", \"userAssignedIdentities\": {\"" + uai + "first\": {}}}",
+                "{\"type\": \"UserAssigned\", \"userAssignedIdentities\": [\"" + uai + "first\"]}",
+                "{\"type\": \"UserAssigned\", \"userAssignedIdentities\": {\"" + uai + "first\": \"x\"}}",
+                "{\"type\": \"UserAssigned\", \"userAssignedIdentities\": {\"" + uai + "first\": {}, \""
+                        + uai + "second\": {}}}")) {
+            putCluster("one-id", "{\"location\": \"eastus\", \"identity\": " + identity
+                    + ", \"properties\": {\"dnsPrefix\": \"one\"}}")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequest"));
+        }
+
+        given().when().get(BASE + "/managedClusters/one-id?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("identity.type", equalTo("SystemAssigned"))
+            .body("identity.principalId", equalTo(principal));
+    }
+
+    @Test
+    @DisplayName("The legacy node-image cluster channel sets the node OS channel to NodeImage and keeps it there")
+    void legacyNodeImageChannelFixesTheNodeOsChannel() {
+        putCluster("legacy", """
+                {"location": "eastus", "properties": {"dnsPrefix": "legacy",
+                 "autoUpgradeProfile": {"nodeOSUpgradeChannel": "SecurityPatch"}}}
+                """)
+            .then().statusCode(201)
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("SecurityPatch"));
+
+        // Selecting node-image moves the stored SecurityPatch channel to NodeImage.
+        putCluster("legacy", """
+                {"location": "eastus", "properties": {"dnsPrefix": "legacy",
+                 "autoUpgradeProfile": {"upgradeChannel": "node-image"}}}
+                """)
+            .then().statusCode(200)
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("node-image"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("NodeImage"));
+
+        // While node-image stays selected the node OS channel cannot move.
+        putCluster("legacy", """
+                {"location": "eastus", "properties": {"dnsPrefix": "legacy",
+                 "autoUpgradeProfile": {"nodeOSUpgradeChannel": "Unmanaged"}}}
+                """)
+            .then().statusCode(400)
+            .body("error.code", equalTo("InvalidRequest"));
+
+        // Leaving node-image frees it again.
+        putCluster("legacy", """
+                {"location": "eastus", "properties": {"dnsPrefix": "legacy",
+                 "autoUpgradeProfile": {"upgradeChannel": "stable", "nodeOSUpgradeChannel": "Unmanaged"}}}
+                """)
+            .then().statusCode(200)
+            .body("properties.autoUpgradeProfile.upgradeChannel", equalTo("stable"))
+            .body("properties.autoUpgradeProfile.nodeOSUpgradeChannel", equalTo("Unmanaged"));
+    }
+
+    @Test
     @DisplayName("LIST agentPools returns value array")
     void listAgentPools() {
         given()
