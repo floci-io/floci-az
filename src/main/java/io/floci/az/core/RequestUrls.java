@@ -20,8 +20,9 @@ public final class RequestUrls {
         String forwarded = request.headers() == null
                 ? null : request.headers().getHeaderString("X-Forwarded-Proto");
         if (forwarded != null && !forwarded.isBlank()) {
-            // A proxy chain may send a comma-separated list; the first value is the client's.
-            String scheme = forwarded.split(",")[0].trim().toLowerCase(Locale.ROOT);
+            // A proxy chain may send a comma-separated list; the first value is the client's. The limit keeps an
+            // empty first value, so a value of only commas falls back to the transport instead of throwing.
+            String scheme = forwarded.split(",", 2)[0].trim().toLowerCase(Locale.ROOT);
             if (scheme.equals("http") || scheme.equals("https")) {
                 return scheme;
             }

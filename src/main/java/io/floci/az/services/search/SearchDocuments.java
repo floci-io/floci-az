@@ -3,6 +3,7 @@ package io.floci.az.services.search;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -38,6 +39,10 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static io.floci.az.services.search.SearchJson.fields;
+import static io.floci.az.services.search.SearchJson.keyField;
+import static io.floci.az.services.search.SearchJson.map;
 
 /**
  * The documents of the search indexes: the {@code /docs} operations of the data-plane spec
@@ -126,20 +131,6 @@ public class SearchDocuments {
     private static final String VECTOR_ADVICE = " Please ensure that the vector length matches the expected length of"
             + " the vector field. Read the following documentation for more details:"
             + " https://learn.microsoft.com/en-us/azure/search/vector-search-how-to-configure-compression-storage.";
-
-    /** A refused request, thrown while a request is read and carrying the answer. */
-    static final class Refused extends RuntimeException {
-        private final transient Response response;
-
-        Refused(Response response) {
-            super(null, null, false, false);
-            this.response = response;
-        }
-
-        Response response() {
-            return response;
-        }
-    }
 
     /** One action of a batch, read and checked: its kind, its document key and the document's values. */
     private record Action(String kind, String key, Map<String, Object> document) {
@@ -234,11 +225,11 @@ public class SearchDocuments {
         Object parsed = parse(bytes);
         // The batch is read and checked outside the lock, which every index and batch of the emulator shares.
         Map<String, Object> checkedAgainst = indexes.find(cloud, service, index)
-                .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                .orElseThrow(() -> Refused.indexNotFound(service, index));
         List<Action> checked = read(req, checkedAgainst, parsed);
         synchronized (indexes.writeLock()) {
             Map<String, Object> definition = indexes.find(cloud, service, index)
-                    .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                    .orElseThrow(() -> Refused.indexNotFound(service, index));
             // The index may have changed meanwhile (a field added, or the index deleted and created again).
             List<Action> actions = definition.equals(checkedAgainst) ? checked : read(req, definition, parsed);
             List<Outcome> outcomes = commit(cloud, service, index, definition, actions);
@@ -316,14 +307,14 @@ public class SearchDocuments {
                                       BooleanSupplier wanted) {
         // Converted outside the lock, which every index and batch of the emulator shares, as a request's batch is.
         Map<String, Object> checkedAgainst = indexes.find(cloud, service, index)
-                .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                .orElseThrow(() -> Refused.indexNotFound(service, index));
         Converted checked = convert(checkedAgainst, sent);
         synchronized (indexes.writeLock()) {
             if (!wanted.getAsBoolean()) {
                 return null;
             }
             Map<String, Object> definition = indexes.find(cloud, service, index)
-                    .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                    .orElseThrow(() -> Refused.indexNotFound(service, index));
             // The index may have changed meanwhile (a field added, or the index deleted and created again).
             Converted converted = definition.equals(checkedAgainst) ? checked : convert(definition, sent);
             List<IndexerOutcome> outcomes = new ArrayList<>(converted.outcomes());
@@ -368,7 +359,7 @@ public class SearchDocuments {
                 actions.add(new Action(action.delete() ? DELETE : MERGE_OR_UPLOAD, key, document));
                 positions.add(i);
             } catch (Refused refused) {
-                String message = ACTION_PREFIX.matcher(errorMessage(refused.response())).replaceFirst("");
+                String message = ACTION_PREFIX.matcher(refused.getMessage()).replaceFirst("");
                 outcomes.set(i, new IndexerOutcome(rawKey instanceof String text ? text : null, message, 400));
             }
         }
@@ -415,17 +406,6 @@ public class SearchDocuments {
             };
         } catch (NumberFormatException e) {
             return value;
-        }
-    }
-
-    /** The {@code error.message} of an answer {@link SearchErrors} built. */
-    static String errorMessage(Response response) {
-        try {
-            Map<?, ?> body = MAPPER.readValue(String.valueOf(response.getEntity()), Map.class);
-            return body.get("error") instanceof Map<?, ?> error ? String.valueOf(error.get("message"))
-                    : String.valueOf(response.getEntity());
-        } catch (JacksonException e) {
-            return String.valueOf(response.getEntity());
         }
     }
 
@@ -484,7 +464,7 @@ public class SearchDocuments {
             if (type.endsWith("Edm.ComplexType)") || "Edm.ComplexType".equals(type)) {
                 for (Object child : values) {
                     if (child instanceof Map<?, ?> map) {
-                        Optional<String> found = oversizedTerm(cast(map), fields(field), path + "/");
+                        Optional<String> found = oversizedTerm(map(map), fields(field), path + "/");
                         if (found.isPresent()) {
                             return found;
                         }
@@ -555,7 +535,7 @@ public class SearchDocuments {
     private Response lookup(AzureRequest req, String cloud, String service, String index, String key,
                             String serviceUrl) {
         Map<String, Object> definition = indexes.find(cloud, service, index)
-                .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                .orElseThrow(() -> Refused.indexNotFound(service, index));
         Optional<Map<String, Object>> selection = selection(req.queryParams().get("$select"), fields(definition));
         Optional<Map<String, Object>> document = storage.get(indexPrefix(cloud, service, index) + key)
                 .map(SearchDocuments::decode);
@@ -648,27 +628,27 @@ public class SearchDocuments {
     private static List<Action> read(AzureRequest req, Map<String, Object> definition, Object parsed) {
         Object value = parsed instanceof Map<?, ?> body ? body.get("value") : null;
         if (!(parsed instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.invalid("An unexpected 'PrimitiveValue' node was found when reading from"
-                    + " the JSON reader. A 'StartObject' node was expected."));
+            throw Refused.invalid("An unexpected 'PrimitiveValue' node was found when reading from"
+                    + " the JSON reader. A 'StartObject' node was expected.");
         }
         if (value != null && !(value instanceof List<?>)) {
-            throw new Refused(SearchErrors.cannotConvert(literal(value), "Collection(search.indexAction)"));
+            throw Refused.cannotConvert(literal(value), "Collection(search.indexAction)");
         }
         List<?> items = value == null ? List.of() : (List<?>) value;
         if (items.isEmpty()) {
             String message = "No indexing actions found in the request. Please include between 1 and " + MAX_ACTIONS
                     + " indexing actions in your request.";
-            throw new Refused(SearchErrors.error(400, "MissingRequiredParameter",
+            throw Refused.error(400, "MissingRequiredParameter",
                     SearchErrors.INVALID_PREFIX + "actions : " + message, "MissingIndexDocumentsActions",
-                    message + " Parameters: actions"));
+                    message + " Parameters: actions");
         }
         if (items.size() > MAX_ACTIONS) {
             // As the SDK recordings show (net SimpleIndexing): a 400, not a 413.
             String message = "Too many indexing actions found in the request: " + items.size()
                     + ". Please include between 1 and " + MAX_ACTIONS + " indexing actions in your request.";
-            throw new Refused(SearchErrors.error(400, "LimitExceeded",
+            throw Refused.error(400, "LimitExceeded",
                     SearchErrors.INVALID_PREFIX + "actions : " + message, "IndexDocumentsActionCountExceeded",
-                    message + " Parameters: actions"));
+                    message + " Parameters: actions");
         }
 
         String apiVersion = req.queryParams().get("api-version");
@@ -676,10 +656,10 @@ public class SearchDocuments {
         List<Map<String, Object>> documents = new ArrayList<>();
         for (Object item : items) {
             if (!(item instanceof Map<?, ?>)) {
-                throw new Refused(SearchErrors.invalid("An unexpected 'PrimitiveValue' node was found when reading"
-                        + " from the JSON reader. A 'StartObject' node was expected."));
+                throw Refused.invalid("An unexpected 'PrimitiveValue' node was found when reading"
+                        + " from the JSON reader. A 'StartObject' node was expected.");
             }
-            documents.add(convertObject(cast(item), fields, apiVersion, true));
+            documents.add(convertObject(map(item), fields, apiVersion, true));
         }
 
         for (int i = 0; i < items.size(); i++) {
@@ -687,8 +667,8 @@ public class SearchDocuments {
             if (!(kind instanceof String name) || !ACTIONS.contains(name)) {
                 String message = "Invalid action found in item " + i + " of index batch. Please specify one of the"
                         + " following for each item in the batch: upload, delete, merge, mergeOrUpload";
-                throw new Refused(SearchErrors.error(400, SearchErrors.OPERATION_NOT_ALLOWED,
-                        message + "\r\nParameter name: value", "InvalidIndexDocumentsAction", message));
+                throw Refused.error(400, SearchErrors.OPERATION_NOT_ALLOWED,
+                        message + "\r\nParameter name: value", "InvalidIndexDocumentsAction", message);
             }
         }
 
@@ -711,20 +691,20 @@ public class SearchDocuments {
     private static String checkKey(int i, Object value, boolean unsafeKeys) {
         String key = value instanceof String text ? text : "";
         if (key.isEmpty()) {
-            throw new Refused(actionError(i, SearchErrors.OPERATION_NOT_ALLOWED, "MissingKeyField",
-                    "Document key cannot be missing or empty."));
+            throw actionError(i, SearchErrors.OPERATION_NOT_ALLOWED, "MissingKeyField",
+                    "Document key cannot be missing or empty.");
         }
         if (key.length() > MAX_KEY_LENGTH) {
-            throw new Refused(actionError(i, "InvalidName", "InvalidDocumentKey",
-                    "Document key cannot be longer than " + MAX_KEY_LENGTH + " characters."));
+            throw actionError(i, "InvalidName", "InvalidDocumentKey",
+                    "Document key cannot be longer than " + MAX_KEY_LENGTH + " characters.");
         }
         if (key.startsWith("_")) {
-            throw new Refused(actionError(i, "InvalidName", "InvalidDocumentKey",
-                    "Invalid document key: '" + key + "'. Keys cannot start with a leading underscore."));
+            throw actionError(i, "InvalidName", "InvalidDocumentKey",
+                    "Invalid document key: '" + key + "'. Keys cannot start with a leading underscore.");
         }
         if (!unsafeKeys && !SAFE_KEY.matcher(key).matches()) {
-            throw new Refused(actionError(i, "InvalidName", "InvalidDocumentKey",
-                    "Invalid document key: '" + key + "'." + UNSAFE_KEY_ADVICE));
+            throw actionError(i, "InvalidName", "InvalidDocumentKey",
+                    "Invalid document key: '" + key + "'." + UNSAFE_KEY_ADVICE);
         }
         return key;
     }
@@ -738,7 +718,7 @@ public class SearchDocuments {
             // A vector under a complex field is checked too, as the Solr schema indexes it there.
             if ("Edm.ComplexType".equals(field.get("type")) && document.get((String) field.get("name"))
                     instanceof Map<?, ?> nested && field.get("fields") instanceof List<?> subFields) {
-                checkVectors(i, cast(nested), subFields.stream().map(SearchDocuments::cast).toList());
+                checkVectors(i, map(nested), subFields.stream().map(SearchJson::map).toList());
                 continue;
             }
             if (!(field.get("dimensions") instanceof Number dimensions)
@@ -750,23 +730,23 @@ public class SearchDocuments {
             if (vector.size() == length) {
                 continue;
             }
-            throw new Refused(actionError(i, SearchErrors.OPERATION_NOT_ALLOWED, "IndexDocumentsFieldError",
+            throw actionError(i, SearchErrors.OPERATION_NOT_ALLOWED, "IndexDocumentsFieldError",
                     "There's a mismatch in vector dimensions. The vector field '" + field.get("name")
                             + "', with dimension of '" + dimensions + "', expects a length of '" + length
                             + "'. However, the provided vector has a length of '" + vector.size() + "'."
-                            + VECTOR_ADVICE));
+                            + VECTOR_ADVICE);
         }
     }
 
     /** The {@code @search.action} of an item: {@code upload} when it is missing or {@code null}. */
     private static Object action(Object item) {
-        Object kind = cast(item).get(ACTION);
+        Object kind = map(item).get(ACTION);
         return kind == null ? UPLOAD : kind;
     }
 
     /** A refusal of action {@code i}, in the shape Azure gives the ones it has a code for. */
-    private static Response actionError(int i, String code, String detailCode, String text) {
-        return SearchErrors.error(400, code, SearchErrors.INVALID_PREFIX + "actions : " + i + ": " + text,
+    private static Refused actionError(int i, String code, String detailCode, String text) {
+        return Refused.error(400, code, SearchErrors.INVALID_PREFIX + "actions : " + i + ": " + text,
                 detailCode, i + ": " + text + " Parameters: actions");
     }
 
@@ -789,9 +769,9 @@ public class SearchDocuments {
             }
             Map<String, Object> field = byName.get(property.getKey());
             if (field == null) {
-                throw new Refused(SearchErrors.invalid("The property '" + property.getKey() + "' does not exist on"
+                throw Refused.invalid("The property '" + property.getKey() + "' does not exist on"
                         + " type '" + DOCUMENT_TYPE + "' or is not present in the API version '" + apiVersion
-                        + "'. Make sure to only use property names that are defined by the type."));
+                        + "'. Make sure to only use property names that are defined by the type.");
             }
             converted.put(property.getKey(), convert(property.getValue(), field, apiVersion));
         }
@@ -809,14 +789,14 @@ public class SearchDocuments {
         }
         String element = collection.group(1);
         if (!(value instanceof List<?> items)) {
-            throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+            throw Refused.cannotConvert(literal(value), type);
         }
         List<Object> converted = new ArrayList<>();
         for (Object item : items) {
             if (item == null) {
                 String nonNull = element + "[Nullable=False]";
-                throw new Refused(SearchErrors.invalid("A null value was found with the expected type '" + nonNull
-                        + "'. The expected type '" + nonNull + "' does not allow null values."));
+                throw Refused.invalid("A null value was found with the expected type '" + nonNull
+                        + "'. The expected type '" + nonNull + "' does not allow null values.");
             }
             converted.add(COMPLEX.equals(element) ? convertComplex(item, field, apiVersion)
                     : convertSimple(item, element));
@@ -826,9 +806,9 @@ public class SearchDocuments {
 
     private static Object convertComplex(Object value, Map<String, Object> field, String apiVersion) {
         if (!(value instanceof Map<?, ?>)) {
-            throw new Refused(SearchErrors.cannotConvert(literal(value), COMPLEX));
+            throw Refused.cannotConvert(literal(value), COMPLEX);
         }
-        return convertObject(cast(value), fields(field), apiVersion, false);
+        return convertObject(map(value), fields(field), apiVersion, false);
     }
 
     /** One primitive value, in the words of Azure's OData reader when it does not fit. */
@@ -838,13 +818,13 @@ public class SearchDocuments {
                 if (value instanceof String) {
                     yield value;
                 }
-                throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+                throw Refused.cannotConvert(literal(value), type);
             }
             case "Edm.Boolean" -> {
                 if (value instanceof Boolean) {
                     yield value;
                 }
-                throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+                throw Refused.cannotConvert(literal(value), type);
             }
             case "Edm.Int32" -> integer(value, type, Integer.MIN_VALUE, Integer.MAX_VALUE);
             case "Edm.Int16" -> integer(value, type, Short.MIN_VALUE, Short.MAX_VALUE);
@@ -852,16 +832,16 @@ public class SearchDocuments {
             case "Edm.Byte" -> integer(value, type, 0, 255);
             case "Edm.Int64" -> {
                 if (value instanceof String) {
-                    throw new Refused(SearchErrors.invalid("Cannot convert a value to target type 'Edm.Int64'"
+                    throw Refused.invalid("Cannot convert a value to target type 'Edm.Int64'"
                             + " because of conflict between input format string/number and parameter"
-                            + " 'IEEE754Compatible' false/true."));
+                            + " 'IEEE754Compatible' false/true.");
                 }
                 yield integer(value, type, Long.MIN_VALUE, Long.MAX_VALUE);
             }
             case "Edm.Double", "Edm.Single", "Edm.Half" -> {
                 Optional<Double> number = finiteDouble(value);
                 if (number.isPresent() && Math.abs(number.get()) > SearchVectors.largest(type)) {
-                    throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+                    throw Refused.cannotConvert(literal(value), type);
                 }
                 if (number.isPresent()) {
                     yield number.get();
@@ -870,7 +850,7 @@ public class SearchDocuments {
                     // Azure keeps the three special values as the strings they were sent as.
                     yield text;
                 }
-                throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+                throw Refused.cannotConvert(literal(value), type);
             }
             case "Edm.DateTimeOffset" -> dateTime(value);
             case "Edm.GeographyPoint" -> point(value);
@@ -891,13 +871,8 @@ public class SearchDocuments {
     }
 
     private static Object integer(Object value, String type, long min, long max) {
-        // Jackson reads a JSON integer as an Integer or a Long, and one beyond a long as a BigInteger.
-        if (!(value instanceof Integer || value instanceof Long)) {
-            throw new Refused(SearchErrors.cannotConvert(literal(value), type));
-        }
-        long number = ((Number) value).longValue();
-        if (number < min || number > max) {
-            throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+        if (!SearchJson.whole(value, min, max)) {
+            throw Refused.cannotConvert(literal(value), type);
         }
         return value;
     }
@@ -915,7 +890,7 @@ public class SearchDocuments {
                 // Safe to drop: the value is refused below, as any other value that is not a date.
             }
         }
-        throw new Refused(SearchErrors.cannotConvert(literal(value), "Edm.DateTimeOffset"));
+        throw Refused.cannotConvert(literal(value), "Edm.DateTimeOffset");
     }
 
     /**
@@ -935,7 +910,7 @@ public class SearchDocuments {
             point.put("crs", WGS84);
             return point;
         }
-        throw new Refused(SearchErrors.cannotConvert(literal(value), "Edm.GeographyPoint"));
+        throw Refused.cannotConvert(literal(value), "Edm.GeographyPoint");
     }
 
     // ── Merging and answering ────────────────────────────────────────────────
@@ -952,7 +927,7 @@ public class SearchDocuments {
             Map<String, Object> field = field(fields, property.getKey());
             if (field != null && COMPLEX.equals(field.get("type")) && property.getValue() instanceof Map<?, ?> part
                     && merged.get(property.getKey()) instanceof Map<?, ?> current) {
-                merged.put(property.getKey(), merge(cast(current), cast(part), fields(field)));
+                merged.put(property.getKey(), merge(map(current), map(part), fields(field)));
             } else {
                 merged.put(property.getKey(), property.getValue());
             }
@@ -972,7 +947,7 @@ public class SearchDocuments {
             if (!retrievable(field) || selection.isPresent() && !selection.get().containsKey(name)) {
                 continue;
             }
-            Optional<Map<String, Object>> below = selection.map(chosen -> cast(chosen.get(name)))
+            Optional<Map<String, Object>> below = selection.map(chosen -> map(chosen.get(name)))
                     .filter(chosen -> !chosen.isEmpty());
             projected.put(name, projectValue(document.get(name), field, below));
         }
@@ -990,9 +965,9 @@ public class SearchDocuments {
             return value;
         }
         if (collection) {
-            return ((List<?>) value).stream().map(item -> project(cast(item), fields(field), below)).toList();
+            return ((List<?>) value).stream().map(item -> project(map(item), fields(field), below)).toList();
         }
-        return project(cast(value), fields(field), below);
+        return project(map(value), fields(field), below);
     }
 
     /**
@@ -1015,13 +990,13 @@ public class SearchDocuments {
             for (String part : path.split("/")) {
                 Map<String, Object> field = field(candidates, part);
                 if (field == null) {
-                    throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: Could not"
-                            + " find a property named '" + part + "' on type 'search.document'." + SELECT_SUFFIX));
+                    throw Refused.error(400, SearchErrors.NO_CODE, "Invalid expression: Could not"
+                            + " find a property named '" + part + "' on type 'search.document'." + SELECT_SUFFIX);
                 }
                 if (!retrievable(field)) {
-                    throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: '" + path
+                    throw Refused.error(400, SearchErrors.NO_CODE, "Invalid expression: '" + path
                             + "' is not a retrievable field. Only fields marked as retrievable in the index can be"
-                            + " used in $select." + SELECT_SUFFIX));
+                            + " used in $select." + SELECT_SUFFIX);
                 }
                 @SuppressWarnings("unchecked")
                 Map<String, Object> next = (Map<String, Object>) level.computeIfAbsent(part,
@@ -1041,7 +1016,7 @@ public class SearchDocuments {
     private static void selectWhole(Map<String, Object> tree, String[] parts) {
         Map<String, Object> level = tree;
         for (int i = 0; i < parts.length - 1; i++) {
-            Map<String, Object> next = cast(level.get(parts[i]));
+            Map<String, Object> next = map(level.get(parts[i]));
             if (next.isEmpty()) {
                 return;
             }
@@ -1087,7 +1062,7 @@ public class SearchDocuments {
             // One byte past the limit is enough to refuse a batch as too large, without holding all of it.
             return body == null ? new byte[0] : body.readNBytes(MAX_BODY_BYTES + 1);
         } catch (IOException e) {
-            throw new Refused(SearchErrors.invalid("The request body could not be read."));
+            throw Refused.invalid("The request body could not be read.");
         }
     }
 
@@ -1098,7 +1073,7 @@ public class SearchDocuments {
         try {
             return MAPPER.readValue(bytes, Object.class);
         } catch (JacksonException e) {
-            throw new Refused(SearchErrors.invalid("The request body is not valid JSON."));
+            throw Refused.invalid("The request body is not valid JSON.");
         }
     }
 
@@ -1112,11 +1087,6 @@ public class SearchDocuments {
         return serviceUrl + "/indexes('" + definition.get("name") + "')";
     }
 
-    private static String keyField(List<Map<String, Object>> fields) {
-        return fields.stream().filter(field -> Boolean.TRUE.equals(field.get("key")))
-                .map(field -> (String) field.get("name")).findFirst().orElse("");
-    }
-
     private static Map<String, Object> field(List<Map<String, Object>> fields, String name) {
         return fields.stream().filter(field -> name.equals(field.get("name"))).findFirst().orElse(null);
     }
@@ -1124,16 +1094,6 @@ public class SearchDocuments {
     /** Whether a lookup answers the field: a complex field always is, a simple one unless it says otherwise. */
     private static boolean retrievable(Map<String, Object> field) {
         return !Boolean.FALSE.equals(field.get("retrievable"));
-    }
-
-    @SuppressWarnings("unchecked")
-    static List<Map<String, Object>> fields(Map<String, Object> holder) {
-        return holder.get("fields") instanceof List<?> fields ? (List<Map<String, Object>>) fields : List.of();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> cast(Object value) {
-        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
     }
 
     /** A JSON value as Azure's reader quotes it in a message: a string bare, anything else as its JSON. */

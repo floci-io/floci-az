@@ -38,6 +38,10 @@ public record BlobLease(String leaseId, int durationSeconds, Instant expiresAt, 
         if (expiresAt != null && expiresAt.isBefore(breakAt)) {
             breakAt = expiresAt;
         }
+        // Breaking a lease that is already breaking can only shorten the break.
+        if (this.breakAt != null && this.breakAt.isBefore(breakAt)) {
+            breakAt = this.breakAt;
+        }
         return new BlobLease(leaseId, durationSeconds, expiresAt, breakAt);
     }
 

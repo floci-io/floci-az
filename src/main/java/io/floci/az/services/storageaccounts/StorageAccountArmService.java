@@ -1,6 +1,7 @@
 package io.floci.az.services.storageaccounts;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmErrors;
@@ -19,6 +20,7 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.queue.QueueServiceHandler;
 import io.floci.core.storage.StorageFactory;
@@ -106,6 +108,7 @@ public class StorageAccountArmService
         REGENERATE_KEY("regenerateKey"),
         MANAGEMENT_POLICY("managementPolicies/default"),
         BLOB_SERVICE("blobServices/default"),
+        BLOB_CONTAINERS("blobServices/default/containers"),
         BLOB_CONTAINER("blobServices/default/containers/[^/]+"),
         QUEUE_SERVICE("queueServices/default"),
         QUEUE("queueServices/default/queues/[^/]+"),
@@ -167,7 +170,7 @@ public class StorageAccountArmService
             Map<String, Object> properties = ArmJson.cast(stored.value().get("properties"));
             blobHandler.setHierarchicalNamespaceEnabled(stored.id().name(),
                 Boolean.TRUE.equals(properties.get("isHnsEnabled")));
-            syncAccessTier(stored.id().name(), properties);
+            syncAccountSettings(stored.id().name(), properties);
         }
     }
 
@@ -254,6 +257,7 @@ public class StorageAccountArmService
             case LIST_KEYS -> listKeys(accountId(sub, rg, account), account);
             case REGENERATE_KEY -> regenerateKey(req, accountId(sub, rg, account), account);
             case MANAGEMENT_POLICY -> handleManagementPolicy(req, path, method, accountId(sub, rg, account));
+            case BLOB_CONTAINERS -> listBlobContainers(withoutQuery(path), method);
             case BLOB_CONTAINER -> handleBlobContainer(req, path, method);
             case QUEUE -> handleQueueResource(path, method);
             case BLOB_SERVICE -> handleBlobService(req, path, method, accountId(sub, rg, account));
@@ -470,7 +474,7 @@ public class StorageAccountArmService
                 ignored -> document(accountId, account, body, existingProperties, hnsEnabled,
                         defaults.defaultLocation(req.scope()), config.tls().enabled())).stored().value();
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
-        syncAccessTier(account, ArmJson.cast(written.get("properties")));
+        syncAccountSettings(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
         return Response.ok(served(written)).build();
     }
@@ -521,9 +525,33 @@ public class StorageAccountArmService
                 "table", scheme + account + ".table.core.windows.net/");
     }
 
-    /** {@code resource} as served now: its {@code primaryEndpoints} follow the current TLS setting. */
+    /**
+     * {@code resource} as served now: its {@code primaryEndpoints} follow the current TLS setting, and under strict
+     * storage access an unset {@code allowBlobPublicAccess} reads {@code false}, as the data plane enforces it.
+     */
     private Map<String, Object> served(Map<String, Object> resource) {
-        return withPrimaryEndpoints(resource, config.tls().enabled());
+        return withPublicAccessDefault(withPrimaryEndpoints(resource, config.tls().enabled()),
+                config.strictStorageAccess());
+    }
+
+    /**
+     * A copy of {@code resource} whose unset {@code allowBlobPublicAccess} is {@code false} when {@code strict}, as
+     * Azure has defaulted it for new accounts since late 2023. The stored account keeps it unset, so the switch can
+     * be turned off again.
+     */
+    static Map<String, Object> withPublicAccessDefault(Map<String, Object> resource, boolean strict) {
+        if (!strict) {
+            return resource;
+        }
+        Map<String, Object> properties = ArmJson.cast(resource.get("properties"));
+        if (properties.get("allowBlobPublicAccess") instanceof Boolean) {
+            return resource;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(resource);
+        Map<String, Object> servedProperties = new LinkedHashMap<>(properties);
+        servedProperties.put("allowBlobPublicAccess", false);
+        copy.put("properties", servedProperties);
+        return copy;
     }
 
     /**
@@ -580,7 +608,8 @@ public class StorageAccountArmService
             return ArmErrors.error(400, "InvalidValuesForRequestParameters", "Invalid storage account access tier.");
         }
         Optional<Stored<Map<String, Object>>> updated = accounts.update(id, resource -> patched(resource, body));
-        updated.ifPresent(stored -> syncAccessTier(stored.id().name(), ArmJson.cast(stored.value().get("properties"))));
+        updated.ifPresent(stored -> syncAccountSettings(stored.id().name(),
+                ArmJson.cast(stored.value().get("properties"))));
         return updated
                 .map(stored -> Response.ok(served(stored.value())).build())
                 .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
@@ -610,6 +639,23 @@ public class StorageAccountArmService
 
     private static boolean validAccessTier(Object tier) {
         return tier == null || tier instanceof String value && Set.of("Hot", "Cool", "Cold", "Premium", "Smart").contains(value);
+    }
+
+    /** Hands the account settings the Blob data plane enforces to it: the access tier and public access. */
+    private void syncAccountSettings(String account, Map<String, Object> properties) {
+        syncAccessTier(account, properties);
+        blobHandler.setAllowBlobPublicAccess(account, publicAccessAllowed(properties));
+    }
+
+    /**
+     * The account's {@code allowBlobPublicAccess} as set, else its default: off under strict storage access, as Azure
+     * has defaulted it for new accounts since late 2023, and on otherwise, as it has always been here.
+     */
+    private boolean publicAccessAllowed(Map<String, Object> properties) {
+        if (properties.get("allowBlobPublicAccess") instanceof Boolean allowed) {
+            return allowed;
+        }
+        return !config.strictStorageAccess();
     }
 
     private void syncAccessTier(String account, Map<String, Object> properties) {
@@ -655,11 +701,31 @@ public class StorageAccountArmService
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
+            closePublicContainers(account);
+            blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
         });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();
+    }
+
+    /**
+     * Before a deleted account's public access goes back on, the default for an account with no ARM resource: under
+     * strict storage access, a container that kept a public level while the account disallowed it becomes private.
+     * The data plane keeps a deleted account's containers, and an anonymous caller must not read through a level the
+     * account never let it use. The level is stored, so this holds after a restart too.
+     */
+    private void closePublicContainers(String account) {
+        if (!config.strictStorageAccess()) {
+            return;
+        }
+        if (blobHandler.publicAccessAllowed(account)) {
+            return;
+        }
+        for (String container : blobHandler.containerNames(account)) {
+            blobHandler.updateContainer(account, container, "", null);
+        }
     }
 
     /**
@@ -703,36 +769,163 @@ public class StorageAccountArmService
 
     // ── Blob Container (via ARM) ──────────────────────────────────────────────
 
+    /**
+     * {@code BlobContainers_Create} (PUT), {@code _Update} (PATCH), {@code _Get} and {@code _Delete}. The container,
+     * its {@code publicAccess} and its {@code metadata} live in the data plane, so what is set on either plane reads
+     * back on both. A body without {@code publicAccess} or {@code metadata} leaves that as it is.
+     */
     private Response handleBlobContainer(AzureRequest req, String path, String method) {
         String account   = accountName(path);
         String container = ArmPaths.afterSegment(path, "/containers/", "unknown");
 
         return switch (method) {
-            // BlobContainers_Create: 201 when it created the container, 200 when it already existed.
-            case "PUT" -> {
-                BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container);
-                yield Response.status(version.created() ? 201 : 200)
-                        .entity(blobContainer(path, container, version)).build();
-            }
-            // BlobContainers_Get: the same ETag and Last-Modified the PUT and the data plane answer.
+            case "PUT", "PATCH" -> writeBlobContainer(req, path, account, container);
+            // BlobContainers_Get: the same ETag, Last-Modified and level the PUT and the data plane answer.
             case "GET" -> blobHandler.containerVersion(account, container)
-                    .map(version -> Response.ok(blobContainer(path, container, version)).build())
-                    .orElseGet(() -> ArmErrors.error(404, "ContainerNotFound",
-                            "The specified container does not exist."));
-            // BlobContainers_Delete: 200 when it deleted the container, 204 when there was none.
-            case "DELETE" -> Response.status(blobHandler.deleteContainer(account, container) ? 200 : 204).build();
+                    .map(version -> Response.ok(blobContainer(path, account, container, version)).build())
+                    .orElseGet(StorageAccountArmService::containerNotFound);
+            case "DELETE" -> deleteBlobContainer(account, container);
             default -> Response.status(405).build();
         };
     }
 
-    /** A BlobContainer resource with the container's stored ETag and Last-Modified. */
-    private static Map<String, Object> blobContainer(String path, String container,
-                                                     BlobServiceHandler.ContainerVersion version) {
-        Map<String, Object> props = Map.of(
-                "publicAccess",      "None",
-                "leaseStatus",       "Unlocked",
-                "leaseState",        "Available",
-                "lastModifiedTime",  version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString());
+    /**
+     * PUT creates the container (201) or updates the existing one (200); PATCH only updates, and a missing container
+     * is a 404. A public level on an account whose {@code allowBlobPublicAccess} is false is refused, as the data
+     * plane refuses it.
+     */
+    private Response writeBlobContainer(AzureRequest req, String path, String account, String container) {
+        Map<String, Object> properties = ArmJson.cast(ArmJson.parseBodyLenient(req).get("properties"));
+        Object requested = properties.get("publicAccess");
+        String level = publicAccessHeader(requested);
+        if (requested != null && level == null) {
+            return ArmErrors.error(400, "InvalidValuesForRequestParameters",
+                    "Invalid value for publicAccess: must be None, Blob or Container.");
+        }
+        if (level != null && !"none".equals(level) && !blobHandler.publicAccessAllowed(account)) {
+            return ArmErrors.error(409, "PublicAccessNotPermitted",
+                    "Public access is not permitted on this storage account.");
+        }
+        Object requestedMetadata = properties.get("metadata");
+        Map<String, String> metadata = containerMetadata(requestedMetadata);
+        if (requestedMetadata != null && metadata == null) {
+            return ArmErrors.error(400, "InvalidValuesForRequestParameters",
+                    "Invalid value for metadata: must be an object of string values.");
+        }
+        Optional<AzureErrorResponse> invalidMetadata = metadata == null
+                ? Optional.empty() : BlobServiceHandler.containerMetadataRefusal(metadata);
+        if (invalidMetadata.isPresent()) {
+            return ArmErrors.error(400, "ContainerOperationFailure", invalidMetadata.get().Message());
+        }
+        if ("PATCH".equals(req.method())) {
+            return blobHandler.updateContainer(account, container, level, metadata)
+                    .map(version -> Response.ok(blobContainer(path, account, container, version)).build())
+                    .orElseGet(StorageAccountArmService::containerNotFound);
+        }
+        BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container, level,
+                metadata);
+        return Response.status(version.created() ? 201 : 200)
+                .entity(blobContainer(path, account, container, version)).build();
+    }
+
+    /** {@code BlobContainers_List}: every container of the account, as a ListContainerItems. */
+    private Response listBlobContainers(String path, String method) {
+        if (!"GET".equals(method)) {
+            return Response.status(405).build();
+        }
+        String account = accountName(path);
+        List<Map<String, Object>> items = blobHandler.containerNames(account).stream()
+                .flatMap(name -> blobHandler.containerVersion(account, name)
+                        .map(version -> blobContainer(path + "/" + name, account, name, version)).stream())
+                .toList();
+        return Response.ok(Map.of("value", items)).build();
+    }
+
+    /**
+     * BlobContainers_Delete: 200 when it deleted the container, 204 when there was none. ARM sends no lease ID, so a
+     * container with an active lease is kept. The 409 is inferred: Microsoft documents the message for this case but
+     * not the status.
+     */
+    private Response deleteBlobContainer(String account, String container) {
+        return switch (blobHandler.deleteContainer(account, container)) {
+            case DELETED -> Response.status(200).build();
+            case NOT_FOUND -> Response.status(204).build();
+            case LEASED -> ArmErrors.error(409, "LeaseIdMissing", BlobLeaseService.CONTAINER_LEASE_ID_MISSING);
+        };
+    }
+
+    private static Response containerNotFound() {
+        return ArmErrors.error(404, "ContainerNotFound", "The specified container does not exist.");
+    }
+
+    /**
+     * The data-plane {@code x-ms-blob-public-access} value for an ARM {@code publicAccess} ({@code None},
+     * {@code Blob} or {@code Container}, in any casing), or {@code null} when it is none of them.
+     */
+    private static String publicAccessHeader(Object publicAccess) {
+        if (!(publicAccess instanceof String value)) {
+            return null;
+        }
+        String level = value.toLowerCase(Locale.ROOT);
+        if (!Set.of("none", "blob", "container").contains(level)) {
+            return null;
+        }
+        return level;
+    }
+
+    /**
+     * The ARM {@code metadata} object as name-value pairs, or {@code null} when it is absent or not an object whose
+     * values are all strings.
+     */
+    private static Map<String, String> containerMetadata(Object metadata) {
+        if (!(metadata instanceof Map<?, ?> entries)) {
+            return null;
+        }
+        Map<String, String> pairs = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : entries.entrySet()) {
+            if (!(entry.getValue() instanceof String value)) {
+                return null;
+            }
+            pairs.put(String.valueOf(entry.getKey()), value);
+        }
+        return pairs;
+    }
+
+    /**
+     * A data-plane lease value as ARM spells it: {@code locked} is {@code Locked}, {@code breaking} is
+     * {@code Breaking}, {@code infinite} is {@code Infinite} (the LeaseStatus, LeaseState and LeaseDuration enums).
+     */
+    private static String armLeaseValue(String dataPlaneValue) {
+        return Character.toUpperCase(dataPlaneValue.charAt(0)) + dataPlaneValue.substring(1);
+    }
+
+    /** The ARM {@code publicAccess} for a stored data-plane level: {@code Blob}, {@code Container} or {@code None}. */
+    private static String armPublicAccess(String level) {
+        if ("blob".equals(level)) {
+            return "Blob";
+        }
+        if ("container".equals(level)) {
+            return "Container";
+        }
+        return "None";
+    }
+
+    /**
+     * A BlobContainer resource with the container's stored ETag, Last-Modified and public access level, and the
+     * lease the data plane holds on it (Lease Container), so ARM never reports a leased container as available.
+     */
+    private Map<String, Object> blobContainer(String path, String account, String container,
+                                              BlobServiceHandler.ContainerVersion version) {
+        BlobLeaseService.LeaseView lease = blobHandler.containerLease(account, container);
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("publicAccess", armPublicAccess(version.publicAccess()));
+        props.put("leaseStatus", armLeaseValue(lease.status()));
+        props.put("leaseState", armLeaseValue(lease.state()));
+        if (lease.duration() != null) {
+            props.put("leaseDuration", armLeaseValue(lease.duration()));
+        }
+        props.put("lastModifiedTime", version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString());
+        props.put("metadata", version.metadata());
         return Map.of(
                 "id",         path,
                 "name",       container,

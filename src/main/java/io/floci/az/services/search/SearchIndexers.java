@@ -8,7 +8,7 @@ import io.floci.az.services.search.SearchDataPlane.ApiVersion;
 import io.floci.az.services.search.SearchDataSources.DataSource;
 import io.floci.az.services.search.SearchDocuments.IndexerAction;
 import io.floci.az.services.search.SearchDocuments.IndexerOutcome;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchIndexerSources.Item;
 import io.floci.az.services.search.SearchResourceCrud.Entry;
 import io.floci.az.services.search.SearchResourceCrud.Scope;
@@ -28,7 +28,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -307,43 +306,43 @@ public class SearchIndexers {
                                           Optional<Map<String, Object>> existing) {
         String dataSource = required(sent, "dataSourceName");
         String targetIndex = required(sent, "targetIndexName");
-        String skillset = SearchDataSources.string(sent, "skillsetName");
+        String skillset = SearchJson.string(sent, "skillsetName");
         if (dataSources.find(scope.cloud(), scope.service(), dataSource).isEmpty()) {
-            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "This indexer refers to a data source '"
-                    + dataSource + "' that doesn't exist"));
+            throw Refused.error(400, SearchErrors.NO_CODE, "This indexer refers to a data source '"
+                    + dataSource + "' that doesn't exist");
         }
         Optional<Map<String, Object>> index = indexes.find(scope.cloud(), scope.service(), targetIndex);
         if (index.isEmpty()) {
-            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "This indexer refers to a target index '"
-                    + targetIndex + "' that doesn't exist"));
+            throw Refused.error(400, SearchErrors.NO_CODE, "This indexer refers to a target index '"
+                    + targetIndex + "' that doesn't exist");
         }
         if (skillset != null && skillsets.find(scope.cloud(), scope.service(), skillset).isEmpty()) {
-            throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "This indexer refers to a skillset '"
-                    + skillset + "' that doesn't exist"));
+            throw Refused.error(400, SearchErrors.NO_CODE, "This indexer refers to a skillset '"
+                    + skillset + "' that doesn't exist");
         }
-        Set<String> fieldNames = SearchDocuments.fields(index.get()).stream()
+        Set<String> fieldNames = SearchJson.fields(index.get()).stream()
                 .map(field -> (String) field.get("name")).collect(Collectors.toSet());
         Map<String, Object> resource = new LinkedHashMap<>();
         resource.put("name", sent.get("name"));
-        resource.put("description", SearchDataSources.string(sent, "description"));
+        resource.put("description", SearchJson.string(sent, "description"));
         resource.put("dataSourceName", dataSource);
         resource.put("skillsetName", skillset);
         resource.put("targetIndexName", targetIndex);
         if (sent.get("disabled") != null && !(sent.get("disabled") instanceof Boolean)) {
-            throw new Refused(SearchErrors.cannotConvert(sent.get("disabled"), "Edm.Boolean"));
+            throw Refused.cannotConvert(sent.get("disabled"), "Edm.Boolean");
         }
         resource.put("disabled", sent.get("disabled"));
-        resource.put("schedule", schedule(SearchDataSources.object(sent, "schedule")));
-        resource.put("parameters", parameters(SearchDataSources.object(sent, "parameters")));
+        resource.put("schedule", schedule(SearchJson.object(sent, "schedule")));
+        resource.put("parameters", parameters(SearchJson.object(sent, "parameters")));
         resource.put("fieldMappings", mappings(sent.get("fieldMappings"), false, fieldNames));
         resource.put("outputFieldMappings", mappings(sent.get("outputFieldMappings"), true, fieldNames));
-        resource.put("encryptionKey", SearchDataSources.object(sent, "encryptionKey"));
-        resource.put("cache", SearchDataSources.object(sent, "cache"));
+        resource.put("encryptionKey", SearchJson.object(sent, "encryptionKey"));
+        resource.put("cache", SearchJson.object(sent, "cache"));
         return resource;
     }
 
     private static String required(Map<String, Object> sent, String property) {
-        String value = SearchDataSources.string(sent, property);
+        String value = SearchJson.string(sent, property);
         if (value == null || value.isBlank()) {
             throw SearchDataSources.refuse("The indexer needs a '" + property + "'.");
         }
@@ -385,14 +384,8 @@ public class SearchIndexers {
 
     /** A whole number in Int32's range, as the spec types the parameters, or a refusal. */
     private static int int32(Object value) {
-        if (value instanceof Number number) {
-            try {
-                return new BigDecimal(number.toString()).intValueExact();
-            } catch (ArithmeticException | NumberFormatException e) {
-                // Refused below.
-            }
-        }
-        throw new Refused(SearchErrors.cannotConvert(value, "Edm.Int32"));
+        return SearchJson.wholeInt32(value)
+                .orElseThrow(() -> Refused.cannotConvert(value, "Edm.Int32"));
     }
 
     /** Parameters as recorded: each one, unset as {@code null}, and {@code configuration} as an object. */
@@ -414,7 +407,7 @@ public class SearchIndexers {
             }
             parameters.put(name, value);
         }
-        Map<String, Object> configuration = SearchDataSources.object(sent, "configuration");
+        Map<String, Object> configuration = SearchJson.object(sent, "configuration");
         parameters.put("configuration", configuration == null ? new LinkedHashMap<>() : configuration);
         return parameters;
     }
@@ -424,7 +417,7 @@ public class SearchIndexers {
             return List.of();
         }
         if (!(sent instanceof List<?> list)) {
-            throw new Refused(SearchErrors.invalid("Field mappings must be an array."));
+            throw Refused.invalid("Field mappings must be an array.");
         }
         List<Map<String, Object>> mappings = new ArrayList<>();
         for (Object item : list) {
@@ -502,7 +495,7 @@ public class SearchIndexers {
 
     /** Arms an indexer's schedule: its next run is the first {@code startTime + k * interval} from now. */
     private void arm(String cloud, String service, Map<String, Object> indexer) {
-        Map<String, Object> schedule = SearchDataSources.map(indexer.get("schedule"));
+        Map<String, Object> schedule = SearchJson.map(indexer.get("schedule"));
         if (schedule.isEmpty() || Boolean.TRUE.equals(indexer.get("disabled"))) {
             return;
         }
@@ -677,8 +670,8 @@ public class SearchIndexers {
                 return;
             }
         }
-        Map<String, Object> parameters = SearchDataSources.map(indexer.get("parameters"));
-        Map<String, Object> configuration = SearchDataSources.map(parameters.get("configuration"));
+        Map<String, Object> parameters = SearchJson.map(indexer.get("parameters"));
+        Map<String, Object> configuration = SearchJson.map(parameters.get("configuration"));
         SearchIndexerSources.Read read;
         try {
             read = sources.read(cloud, source.get(), configuration, mark);
@@ -698,9 +691,8 @@ public class SearchIndexers {
         int maxFailedPerBatch = parameters.get("maxFailedItemsPerBatch") instanceof Number number
                 ? number.intValue() : 0;
         boolean failOnUnprocessable = Boolean.TRUE.equals(configuration.get("failOnUnprocessableDocument"));
-        List<Map<String, Object>> fields = SearchDocuments.fields(index.get());
-        String keyField = fields.stream().filter(field -> Boolean.TRUE.equals(field.get("key")))
-                .map(field -> (String) field.get("name")).findFirst().orElse("");
+        List<Map<String, Object>> fields = SearchJson.fields(index.get());
+        String keyField = SearchJson.keyField(fields);
         BooleanSupplier current = () -> running.get(key) == run;
         Prepared prepared = Prepared.of(indexer, skillset);
         String stopped = null;
@@ -864,9 +856,8 @@ public class SearchIndexers {
                                               String parentKey) {
         Map<String, Object> document = new LinkedHashMap<>(child.document());
         prepared.keyFields().computeIfAbsent(child.targetIndex(), target -> indexes.find(cloud, service, target)
-                .flatMap(definition -> SearchDocuments.fields(definition).stream()
-                        .filter(field -> Boolean.TRUE.equals(field.get("key")))
-                        .map(field -> (String) field.get("name")).findFirst()))
+                .map(definition -> SearchJson.keyField(SearchJson.fields(definition)))
+                .filter(name -> !name.isEmpty()))
                 .ifPresent(name -> document.putIfAbsent(name, parentKey + "_" + child.keySuffix()));
         return document;
     }
@@ -881,7 +872,7 @@ public class SearchIndexers {
         try {
             outcomes = documents.indexerBatch(cloud, service, index, actions, current);
         } catch (Refused refused) {
-            String message = SearchDocuments.errorMessage(refused.response());
+            String message = refused.getMessage();
             for (Item item : items) {
                 fail(tally, item, "Indexing", message);
             }

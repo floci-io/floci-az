@@ -78,6 +78,13 @@
             <groupId>com.azure.resourcemanager</groupId>
             <artifactId>azure-resourcemanager-resources</artifactId>
         </dependency>
+        <!-- Microsoft Graph SDK (Kiota): the directory slice at /v1.0 (users, groups, membership). -->
+        <dependency>
+            <groupId>com.microsoft.graph</groupId>
+            <artifactId>microsoft-graph</artifactId>
+            <version>6.75.0</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>com.azure.resourcemanager</groupId>
             <artifactId>azure-resourcemanager-appcontainers</artifactId>

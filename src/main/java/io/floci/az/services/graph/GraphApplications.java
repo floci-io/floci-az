@@ -6,15 +6,12 @@ import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.DirectoryObject;
 import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TokenIssuer;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -61,14 +58,17 @@ final class GraphApplications {
 
     private final GraphDirectoryStore store;
     private final ObjectMapper mapper;
+    private final GraphResponses responses;
     private final SecureRandom random;
     private final String baseContext;
     private final String tenantId;
 
     /** {@code random} is the handler's, created at runtime: a native image must not carry a seeded generator in its heap. */
-    GraphApplications(GraphDirectoryStore store, ObjectMapper mapper, SecureRandom random, String baseContext, String tenantId) {
+    GraphApplications(GraphDirectoryStore store, ObjectMapper mapper, GraphResponses responses, SecureRandom random,
+            String baseContext, String tenantId) {
         this.store = store;
         this.mapper = mapper;
+        this.responses = responses;
         this.random = random;
         this.baseContext = baseContext;
         this.tenantId = tenantId;
@@ -82,11 +82,12 @@ final class GraphApplications {
         if (byAppId.matches()) {
             Optional<DirectoryObject> app = byAppId(byAppId.group(1));
             if (segments.length == 1) {
-                return app.map(a -> method.equals("GET") ? json(application(a, true)) : methodNotAllowed())
-                    .orElseGet(() -> notFound(byAppId.group(1)));
+                return app.map(a -> method.equals("GET")
+                        ? responses.json(200, application(a, true)) : responses.methodNotAllowed())
+                    .orElseGet(() -> responses.notFound(byAppId.group(1)));
             }
             if (app.isEmpty()) {
-                return notFound(byAppId.group(1));
+                return responses.notFound(byAppId.group(1));
             }
             if (segments[1].equalsIgnoreCase("owners")) {
                 return owners(request, method, app.get(), segments, 1);
@@ -103,19 +104,19 @@ final class GraphApplications {
             return switch (method) {
                 case "GET" -> list(request.queryParams().get("$filter"));
                 case "POST" -> create(request);
-                default -> methodNotAllowed();
+                default -> responses.methodNotAllowed();
             };
         }
         Optional<DirectoryObject> app = byObjectId(segments[1]).or(() -> byAppId(segments[1]));
         if (app.isEmpty()) {
-            return notFound(segments[1]);
+            return responses.notFound(segments[1]);
         }
         if (segments.length == 2) {
             return switch (method) {
-                case "GET" -> json(application(app.get(), true));
+                case "GET" -> responses.json(200, application(app.get(), true));
                 case "PATCH" -> patch(request, app.get());
                 case "DELETE" -> delete(app.get());
-                default -> methodNotAllowed();
+                default -> responses.methodNotAllowed();
             };
         }
         if (segments[2].equalsIgnoreCase("owners")) {
@@ -133,13 +134,13 @@ final class GraphApplications {
     private Response owners(AzureRequest request, String method, DirectoryObject app, String[] segments, int at) {
         int rest = segments.length - at;
         if (rest == 1) {
-            return method.equals("GET") ? listOwners(app) : methodNotAllowed();
+            return method.equals("GET") ? listOwners(app) : responses.methodNotAllowed();
         }
         if (rest == 2 && segments[at + 1].equals("$ref")) {
-            return method.equals("POST") ? addOwner(request, app) : methodNotAllowed();
+            return method.equals("POST") ? addOwner(request, app) : responses.methodNotAllowed();
         }
         if (rest == 3 && segments[at + 2].equals("$ref")) {
-            return method.equals("DELETE") ? removeOwner(app, segments[at + 1]) : methodNotAllowed();
+            return method.equals("DELETE") ? removeOwner(app, segments[at + 1]) : responses.methodNotAllowed();
         }
         return unknownSegment(segments[Math.min(segments.length - 1, at + (rest == 2 ? 1 : 2))]);
     }
@@ -152,32 +153,32 @@ final class GraphApplications {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("@odata.context", baseContext + "$metadata#directoryObjects");
         body.put("value", value);
-        return json(body);
+        return responses.json(200, body);
     }
 
     private Response addOwner(AzureRequest request, DirectoryObject app) {
-        Map<String, Object> body = readJson(request);
+        Map<String, Object> body = responses.readObject(request);
         if (body == null) {
-            return graphError(400, "Request_BadRequest", "The request body is not valid JSON.");
+            return responses.badRequest("The request body is not valid JSON.");
         }
         String ownerId = body.get("@odata.id") instanceof String s ? lastSegment(s) : null;
         if (ownerId == null) {
-            return graphError(400, "Request_BadRequest", "@odata.id is required.");
+            return responses.badRequest("@odata.id is required.");
         }
         Optional<Map<String, Object>> principal = principal(ownerId);
         if (principal.isEmpty()) {
-            return notFound(ownerId);
+            return responses.notFound(ownerId);
         }
         // The link holds the principal's own id, whatever casing the reference was written in.
         String canonicalId = String.valueOf(principal.get().get("id"));
         synchronized (store) {
             if (store.links(tenantId, app.id(), GraphDirectoryStore.OWNERS).stream().anyMatch(canonicalId::equalsIgnoreCase)) {
-                return graphError(400, "Request_BadRequest",
+                return responses.badRequest(
                     "One or more added object references already exist for the following modified properties: 'owners'.");
             }
             store.addLink(tenantId, app.id(), GraphDirectoryStore.OWNERS, canonicalId);
         }
-        return Response.status(204).build();
+        return responses.noContent();
     }
 
     private Response removeOwner(DirectoryObject app, String ownerId) {
@@ -185,11 +186,11 @@ final class GraphApplications {
             Optional<String> owner = store.links(tenantId, app.id(), GraphDirectoryStore.OWNERS).stream()
                 .filter(ownerId::equalsIgnoreCase).findFirst();
             if (owner.isEmpty()) {
-                return notFound(ownerId);
+                return responses.notFound(ownerId);
             }
             store.removeLink(tenantId, app.id(), GraphDirectoryStore.OWNERS, owner.get());
         }
-        return Response.status(204).build();
+        return responses.noContent();
     }
 
     /** An object by id, which Graph compares without regard to the casing of the GUID. */
@@ -227,17 +228,17 @@ final class GraphApplications {
     }
 
     private Response unknownSegment(String segment) {
-        return graphError(400, "Request_BadRequest", "Resource not found for the segment '" + segment + "'.");
+        return responses.badRequest("Resource not found for the segment '" + segment + "'.");
     }
 
     private Response action(AzureRequest request, String method, DirectoryObject app, String action) {
         if (!method.equals("POST")) {
-            return methodNotAllowed();
+            return responses.methodNotAllowed();
         }
         return switch (action.toLowerCase(Locale.ROOT)) {
             case "addpassword" -> addPassword(request, app);
             case "removepassword" -> removePassword(request, app);
-            default -> graphError(400, "Request_BadRequest", "Unsupported action '" + action + "' on applications.");
+            default -> responses.badRequest("Unsupported action '" + action + "' on applications.");
         };
     }
 
@@ -252,7 +253,7 @@ final class GraphApplications {
     private Response list(String filter) {
         boolean filtered = filter != null && !filter.isBlank();
         if (filtered && !FILTER_EQ.matcher(filter).matches() && !FILTER_STARTS.matcher(filter).matches()) {
-            return graphError(400, "Request_BadRequest", "Unsupported or invalid $filter: '" + filter + "'.");
+            return responses.badRequest("Unsupported or invalid $filter: '" + filter + "'.");
         }
         List<Map<String, Object>> value = new ArrayList<>();
         for (DirectoryObject app : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
@@ -263,7 +264,7 @@ final class GraphApplications {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("@odata.context", baseContext + "$metadata#applications");
         body.put("value", value);
-        return json(body);
+        return responses.json(200, body);
     }
 
     private static boolean matches(DirectoryObject app, String filter) {
@@ -286,21 +287,21 @@ final class GraphApplications {
     }
 
     private Response create(AzureRequest request) {
-        Map<String, Object> body = readJson(request);
+        Map<String, Object> body = responses.readObject(request);
         if (body == null) {
-            return graphError(400, "Request_BadRequest", "The request body is not valid JSON.");
+            return responses.badRequest("The request body is not valid JSON.");
         }
         Object displayName = body.get("displayName");
         if (!(displayName instanceof String name) || name.isBlank()) {
-            return graphError(400, "Request_BadRequest", "A displayName is required to create an application.");
+            return responses.badRequest("A displayName is required to create an application.");
         }
         Optional<String> readOnly = readOnlyProperty(body);
         if (readOnly.isPresent()) {
-            return graphError(400, "Request_BadRequest", "Property '" + readOnly.get() + "' is read-only and cannot be set.");
+            return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
         Object bound = body.get(OWNERS_BIND);
         if (bound != null && !(bound instanceof List<?> references && references.stream().allMatch(String.class::isInstance))) {
-            return graphError(400, "Request_BadRequest", OWNERS_BIND + " must be an array of object references.");
+            return responses.badRequest(OWNERS_BIND + " must be an array of object references.");
         }
         // The principal the token names owns what it registers, as Graph makes the signed-in principal the first owner;
         // the references the body binds follow it, each once and under the principal's own id.
@@ -313,7 +314,7 @@ final class GraphApplications {
             String ownerId = lastSegment((String) reference);
             Optional<Map<String, Object>> principal = ownerId == null ? Optional.empty() : principal(ownerId);
             if (principal.isEmpty()) {
-                return notFound(ownerId == null ? (String) reference : ownerId);
+                return responses.notFound(ownerId == null ? (String) reference : ownerId);
             }
             String canonicalId = String.valueOf(principal.get().get("id"));
             if (owners.stream().noneMatch(canonicalId::equalsIgnoreCase)) {
@@ -331,39 +332,39 @@ final class GraphApplications {
                 store.addLink(tenantId, objectId, GraphDirectoryStore.OWNERS, owner);
             }
         }
-        return Response.status(201).entity(write(application(app, true))).type(MediaType.APPLICATION_JSON).build();
+        return responses.json(201, application(app, true));
     }
 
     private Response patch(AzureRequest request, DirectoryObject app) {
-        Map<String, Object> body = readJson(request);
+        Map<String, Object> body = responses.readObject(request);
         if (body == null) {
-            return graphError(400, "Request_BadRequest", "The request body is not valid JSON.");
+            return responses.badRequest("The request body is not valid JSON.");
         }
         if (body.containsKey("displayName") && !(body.get("displayName") instanceof String s && !s.isBlank())) {
-            return graphError(400, "Request_BadRequest", "displayName must be a non-empty string.");
+            return responses.badRequest("displayName must be a non-empty string.");
         }
         Optional<String> readOnly = readOnlyProperty(body);
         if (readOnly.isPresent()) {
-            return graphError(400, "Request_BadRequest", "Property '" + readOnly.get() + "' is read-only and cannot be set.");
+            return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
         // Graph semantics: the properties named are replaced, the rest of the object is kept.
         Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
-        return updated.isEmpty() ? notFound(app.id()) : Response.status(204).build();
+        return updated.isEmpty() ? responses.notFound(app.id()) : responses.noContent();
     }
 
     private Response addPassword(AzureRequest request, DirectoryObject app) {
-        Map<String, Object> body = readJson(request);
+        Map<String, Object> body = responses.readObject(request);
         if (body == null) {
-            return graphError(400, "Request_BadRequest", "The request body is not valid JSON.");
+            return responses.badRequest("The request body is not valid JSON.");
         }
         Object credentialNode = body.get("passwordCredential");
         if (credentialNode != null && !(credentialNode instanceof Map<?, ?>)) {
-            return graphError(400, "Request_BadRequest", "passwordCredential must be an object.");
+            return responses.badRequest("passwordCredential must be an object.");
         }
         Map<String, Object> given = credentialNode instanceof Map<?, ?> m ? castMap(m) : Map.of();
         // Defaults stand in for omitted values only; a value that is supplied must be valid.
         if (given.containsKey("displayName") && given.get("displayName") != null && !(given.get("displayName") instanceof String)) {
-            return graphError(400, "Request_BadRequest", "displayName must be a string.");
+            return responses.badRequest("displayName must be a string.");
         }
         Instant start;
         Instant end;
@@ -371,10 +372,10 @@ final class GraphApplications {
             start = suppliedInstant(given, "startDateTime", Instant.now());
             end = suppliedInstant(given, "endDateTime", start.plus(730, ChronoUnit.DAYS));
         } catch (IllegalArgumentException e) {
-            return graphError(400, "Request_BadRequest", "startDateTime and endDateTime must be ISO 8601 date-times.");
+            return responses.badRequest("startDateTime and endDateTime must be ISO 8601 date-times.");
         }
         if (!end.isAfter(start)) {
-            return graphError(400, "Request_BadRequest", "endDateTime must be after startDateTime.");
+            return responses.badRequest("endDateTime must be after startDateTime.");
         }
         String secret = randomSecret();
         ObjectNode credential = mapper.createObjectNode();
@@ -386,18 +387,18 @@ final class GraphApplications {
         credential.put(GraphDirectoryStore.SECRET_TEXT, secret); // hashed by the store on write
         Optional<DirectoryObject> updated = update(app.id(), current -> credentials(current).add(credential));
         if (updated.isEmpty()) {
-            return notFound(app.id());
+            return responses.notFound(app.id());
         }
         Map<String, Object> response = passwordCredential(credential);
         response.put("secretText", secret);
         response.put("@odata.context", baseContext + "$metadata#microsoft.graph.passwordCredential");
-        return json(response);
+        return responses.json(200, response);
     }
 
     private Response removePassword(AzureRequest request, DirectoryObject app) {
-        Map<String, Object> body = readJson(request);
+        Map<String, Object> body = responses.readObject(request);
         if (body == null || !(body.get("keyId") instanceof String keyId)) {
-            return graphError(400, "Request_BadRequest", "A keyId is required.");
+            return responses.badRequest("A keyId is required.");
         }
         boolean[] removed = {false};
         Optional<DirectoryObject> updated = update(app.id(), current -> {
@@ -410,12 +411,12 @@ final class GraphApplications {
             }
         });
         if (updated.isEmpty()) {
-            return notFound(app.id());
+            return responses.notFound(app.id());
         }
         if (!removed[0]) {
-            return graphError(404, "Request_ResourceNotFound", "No password credential found with key id '" + keyId + "'.");
+            return responses.error(404, "Request_ResourceNotFound", "No password credential found with key id '" + keyId + "'.");
         }
-        return Response.status(204).build();
+        return responses.noContent();
     }
 
     private Response delete(DirectoryObject app) {
@@ -424,7 +425,7 @@ final class GraphApplications {
             store.findByAlternateKey(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, "appId", app.text("appId"))
                 .ifPresent(sp -> store.delete(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, sp.id()));
         }
-        return Response.status(204).build();
+        return responses.noContent();
     }
 
     /**
@@ -578,48 +579,5 @@ final class GraphApplications {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> castMap(Map<?, ?> map) {
         return (Map<String, Object>) map;
-    }
-
-    private Map<String, Object> readJson(AzureRequest request) {
-        try {
-            byte[] bytes = request.bodyStream() == null ? new byte[0] : request.bodyStream().readAllBytes();
-            if (bytes.length == 0) {
-                return Map.of();
-            }
-            Object parsed = mapper.readValue(bytes, Object.class);
-            return parsed instanceof Map<?, ?> map ? castMap(map) : null;
-        } catch (JacksonException | IOException e) {
-            return null;
-        }
-    }
-
-    private Response json(Object body) {
-        return Response.ok(write(body)).type(MediaType.APPLICATION_JSON).build();
-    }
-
-    private String write(Object body) {
-        try {
-            return mapper.writeValueAsString(body);
-        } catch (JacksonException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private Response notFound(String id) {
-        return graphError(404, "Request_ResourceNotFound",
-            "Resource '" + id + "' does not exist or one of its queried reference-property objects are not present.");
-    }
-
-    private Response methodNotAllowed() {
-        return Response.status(405).build();
-    }
-
-    private Response graphError(int status, String code, String message) {
-        Map<String, Object> error = new LinkedHashMap<>();
-        error.put("code", code);
-        error.put("message", message);
-        error.put("innerError", Map.of("date", Instant.now().toString(), "request-id", UUID.randomUUID().toString(),
-            "client-request-id", UUID.randomUUID().toString()));
-        return Response.status(status).entity(write(Map.of("error", error))).type(MediaType.APPLICATION_JSON).build();
     }
 }

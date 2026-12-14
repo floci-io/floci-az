@@ -2,7 +2,7 @@ package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.TextField;
@@ -195,7 +195,7 @@ public class SearchQueries {
             // The definition is read under the index's lock, so the collection is built from the current one.
             return sync.locked(cloud, service, index, () -> {
                 Map<String, Object> definition = indexes.find(cloud, service, index)
-                        .orElseThrow(() -> new Refused(SearchErrors.indexNotFound(service, index)));
+                        .orElseThrow(() -> Refused.indexNotFound(service, index));
                 return search(req, request, definition, cloud, service, index, post, serviceUrl, semanticEnabled,
                         embedded);
             });
@@ -229,7 +229,7 @@ public class SearchQueries {
         if (!matchesAll(request)) {
             refuseMissingSynonymMaps(plan.fields(), cloud, service);
         }
-        SearchDocuments.selection((String) request.get("select"), SearchDocuments.fields(definition.get()));
+        SearchDocuments.selection((String) request.get("select"), SearchJson.fields(definition.get()));
         Map<String, List<Number>> embedded = new HashMap<>();
         for (int i = 0; i < queries.size(); i++) {
             VectorQuery query = queries.get(i);
@@ -258,7 +258,7 @@ public class SearchQueries {
         for (String mode : sent.split("\\|")) {
             String named = mode.trim().toLowerCase(Locale.ROOT);
             if (!DEBUG_MODES.contains(named)) {
-                throw new Refused(SearchErrors.invalid("Requested value '" + mode.trim() + "' was not found."));
+                throw Refused.invalid("Requested value '" + mode.trim() + "' was not found.");
             }
             modes.add(named);
         }
@@ -275,7 +275,7 @@ public class SearchQueries {
             refuseMissingSynonymMaps(plan.fields(), cloud, service);
         }
         Optional<Map<String, Object>> selection = SearchDocuments.selection((String) request.get("select"),
-                SearchDocuments.fields(definition));
+                SearchJson.fields(definition));
         // The semantic ranker reranks the query's first matches; the page is taken from what it answers.
         Map<String, Object> matched = request;
         Plan matching = plan;
@@ -349,7 +349,7 @@ public class SearchQueries {
             }
             body.put("@search.nextPageParameters", next);
         }
-        List<Map<String, Object>> fields = SearchDocuments.fields(definition);
+        List<Map<String, Object>> fields = SearchJson.fields(definition);
         if (stored == null) {
             stored = documents.stored(cloud, service, index, hits.keys());
         }
@@ -413,7 +413,7 @@ public class SearchQueries {
         try {
             sync.available();
         } catch (SearchIndexSync.Unavailable e) {
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, e.getMessage()));
+            throw Refused.error(503, UNAVAILABLE, e.getMessage());
         }
     }
 
@@ -437,21 +437,21 @@ public class SearchQueries {
         try {
             return sync.current(cloud, service, index, definition);
         } catch (SearchIndexSync.Unavailable e) {
-            throw new Refused(SearchErrors.error(503, UNAVAILABLE, e.getMessage()));
+            throw Refused.error(503, UNAVAILABLE, e.getMessage());
         }
     }
 
     private Refused unreachable(SearchIndexSync.Target target) {
         sync.lost(target.engine());
-        return new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar stopped answering."));
+        return Refused.error(503, UNAVAILABLE, "The Solr sidecar stopped answering.");
     }
 
     private static Refused refusal(SearchSolrClient.SolrError e, String index) {
         if (e.status() == 400) {
-            return new Refused(SearchErrors.invalid("Failed to parse query string: " + e.getMessage()));
+            return Refused.invalid("Failed to parse query string: " + e.getMessage());
         }
         LOG.warnv("Search: Solr answered {0} to a query of index {1}: {2}", e.status(), index, e.getMessage());
-        return new Refused(SearchErrors.error(503, UNAVAILABLE, "The Solr sidecar could not run the query."));
+        return Refused.error(503, UNAVAILABLE, "The Solr sidecar could not run the query.");
     }
 
     private Hits run(Plan plan, String cloud, String service, String index, Map<String, Object> definition) {
@@ -884,9 +884,9 @@ public class SearchQueries {
     private void refuseMissingSynonymMaps(List<TextField> fields, String cloud, String service) {
         for (TextField field : fields) {
             if (field.synonymMap() != null && synonymMaps.etag(cloud, service, field.synonymMap()).isEmpty()) {
-                throw new Refused(SearchErrors.error(404, SearchErrors.NO_CODE, "The synonym map '"
+                throw Refused.error(404, SearchErrors.NO_CODE, "The synonym map '"
                         + field.synonymMap() + "' of field '" + field.path() + "' was not found in service '"
-                        + service + "'."));
+                        + service + "'.");
             }
         }
     }
@@ -899,30 +899,30 @@ public class SearchQueries {
         Layout layout = SearchSolrSchema.layout(definition);
         List<TextField> searchable = layout.textFields();
         List<TextField> fields = chosen((String) request.get("searchFields"), searchable,
-                SearchDocuments.fields(definition), "searchFields");
+                SearchJson.fields(definition), "searchFields");
         Map<String, Integer> highlightLimits = request.get("highlight") instanceof String names && !names.isBlank()
                 ? highlightLimits(names) : Map.of();
         List<TextField> highlight = highlightLimits.isEmpty() ? List.of()
-                : chosen(String.join(",", highlightLimits.keySet()), searchable, SearchDocuments.fields(definition),
+                : chosen(String.join(",", highlightLimits.keySet()), searchable, SearchJson.fields(definition),
                 "highlight");
         Map<String, Object> profile = profile(request, definition);
         Map<String, Double> weights = weights(profile);
         Integer top = (Integer) request.get("top");
         int skip = request.get("skip") instanceof Integer value ? value : 0;
         if (top != null && top < 0) {
-            throw new Refused(SearchErrors.invalid("The value of 'top' must be zero or greater."));
+            throw Refused.invalid("The value of 'top' must be zero or greater.");
         }
         if (skip < 0 || skip > MAX_SKIP) {
-            throw new Refused(SearchErrors.invalid("The value of 'skip' must be between 0 and " + MAX_SKIP + "."));
+            throw Refused.invalid("The value of 'skip' must be between 0 and " + MAX_SKIP + ".");
         }
         // The contract's constraints; Azure's wording of both errors is not checked (verify).
         if (request.get("minimumCoverage") instanceof Number coverage
                 && (coverage.doubleValue() < 0 || coverage.doubleValue() > 100)) {
-            throw new Refused(SearchErrors.invalid("The value of 'minimumCoverage' must be between 0 and 100."));
+            throw Refused.invalid("The value of 'minimumCoverage' must be between 0 and 100.");
         }
         if ((request.get("highlightPreTag") == null) != (request.get("highlightPostTag") == null)) {
-            throw new Refused(SearchErrors.invalid(
-                    "'highlightPreTag' and 'highlightPostTag' must be set together."));
+            throw Refused.invalid(
+                    "'highlightPreTag' and 'highlightPostTag' must be set together.");
         }
 
         List<Map.Entry<String, String>> params = new ArrayList<>();
@@ -1008,12 +1008,12 @@ public class SearchQueries {
     static Object textQuery(String search, String searchFields, String queryType, String searchMode,
                                     Map<String, Object> definition, List<TextField> searchable, Params refs) {
         if (queryType != null && !"simple".equals(queryType) && !"full".equals(queryType)) {
-            throw new Refused(SearchErrors.invalid("The queryType of search.ismatch must be 'simple' or 'full'."));
+            throw Refused.invalid("The queryType of search.ismatch must be 'simple' or 'full'.");
         }
         if (searchMode != null && !"any".equals(searchMode) && !"all".equals(searchMode)) {
-            throw new Refused(SearchErrors.invalid("The searchMode of search.ismatch must be 'any' or 'all'."));
+            throw Refused.invalid("The searchMode of search.ismatch must be 'any' or 'all'.");
         }
-        List<TextField> fields = chosen(searchFields, searchable, SearchDocuments.fields(definition), "searchFields");
+        List<TextField> fields = chosen(searchFields, searchable, SearchJson.fields(definition), "searchFields");
         if (fields.isEmpty()) {
             return Map.of("bool", Map.of("must_not", List.of("*:*")));
         }
@@ -1089,11 +1089,11 @@ public class SearchQueries {
         if (definition.get("scoringProfiles") instanceof List<?> profiles) {
             for (Object candidate : profiles) {
                 if (candidate instanceof Map<?, ?> map && name.equals(map.get("name"))) {
-                    return cast(map);
+                    return SearchJson.cast(map);
                 }
             }
         }
-        throw new Refused(SearchErrors.invalid("Unknown scoring profile '" + name + "'."));
+        throw Refused.invalid("Unknown scoring profile '" + name + "'.");
     }
 
     /** The text weights of a scoring profile, by field path. */
@@ -1129,8 +1129,8 @@ public class SearchQueries {
                                                 Map<String, List<String>> enums) {
         Object parsed = SearchDocuments.parse(SearchDocuments.body(req));
         if (!(parsed instanceof Map<?, ?> sent)) {
-            throw new Refused(SearchErrors.invalid("An unexpected 'PrimitiveValue' node was found when reading from"
-                    + " the JSON reader. A 'StartObject' node was expected."));
+            throw Refused.invalid("An unexpected 'PrimitiveValue' node was found when reading from"
+                    + " the JSON reader. A 'StartObject' node was expected.");
         }
         Map<String, Object> request = new LinkedHashMap<>();
         for (Map.Entry<?, ?> property : sent.entrySet()) {
@@ -1147,17 +1147,17 @@ public class SearchQueries {
 
     private static Object checked(String name, String type, Object value, Map<String, List<String>> enums) {
         boolean fits = switch (type) {
-            case INT32 -> value instanceof Integer;
+            case INT32 -> SearchJson.int32(value).isPresent();
             case BOOLEAN -> value instanceof Boolean;
             case DOUBLE -> value instanceof Number;
             case STRING -> value instanceof String;
             default -> value instanceof List<?>;
         };
         if (!fits) {
-            throw new Refused(SearchErrors.cannotConvert(literal(value), type));
+            throw Refused.cannotConvert(literal(value), type);
         }
         if (enums.containsKey(name) && enums.get(name).stream().noneMatch(((String) value)::equalsIgnoreCase)) {
-            throw new Refused(SearchErrors.invalid("Requested value '" + value + "' was not found."));
+            throw Refused.invalid("Requested value '" + value + "' was not found.");
         }
         return value instanceof Number number && DOUBLE.equals(type) ? number.doubleValue() : value;
     }
@@ -1189,7 +1189,7 @@ public class SearchQueries {
         try {
             return Integer.parseInt(text.trim());
         } catch (NumberFormatException e) {
-            throw new Refused(SearchErrors.cannotConvert(text, INT32));
+            throw Refused.cannotConvert(text, INT32);
         }
     }
 
@@ -1197,14 +1197,14 @@ public class SearchQueries {
         if ("true".equalsIgnoreCase(text.trim()) || "false".equalsIgnoreCase(text.trim())) {
             return Boolean.parseBoolean(text.trim());
         }
-        throw new Refused(SearchErrors.cannotConvert(text, BOOLEAN));
+        throw Refused.cannotConvert(text, BOOLEAN);
     }
 
     private static Object parseDouble(String text) {
         try {
             return Double.parseDouble(text.trim());
         } catch (NumberFormatException e) {
-            throw new Refused(SearchErrors.cannotConvert(text, DOUBLE));
+            throw Refused.cannotConvert(text, DOUBLE);
         }
     }
 
@@ -1244,15 +1244,15 @@ public class SearchQueries {
         List<TextField> chosen = new ArrayList<>();
         for (String path : Arrays.stream(names.split(",")).map(String::trim).filter(p -> !p.isEmpty()).toList()) {
             if (fieldAt(fields, path) == null) {
-                throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: Could not find"
+                throw Refused.error(400, SearchErrors.NO_CODE, "Invalid expression: Could not find"
                         + " a property named '" + path + "' on type 'search.document'.\r\nParameter name: "
-                        + parameter));
+                        + parameter);
             }
             Optional<TextField> text = searchable.stream().filter(field -> field.path().equals(path)).findFirst();
             if (text.isEmpty()) {
-                throw new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: '" + path
+                throw Refused.error(400, SearchErrors.NO_CODE, "Invalid expression: '" + path
                         + "' is not a searchable field. Only searchable string fields can be used in " + parameter
-                        + ".\r\nParameter name: " + parameter));
+                        + ".\r\nParameter name: " + parameter);
             }
             if (!chosen.contains(text.get())) {
                 chosen.add(text.get());
@@ -1269,7 +1269,7 @@ public class SearchQueries {
             if (field == null) {
                 return null;
             }
-            candidates = SearchDocuments.fields(field);
+            candidates = SearchJson.fields(field);
         }
         return field;
     }
@@ -1309,11 +1309,6 @@ public class SearchQueries {
 
     private static String literal(Object value) {
         return value instanceof String text ? text : String.valueOf(value);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> cast(Map<?, ?> map) {
-        return (Map<String, Object>) map;
     }
 
     private static Map<String, String> types() {

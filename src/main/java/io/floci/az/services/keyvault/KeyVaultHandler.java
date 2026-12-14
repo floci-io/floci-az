@@ -26,6 +26,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -42,13 +43,15 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
     private final StorageBackend<String, StoredObject> store;
     private final EmulatorConfig config;
+    private final KeyVaultArmService armService;
     private final KeyVaultKeys keys;
     private final KeyVaultCertificates certificates;
 
     @Inject
-    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config) {
+    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService) {
         this.store = factory.create("keyvault");
         this.config = config;
+        this.armService = armService;
         this.keys = new KeyVaultKeys(store);
         this.certificates = new KeyVaultCertificates(store);
     }
@@ -93,10 +96,12 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
         LOG.debugf("KeyVault %s /%s", method, path);
 
-        // Managed HSM flavor: strip the port from the request authority so {account}.managedhsm.azure.net:4577 still matches.
+        // Managed HSM flavor: strip the port and lowercase (DNS labels are case-insensitive, RFC 4343)
+        // so {account}.managedhsm.azure.net:4577 still matches in any casing.
         String host = RequestUrls.resolveAuthority(req);
         String hostWithoutPort = host != null
-                ? (host.contains(":") ? host.substring(0, host.indexOf(':')) : host) : null;
+                ? (host.contains(":") ? host.substring(0, host.indexOf(':')) : host).toLowerCase(Locale.ROOT)
+                : null;
         String accountSuffix = req.headers().getHeaderString("x-floci-account-suffix");
         // Two host forms reach this handler: the Azure one, {account}.managedhsm.azure.net, and the
         // emulator's host-service-marker form, {account}.managedhsm.{whatever-resolves-here}. The
@@ -108,13 +113,16 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
         // The Azure SDK challenge_auth_policy sends a bodiless probe to elicit a challenge, then
         // retries with the real body. Return 401 with a Bearer challenge so the SDK caches it and
-        // sends subsequent requests with the Authorization header and their original bodies.
+        // sends subsequent requests with the Authorization header and their original bodies. The
+        // authorization URL names the routed vault's (or managed HSM's) own tenant, the authority
+        // the SDK then requests its token from, rather than Azure's pan-tenant "common" alias.
         String auth = req.headers().getHeaderString("Authorization");
         if (auth == null || auth.isEmpty()) {
             String challengeResource = hsm ? "https://managedhsm.azure.net" : "https://vault.azure.net";
             return Response.status(401)
                     .header("WWW-Authenticate",
-                            "Bearer authorization=\"https://login.microsoftonline.com/common\", "
+                            "Bearer authorization=\"https://login.microsoftonline.com/"
+                            + armService.dataPlaneTenant(account, hsm) + "\", "
                             + "resource=\"" + challengeResource + "\"")
                     .build();
         }

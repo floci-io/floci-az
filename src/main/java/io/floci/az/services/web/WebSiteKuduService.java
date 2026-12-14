@@ -21,7 +21,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -55,8 +54,6 @@ public class WebSiteKuduService {
 
     private final WebArmService sites;
     private final WebSitePackageStore packages;
-    /** One deployment at a time per site, as in Kudu, which answers a second one 409. */
-    private final Map<String, ReentrantLock> deploying = new ConcurrentHashMap<>();
 
     @Inject
     public WebSiteKuduService(WebArmService sites, WebSitePackageStore packages) {
@@ -136,8 +133,7 @@ public class WebSiteKuduService {
      */
     private Response deploy(AzureRequest request, HostedSite site, String baseUrl, String deployer,
                             boolean async) {
-        ReentrantLock lock = deploying.computeIfAbsent(site.id().id().toLowerCase(Locale.ROOT),
-            ignored -> new ReentrantLock());
+        ReentrantLock lock = packages.deploymentLock(site.id());
         if (!lock.tryLock()) {
             return kuduError(409, "There is a deployment currently in progress. Please try again when it completes.");
         }

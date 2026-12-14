@@ -9,6 +9,7 @@ import io.floci.az.core.cloud.ScopeResolver;
 import io.floci.az.services.arm.ArmHandler;
 import io.floci.az.services.keyvault.KeyVaultArmService;
 import io.floci.az.services.monitor.MonitorHandler;
+import io.floci.az.services.monitor.activitylog.ActivityLogScope;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -299,8 +300,10 @@ public class ArmRouter {
      */
     RouteOutcome routeMonitor(RoutingContext ctx) {
         boolean diagnosticSettings = MonitorHandler.isDiagnosticSettingsPath(ctx.path());
+        // The tenant and management-group Activity Logs are ARM operations too: they pass the gate and its token check.
+        boolean tenantActivityLog = ActivityLogScope.outsideSubscriptions(ctx.path()).isPresent();
         if (!ctx.path().startsWith("dataCollectionRules/") && !ctx.path().startsWith("v1/workspaces/")
-                && !diagnosticSettings) {
+                && !diagnosticSettings && !tenantActivityLog) {
             return Fallthrough.TO_NEXT_STAGE;
         }
         if (diagnosticSettings && !serviceRegistry.isEnabled("monitor")) {
@@ -308,7 +311,7 @@ public class ArmRouter {
                 request -> ArmErrors.notFound("Resource not found: " + ctx.path())));
         }
         return dispatcher.dispatchOrServiceDisabled(ctx, "monitor", "monitor", ctx.path(),
-            diagnosticSettings ? gated : RouteDispatcher.DIRECT);
+            diagnosticSettings || tenantActivityLog ? gated : RouteDispatcher.DIRECT);
     }
 
     /**

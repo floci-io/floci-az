@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 
 import java.math.BigDecimal;
 import java.util.AbstractMap;
@@ -74,8 +74,8 @@ final class SearchOData {
 
     /** A {@code 400} in the words of Azure's OData parser, naming the parameter. */
     static Refused invalid(String parameter, String message) {
-        return new Refused(SearchErrors.error(400, SearchErrors.NO_CODE, "Invalid expression: " + message
-                + "\r\nParameter name: " + parameter));
+        return Refused.error(400, SearchErrors.NO_CODE, "Invalid expression: " + message
+                + "\r\nParameter name: " + parameter);
     }
 
     /** A syntax error at a position, as Azure's OData parser words it. */

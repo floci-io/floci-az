@@ -271,6 +271,34 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "Terraform: managed disk created and attached to the VM" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/disks/floci-test-data-disk?api-version=2023-04-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.Compute/disks"
+    assert_equal "$(echo "$output" | jq -r '.sku.name')" "Standard_LRS"
+    assert_equal "$(echo "$output" | jq -r '.properties.diskSizeGB')" "4"
+    assert_equal "$(echo "$output" | jq -r '.properties.diskState')" "Attached"
+    assert_equal "$(echo "$output" | jq -r '.managedBy | ascii_downcase')" "$(echo "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}" | sed 's|^|/|' | tr '[:upper:]' '[:lower:]')"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+@test "Terraform: the VM answers the attached data disk" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}?api-version=2024-03-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.storageProfile.dataDisks | length')" "1"
+    assert_equal "$(echo "$output" | jq -r '.properties.storageProfile.dataDisks[0].name')" "floci-test-data-disk"
+    assert_equal "$(echo "$output" | jq -r '.properties.storageProfile.dataDisks[0].lun')" "0"
+    assert_equal "$(echo "$output" | jq -r '.properties.storageProfile.dataDisks[0].createOption')" "Attach"
+    assert_equal "$(echo "$output" | jq -r '.properties.storageProfile.dataDisks[0].diskSizeGB')" "4"
+}
+
+@test "Terraform: a plan after apply leaves the managed disk and its attachment unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_managed_disk.data -target=azurerm_virtual_machine_data_disk_attachment.data
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "Terraform: redis cache created with Succeeded state" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Cache/redis/${REDIS_NAME}"
     assert_success

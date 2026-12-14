@@ -4,7 +4,9 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -27,6 +29,7 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class ActivityLog implements Resettable {
 
+    private static final Logger LOG = Logger.getLogger(ActivityLog.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** An entry with the sequence number that orders it, which page cursors refer to. */
@@ -35,39 +38,57 @@ public class ActivityLog implements Resettable {
 
     private final Deque<Entry> events = new ArrayDeque<>();
     private final int capacity;
+    private final Event<ActivityLogEvent> recorded;
     private long nextSequence = 1;
 
     @Inject
-    public ActivityLog(EmulatorConfig config) {
-        this(config.services().monitor().activityLog().capacity());
+    public ActivityLog(EmulatorConfig config, Event<ActivityLogEvent> recorded) {
+        this(config.services().monitor().activityLog().capacity(), recorded);
     }
 
     ActivityLog(int capacity) {
-        this.capacity = capacity;
+        this(capacity, null);
     }
 
-    public synchronized void record(ActivityLogEvent event) {
-        if (capacity <= 0) {
-            return; // a log that keeps nothing
-        }
-        if (events.size() >= capacity) {
-            events.removeFirst();
-        }
-        events.addLast(new Entry(nextSequence++, event));
+    private ActivityLog(int capacity, Event<ActivityLogEvent> recorded) {
+        this.capacity = capacity;
+        this.recorded = recorded;
     }
 
     /**
-     * The entries of a subscription that satisfy {@code filter}, newest first, as the API lists them;
-     * {@code before} limits them to entries recorded before that sequence number, so that a page cursor
-     * stays stable while new entries arrive.
+     * Keeps {@code event} and hands it to its observers (the export of the subscription diagnostic settings), once
+     * kept and outside the log's lock; an observer that fails is logged, and fails neither the recording nor the
+     * request that made it.
      */
-    public synchronized List<Entry> query(String subscriptionId, Predicate<ActivityLogEvent> filter, long before) {
+    public void record(ActivityLogEvent event) {
+        synchronized (this) {
+            if (capacity <= 0) {
+                return; // a log that keeps nothing
+            }
+            if (events.size() >= capacity) {
+                events.removeFirst();
+            }
+            events.addLast(new Entry(nextSequence++, event));
+        }
+        if (recorded != null) {
+            try {
+                recorded.fire(event);
+            } catch (RuntimeException e) {
+                // An observer's failure is the export's, not the request's that wrote the entry.
+                LOG.warnv(e, "Activity Log: an observer failed on the entry {0}", event.eventDataId());
+            }
+        }
+    }
+
+    /**
+     * The entries that satisfy {@code filter}, newest first, as the API lists them; {@code before} limits them to
+     * entries recorded before that sequence number, so that a page cursor stays stable while new entries arrive.
+     */
+    public synchronized List<Entry> query(Predicate<ActivityLogEvent> filter, long before) {
         List<Entry> out = new ArrayList<>();
         for (Entry entry : events) {
             ActivityLogEvent event = entry.event();
-            if (entry.sequence() < before
-                    && (subscriptionId == null || subscriptionId.equalsIgnoreCase(event.subscriptionId()))
-                    && filter.test(event)) {
+            if (entry.sequence() < before && filter.test(event)) {
                 out.add(entry);
             }
         }

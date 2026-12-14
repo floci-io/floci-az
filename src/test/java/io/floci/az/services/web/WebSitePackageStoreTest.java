@@ -228,6 +228,61 @@ class WebSitePackageStoreTest {
     }
 
     @Test
+    void swapExchangesTwoSitesPackages() throws Exception {
+        byte[] body = zip(Map.of("a.txt", "a"));
+        store.save(SHOP, "d1", new ByteArrayInputStream(body));
+        store.save(OTHER, "d2", new ByteArrayInputStream(body));
+
+        store.swap(SHOP, OTHER);
+
+        assertTrue(store.exists(SHOP, "d2"));
+        assertTrue(store.exists(OTHER, "d1"));
+        assertFalse(store.exists(SHOP, "d1"));
+        assertFalse(store.exists(OTHER, "d2"));
+        store.swap(OTHER, SHOP);
+        assertTrue(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(OTHER, "d2"));
+    }
+
+    /** Packages an interrupted swap left parked are the only copy of that side's: a later swap keeps them. */
+    @Test
+    void swapRefusesToRunOverPackagesAnEarlierSwapParked() throws Exception {
+        store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+        Path shopDir;
+        try (Stream<Path> dirs = Files.list(codePath)) {
+            shopDir = dirs.findFirst().orElseThrow();
+        }
+        store.save(OTHER, "d2", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+        Path parked = shopDir.resolveSibling(shopDir.getFileName() + ".swap");
+        Files.createDirectories(parked);
+        Files.writeString(parked.resolve("d0.tar"), "earlier");
+
+        IOException e = assertThrows(IOException.class, () -> store.swap(SHOP, OTHER));
+
+        assertTrue(e.getMessage().contains(parked.getFileName().toString()), e.getMessage());
+        assertEquals("earlier", Files.readString(parked.resolve("d0.tar")));
+        assertTrue(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(OTHER, "d2"));
+    }
+
+    /** A slot nothing was deployed to has no directory: a swap moves the other side's packages and leaves none. */
+    @Test
+    void swapWithASiteThatHasNoPackagesMovesThemAcross() throws Exception {
+        store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
+
+        store.swap(SHOP, OTHER);
+        assertFalse(store.exists(SHOP, "d1"));
+        assertTrue(store.exists(OTHER, "d1"));
+
+        store.swap(SHOP, OTHER);
+        assertTrue(store.exists(SHOP, "d1"));
+        assertFalse(store.exists(OTHER, "d1"));
+        try (Stream<Path> leftovers = Files.list(codePath)) {
+            assertEquals(1, leftovers.count());
+        }
+    }
+
+    @Test
     void clearLeavesFilesTheStoreDidNotMake() throws Exception {
         store.save(SHOP, "d1", new ByteArrayInputStream(zip(Map.of("a.txt", "a"))));
         Path foreignFile = Files.writeString(codePath.resolve("notes.txt"), "keep");

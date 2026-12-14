@@ -17,9 +17,11 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -57,6 +59,107 @@ class ArmStorageChildResourcesTest {
         given().when().get(container + "logs" + API).then().statusCode(404);
         given().when().get("/childacct/logs?restype=container").then().statusCode(404);
         given().when().delete(container + "logs" + API).then().statusCode(204);
+    }
+
+    @Test
+    void anArmDeleteOfALeasedContainerIsRefusedAndKeepsIt() {
+        String container = ACCOUNT + "/blobServices/default/containers/leased" + API;
+        given().when().put("/childacct/leased?restype=container").then().statusCode(201);
+        acquireContainerLease("leased", "-1");
+
+        given().when().delete(container).then().statusCode(409)
+            .body("error.code", equalTo("LeaseIdMissing"))
+            .body("error.message", equalTo(
+                "There is currently a lease on the container and no lease ID was specified in the request."));
+
+        given().when().get(container).then().statusCode(200);
+        given().when().get("/childacct/leased?restype=container").then().statusCode(200)
+            .header("x-ms-lease-state", "leased");
+
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "0")
+            .when().put("/childacct/leased?restype=container&comp=lease").then().statusCode(202);
+        given().when().delete(container).then().statusCode(200);
+    }
+
+    @Test
+    void anArmDeleteOfAContainerWhoseLeaseIsBreakingIsRefusedToo() {
+        // The lease stays breaking for a minute, so each run takes a fresh container.
+        String name = "breaking-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String container = ACCOUNT + "/blobServices/default/containers/" + name + API;
+        given().when().put("/childacct/" + name + "?restype=container").then().statusCode(201);
+        acquireContainerLease(name, "-1");
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "60")
+            .when().put("/childacct/" + name + "?restype=container&comp=lease").then().statusCode(202);
+
+        given().when().delete(container).then().statusCode(409)
+            .body("error.code", equalTo("LeaseIdMissing"));
+
+        given().when().get("/childacct/" + name + "?restype=container").then().statusCode(200)
+            .header("x-ms-lease-state", "breaking");
+    }
+
+    @Test
+    void anArmDeleteGoesAheadOnceTheContainerLeaseIsBrokenAndDropsIt() {
+        String container = ACCOUNT + "/blobServices/default/containers/broken" + API;
+        given().when().put("/childacct/broken?restype=container").then().statusCode(201);
+        acquireContainerLease("broken", "60");
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "0")
+            .when().put("/childacct/broken?restype=container&comp=lease").then().statusCode(202);
+
+        given().when().delete(container).then().statusCode(200);
+
+        given().when().get(container).then().statusCode(404);
+        given().when().put("/childacct/broken?restype=container").then().statusCode(201);
+        given().when().get("/childacct/broken?restype=container").then().statusCode(200)
+            .header("x-ms-lease-state", "available");
+    }
+
+    @Test
+    void anArmContainerReportsTheLeaseTheDataPlaneHolds() {
+        String name = "armlease-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String container = ACCOUNT + "/blobServices/default/containers/" + name + API;
+        given().when().put("/childacct/" + name + "?restype=container").then().statusCode(201);
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Unlocked"))
+            .body("properties.leaseState", equalTo("Available"))
+            .body("properties.leaseDuration", nullValue());
+
+        acquireContainerLease(name, "-1");
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Locked"))
+            .body("properties.leaseState", equalTo("Leased"))
+            .body("properties.leaseDuration", equalTo("Infinite"));
+        given().when().get(ACCOUNT + "/blobServices/default/containers" + API).then().statusCode(200)
+            .body("value.find { it.name == '" + name + "' }.properties.leaseState", equalTo("Leased"));
+
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "60")
+            .when().put("/childacct/" + name + "?restype=container&comp=lease").then().statusCode(202);
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Locked"))
+            .body("properties.leaseState", equalTo("Breaking"))
+            .body("properties.leaseDuration", nullValue());
+
+        given().header("x-ms-lease-action", "break").header("x-ms-lease-break-period", "0")
+            .when().put("/childacct/" + name + "?restype=container&comp=lease").then().statusCode(202);
+        given().when().get(container).then().statusCode(200)
+            .body("properties.leaseStatus", equalTo("Unlocked"))
+            .body("properties.leaseState", equalTo("Broken"));
+    }
+
+    @Test
+    void anArmContainerReportsAFixedLeaseAsFixed() {
+        String name = "armfixed-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/childacct/" + name + "?restype=container").then().statusCode(201);
+        acquireContainerLease(name, "60");
+
+        given().when().get(ACCOUNT + "/blobServices/default/containers/" + name + API).then().statusCode(200)
+            .body("properties.leaseState", equalTo("Leased"))
+            .body("properties.leaseDuration", equalTo("Fixed"));
+    }
+
+    private static void acquireContainerLease(String container, String duration) {
+        given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", duration)
+            .when().put("/childacct/" + container + "?restype=container&comp=lease").then().statusCode(201);
     }
 
     @Test
@@ -166,6 +269,95 @@ class ArmStorageChildResourcesTest {
             .when().head("/withprops?resource=filesystem").then().statusCode(200)
             .header("ETag", equalTo(etag))
             .header("x-ms-properties", equalTo("a2V5PXZhbHVl"));
+    }
+
+    @Test
+    void anArmLevelShowsOnTheDataPlane() {
+        String container = ACCOUNT + "/blobServices/default/containers/armlevel" + API;
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Container\"}}")
+            .when().put(container).then().statusCode(201)
+            .body("properties.publicAccess", equalTo("Container"));
+        given().when().get("/childacct/armlevel?restype=container&comp=acl").then().statusCode(200)
+            .header("x-ms-blob-public-access", "container");
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"None\"}}")
+            .when().put(container).then().statusCode(200)
+            .body("properties.publicAccess", equalTo("None"));
+        given().when().get("/childacct/armlevel?restype=container").then().statusCode(200)
+            .header("x-ms-blob-public-access", nullValue());
+    }
+
+    @Test
+    void theContainerListAnswersEveryContainerWithItsLevel() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/listacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().when().put("/listacct/a-private?restype=container").then().statusCode(201);
+        given().header("x-ms-blob-public-access", "blob")
+            .when().put("/listacct/b-public?restype=container").then().statusCode(201);
+
+        given().when().get(account + "/blobServices/default/containers" + API).then().statusCode(200)
+            .body("value.size()", equalTo(2))
+            .body("value[0].name", equalTo("a-private"))
+            .body("value[0].properties.publicAccess", equalTo("None"))
+            .body("value[1].name", equalTo("b-public"))
+            .body("value[1].id", endsWith("/blobServices/default/containers/b-public"))
+            .body("value[1].properties.publicAccess", equalTo("Blob"));
+
+        given().when().delete(account + API).then().statusCode(200);
+    }
+
+    /** Outside strict storage access an account that leaves {@code allowBlobPublicAccess} unset allows public levels. */
+    @Test
+    void anAccountThatLeavesPublicAccessUnsetAllowsPublicLevelsWithoutStrictAccess() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/unsetpublicacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200)
+            .body("properties.allowBlobPublicAccess", nullValue());
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+            .when().put(account + "/blobServices/default/containers/armpublic" + API).then().statusCode(201);
+        given().header("x-ms-blob-public-access", "container")
+            .when().put("/unsetpublicacct/dataplane?restype=container").then().statusCode(201);
+        given().get(account + API).then().statusCode(200)
+            .body("properties.allowBlobPublicAccess", nullValue());
+
+        given().when().delete(account + API).then().statusCode(200);
+    }
+
+    @Test
+    void anAccountThatDisallowsPublicAccessRefusesEveryPublicLevel() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/nopublicacct";
+        String container = account + "/blobServices/default/containers/";
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+            .when().put(account + API).then().statusCode(200);
+
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Blob\"}}")
+            .when().put(container + "refused" + API).then().statusCode(409)
+            .body("error.code", equalTo("PublicAccessNotPermitted"));
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"None\"}}")
+            .when().put(container + "private" + API).then().statusCode(201);
+        given().header("x-ms-blob-public-access", "blob")
+            .when().put("/nopublicacct/dataplane?restype=container").then().statusCode(409)
+            .header("x-ms-error-code", "PublicAccessNotPermitted");
+        given().header("x-ms-blob-public-access", "container")
+            .when().put("/nopublicacct/private?restype=container&comp=acl").then().statusCode(409)
+            .header("x-ms-error-code", "PublicAccessNotPermitted");
+
+        given().contentType("application/json").body("{\"properties\":{\"allowBlobPublicAccess\":true}}")
+            .when().patch(account + API).then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{\"publicAccess\":\"Container\"}}")
+            .when().patch(container + "private" + API).then().statusCode(200)
+            .body("properties.publicAccess", equalTo("Container"));
+        given().when().get("/nopublicacct/private?restype=container").then().statusCode(200)
+            .header("x-ms-blob-public-access", "container");
+
+        given().when().delete(account + API).then().statusCode(200);
     }
 
     @Test

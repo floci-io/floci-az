@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.services.search.SearchDocuments.Refused;
+import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
 import io.floci.az.services.search.SearchSolrSchema.ValueField;
@@ -217,6 +217,6 @@ final class SearchScoring {
     }
 
     private static Refused refuse(String detail) {
-        return new Refused(SearchErrors.invalid(detail));
+        return Refused.invalid(detail);
     }
 }

@@ -199,10 +199,10 @@ name is matched with or without the `Custom-` prefix and the `_CL` suffix used b
 
 `GET /subscriptions/{sub}/providers/Microsoft.Insights/eventtypes/management/values` serves the
 subscription Activity Log the way the Activity Logs list operation does. Every management-plane PUT,
-PATCH, DELETE and POST action on an existing subscription is recorded as an `Administrative`
-entry: a `BeginRequest` entry with status `Started` when the request enters, and an `EndRequest`
-entry with `Succeeded` or `Failed`, the HTTP status word as `subStatus` and `properties.statusCode`,
-when the request is answered. A write the ARM request gate refuses before its handler runs (an
+PATCH, DELETE and POST action on an existing subscription, or outside any subscription (see below), is
+recorded as an `Administrative` entry: a `BeginRequest` entry with status `Started` when the request
+enters, and an `EndRequest` entry with `Succeeded` or `Failed`, the HTTP status word as `subStatus` and
+`properties.statusCode`, when the request is answered. A write the ARM request gate refuses before its handler runs (an
 invalid or taken name, a missing resource group, a policy deny) is logged as `Failed` at `Error`
 level with the refusal's error, as Azure shows validation and policy refusals in the Activity Log; a
 request refused because its subscription is unknown or read-only is not. Reads and listings are not
@@ -233,6 +233,26 @@ curl -s "http://localhost:4577/subscriptions/00000000-0000-0000-0000-00000000000
   the `properties.policies` JSON that category carries and the request's correlation id. See
   [Inspecting what fired](policy.md#inspecting-what-fired).
 - Any `api-version` is accepted, the stable `2015-04-01` and the `2017-03-01-preview` alike.
+
+### Tenant and management-group Activity Logs
+
+Writes outside any subscription, to management groups and to the resources the tenant root or a management group
+carries (role and policy assignments at those scopes, a subscription moved into a group), are recorded the same
+way, with an empty `subscriptionId`, and listed by the two other forms of the list operation:
+
+- **Tenant**: `GET /providers/Microsoft.Insights/eventtypes/management/values` lists every entry generated outside a
+  subscription, and none of the subscriptions' own, as the Tenant Activity Logs operation does.
+- **Management group**: `GET /providers/Microsoft.Management/managementGroups/{groupId}/providers/Microsoft.Insights/eventtypes/management/values`
+  (the `2017-03-01-preview` form) lists the tenant entries scoped to that group: the group itself and the resources
+  under its id. A `groupId` outside the management groups' name grammar is not served as this list.
+
+Both take the same `$filter`, `$select` and paging as the subscription list, and pass the ARM request gate as it
+does, so `parity-overrides.strict-tokens` refuses a missing or invalid token. The tenant list's `$filter` is
+optional, as the Tenant Activity Logs operation declares it: without one, it lists every tenant entry the log holds,
+newest first and paged; the management-group list requires one, as the subscription list does. Such an entry belongs
+to the caller's tenant, the token's when the directory holds it and the default one otherwise, as the
+management-group hierarchy resolves it; both lists hold the caller's tenant's entries only. An action on a provider
+itself is named once: `Microsoft.Management/startTenantBackfill/action`.
 
 ## Diagnostic settings
 
@@ -272,6 +292,43 @@ setting on one resource (Azure allows five), a destination that does not exist, 
 and `categoryGroup` or a setting mixing category groups with categories, `metrics` on a subscription setting (not
 kept, see above), and the read of a setting saved without categories (Azure may answer it `404`). A resource's
 category or category group is not checked against its type.
+
+## Activity Log export
+
+A subscription's diagnostic setting (see [Diagnostic settings](#diagnostic-settings)) exports the subscription's
+Activity Log entries as they are recorded: an entry goes through every setting of its subscription with an enabled
+log entry naming its category (`Administrative`, `Policy`, ...) or the `allLogs` category group. Azure documents a
+latency of 3 to 20 minutes for the Activity Log; floci-az delivers at once. Entries recorded before the setting, and
+tenant and management-group entries (no subscription), are not exported. An export that fails is logged and fails
+neither the operation nor the other destinations.
+
+- **Log Analytics** (`workspaceId`): each entry is a row of the workspace's `AzureActivity` table, readable through
+  the query API (`AzureActivity | where CategoryValue == 'Administrative'`). The row carries the table's columns as
+  Azure writes them: `OperationNameValue`, `ResourceProviderValue` and `ResourceGroup` uppercased, `_ResourceId` and
+  `SubscriptionId` lowercased, `ActivityStatusValue` `Start`, `Success` or `Failure`, `ActivitySubstatusValue` the
+  HTTP status word (empty on a start), `Level` the entry's own (`Informational`, `Warning` or `Error`), as the table
+  reference lists it, `Caller`, `CallerIpAddress`,
+  `CorrelationId`, `EventDataId`, `Hierarchy` (`{tenant}/{management groups}/{subscription}`), `Authorization` and
+  `Claims` as text and as `Authorization_d` and `Claims_d`, `Properties` and `Properties_d` (the exported properties
+  plus `caller`, `eventDataId`, `eventSubmissionTimestamp`, `httpRequest`, `resource`, `resourceGroup`,
+  `resourceProviderValue`, `subscriptionId`, `activityStatusValue` and `activitySubstatusValue`), `HTTPRequest`
+  (`clientRequestId`, `clientIpAddress` and `method`), `TimeGenerated` and `EventSubmissionTimestamp`, `TenantId` the
+  workspace id, `SourceSystem` `Azure` and `Type` `AzureActivity`. The query API types the columns as the table
+  reference does: `Authorization_d`, `Claims_d` and `Properties_d` `dynamic`, `TimeGenerated` and
+  `EventSubmissionTimestamp` `datetime`. The deprecated columns (`OperationName`, `Category`, `ActivityStatus`, `ActivitySubstatus`,
+  `ResourceId`, `ResourceProvider`, `Resource`, `OperationId`) are empty.
+- **The exported record**, the resource-log schema storage accounts and event hubs receive, is built once per entry:
+  `time`, `resourceId` and `operationName` uppercased, `category`, `resultType` (`Start`, `Success`, `Failure`),
+  `resultSignature` (`Started.`, `Succeeded.Created`), `durationMs` as a string (`0` on a start, the time since the
+  start on an end), `callerIpAddress`, `correlationId`, `identity` (`authorization` with `scope` and `action`,
+  `claims`), `level` (`Information` for an `Informational` entry), `properties` (the entry's own, plus
+  `eventCategory`, `entity`, `message` and `hierarchy`,
+  empty for a Policy entry) and `tenantId`.
+- **Not reproduced**: the undocumented `RoleLocation`, `Stamp` and `ReleaseVersion` fields, `properties.requestbody`
+  and `responseBody`, `identity.authorization.evidence` (role assignments are not evaluated), and the `audit`
+  category group of a subscription setting. A failed entry's `resultSignature` is `Failed.{subStatus}`, as the
+  table's columns imply; no exported failure record was found to confirm it. The storage account and Event Hubs
+  destinations are not served yet.
 
 ## Supported KQL subset
 
@@ -328,8 +385,8 @@ restarts in `persistent`/`hybrid`/`wal` modes.
   filtering.
 - **The Activity Log is in memory** (`activity-log.capacity` entries, default 10000, `0` keeps none) and covers the
   management plane only: no `ServiceHealth`, `Alert`, `Autoscale`, `Security` or `Recommendation`
-  categories, no tenant-level log (`/providers/Microsoft.Insights/eventtypes/management/values` without a
-  subscription), and `authorization.role` is not reported.
+  categories, and `authorization.role` is not reported. The tenant and management-group lists accept the whole
+  subscription `$filter` grammar, where Azure documents a narrower one for the tenant list.
 - **Metrics are out of scope.** Only the logs surface (ingestion + Log Analytics query) is emulated;
   `Microsoft.Insights/metrics` and autoscale are not. Metric alert rules are stored but never evaluated, so they
   never fire, and their `/status` children answer 404. Action groups are stored but never notify a receiver.

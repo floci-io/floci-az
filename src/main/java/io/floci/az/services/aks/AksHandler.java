@@ -565,10 +565,18 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                         if (clusterManager.isReady(cluster)) {
                             LOG.infov("AKS cluster {0} is now ready", cluster.getName());
                             clusterManager.finalizeCluster(cluster);
-                            cluster.setProvisioningState("Succeeded");
                             // Only over the same instance: a DELETE while the cluster started must not be undone.
-                            store.update(clusterId(cluster), current ->
-                                    cluster.getInstanceId().equals(current.getInstanceId()) ? cluster : current);
+                            // Only the fields readiness owns go onto the stored record: the rest of this snapshot
+                            // predates isReady and finalizeCluster, and a PUT or PATCH made since then must stay.
+                            store.update(clusterId(cluster), current -> {
+                                if (!cluster.getInstanceId().equals(current.getInstanceId())) {
+                                    return current;
+                                }
+                                current.setKubeconfig(cluster.getKubeconfig());
+                                current.setCaData(cluster.getCaData());
+                                current.setProvisioningState("Succeeded");
+                                return current;
+                            });
                         }
                     }
                 });

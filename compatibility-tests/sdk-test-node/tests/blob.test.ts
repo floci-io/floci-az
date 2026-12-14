@@ -100,6 +100,30 @@ test("blob metadata: upload, update, get properties, and list with metadata", as
   await client.deleteContainer(name);
 });
 
+test("container metadata: create with metadata, set, get properties, and list with metadata", async () => {
+  const name = containerName();
+  const { containerClient } = await client.createContainer(name, { metadata: { owner: "compat" } });
+  try {
+    let props = await containerClient.getProperties();
+    expect(props.metadata).toEqual({ owner: "compat" });
+
+    await containerClient.setMetadata({ owner: "updated", purpose: "container-parity" });
+    props = await containerClient.getProperties();
+    expect(props.metadata).toEqual({ owner: "updated", purpose: "container-parity" });
+
+    const listed = [];
+    for await (const item of client.listContainers({ prefix: name, includeMetadata: true })) listed.push(item);
+    expect(listed).toHaveLength(1);
+    expect(listed[0].metadata).toEqual({ owner: "updated", purpose: "container-parity" });
+
+    await containerClient.setMetadata({});
+    props = await containerClient.getProperties();
+    expect(props.metadata).toEqual({});
+  } finally {
+    await client.deleteContainer(name);
+  }
+});
+
 test("blob range download: returns requested byte slice", async () => {
   const name = containerName();
   const { containerClient } = await client.createContainer(name);

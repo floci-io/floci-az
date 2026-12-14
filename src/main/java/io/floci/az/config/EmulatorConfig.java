@@ -217,6 +217,18 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether the Blob, Queue and Table data planes refuse a request they cannot tie to a credential: an anonymous
+     * request (Blob serves one only where the container's public access level allows the read; Queue and Table have
+     * no public access), a Shared Key or account SAS no current account key signed, a service or user delegation SAS
+     * whose signature does not match or that does not grant the operation, and a Bearer token this emulator's Entra
+     * did not issue for storage. On from {@code parity: strict}; {@code parity-overrides.strict-storage-access}
+     * overrides it either way.
+     */
+    default boolean strictStorageAccess() {
+        return parityOverrides().strictStorageAccess().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -262,6 +274,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictDiagnosticSettings()}. */
         Optional<Boolean> strictDiagnosticSettings();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageAccess()}. */
+        Optional<Boolean> strictStorageAccess();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */
@@ -1467,7 +1482,7 @@ public interface EmulatorConfig {
         boolean enabled();
 
         /** The console image. A {@code floci/floci-ui} image gets the built-in profile for its pre-v2 releases. */
-        @WithDefault("floci/floci-ui:0.9.0")
+        @WithDefault("floci/floci-ui:0.11.0")
         String image();
 
         /** The host port the console is published on. floci-aws's console defaults to the same port. */

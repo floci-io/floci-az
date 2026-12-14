@@ -184,3 +184,27 @@ setup() {
     assert_success
     assert_output "hello-from-floci-test-pkg4"
 }
+
+# A slot is a site of its own: the first request to its host starts its own http-echo container.
+@test "azurerm 4.x: the container web app's staging slot runs on its own hostname" {
+    run terraform -chdir="$TF_DIR/azurerm4" output -raw web4_staging_default_hostname
+    assert_success
+    assert_output "floci-test-web4-staging.azurewebsites.net"
+
+    run curl -sf --max-time 300 -H "Host: floci-test-web4-staging.azurewebsites.net" "${FLOCI_AZ_ENDPOINT}/"
+    assert_success
+    assert_output --partial "hello-from-floci-test-web4-staging"
+}
+
+# azurerm_web_app_active_slot swapped the blue slot into production during apply.
+@test "azurerm 4.x: the active slot's content serves the site's production hostname" {
+    local site="subscriptions/${SUB_ID}/resourceGroups/floci-test-web4-rg/providers/Microsoft.Web/sites/floci-test-swap4"
+    run arm_get "${site}?api-version=2023-12-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.slotSwapStatus.sourceSlotName')" "blue"
+    assert_equal "$(echo "$output" | jq -r '.properties.slotSwapStatus.destinationSlotName')" "production"
+
+    run curl -sf --max-time 300 -H "Host: floci-test-swap4.azurewebsites.net" "${FLOCI_AZ_ENDPOINT}/"
+    assert_success
+    assert_output --partial "hello-from-floci-test-swap4-blue"
+}
