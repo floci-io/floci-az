@@ -94,8 +94,8 @@ public class GraphServiceHandler implements AzureServiceHandler {
         String sub = path.substring("v1.0/".length());
         String[] segments = sub.split("/");
 
-        Response applications = new GraphApplications(store, mapper, random, graphBase(request),
-                config.services().entra().defaultTenantId()).handle(request, segments);
+        Response applications = new GraphApplications(store, mapper, new GraphResponses(mapper), random,
+                graphBase(request), config.services().entra().defaultTenantId()).handle(request, segments);
         if (applications != null) {
             return applications;
         }

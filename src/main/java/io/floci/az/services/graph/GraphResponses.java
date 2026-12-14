@@ -12,7 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
-/** The Graph response envelopes the group and user writes share: JSON bodies and the {@code error} object. */
+/** The Graph response envelopes the application, group and user endpoints share: JSON bodies and the {@code error} object. */
 final class GraphResponses {
 
     private final ObjectMapper mapper;
