@@ -211,6 +211,9 @@ floci-az:
     # container, localhost otherwise) or published (the Docker daemon's host and the
     # published port; for remote daemons such as docker-in-docker or kubedock).
     endpoint-mode: auto
+    # Host IP sidecar ports are published on, e.g. 127.0.0.1 to keep brokers and database
+    # servers off the network. Unset publishes on every interface, Docker's default.
+    # publish-host: 127.0.0.1         # FLOCI_AZ_DOCKER_PUBLISH_HOST
     log-max-size: "10m"
     log-max-file: "3"
     resource-namespace: ""

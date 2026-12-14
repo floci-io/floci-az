@@ -1058,7 +1058,7 @@ public class ContainerLifecycleManager {
                 // Docker host's, and reserve nothing between the probe and the bind.
                 Ports.Binding binding = hostPort == 0 && spec.loopbackPorts().contains(containerPort) && localDaemon()
                         ? Ports.Binding.bindIp("127.0.0.1")
-                        : hostPort == 0 ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
+                        : publishedBinding(publishHost(), hostPort);
                 ports.bind(ExposedPort.tcp(containerPort), binding);
                 LOG.debugv("Port binding: {0} -> {1}", String.valueOf(containerPort),
                         hostPort == 0 ? "any" : String.valueOf(hostPort));
@@ -1204,6 +1204,25 @@ public class ContainerLifecycleManager {
      */
     public boolean publishedEndpoints() {
         return config.docker().endpointMode() == EmulatorConfig.DockerEndpointMode.PUBLISHED;
+    }
+
+    /**
+     * The binding for a published port: on {@code publishHost} when one is configured, otherwise on
+     * every interface. A {@code 0} host port leaves the port number to Docker in both cases.
+     */
+    static Ports.Binding publishedBinding(Optional<String> publishHost, int hostPort) {
+        if (publishHost.isPresent()) {
+            return hostPort == 0
+                    ? Ports.Binding.bindIp(publishHost.get())
+                    : Ports.Binding.bindIpAndPort(publishHost.get(), hostPort);
+        }
+        return hostPort == 0 ? Ports.Binding.empty() : Ports.Binding.bindPort(hostPort);
+    }
+
+    /** The configured {@code floci-az.docker.publish-host}, trimmed, or empty when unset or blank. */
+    private Optional<String> publishHost() {
+        Optional<String> configured = config.docker().publishHost();
+        return configured == null ? Optional.empty() : configured.map(String::trim).filter(host -> !host.isEmpty());
     }
 
     /** Whether the Docker daemon runs on this machine, so a port it publishes on loopback is one floci-az reaches. */
