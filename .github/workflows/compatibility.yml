@@ -11,6 +11,7 @@ on:
       - 'Makefile'
       - 'docker/Dockerfile.native-package'
       - 'docker/entrypoint.sh'
+      - 'docker/healthcheck.sh'
       - 'compatibility-tests/**'
       - '.github/ci/**'
       - '.github/workflows/compatibility.yml'
