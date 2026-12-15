@@ -234,6 +234,27 @@ class BlobStrictStorageAccessTest {
                 .body(equalTo("secret"));
     }
 
+    /**
+     * A host-style request's challenge must not name the storage host as the authority: that host routes to storage
+     * before Entra, so following the advertised {@code authorization_uri} would never reach the sign-in page.
+     */
+    @Test
+    void aHostStyleChallengesAuthorizationUriReachesEntra() {
+        createContainer("host-c", null);
+        putBlob("host-c", "a.txt", "secret");
+
+        String challenge = given().header("Host", ACCOUNT + ".blob.core.windows.net").get("/host-c/a.txt")
+                .then().statusCode(401).extract().header("WWW-Authenticate");
+        URI authorize = URI.create(challengeParameters(challenge).get("authorization_uri"));
+
+        given().redirects().follow(false).header("Host", authorize.getAuthority())
+                .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+                .queryParam("redirect_uri", "https://app.local/callback")
+                .queryParam("response_type", "code")
+                .queryParam("resource", challengeParameters(challenge).get("resource_id"))
+                .get(authorize.getPath()).then().statusCode(302);
+    }
+
     private static Map<String, String> challengeParameters(String challenge) {
         Map<String, String> parameters = new HashMap<>();
         for (String part : challenge.substring("Bearer ".length()).split(" ")) {

@@ -328,7 +328,9 @@ runs:
 <a id="bearer-challenge"></a>The `WWW-Authenticate` challenge on these `401`s is
 `Bearer authorization_uri={base URL}/{tenant}/oauth2/authorize resource_id=https://storage.azure.com`.
 Azure names the cloud's login host in `authorization_uri`; floci-az names itself, so the base URL is the
-one the request addressed (on a sovereign cloud host, that storage host). The tenant is the request's, else
+one the request addressed. A host-style request (`{account}.blob...`, on any cloud's storage host) gets
+the emulator's own base URL instead, because that storage host would route the sign-in back to storage.
+The tenant is the request's, else
 `floci-az.services.entra.default-tenant-id`. The Queue and Table services send the same challenge.
 
 A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;

@@ -46,7 +46,8 @@ public class RefreshTokenGrant implements GrantHandler {
      * A grant for a resource keeps minting tokens for it. At v1 the refresh request's {@code resource} comes first:
      * Learn's v1 code flow page sends it and says a refresh token is valid for every resource the client has
      * consent for. Without one, live Entra kept the resource the last refresh asked for. At v2 a request that names
-     * scopes is for those scopes, as before; one that names none keeps the grant's resource. Any other grant mints a
+     * scopes is for those scopes, as before, unless they name the grant's resource; one that names none keeps the
+     * grant's resource. Any other grant mints a
      * token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra answered with no
      * {@code resource} or {@code scope}.
      */
@@ -70,10 +71,10 @@ public class RefreshTokenGrant implements GrantHandler {
      * for Key Vault and for ARM as {@code scp=user_impersonation}, and back for Graph with all nine.
      */
     private static String permissions(RefreshToken grant, String resource) {
-        if (resource.equals(grant.resource())) {
+        if (Scopes.sameResource(resource, grant.resource())) {
             return grant.resourceScp() == null ? Scopes.USER_IMPERSONATION : grant.resourceScp();
         }
-        String named = Scopes.normalize(Scopes.v1Permissions(resource, grant.scope()));
+        String named = Scopes.normalize(Scopes.v1Permissions(resource, grant.scope(), true));
         if (named == null) {
             return Scopes.USER_IMPERSONATION;
         }
@@ -87,7 +88,24 @@ public class RefreshTokenGrant implements GrantHandler {
         if (request.scope() == null || request.scope().isBlank()) {
             return currentResource(grant);
         }
-        return null;
+        return scopedResource(grant, request.scope());
+    }
+
+    /**
+     * A v2 request whose scopes name the resource the grant is for, such as the
+     * {@code https://storage.azure.com/user_impersonation} its last response reported, keeps that resource; a client
+     * that echoes the scope back would otherwise get a token for itself. Not probed live. Scopes for anything else
+     * are for the client, as before.
+     */
+    private static String scopedResource(RefreshToken grant, String scope) {
+        String current = currentResource(grant);
+        if (current == null) {
+            return null;
+        }
+        if (!Scopes.sameResource(current, Scopes.v1Resource(scope, true))) {
+            return null;
+        }
+        return current;
     }
 
     private static String v1Resource(RefreshToken grant, TokenRequest request) {
@@ -103,6 +121,17 @@ public class RefreshTokenGrant implements GrantHandler {
             return grant.lastResource();
         }
         return grant.resource();
+    }
+
+    /**
+     * The resource a later v1 refresh without one falls back to: what this v1 refresh was for. A v2 refresh carries
+     * the earlier choice forward, so a scoped v2 renewal in between does not undo a switch made at v1. Not probed live.
+     */
+    private static String lastResource(RefreshToken grant, TokenRequest request, Access access) {
+        if (request.v2()) {
+            return grant.lastResource();
+        }
+        return access.resource();
     }
 
     @Override
@@ -150,7 +179,7 @@ public class RefreshTokenGrant implements GrantHandler {
         RefreshToken replacement = new RefreshToken(grant.tenantId(), grant.directoryTenantId(), grant.clientId(),
                 grant.userObjectId(), grant.scope(), grant.confidentialClient(), grant.spa(),
                 grant.spa() ? grant.expiresAt() : expiry(false), grant.resource(), grant.resourceScp(),
-                access.resource());
+                lastResource(grant, request, access));
         String renewed = store.renewRefreshToken(token, grant, replacement).orElse(null);
         if (renewed == null) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);

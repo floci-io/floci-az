@@ -170,7 +170,10 @@ lists every permission the code asked of that resource, and none for other resou
 permission such as `User.Read` in a v2.0 code is a Graph one: live Entra redeemed `openid User.Read
 offline_access` at v1.0 as a token whose `aud` and `resource` are Graph's app id,
 `00000003-0000-0000-c000-000000000000`, with `scope` and `scp` both `User.Read openid
-offline_access`. A code that names no resource at all is a sign-in, and so is a code from the v1.0
+offline_access`. Two cases were not probed. A scope may name its resource by app id, as in
+`00000003-0000-0000-c000-000000000000/User.Read`, which Learn's scopes page allows. A v2.0 code that
+mixes bare and `https://graph.microsoft.com/` permissions keeps both kinds, since they all name
+Graph. A v1.0 authorize code keeps only the qualified ones. A code that names no resource at all is a sign-in, and so is a code from the v1.0
 authorize endpoint with only bare scopes, which live Entra ignored there. For it, live Entra returned
 an opaque access token with no `resource`, `scope` or `not_before`. floci-az leaves those three out
 too, but its access token is a JWT for the client id. The v1.0 token endpoint returns an
@@ -239,6 +242,11 @@ Learn's v1.0 code flow page sends it, for a token for another resource. These ma
   naming no `resource` is for it again.
 - A v1.0 refresh returns no `id_token`, even for a session that consented to `openid`.
 - A sign-in session refreshes as a sign-in, with no `resource`, `scope` or `not_before`.
+
+Two more rules were not probed. A v2.0 refresh whose `scope` names the session's resource, such as
+the `https://storage.azure.com/user_impersonation` its last response reported, stays on that
+resource. Other scopes still give a token for the client. A v2.0 refresh does not change the
+resource a later v1.0 refresh without `resource` falls back to.
 
 Refresh tokens last 90 days by default, and a replacement starts a new 90-day lifetime. A redirect
 URI registered under the application's `spa.redirectUris` instead creates a 24-hour session;

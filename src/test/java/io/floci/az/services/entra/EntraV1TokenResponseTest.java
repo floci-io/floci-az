@@ -230,6 +230,81 @@ class EntraV1TokenResponseTest {
     }
 
     @Test
+    void aV2CodeForAnAppIdScopeIsATokenForThatApp() throws Exception {
+        // Learn's scopes page allows an app id in place of a resource URI; not probed live.
+        String code = codeOf(v2Authorize("openid " + GRAPH + "/User.Read offline_access"));
+
+        Response token = redeem(code, V1_TOKEN);
+
+        token.then().statusCode(200).body("resource", is(GRAPH));
+        assertEquals(GRAPH, claims(token).get("aud"));
+        assertEquals("User.Read openid offline_access", claims(token).get("scp"));
+    }
+
+    @Test
+    void aV2CodeMixingGraphSpellingsKeepsEveryGraphPermission() throws Exception {
+        // Not probed live: bare and URL-qualified Graph permissions both name Graph.
+        String code = codeOf(v2Authorize("User.Read https://graph.microsoft.com/Mail.Read offline_access"));
+
+        Response token = redeem(code, V1_TOKEN);
+
+        token.then().statusCode(200).body("resource", is("https://graph.microsoft.com"))
+            .body("scope", is("User.Read Mail.Read"));
+        assertEquals("User.Read Mail.Read", claims(token).get("scp"));
+    }
+
+    @Test
+    void aV1AuthorizeCodeMixingGraphSpellingsLeavesTheBarePermissionOut() throws Exception {
+        // A v1 authorize code's bare scopes are a sign-in's, so only the qualified permission is Graph's.
+        Response authorize = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", REDIRECT)
+          .queryParam("response_type", "code")
+          .queryParam("scope", "https://graph.microsoft.com/Mail.Read User.Read")
+          .when().get("/{tenant}/oauth2/authorize", TENANT);
+
+        Response token = redeem(codeOf(authorize), V1_TOKEN);
+
+        token.then().statusCode(200).body("resource", is("https://graph.microsoft.com")).body("scope", is("Mail.Read"));
+    }
+
+    @Test
+    void aV2RefreshEchoingTheResourceScopeKeepsTheResource() throws Exception {
+        // MSAL sends back the scope the last response reported; not probed live.
+        String refresh = redeem(codeOf(v1Authorize(STORAGE)), V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = scopedRefresh(refresh, STORAGE + "/user_impersonation");
+
+        token.then().statusCode(200).body("scope", is(STORAGE + "/user_impersonation"));
+        assertEquals(STORAGE, claims(token).get("aud"));
+    }
+
+    @Test
+    void aV2RefreshForOtherScopesStillMintsAClientToken() throws Exception {
+        String refresh = redeem(codeOf(v1Authorize(STORAGE)), V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = scopedRefresh(refresh, "api://res/read");
+
+        token.then().statusCode(200);
+        assertEquals(EntraStore.DEV_CLIENT_ID, claims(token).get("aud"));
+    }
+
+    @Test
+    void aScopedV2RefreshInBetweenKeepsTheResourceAV1RefreshSwitchedTo() throws Exception {
+        // Not probed live: storage, switch to Key Vault at v1, renew for other scopes at v2, renew at v1 with no
+        // resource.
+        String first = redeem(codeOf(v1Authorize(STORAGE)), V1_TOKEN).jsonPath().getString("refresh_token");
+        String second = refresh(first, V1_TOKEN, VAULT).jsonPath().getString("refresh_token");
+        String third = scopedRefresh(second, "api://res/read").jsonPath().getString("refresh_token");
+
+        Response token = refresh(third, V1_TOKEN, null);
+
+        token.then().statusCode(200).body("resource", is(VAULT));
+        assertEquals(VAULT, claims(token).get("aud"));
+    }
+
+    @Test
     void aV1SignInRefreshesAsASignIn() throws Exception {
         // Live Entra refreshed a v1 sign-in code (openid User.Read, no resource) with the same shape: no resource,
         // scope or not_before.
@@ -349,6 +424,16 @@ class EntraV1TokenResponseTest {
             request.formParam("resource", resource);
         }
         return request.when().post(tokenPath, TENANT);
+    }
+
+    private static Response scopedRefresh(String refreshToken, String scope) {
+        return given()
+          .contentType("application/x-www-form-urlencoded")
+          .formParam("grant_type", "refresh_token")
+          .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .formParam("refresh_token", refreshToken)
+          .formParam("scope", scope)
+          .when().post(V2_TOKEN, TENANT);
     }
 
     private static Map<?, ?> body(Response token) {

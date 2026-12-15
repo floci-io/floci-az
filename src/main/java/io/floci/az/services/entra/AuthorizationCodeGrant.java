@@ -165,7 +165,7 @@ public class AuthorizationCodeGrant implements GrantHandler {
         if (scopedResource == null) {
             return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()), null, null);
         }
-        String permissions = Scopes.v1Permissions(scopedResource, authCode.scope());
+        String permissions = Scopes.v1Permissions(scopedResource, authCode.scope(), !authCode.v1Authorize());
         return new AccessGrant(scopedResource, permissions, permissions, scopedResource);
     }
 
