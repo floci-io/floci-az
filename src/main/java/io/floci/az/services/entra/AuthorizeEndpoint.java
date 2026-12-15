@@ -24,7 +24,7 @@ import java.util.UUID;
  * <p>The v1 form names the API by {@code resource} rather than {@code scope} (Learn, "Understand the OAuth
  * 2.0 authorization code flow in Azure AD"); the code keeps it, so the redeemed access token is issued for
  * that resource. Its redirect also carries {@code session_state}, which Learn lists for the v1 response.
- * The v1 storage {@code 401} challenge advertises this form as its {@code authorization_uri}.
+ * The strict storage {@code 401} challenge advertises this form as its {@code authorization_uri}.
  */
 @ApplicationScoped
 public class AuthorizeEndpoint implements EntraEndpoint {

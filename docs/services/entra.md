@@ -152,7 +152,13 @@ that code has `aud` set to the `resource`, at the v1.0 and the v2.0 token endpoi
 requires `resource` on one of the two v1.0 legs, so a code issued without one takes the `resource`
 of the v1.0 token request. Learn also says the two must match when both are sent, but documents no
 error for a mismatch; floci-az does not reject one and keeps the authorize request's `resource`.
-`scope=openid` still asks for an ID token, as on the v2.0 endpoint.
+Learn's v1.0 OpenID Connect page says the v1.0 endpoint ignores OIDC scopes, and neither v1.0
+page says when the token endpoint returns an `id_token`. floci-az keeps one rule for both versions:
+the code exchange returns an `id_token` only when the authorize request's `scope` has `openid`.
+
+Entra paths are matched by suffix, so a path-style storage request whose path ends in
+`oauth2/authorize` (a blob named `oauth2/authorize`) reaches Entra instead of storage. A blob
+named `oauth2/token` already did.
 
 ## Refreshing a session
 

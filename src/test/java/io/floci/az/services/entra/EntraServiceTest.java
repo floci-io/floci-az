@@ -256,6 +256,59 @@ class EntraServiceTest {
         assertEquals(EntraStore.DEV_CLIENT_ID, decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
     }
 
+    @Test
+    void aV2AuthorizeIgnoresAResourceParameter() throws Exception {
+        String location = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("scope", "https://storage.azure.com/user_impersonation")
+          .queryParam("resource", "https://vault.azure.net")
+          .when().get("/{tenant}/oauth2/v2.0/authorize", TENANT)
+          .then().statusCode(302).extract().header("Location");
+
+        Response token = redeem(queryParam(location, "code"), "/{tenant}/oauth2/v2.0/token", null);
+
+        token.then().statusCode(200);
+        assertEquals(EntraStore.DEV_CLIENT_ID, decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aBlankV1ResourceCountsAsNone() throws Exception {
+        String code = codeOf(v1Authorize("", null));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
+
+        token.then().statusCode(200);
+        assertEquals("https://vault.azure.net", decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV1CodeWithNoResourceOnEitherLegFallsBackToItsFirstScope() throws Exception {
+        String code = codeOf(v1Authorize(null, "https://graph.microsoft.com"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200);
+        assertEquals("https://graph.microsoft.com",
+                decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV1FragmentRedirectCarriesSessionStateInTheFragment() {
+        String location = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("response_mode", "fragment")
+          .queryParam("resource", "https://storage.azure.com")
+          .queryParam("state", "xyz")
+          .when().get("/{tenant}/oauth2/authorize", TENANT)
+          .then().statusCode(302).extract().header("Location");
+
+        assertThat(location, matchesPattern("https://app\\.local/callback#code=[^&]+&state=xyz&session_state=[0-9a-f-]{36}"));
+    }
+
     private static Response v1Authorize(String resource, String scope) {
         RequestSpecification request = given()
           .redirects().follow(false)
