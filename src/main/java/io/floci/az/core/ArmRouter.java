@@ -315,10 +315,10 @@ public class ArmRouter {
     }
 
     /**
-     * Key Vault data-plane paths arriving at the ARM base URL. The azurerm v3 provider (when
-     * {@code metadata/endpoints} returns 404) sends all key vault data-plane requests directly to the
-     * ARM base URL rather than to {@code *.vault.azure.net}. Route them to the Key Vault handler with a
-     * fixed account name so both the provider and {@code kv_get} in the BATS tests share a namespace.
+     * Key Vault data-plane paths arriving at the ARM base URL. Route them to the Key Vault handler under
+     * {@link KeyVaultArmService#defaultDataPlaneAccount()}: the vault's name when exactly one exists, so
+     * {@code kv_get} in the BATS tests reads what a client wrote through that vault's
+     * {@code vault.azure.net} URI.
      */
     RouteOutcome routeKeyVaultAtArmBase(RoutingContext ctx) {
         if (!KEY_VAULT_COLLECTIONS.contains(ctx.firstSegment())) {
