@@ -13,8 +13,10 @@ import com.azure.resourcemanager.containerservice.fluent.models.ManagedClusterIn
 import com.azure.resourcemanager.containerservice.models.AgentPoolMode;
 import com.azure.resourcemanager.containerservice.models.CredentialResult;
 import com.azure.resourcemanager.containerservice.models.KubernetesCluster;
+import com.azure.resourcemanager.containerservice.models.KubernetesSupportPlan;
 import com.azure.resourcemanager.containerservice.models.ManagedClusterAgentPoolProfile;
 import com.azure.resourcemanager.containerservice.models.ManagedClusterIdentity;
+import com.azure.resourcemanager.containerservice.models.NodeOSUpgradeChannel;
 import com.azure.resourcemanager.containerservice.models.OSType;
 import com.azure.resourcemanager.containerservice.models.ResourceIdentityType;
 import org.junit.jupiter.api.BeforeAll;
@@ -109,6 +111,14 @@ class AksCompatibilityTest {
         assertFalse(created.fqdn() == null || created.fqdn().isBlank(), "fqdn must be set");
         assertEquals(2, created.agentPoolProfiles().size());
         assertEquals("nodepool1", created.agentPoolProfiles().getFirst().name());
+        // Azure generates the system-assigned principal and fills in the support plan and node OS channel defaults.
+        assertEquals(ResourceIdentityType.SYSTEM_ASSIGNED, created.identity().type());
+        assertFalse(created.identity().principalId() == null || created.identity().principalId().isBlank(),
+                "identity.principalId must be set");
+        assertFalse(created.identity().tenantId() == null || created.identity().tenantId().isBlank(),
+                "identity.tenantId must be set");
+        assertEquals(KubernetesSupportPlan.KUBERNETES_OFFICIAL, created.supportPlan());
+        assertEquals(NodeOSUpgradeChannel.NODE_IMAGE, created.autoUpgradeProfile().nodeOSUpgradeChannel());
     }
 
     @Test
