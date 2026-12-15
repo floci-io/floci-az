@@ -11,17 +11,24 @@ authentication.
 
 ## Features
 
-- **Tables**: Create (`201` with the table, or `204` under `Prefer: return-no-content`), Delete, List, and Query one table (`GET /Tables('name')`, `404 ResourceNotFound` when it does not exist, which azurerm's `azurerm_storage_table` relies on); duplicate create returns `409 TableAlreadyExists`. Table names are case-insensitive, as on Azure: `MyTable` and `mytable` are one table, listed in the spelling it was created with. Only `Tables`, `Tables/` and `Tables(...)` address the tables collection, so a table whose name starts with `Tables`, such as `TablesArchive`, is an ordinary table
+- **Tables**: Create (`201` with the table, or `204` under `Prefer: return-no-content`), Delete, List, and Query one table (`GET /Tables('name')`, `404 ResourceNotFound` when it does not exist, which azurerm's `azurerm_storage_table` relies on); duplicate create returns `409 TableAlreadyExists`. Table names are case-insensitive, as on Azure: `MyTable` and `mytable` are one table, listed in the spelling it was created with. Only `Tables`, `Tables/` and `Tables(...)` address the tables collection, so a table whose name starts with `Tables`, such as `TablesArchive`, is an ordinary table. `PUT`, `PATCH`, `MERGE` and `DELETE` on `/Tables` answer `405 MethodNotAllowed`, and `HEAD` answers `501`
 - **Entities**: Insert, Update (replace/merge), Upsert, Delete, Get by
   `PartitionKey` + `RowKey`; missing entity returns the Azure `404 ResourceNotFound` shape, and
   any entity operation or `$batch` change against a table that was never created (or was deleted)
-  returns `404 TableNotFound`
+  returns `404 TableNotFound`. Update, merge and upsert take the entity's keys from the path and ignore any
+  `PartitionKey`/`RowKey` in the body, alone and in a `$batch`. Entity paths are read as OData key tuples: a quoted
+  key runs to its closing quote, and a doubled quote is read as one, so a key may hold a comma, a quote or text such
+  as `RowKey=`. These hold with or without `strict-storage-access`; see [Access checks](#access-checks)
 - **Query**: `$filter` OData expressions: equality on `PartitionKey`/`RowKey`, numeric
   comparisons, and combinations; `$select` projects a subset of properties
 - **Pagination**: large result sets are paged with continuation tokens
   (`x-ms-continuation-Next*` headers)
 - **Optimistic concurrency**: `ETag` / `If-Match` on update and delete; a stale ETag is rejected
-- **Batch transactions**: `$batch` multipart change sets are applied atomically
+- **Batch transactions**: `$batch` multipart change sets are applied atomically. Each operation's target is
+  percent-decoded once. An update, merge or delete whose target names no key tuple gets `405 MethodNotAllowed`, and
+  one whose tuple does not name both keys gets `400 InvalidInput`; either fails the change set
+- **Account delete**: deleting the ARM storage account deletes its tables and their entities, as on Azure; see
+  [ARM](arm.md)
 - **Verb tunneling**: an `X-HTTP-Method` header (`MERGE`, `PATCH`, `DELETE`, `GET`) overrides the
   request verb of a single entity request. Inside a `$batch` change set the write overrides (`MERGE`,
   `PATCH`, `DELETE`) apply; a change set does not serve reads. The Python SDK sends Merge and Upsert as

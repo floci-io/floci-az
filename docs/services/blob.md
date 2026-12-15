@@ -154,10 +154,11 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   A new destination needs create permission and an existing one write permission, as for Put Blob. Tags
   are the request's `x-ms-tags`, never the source's, except that Copy Blob From URL with
   `x-ms-copy-source-tag-option: COPY` keeps the source's.
-  A SAS on the source URL is checked as a read of the source, as Azurite checks it, and a failed check
-  is `CannotVerifyCopySource` with the status the read got; a SAS outside its start and expiry times
-  (`st`, `se`) is `403 CannotVerifyCopySource`. For Copy Blob From URL the answer carries the source's
-  message and, from `x-ms-version` 2024-02-04, its status and error code (see Access checks below);
+  A SAS on the source URL is checked as a direct read of the source with that SAS would be (live
+  probe, 2026-12-14), and a failed check is `CannotVerifyCopySource` with the status the read got; a SAS outside its start
+  and expiry times (`st`, `se`) is `403 CannotVerifyCopySource`. For the From URL operations (Copy Blob From URL,
+  Put Blob From URL and Put Block From URL) the answer carries the source's message and, from `x-ms-version`
+  2024-02-04, its status and error code, with or without `strict-storage-access` (see Access checks below);
   asynchronous Copy Blob keeps the Shared Key signature message with no source details. The `x-ms-source-if-match`,
   `-if-none-match`, `-if-modified-since` and `-if-unmodified-since` conditions are checked against the
   source (`412 SourceConditionNotMet`). Both answer `202` with `x-ms-copy-status: success`
@@ -228,7 +229,8 @@ ARM storage accounts are kept in the `arm-storage` store, which follows the glob
 setting. ARM ids are case-insensitive: a `PUT` that differs from the account's id only in case updates that
 account, and responses keep the casing of its first `PUT`. An account name is owned by one account across every
 subscription, resource group and cloud until that account is deleted; `checkNameAvailability` answers from that
-ownership.
+ownership. Deleting an account deletes its containers, queues and tables with all their data; the ARM record goes
+last, so a delete that fails partway can be retried (see [ARM](arm.md)).
 
 ### Data Lake Storage Gen2 (DFS)
 
@@ -520,6 +522,10 @@ SAS that is short of the permission gets
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
 
 The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
+
+A blob name's `.` and `..` segments, including ones behind a `%2F`-encoded slash, are resolved before the SAS is
+checked, so a directory SAS covers the path the operation acts on. A name that climbs above its container is
+`400 InvalidUri`.
 
 The 403 codes follow Azurite where no live probe of Azure says otherwise (the account SAS on the container ACL
 above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `AuthorizationFailure`). Shared Key date checks stay with

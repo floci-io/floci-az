@@ -310,9 +310,9 @@ public class BlobAccessGate {
      * path under a container SAS ({@code sp=m}, {@code cwd}, {@code rw}, {@code racwdlm}), a directory SAS, a blob
      * SAS ({@code sp=m}) and an account SAS ({@code srt=o}, {@code sp=wd} and {@code sp=cd}), and renamed (201) once
      * the source carried its own SAS, a source SAS of Move alone with a destination SAS of Move alone being enough. A
-     * user delegation SAS was not probed and is held to the same rule, as is a source whose query holds no SAS (only
-     * the bare path was probed). A rename authorized by Shared Key or Bearer never gets here and takes a bare
-     * source.</p>
+     * second probe that day got the same 403 for a user delegation SAS, with a bare source and with a source whose
+     * query holds no SAS ({@code ?timeout=30}), and a rename once the source carried a user delegation SAS of its own.
+     * A rename authorized by Shared Key or Bearer never gets here and takes a bare source.</p>
      */
     private Optional<Response> renameSourceRefusal(AzureRequest request, String renameSource) {
         BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
