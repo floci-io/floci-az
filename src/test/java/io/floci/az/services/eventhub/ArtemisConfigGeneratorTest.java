@@ -51,6 +51,13 @@ class ArtemisConfigGeneratorTest {
                 "divert names collide, so Artemis would skip a binding: " + names);
     }
 
+    @Test
+    void usesTheNioJournalSoTheBrokerStartsWhereNativeAioIsRefused() {
+        String xml = brokerXml("ns", Map.of("eh1", new EntitySpec(1, List.of("$Default"))));
+
+        assertTrue(xml.contains("<journal-type>NIO</journal-type>"), xml);
+    }
+
     /**
      * Azure allows a dot in a hub name and Artemis names should not carry one, so two hubs that
      * differ only there would reduce to the same divert name.
