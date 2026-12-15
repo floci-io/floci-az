@@ -40,6 +40,7 @@ class EntraV1TokenResponseTest {
     private static final String REDIRECT = "https://app.local/callback";
     private static final String STORAGE = "https://storage.azure.com";
     private static final String VAULT = "https://vault.azure.net";
+    private static final String GRAPH = "00000003-0000-0000-c000-000000000000";
 
     @Test
     void aV1CodeRedemptionHasTheLiveV1Shape() throws Exception {
@@ -125,10 +126,12 @@ class EntraV1TokenResponseTest {
 
         token.then().statusCode(200)
             .body("resource", is(VAULT))
+            .body("scope", is("user_impersonation"))
             .body("token_type", is("Bearer"));
         Map<?, ?> body = body(token);
         assertTimesMatchTheAccessToken(body);
         assertEquals(VAULT, claims(token).get("aud"));
+        assertEquals("user_impersonation", claims(token).get("scp"));
     }
 
     @Test
@@ -160,14 +163,31 @@ class EntraV1TokenResponseTest {
     }
 
     @Test
-    void theRenewedRefreshTokenKeepsTheResource() throws Exception {
+    void aRefreshNamingNoResourceKeepsTheLastRefreshsResource() throws Exception {
+        // Live Entra: after a refresh for Key Vault, a refresh naming no resource was for Key Vault again.
         String first = redeem(codeOf(v1Authorize(STORAGE)), V1_TOKEN).jsonPath().getString("refresh_token");
         String second = refresh(first, V1_TOKEN, VAULT).jsonPath().getString("refresh_token");
 
         Response token = refresh(second, V1_TOKEN, null);
 
-        token.then().statusCode(200).body("resource", is(STORAGE));
-        assertEquals(STORAGE, claims(token).get("aud"));
+        token.then().statusCode(200).body("resource", is(VAULT));
+        assertEquals(VAULT, claims(token).get("aud"));
+    }
+
+    @Test
+    void aRefreshForAnotherResourceCarriesUserImpersonation() throws Exception {
+        // Live Entra refreshed a Graph grant with nine permissions for Key Vault and ARM as user_impersonation, and
+        // back for Graph with all nine.
+        String code = codeOf(v2Authorize("openid offline_access api://res/read api://res/write"));
+        String first = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response vault = refresh(first, V1_TOKEN, VAULT);
+        vault.then().statusCode(200).body("resource", is(VAULT)).body("scope", is("user_impersonation"));
+        assertEquals("user_impersonation", claims(vault).get("scp"));
+
+        Response back = refresh(vault.jsonPath().getString("refresh_token"), V1_TOKEN, "api://res");
+        back.then().statusCode(200).body("resource", is("api://res")).body("scope", is("read write"));
+        assertEquals("read write", claims(back).get("scp"));
     }
 
     @Test
@@ -188,17 +208,46 @@ class EntraV1TokenResponseTest {
     }
 
     @Test
-    void aScopeOnlyV1CodeRefreshesForTheClientAsBefore() throws Exception {
-        String code = codeOf(v2Authorize("openid User.Read"));
-        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+    void aV2CodeForABarePermissionIsAGraphTokenAtV1() throws Exception {
+        // Live Entra: a v2 code for openid User.Read offline_access, redeemed at v1, was for Graph's app id with
+        // scope and scp User.Read openid offline_access, and its refresh at v1 stayed on Graph with User.Read.
+        String code = codeOf(v2Authorize("openid User.Read offline_access"));
+        Response token = redeem(code, V1_TOKEN);
 
-        Response v1 = refresh(refresh, V1_TOKEN, null);
-        v1.then().statusCode(200).body("scope", is("User.Read"));
-        assertEquals(EntraStore.DEV_CLIENT_ID, claims(v1).get("aud"));
+        token.then().statusCode(200)
+            .body("resource", is(GRAPH))
+            .body("scope", is("User.Read openid offline_access"));
+        assertEquals(GRAPH, claims(token).get("aud"));
+        assertEquals("User.Read openid offline_access", claims(token).get("scp"));
+
+        Response v1 = refresh(token.jsonPath().getString("refresh_token"), V1_TOKEN, null);
+        v1.then().statusCode(200).body("resource", is(GRAPH)).body("scope", is("User.Read"));
+        assertEquals(GRAPH, claims(v1).get("aud"));
 
         Response v2 = refresh(v1.jsonPath().getString("refresh_token"), V2_TOKEN, null);
-        v2.then().statusCode(200).body("scope", is("User.Read"));
-        assertEquals(EntraStore.DEV_CLIENT_ID, claims(v2).get("aud"));
+        v2.then().statusCode(200).body("scope", is("https://graph.microsoft.com/User.Read"));
+        assertEquals(GRAPH, claims(v2).get("aud"));
+    }
+
+    @Test
+    void aV1SignInRefreshesAsASignIn() throws Exception {
+        // Live Entra refreshed a v1 sign-in code (openid User.Read, no resource) with the same shape: no resource,
+        // scope or not_before.
+        Response authorize = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", REDIRECT)
+          .queryParam("response_type", "code")
+          .queryParam("scope", "openid User.Read")
+          .when().get("/{tenant}/oauth2/authorize", TENANT);
+        String refresh = redeem(codeOf(authorize), V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = refresh(refresh, V1_TOKEN, null);
+
+        token.then().statusCode(200).body("refresh_token", not(emptyOrNullString()));
+        assertEquals(Set.of("access_token", "expires_in", "ext_expires_in", "expires_on", "refresh_token",
+                "token_type"), body(token).keySet());
+        assertEquals(EntraStore.DEV_CLIENT_ID, claims(token).get("aud"));
     }
 
     @Test

@@ -166,7 +166,14 @@ code issued without a `resource` takes the token request's. A code with no `reso
 leg, such as one from the v2.0 authorize endpoint, is redeemed at v1.0 for the resource of its first
 `{resource}/{permission}` scope: `https://storage.azure.com/user_impersonation` gives a token for
 `https://storage.azure.com` with `scp=user_impersonation`, as live Entra does. The token's `scp`
-lists every permission the code asked of that resource, and none for other resources. The v1.0 token endpoint returns an
+lists every permission the code asked of that resource, and none for other resources. A bare
+permission such as `User.Read` in a v2.0 code is a Graph one: live Entra redeemed `openid User.Read
+offline_access` at v1.0 as a token whose `aud` and `resource` are Graph's app id,
+`00000003-0000-0000-c000-000000000000`, with `scope` and `scp` both `User.Read openid
+offline_access`. A code that names no resource at all is a sign-in, and so is a code from the v1.0
+authorize endpoint with only bare scopes, which live Entra ignored there. For it, live Entra returned
+an opaque access token with no `resource`, `scope` or `not_before`. floci-az leaves those three out
+too, but its access token is a JWT for the client id. The v1.0 token endpoint returns an
 `id_token` for every code, with or without `openid` (Learn's v1.0 OpenID Connect page says v1.0
 ignores OIDC scopes); the v2.0 endpoint returns one only when `openid` was asked for.
 
@@ -177,12 +184,15 @@ returned there: `token_type`, `scope` (when there is one), `expires_in`, `ext_ex
 `expires_on`, `not_before`, `resource`, `access_token`, and `refresh_token` and `id_token` when
 issued. `expires_in`, `ext_expires_in`, `expires_on` and `not_before` are JSON strings, the last two
 in epoch seconds, equal to the access token's `exp` and `nbf`. `resource` is the access token's
-`aud`. The v2.0 endpoint keeps its own shape, with `expires_in` as a number and no `resource`,
+`aud`, and is left out with `not_before` for a sign-in (see above). The v2.0 endpoint keeps its own shape, with `expires_in` as a number and no `resource`,
 `expires_on` or `not_before`.
 
 A code redeemed at v1.0 returns a `refresh_token` whether or not `offline_access` was asked for, as
 live Entra and Learn's v1.0 code flow page do. Client credentials never return one. The password
-grant returns one only at v2.0, as before: Learn has no v1.0 page for it to follow.
+grant returns one only at v2.0, as before: Learn has no v1.0 page for it to follow. A v1.0
+password request with a `resource` gets a token for it with `scope` and `scp` both
+`user_impersonation`, as the code grant does. That one was not probed live: the password grant
+cannot satisfy MFA, which the probe account required.
 
 The v1.0 authorize path is matched only as `{tenant}/oauth2/authorize`, so a blob named
 `oauth2/authorize` still reaches storage. The v1.0 token path is matched by suffix, so a blob whose
@@ -216,12 +226,19 @@ model consent, so additional scopes are accepted for the same client and user se
 Omitting `scope` uses the original authorization scopes, even after a replacement was issued
 for a different resource. A narrowed access token does not remove those default scopes.
 
-A session whose code was for a resource, through a v1.0 `resource` or through a
-`{resource}/{permission}` scope redeemed at v1.0, stays bound to that resource: refreshing it without `scope` at v2.0, or without `resource` at v1.0, mints a token whose
-`aud` is that resource with the code's `scp` (`user_impersonation` for a `resource` code). At
-v1.0, `POST /{tenant}/oauth2/token` with `grant_type=refresh_token` takes an optional `resource`, as
-Learn's v1.0 code flow page sends it, for a token for another resource; the replacement refresh
-token keeps the original resource.
+A session whose code was for a resource, through a v1.0 `resource` or through scopes redeemed at
+v1.0, stays bound to that resource: refreshing it without `scope` at v2.0, or without `resource` at
+v1.0, mints a token whose `aud` is that resource with the code's `scp`, minus the OIDC scopes
+(`user_impersonation` for a `resource` code, `User.Read` for the Graph code above). At v1.0,
+`POST /{tenant}/oauth2/token` with `grant_type=refresh_token` takes an optional `resource`, as
+Learn's v1.0 code flow page sends it, for a token for another resource. These match a live probe:
+- A token for another resource carries `scp=user_impersonation`, unless the code's scopes named
+  permissions of that resource. Live Entra refreshed a Graph session with nine permissions for Key
+  Vault and for ARM as `user_impersonation`, and back for Graph with all nine.
+- The replacement refresh token keeps the resource the refresh asked for, so the next refresh
+  naming no `resource` is for it again.
+- A v1.0 refresh returns no `id_token`, even for a session that consented to `openid`.
+- A sign-in session refreshes as a sign-in, with no `resource`, `scope` or `not_before`.
 
 Refresh tokens last 90 days by default, and a replacement starts a new 90-day lifetime. A redirect
 URI registered under the application's `spa.redirectUris` instead creates a 24-hour session;
@@ -234,8 +251,7 @@ the same user in that directory. Invalid, revoked, expired or incorrectly bound 
 for the fixed SPA lifetime. Refresh state uses the existing Entra storage mode and persists only
 token digests. Issuance removes expired records at most once a minute, including on the first
 issuance after restart. Emulator reset clears all refresh state. Cross-tenant consent, B2B sessions, password-change
-revocation and Graph's `revokeSignInSessions` action are not modelled. The v1.0 refresh grant is
-not implemented.
+revocation and Graph's `revokeSignInSessions` action are not modelled.
 
 **Group membership** for the signed-in user is *not* embedded in the token (no `groups` claim, matching
 real Entra's default behavior): call the Graph `getMemberGroups` endpoint instead, see

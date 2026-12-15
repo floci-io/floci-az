@@ -291,13 +291,19 @@ class EntraServiceTest {
     }
 
     @Test
-    void aV1CodeWithNoResourceOnEitherLegFallsBackToItsFirstScope() throws Exception {
-        String code = codeOf(v1Authorize(null, "https://graph.microsoft.com"));
+    void aV1CodeWithNoResourceOnEitherLegIsASignIn() throws Exception {
+        // Live Entra answered a v1 code for openid User.Read, redeemed with no resource, with an opaque access token
+        // and no resource, scope or not_before in the response.
+        String code = codeOf(v1Authorize(null, "openid User.Read"));
 
         Response token = redeem(code, "/{tenant}/oauth2/token", null);
 
-        token.then().statusCode(200);
-        assertEquals("https://graph.microsoft.com",
+        token.then().statusCode(200)
+            .body("$", not(hasKey("resource")))
+            .body("$", not(hasKey("scope")))
+            .body("$", not(hasKey("not_before")))
+            .body("id_token", not(emptyOrNullString()));
+        assertEquals(EntraStore.DEV_CLIENT_ID,
                 decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
     }
 

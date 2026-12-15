@@ -69,7 +69,9 @@ public final class EntraModels {
      * redemption can reject cross-tenant use. {@code codeChallenge}/{@code codeChallengeMethod}
      * carry the PKCE challenge to verify against the token request's {@code code_verifier}.
      * {@code resource} is the v1 {@code /oauth2/authorize} request's {@code resource}, null for a
-     * v2 code: the access token redeemed from it is issued for that resource.
+     * v2 code: the access token redeemed from it is issued for that resource. {@code v1Authorize} marks a code
+     * from the v1 endpoint, which live Entra redeemed with no {@code resource} as a sign-in token, ignoring a bare
+     * {@code User.Read} scope.
      */
     public record AuthorizationCode(
         String code,
@@ -80,6 +82,7 @@ public final class EntraModels {
         String codeChallengeMethod,
         String scope,
         String resource,
+        boolean v1Authorize,
         String userObjectId,
         String nonce,
         String state,
@@ -90,16 +93,17 @@ public final class EntraModels {
      * Refresh consent; only a SHA-256 digest of its opaque bearer token is stored as the key. {@code resource} and
      * {@code resourceScp} are the {@code aud} and {@code scp} of the access token the grant first minted when it was
      * for a resource rather than for scopes (a v1 code, or a code redeemed at v1); both are null otherwise, as they
-     * are in a grant persisted before they existed.
+     * are in a grant persisted before they existed. {@code lastResource} is the resource the last v1 refresh asked
+     * for: live Entra kept minting tokens for it when the next refresh named none.
      */
     public record RefreshToken(String tenantId, String directoryTenantId, String clientId, String userObjectId,
                                String scope, boolean confidentialClient, boolean spa, Instant expiresAt,
-                               String resource, String resourceScp) {
+                               String resource, String resourceScp, String lastResource) {
 
         public RefreshToken(String tenantId, String directoryTenantId, String clientId, String userObjectId,
                             String scope, boolean confidentialClient, boolean spa, Instant expiresAt) {
             this(tenantId, directoryTenantId, clientId, userObjectId, scope, confidentialClient, spa, expiresAt,
-                    null, null);
+                    null, null, null);
         }
     }
 }

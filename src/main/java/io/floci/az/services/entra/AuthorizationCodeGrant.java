@@ -13,9 +13,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.LinkedHashSet;
 import java.util.Optional;
-import java.util.Set;
 
 import static io.floci.az.services.entra.Scopes.USER_IMPERSONATION;
 
@@ -107,15 +105,17 @@ public class AuthorizationCodeGrant implements GrantHandler {
         String refreshToken = null;
         if (wantsRefreshToken(authCode, request)) {
             boolean spa = directory.hasRedirectUri(request.directoryTenantId(), appId, "spa", authCode.redirectUri());
-            String resourceScp = grant.resource() == null ? null : grant.scp();
+            // A refresh keeps the resource's permissions but not the OIDC ones: live Entra refreshed a Graph token
+            // for User.Read openid offline_access as scope=User.Read.
+            String resourceScp = grant.resource() == null ? null : Scopes.normalize(grant.scp());
             refreshToken = store.issueRefreshToken(new RefreshToken(request.tenantId(), request.directoryTenantId(),
                     clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa),
-                    grant.resource(), resourceScp));
+                    grant.resource(), resourceScp, null));
         }
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), request.directoryTenantId()) : null;
         if (!request.v2()) {
-            return responses.v1Token(new EntraResponses.V1Token(accessToken, grant.audience(),
+            return responses.v1Token(new EntraResponses.V1Token(accessToken, grant.resource(),
                     grant.responseScope(), idToken, refreshToken, clientInfo));
         }
         return responses.token(accessToken, idToken, request.lifetimeSeconds(), grant.responseScope(), clientInfo,
@@ -135,9 +135,8 @@ public class AuthorizationCodeGrant implements GrantHandler {
 
     /**
      * The access token's {@code aud} and {@code scp}, the {@code scope} the token response reports, and the
-     * resource the grant is for when it was resolved from a {@code resource} or a v1 {@code {resource}/{permission}}
-     * scope rather than from the scopes (null then). A refresh token carries that resource so its tokens keep the
-     * {@code aud}.
+     * resource the grant is for when it was resolved from a {@code resource} or, at v1, from the scopes (null
+     * otherwise). A refresh token carries that resource so its tokens keep the {@code aud}.
      */
     private record AccessGrant(String audience, String scp, String responseScope, String resource) {
     }
@@ -147,23 +146,27 @@ public class AuthorizationCodeGrant implements GrantHandler {
      * {@code user_impersonation} permission, which Learn's v1 code flow page gives as the default {@code scope}.
      * Live Entra, redeeming a v1 code for {@code https://storage.azure.com}, answered {@code scope=user_impersonation}
      * at the v1 token endpoint and {@code scope=https://storage.azure.com/user_impersonation} at the v2 one, with
-     * {@code scp=user_impersonation} in both tokens. Without a resource, a code redeemed at v1 is for the resource of
-     * its first {@code {resource}/{permission}} scope. Any other code keeps today's audience: the client id on v2, its
-     * first scope on v1.
+     * {@code scp=user_impersonation} in both tokens. Without a resource, a code redeemed at v1 is for the resource its
+     * scopes name (see {@link Scopes#v1Resource}); a v1 code's bare scopes name none, since live Entra ignored
+     * {@code User.Read} on the v1 authorize request. A v1 redemption for no resource at all is a sign-in: live Entra
+     * returned an opaque access token there with no {@code resource} or {@code scope}, so the emulator's token is for
+     * the client and the response leaves both out. A v2 redemption keeps the client id audience.
      */
     private static AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
         String resource = tokenResource(authCode, request);
         if (resource != null) {
             return resourceGrant(resource, request);
         }
-        String scoped = v1PermissionScope(authCode, request);
-        if (scoped != null) {
-            String scopedResource = scoped.substring(0, scoped.lastIndexOf('/'));
-            String permissions = permissionsOf(scopedResource, authCode.scope());
-            return new AccessGrant(scopedResource, permissions, permissions, scopedResource);
+        if (request.v2()) {
+            return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()),
+                    Scopes.normalize(authCode.scope()), null);
         }
-        return new AccessGrant(scopeAudience(authCode, request), Scopes.delegatedScopes(authCode.scope()),
-                Scopes.normalize(authCode.scope()), null);
+        String scopedResource = Scopes.v1Resource(authCode.scope(), !authCode.v1Authorize());
+        if (scopedResource == null) {
+            return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()), null, null);
+        }
+        String permissions = Scopes.v1Permissions(scopedResource, authCode.scope());
+        return new AccessGrant(scopedResource, permissions, permissions, scopedResource);
     }
 
     private static AccessGrant resourceGrant(String resource, TokenRequest request) {
@@ -189,70 +192,6 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return authCode.resource();
         }
         return formResource;
-    }
-
-    /**
-     * On the v1 token endpoint, the code's first scope of the form {@code {resource}/{permission}}, skipping the OIDC
-     * ones; null otherwise. Live Entra
-     * redeemed a v2 code for {@code [openid] https://storage.azure.com/user_impersonation} at the v1 token endpoint
-     * as a token for {@code https://storage.azure.com} with {@code scp=user_impersonation}.
-     */
-    private static String v1PermissionScope(AuthorizationCode authCode, TokenRequest request) {
-        if (request.v2()) {
-            return null;
-        }
-        for (String value : Scopes.values(authCode.scope())) {
-            if (isPermissionScope(value)) {
-                return value;
-            }
-        }
-        return null;
-    }
-
-    private static boolean isPermissionScope(String value) {
-        int scheme = value.indexOf("://");
-        if (scheme < 0) {
-            return false;
-        }
-        int slash = value.lastIndexOf('/');
-        if (slash <= scheme + 2) {
-            return false;
-        }
-        return slash < value.length() - 1;
-    }
-
-    /**
-     * The permissions the code's scopes ask of {@code resource}, space separated and in order. A v1 token is for one
-     * resource, so the scopes for other resources and the OIDC ones are left out.
-     */
-    private static String permissionsOf(String resource, String scope) {
-        Set<String> permissions = new LinkedHashSet<>();
-        for (String value : Scopes.values(scope)) {
-            if (!isPermissionScope(value)) {
-                continue;
-            }
-            int slash = value.lastIndexOf('/');
-            if (!resource.equals(value.substring(0, slash))) {
-                continue;
-            }
-            permissions.add(permissionClaim(value.substring(slash + 1)));
-        }
-        return String.join(" ", permissions);
-    }
-
-    /** {@code .default} names every consented permission; the emulator's resources have one, user_impersonation. */
-    private static String permissionClaim(String permission) {
-        if (".default".equals(permission)) {
-            return USER_IMPERSONATION;
-        }
-        return permission;
-    }
-
-    private static String scopeAudience(AuthorizationCode authCode, TokenRequest request) {
-        if (request.v2()) {
-            return request.appId();
-        }
-        return Scopes.firstScope(authCode.scope(), request.baseUrl());
     }
 
     /**

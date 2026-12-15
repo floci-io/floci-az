@@ -82,7 +82,8 @@ public class EntraResponses {
      * {@code expires_in}, {@code ext_expires_in}, {@code expires_on} and {@code not_before} as JSON strings, the
      * last two in epoch seconds, and echoes the token's audience as {@code resource}; Learn's v1 code and client
      * credentials pages show the same. {@code expires_on} and {@code not_before} are the access token's own
-     * {@code exp} and {@code nbf}, so a client that caches on them agrees with the token.
+     * {@code exp} and {@code nbf}, so a client that caches on them agrees with the token. A sign-in token, for no
+     * resource, has no {@code resource} and no {@code not_before}, as live Entra's opaque one had neither.
      */
     public Response v1Token(V1Token token) {
         JsonNode claims = accessTokenClaims(token.accessToken());
@@ -97,8 +98,10 @@ public class EntraResponses {
         body.put("expires_in", expiresIn);
         body.put("ext_expires_in", expiresIn);
         body.put("expires_on", Long.toString(expiresOn));
-        body.put("not_before", Long.toString(notBefore));
-        body.put("resource", token.resource());
+        if (token.resource() != null) {
+            body.put("not_before", Long.toString(notBefore));
+            body.put("resource", token.resource());
+        }
         body.put("access_token", token.accessToken());
         if (token.refreshToken() != null) {
             body.put("refresh_token", token.refreshToken());
@@ -112,7 +115,7 @@ public class EntraResponses {
         return json(body);
     }
 
-    /** What a v1 token response carries; every field but {@code accessToken} and {@code resource} may be null. */
+    /** What a v1 token response carries; only {@code accessToken} is required. */
     public record V1Token(String accessToken, String resource, String scope, String idToken, String refreshToken,
                           String clientInfo) {
     }

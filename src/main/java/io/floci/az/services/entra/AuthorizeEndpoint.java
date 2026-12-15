@@ -93,7 +93,7 @@ public class AuthorizeEndpoint implements EntraEndpoint {
         store.putAuthorizationCode(new AuthorizationCode(
                 code, request.tenantId(), clientId, redirectUri, params.get("code_challenge"),
                 params.getOrDefault("code_challenge_method", "plain"), params.get("scope"),
-                v1Resource(v1, params), user.id(), params.get("nonce"), params.get("state"),
+                v1Resource(v1, params), v1, user.id(), params.get("nonce"), params.get("state"),
                 Instant.now().plusSeconds(300)));
 
         String sessionState = UUID.randomUUID().toString();

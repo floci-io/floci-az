@@ -46,18 +46,20 @@ class RefreshTokenStoreTest {
         assertEquals("client", grant.clientId());
         assertNull(grant.resource());
         assertNull(grant.resourceScp());
+        assertNull(grant.lastResource());
     }
 
     @Test
     void aGrantsResourceSurvivesAnotherStore() {
         RefreshToken grant = new RefreshToken("tenant", "tenant", "client", "user", null, false, false,
-                Instant.now().plusSeconds(3600), "https://storage.azure.com", "user_impersonation");
+                Instant.now().plusSeconds(3600), "https://storage.azure.com", "user_impersonation", "https://vault.azure.net");
         String token = store().issueRefreshToken(grant);
 
         RefreshToken loaded = store().getRefreshToken(token).orElseThrow();
 
         assertEquals("https://storage.azure.com", loaded.resource());
         assertEquals("user_impersonation", loaded.resourceScp());
+        assertEquals("https://vault.azure.net", loaded.lastResource());
     }
 
     @Test

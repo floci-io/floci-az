@@ -10,7 +10,7 @@ import jakarta.ws.rs.core.Response;
 import java.time.Duration;
 import java.time.Instant;
 
-/** Redeems an opaque, directory-backed user session at the v2 token endpoint. */
+/** Redeems an opaque, directory-backed user session at the v1 and v2 token endpoints. */
 @ApplicationScoped
 public class RefreshTokenGrant implements GrantHandler {
     private final EntraStore store;
@@ -36,27 +36,48 @@ public class RefreshTokenGrant implements GrantHandler {
     }
 
     /**
-     * The refreshed token's {@code aud} and {@code scp}, the {@code scope} the response reports, and the scopes
-     * consented to (which decide the ID token).
+     * The refreshed token's {@code aud} and {@code scp}, the {@code scope} the response reports, the scopes consented
+     * to (which decide the ID token), and the resource the token is for (null when it is for scopes or a sign-in).
      */
-    private record Access(String audience, String scp, String responseScope, String consent) {
+    private record Access(String audience, String scp, String responseScope, String consent, String resource) {
     }
 
     /**
      * A grant for a resource keeps minting tokens for it. At v1 the refresh request's {@code resource} comes first:
      * Learn's v1 code flow page sends it and says a refresh token is valid for every resource the client has
-     * consent for. At v2 a request that names scopes is for those scopes, as before; one that names none keeps the
-     * grant's resource. Any other grant mints a token for the client, as v2 always has.
+     * consent for. Without one, live Entra kept the resource the last refresh asked for. At v2 a request that names
+     * scopes is for those scopes, as before; one that names none keeps the grant's resource. Any other grant mints a
+     * token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra answered with no
+     * {@code resource} or {@code scope}.
      */
     private static Access access(RefreshToken grant, TokenRequest request) {
         String resource = resource(grant, request);
         if (resource != null) {
-            String scp = grant.resourceScp() == null ? Scopes.USER_IMPERSONATION : grant.resourceScp();
+            String scp = permissions(grant, resource);
             String responseScope = request.v2() ? Scopes.resourceScope(resource, scp) : scp;
-            return new Access(resource, scp, responseScope, grant.scope());
+            return new Access(resource, scp, responseScope, grant.scope(), resource);
         }
         String scope = request.scope() == null || request.scope().isBlank() ? grant.scope() : request.scope();
-        return new Access(request.appId(), Scopes.delegatedScopes(scope), Scopes.normalize(scope), scope);
+        if (!request.v2()) {
+            return new Access(request.appId(), Scopes.delegatedScopes(scope), null, scope, null);
+        }
+        return new Access(request.appId(), Scopes.delegatedScopes(scope), Scopes.normalize(scope), scope, null);
+    }
+
+    /**
+     * The {@code scp} of a token for {@code resource}: the grant's own permissions for its resource, those its scopes
+     * name for another, else {@code user_impersonation}. Live Entra refreshed a Graph grant with nine permissions
+     * for Key Vault and for ARM as {@code scp=user_impersonation}, and back for Graph with all nine.
+     */
+    private static String permissions(RefreshToken grant, String resource) {
+        if (resource.equals(grant.resource())) {
+            return grant.resourceScp() == null ? Scopes.USER_IMPERSONATION : grant.resourceScp();
+        }
+        String named = Scopes.normalize(Scopes.v1Permissions(resource, grant.scope()));
+        if (named == null) {
+            return Scopes.USER_IMPERSONATION;
+        }
+        return named;
     }
 
     private static String resource(RefreshToken grant, TokenRequest request) {
@@ -64,7 +85,7 @@ public class RefreshTokenGrant implements GrantHandler {
             return v1Resource(grant, request);
         }
         if (request.scope() == null || request.scope().isBlank()) {
-            return grant.resource();
+            return currentResource(grant);
         }
         return null;
     }
@@ -72,9 +93,16 @@ public class RefreshTokenGrant implements GrantHandler {
     private static String v1Resource(RefreshToken grant, TokenRequest request) {
         String formResource = request.form().get("resource");
         if (formResource == null || formResource.isBlank()) {
-            return grant.resource();
+            return currentResource(grant);
         }
         return formResource;
+    }
+
+    private static String currentResource(RefreshToken grant) {
+        if (grant.lastResource() != null) {
+            return grant.lastResource();
+        }
+        return grant.resource();
     }
 
     @Override
@@ -113,14 +141,16 @@ public class RefreshTokenGrant implements GrantHandler {
         String accessToken = issuer.issue(new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(),
                 access.audience(), user.id(), user.id(), request.appId(), access.scp(), request.tokenVersion(), null,
                 request.lifetimeSeconds()), TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
-        String idToken = Scopes.values(access.consent()).contains("openid") ? issuer.issueIdToken(
+        // Live Entra's v1 refreshes carried no id_token, even for a grant that consented to openid.
+        String idToken = request.v2() && Scopes.values(access.consent()).contains("openid") ? issuer.issueIdToken(
                 new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(), request.appId(), user.id(), user.id(),
                         request.appId(), Scopes.normalize(access.consent()), request.tokenVersion(), null,
                         request.lifetimeSeconds()), null, user.displayName(), user.userPrincipalName(), user.mail())
                 : null;
         RefreshToken replacement = new RefreshToken(grant.tenantId(), grant.directoryTenantId(), grant.clientId(),
                 grant.userObjectId(), grant.scope(), grant.confidentialClient(), grant.spa(),
-                grant.spa() ? grant.expiresAt() : expiry(false), grant.resource(), grant.resourceScp());
+                grant.spa() ? grant.expiresAt() : expiry(false), grant.resource(), grant.resourceScp(),
+                access.resource());
         String renewed = store.renewRefreshToken(token, grant, replacement).orElse(null);
         if (renewed == null) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);
@@ -128,7 +158,7 @@ public class RefreshTokenGrant implements GrantHandler {
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), grant.directoryTenantId()) : null;
         if (!request.v2()) {
-            return responses.v1Token(new EntraResponses.V1Token(accessToken, access.audience(),
+            return responses.v1Token(new EntraResponses.V1Token(accessToken, access.resource(),
                     access.responseScope(), idToken, renewed, clientInfo));
         }
         return responses.token(accessToken, idToken, request.lifetimeSeconds(), access.responseScope(), clientInfo,

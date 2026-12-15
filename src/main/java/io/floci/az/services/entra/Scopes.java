@@ -13,15 +13,103 @@ final class Scopes {
     /** The permission a token for a v1 {@code resource} carries; Learn's v1 code flow page gives it as the default. */
     static final String USER_IMPERSONATION = "user_impersonation";
 
+    /**
+     * Microsoft Graph's app id. Live Entra redeemed a v2 code for {@code openid User.Read offline_access} at the v1
+     * token endpoint as a token with this {@code aud} and {@code resource}: a bare permission is a Graph one.
+     */
+    static final String GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000";
+
+    private static final String GRAPH_URL = "https://graph.microsoft.com";
+
     private Scopes() {
     }
 
     /**
+     * The resource a v1 token for {@code scope} is for: that of its first {@code {resource}/{permission}} scope, else
+     * Graph when {@code bareIsGraph} and a scope is a bare permission such as {@code User.Read}; null when the scope
+     * names no resource at all.
+     */
+    static String v1Resource(String scope, boolean bareIsGraph) {
+        for (String value : values(scope)) {
+            if (isPermissionScope(value)) {
+                return value.substring(0, value.lastIndexOf('/'));
+            }
+        }
+        if (bareIsGraph && !barePermissions(scope).isEmpty()) {
+            return GRAPH_APP_ID;
+        }
+        return null;
+    }
+
+    /**
+     * The permissions {@code scope} asks of {@code resource}, space separated and in order; blank when it asks none.
+     * A v1 token is for one resource, so the scopes for others are left out. For Graph, live Entra put the bare
+     * permissions first and kept the OIDC scopes after them, as Graph permissions: {@code User.Read openid
+     * offline_access} for a request of {@code openid User.Read offline_access}.
+     */
+    static String v1Permissions(String resource, String scope) {
+        if (GRAPH_APP_ID.equals(resource)) {
+            Set<String> graph = new LinkedHashSet<>(barePermissions(scope));
+            for (String value : values(scope)) {
+                if (OIDC_RESERVED.contains(value)) {
+                    graph.add(value);
+                }
+            }
+            return String.join(" ", graph);
+        }
+        Set<String> permissions = new LinkedHashSet<>();
+        for (String value : values(scope)) {
+            if (!isPermissionScope(value)) {
+                continue;
+            }
+            int slash = value.lastIndexOf('/');
+            if (!resource.equals(value.substring(0, slash))) {
+                continue;
+            }
+            permissions.add(permissionClaim(value.substring(slash + 1)));
+        }
+        return String.join(" ", permissions);
+    }
+
+    /** {@code .default} names every consented permission; the emulator's resources have one, user_impersonation. */
+    private static String permissionClaim(String permission) {
+        if (".default".equals(permission)) {
+            return USER_IMPERSONATION;
+        }
+        return permission;
+    }
+
+    private static Set<String> barePermissions(String scope) {
+        Set<String> bare = new LinkedHashSet<>();
+        for (String value : values(scope)) {
+            if (OIDC_RESERVED.contains(value) || value.contains("/")) {
+                continue;
+            }
+            bare.add(value);
+        }
+        return bare;
+    }
+
+    /** A {@code {scheme}://host/permission} scope, with a non-empty permission after the last slash. */
+    static boolean isPermissionScope(String value) {
+        int scheme = value.indexOf("://");
+        if (scheme < 0) {
+            return false;
+        }
+        int slash = value.lastIndexOf('/');
+        if (slash <= scheme + 2) {
+            return false;
+        }
+        return slash < value.length() - 1;
+    }
+
+    /**
      * {@code {resource}/{permission}} for each space-separated permission, the v2 form of a resource's permissions,
-     * without a doubled slash.
+     * without a doubled slash. Graph's app id is written as its URL, the form Learn's v2 code flow page answers with.
      */
     static String resourceScope(String resource, String permissions) {
-        String prefix = resource.endsWith("/") ? resource : resource + "/";
+        String named = GRAPH_APP_ID.equals(resource) ? GRAPH_URL : resource;
+        String prefix = named.endsWith("/") ? named : named + "/";
         return String.join(" ", Arrays.stream(permissions.trim().split("\\s+"))
                 .map(permission -> prefix + permission).toList());
     }
