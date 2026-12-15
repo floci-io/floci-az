@@ -196,15 +196,17 @@ class ScopeResolverTest {
     }
 
     /**
-     * The Entra paths are matched by suffix, so a storage path that ends the same way routes to Entra. The v1
-     * authorize path shadows exactly what the v1 token path already did, no more.
+     * The v1 token path is matched by suffix, so a storage path that ends the same way routes to Entra. The v1
+     * authorize path is matched on its three segments, so the same storage path still reaches storage.
      */
     @Test
-    void aStoragePathEndingInAV1EntraPathRoutesToEntraLikeTheV1TokenPath() {
+    void onlyATenantRootedV1AuthorizePathRoutesToEntra() {
         assertTrue(ScopeResolver.isEntraPath("account/container/oauth2/token"));
-        assertTrue(ScopeResolver.isEntraPath("account/container/oauth2/authorize"));
+        assertTrue(ScopeResolver.isEntraPath("t1/oauth2/authorize"));
+        assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/authorize"));
         assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/authorize/blob.txt"));
         assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/authorizer"));
+        assertFalse(ScopeResolver.isEntraPath("oauth2/authorize"));
     }
 
     private static String bearerWithTid(String tid) {

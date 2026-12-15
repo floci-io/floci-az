@@ -13,7 +13,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * {@code grant_type=authorization_code}: redeems a single-use code from {@link AuthorizeEndpoint}.
@@ -133,9 +135,9 @@ public class AuthorizationCodeGrant implements GrantHandler {
         }
         String scoped = v1PermissionScope(authCode, request);
         if (scoped != null) {
-            int slash = scoped.lastIndexOf('/');
-            String permission = permissionClaim(scoped.substring(slash + 1));
-            return new AccessGrant(scoped.substring(0, slash), permission, permission);
+            String scopedResource = scoped.substring(0, scoped.lastIndexOf('/'));
+            String permissions = permissionsOf(scopedResource, authCode.scope());
+            return new AccessGrant(scopedResource, permissions, permissions);
         }
         return new AccessGrant(scopeAudience(authCode, request), Scopes.delegatedScopes(authCode.scope()),
                 Scopes.normalize(authCode.scope()));
@@ -194,6 +196,25 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return false;
         }
         return slash < value.length() - 1;
+    }
+
+    /**
+     * The permissions the code's scopes ask of {@code resource}, space separated and in order. A v1 token is for one
+     * resource, so the scopes for other resources and the OIDC ones are left out.
+     */
+    private static String permissionsOf(String resource, String scope) {
+        Set<String> permissions = new LinkedHashSet<>();
+        for (String value : Scopes.values(scope)) {
+            if (!isPermissionScope(value)) {
+                continue;
+            }
+            int slash = value.lastIndexOf('/');
+            if (!resource.equals(value.substring(0, slash))) {
+                continue;
+            }
+            permissions.add(permissionClaim(value.substring(slash + 1)));
+        }
+        return String.join(" ", permissions);
     }
 
     /** {@code .default} names every consented permission; the emulator's resources have one, user_impersonation. */

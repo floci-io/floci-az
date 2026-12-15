@@ -157,7 +157,8 @@ answers a mismatch with a token for the v1.0 token request's `resource`, and so 
 code issued without a `resource` takes the token request's. A code with no `resource` on either
 leg, such as one from the v2.0 authorize endpoint, is redeemed at v1.0 for the resource of its first
 `{resource}/{permission}` scope: `https://storage.azure.com/user_impersonation` gives a token for
-`https://storage.azure.com` with `scp=user_impersonation`, as live Entra does. The v1.0 token endpoint returns an
+`https://storage.azure.com` with `scp=user_impersonation`, as live Entra does. The token's `scp`
+lists every permission the code asked of that resource, and none for other resources. The v1.0 token endpoint returns an
 `id_token` for every code, with or without `openid` (Learn's v1.0 OpenID Connect page says v1.0
 ignores OIDC scopes); the v2.0 endpoint returns one only when `openid` was asked for.
 
@@ -165,9 +166,9 @@ The v1.0 token response still has the v2.0 shape: Entra's v1.0 response also car
 `expires_on` and `not_before`, sends `expires_in` as a string, and returns a `refresh_token` without
 `offline_access`. floci-az does not model those yet, for any grant.
 
-Entra paths are matched by suffix, so a path-style storage request whose path ends in
-`oauth2/authorize` (a blob named `oauth2/authorize`) reaches Entra instead of storage. A blob
-named `oauth2/token` already did.
+The v1.0 authorize path is matched only as `{tenant}/oauth2/authorize`, so a blob named
+`oauth2/authorize` still reaches storage. The v1.0 token path is matched by suffix, so a blob whose
+name ends in `oauth2/token` reaches Entra instead.
 
 ## Refreshing a session
 

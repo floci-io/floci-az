@@ -330,6 +330,19 @@ class EntraServiceTest {
     }
 
     @Test
+    void aV2CodeRedeemedAtV1KeepsEveryPermissionOfThatResourceOnly() throws Exception {
+        String code = codeOf(v2Authorize("openid https://graph.microsoft.com/User.Read "
+                + "https://storage.azure.com/user_impersonation https://graph.microsoft.com/Mail.Read"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("scope", is("User.Read Mail.Read"));
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://graph.microsoft.com", claims.get("aud"));
+        assertEquals("User.Read Mail.Read", claims.get("scp"));
+    }
+
+    @Test
     void aV2DefaultScopeCodeRedeemedAtV1GetsUserImpersonation() throws Exception {
         String code = codeOf(v2Authorize("https://storage.azure.com/.default"));
 
