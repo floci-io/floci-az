@@ -17,6 +17,8 @@ import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.az.services.entra.Scopes.USER_IMPERSONATION;
+
 /**
  * {@code grant_type=authorization_code}: redeems a single-use code from {@link AuthorizeEndpoint}.
  * Verifies that the tenant, {@code redirect_uri} and {@code client_id} match the {@code /authorize}
@@ -27,7 +29,6 @@ import java.util.Set;
 public class AuthorizationCodeGrant implements GrantHandler {
 
     private static final Logger LOG = Logger.getLogger(AuthorizationCodeGrant.class);
-    private static final String USER_IMPERSONATION = "user_impersonation";
 
     private final TokenIssuer tokenIssuer;
     private final EntraStore store;
@@ -104,19 +105,41 @@ public class AuthorizationCodeGrant implements GrantHandler {
                     authCode.nonce(), user.displayName(), user.userPrincipalName(), user.mail());
         }
         String refreshToken = null;
-        if (request.v2() && Scopes.values(authCode.scope()).contains("offline_access")) {
+        if (wantsRefreshToken(authCode, request)) {
             boolean spa = directory.hasRedirectUri(request.directoryTenantId(), appId, "spa", authCode.redirectUri());
+            String resourceScp = grant.resource() == null ? null : grant.scp();
             refreshToken = store.issueRefreshToken(new RefreshToken(request.tenantId(), request.directoryTenantId(),
-                    clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa)));
+                    clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa),
+                    grant.resource(), resourceScp));
         }
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), request.directoryTenantId()) : null;
+        if (!request.v2()) {
+            return responses.v1Token(new EntraResponses.V1Token(accessToken, grant.audience(),
+                    grant.responseScope(), idToken, refreshToken, clientInfo));
+        }
         return responses.token(accessToken, idToken, request.lifetimeSeconds(), grant.responseScope(), clientInfo,
                 refreshToken);
     }
 
-    /** The access token's {@code aud} and {@code scp}, and the {@code scope} the token response reports. */
-    private record AccessGrant(String audience, String scp, String responseScope) {
+    /**
+     * v2 issues a refresh token only for {@code offline_access}. v1 has no such scope, and live Entra returned a
+     * {@code refresh_token} from a v1 code redemption that asked for none; Learn's v1 code flow page shows one too.
+     */
+    private static boolean wantsRefreshToken(AuthorizationCode authCode, TokenRequest request) {
+        if (!request.v2()) {
+            return true;
+        }
+        return Scopes.values(authCode.scope()).contains("offline_access");
+    }
+
+    /**
+     * The access token's {@code aud} and {@code scp}, the {@code scope} the token response reports, and the
+     * resource the grant is for when it was resolved from a {@code resource} or a v1 {@code {resource}/{permission}}
+     * scope rather than from the scopes (null then). A refresh token carries that resource so its tokens keep the
+     * {@code aud}.
+     */
+    private record AccessGrant(String audience, String scp, String responseScope, String resource) {
     }
 
     /**
@@ -137,18 +160,18 @@ public class AuthorizationCodeGrant implements GrantHandler {
         if (scoped != null) {
             String scopedResource = scoped.substring(0, scoped.lastIndexOf('/'));
             String permissions = permissionsOf(scopedResource, authCode.scope());
-            return new AccessGrant(scopedResource, permissions, permissions);
+            return new AccessGrant(scopedResource, permissions, permissions, scopedResource);
         }
         return new AccessGrant(scopeAudience(authCode, request), Scopes.delegatedScopes(authCode.scope()),
-                Scopes.normalize(authCode.scope()));
+                Scopes.normalize(authCode.scope()), null);
     }
 
     private static AccessGrant resourceGrant(String resource, TokenRequest request) {
         if (request.v2()) {
             return new AccessGrant(resource, USER_IMPERSONATION,
-                    stripTrailingSlash(resource) + "/" + USER_IMPERSONATION);
+                    Scopes.resourceScope(resource, USER_IMPERSONATION), resource);
         }
-        return new AccessGrant(resource, USER_IMPERSONATION, USER_IMPERSONATION);
+        return new AccessGrant(resource, USER_IMPERSONATION, USER_IMPERSONATION, resource);
     }
 
     /**
@@ -242,13 +265,6 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return true;
         }
         return Scopes.values(authCode.scope()).contains("openid");
-    }
-
-    private static String stripTrailingSlash(String value) {
-        if (value.endsWith("/")) {
-            return value.substring(0, value.length() - 1);
-        }
-        return value;
     }
 
     /**

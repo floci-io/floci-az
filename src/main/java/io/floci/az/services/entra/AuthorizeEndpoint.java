@@ -54,7 +54,7 @@ public class AuthorizeEndpoint implements EntraEndpoint {
 
     @Override
     public void advertise(EntraRequest request, Map<String, Object> document) {
-        document.put("authorization_endpoint", request.tenantBase() + "/" + PATH);
+        document.put("authorization_endpoint", request.tenantBase() + "/" + (request.v1() ? V1_PATH : PATH));
         document.put("response_types_supported", RESPONSE_TYPES);
         document.put("response_modes_supported", RESPONSE_MODES);
     }

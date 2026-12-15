@@ -31,13 +31,15 @@ class ConfiguredIssuerDiscoveryTest {
     @ParameterizedTest
     @ValueSource(strings = {"localhost:4577", "floci-az:4577"})
     void discoveryAndTokensShareTheConfiguredIssuerRegardlessOfHost(String host) throws Exception {
-        for (String path : new String[]{"/v2.0/.well-known/openid-configuration",
-                "/.well-known/openid-configuration"}) {
+        Map<String, String> tokenPaths = Map.of(
+                "/v2.0/.well-known/openid-configuration", "/oauth2/v2.0/token",
+                "/.well-known/openid-configuration", "/oauth2/token");
+        for (Map.Entry<String, String> path : tokenPaths.entrySet()) {
             given().header("Host", host)
-                    .when().get("/" + TENANT + path)
+                    .when().get("/" + TENANT + path.getKey())
                     .then().statusCode(200)
                     .body("issuer", is(ISSUER))
-                    .body("token_endpoint", is("http://" + host + "/" + TENANT + "/oauth2/v2.0/token"));
+                    .body("token_endpoint", is("http://" + host + "/" + TENANT + path.getValue()));
         }
 
         String token = given().header("Host", host)

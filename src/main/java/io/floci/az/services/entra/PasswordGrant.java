@@ -86,6 +86,10 @@ public class PasswordGrant implements GrantHandler {
                     request.clientId(), user.id(), request.scope(), request.clientCredentialPresent(), false,
                     RefreshTokenGrant.expiry(false)));
         }
+        if (!request.v2()) {
+            return responses.v1Token(new EntraResponses.V1Token(token, audience, scp, idToken, refreshToken,
+                    clientInfo));
+        }
         return responses.token(token, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
     }
 }

@@ -80,7 +80,7 @@ public class TokenEndpoint implements EntraEndpoint {
 
     @Override
     public void advertise(EntraRequest request, Map<String, Object> document) {
-        document.put("token_endpoint", request.tenantBase() + "/" + V2_PATH);
+        document.put("token_endpoint", request.tenantBase() + "/" + (request.v1() ? V1_PATH : V2_PATH));
         document.put("token_endpoint_auth_methods_supported", AUTH_METHODS);
         document.put("grant_types_supported", grantTypes());
     }

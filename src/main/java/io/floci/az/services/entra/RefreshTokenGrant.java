@@ -35,6 +35,48 @@ public class RefreshTokenGrant implements GrantHandler {
         return Instant.now().plus(Duration.ofDays(spa ? 1 : 90));
     }
 
+    /**
+     * The refreshed token's {@code aud} and {@code scp}, the {@code scope} the response reports, and the scopes
+     * consented to (which decide the ID token).
+     */
+    private record Access(String audience, String scp, String responseScope, String consent) {
+    }
+
+    /**
+     * A grant for a resource keeps minting tokens for it. At v1 the refresh request's {@code resource} comes first:
+     * Learn's v1 code flow page sends it and says a refresh token is valid for every resource the client has
+     * consent for. At v2 a request that names scopes is for those scopes, as before; one that names none keeps the
+     * grant's resource. Any other grant mints a token for the client, as v2 always has.
+     */
+    private static Access access(RefreshToken grant, TokenRequest request) {
+        String resource = resource(grant, request);
+        if (resource != null) {
+            String scp = grant.resourceScp() == null ? Scopes.USER_IMPERSONATION : grant.resourceScp();
+            String responseScope = request.v2() ? Scopes.resourceScope(resource, scp) : scp;
+            return new Access(resource, scp, responseScope, grant.scope());
+        }
+        String scope = request.scope() == null || request.scope().isBlank() ? grant.scope() : request.scope();
+        return new Access(request.appId(), Scopes.delegatedScopes(scope), Scopes.normalize(scope), scope);
+    }
+
+    private static String resource(RefreshToken grant, TokenRequest request) {
+        if (!request.v2()) {
+            return v1Resource(grant, request);
+        }
+        if (request.scope() == null || request.scope().isBlank()) {
+            return grant.resource();
+        }
+        return null;
+    }
+
+    private static String v1Resource(RefreshToken grant, TokenRequest request) {
+        String formResource = request.form().get("resource");
+        if (formResource == null || formResource.isBlank()) {
+            return grant.resource();
+        }
+        return formResource;
+    }
+
     @Override
     public String grantType() {
         return "refresh_token";
@@ -42,9 +84,6 @@ public class RefreshTokenGrant implements GrantHandler {
 
     @Override
     public Response handle(TokenRequest request) {
-        if (!request.v2()) {
-            return responses.error(AadstsError.UNSUPPORTED_GRANT_TYPE, grantType());
-        }
         String token = request.form().get("refresh_token");
         if (token == null || token.isBlank()) {
             return responses.error(AadstsError.MISSING_REQUIRED_PARAMETER, "refresh_token");
@@ -64,29 +103,35 @@ public class RefreshTokenGrant implements GrantHandler {
         if (grant.confidentialClient() && authenticator.enforced() && !request.clientCredentialPresent()) {
             return responses.error(AadstsError.MISSING_CLIENT_CREDENTIAL);
         }
-        String scope = request.scope() == null || request.scope().isBlank() ? grant.scope() : request.scope();
         DirectoryUser user = directory.user(grant.directoryTenantId(), grant.userObjectId()).orElse(null);
         if (user == null || (config.services().entra().validateUserCredentials()
                 && (!user.accountEnabled() || user.passwordChangeRequired()))) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);
         }
 
-        String access = issuer.issue(new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(), request.appId(),
-                user.id(), user.id(), request.appId(), Scopes.delegatedScopes(scope), request.tokenVersion(), null,
+        Access access = access(grant, request);
+        String accessToken = issuer.issue(new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(),
+                access.audience(), user.id(), user.id(), request.appId(), access.scp(), request.tokenVersion(), null,
                 request.lifetimeSeconds()), TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
-        String idToken = Scopes.values(scope).contains("openid") ? issuer.issueIdToken(new TokenIssuer.TokenSpec(
-                request.tenantId(), request.issuer(), request.appId(), user.id(), user.id(), request.appId(),
-                Scopes.normalize(scope), request.tokenVersion(), null, request.lifetimeSeconds()), null,
-                user.displayName(), user.userPrincipalName(), user.mail()) : null;
+        String idToken = Scopes.values(access.consent()).contains("openid") ? issuer.issueIdToken(
+                new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(), request.appId(), user.id(), user.id(),
+                        request.appId(), Scopes.normalize(access.consent()), request.tokenVersion(), null,
+                        request.lifetimeSeconds()), null, user.displayName(), user.userPrincipalName(), user.mail())
+                : null;
         RefreshToken replacement = new RefreshToken(grant.tenantId(), grant.directoryTenantId(), grant.clientId(),
                 grant.userObjectId(), grant.scope(), grant.confidentialClient(), grant.spa(),
-                grant.spa() ? grant.expiresAt() : expiry(false));
+                grant.spa() ? grant.expiresAt() : expiry(false), grant.resource(), grant.resourceScp());
         String renewed = store.renewRefreshToken(token, grant, replacement).orElse(null);
         if (renewed == null) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);
         }
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), grant.directoryTenantId()) : null;
-        return responses.token(access, idToken, request.lifetimeSeconds(), Scopes.normalize(scope), clientInfo, renewed);
+        if (!request.v2()) {
+            return responses.v1Token(new EntraResponses.V1Token(accessToken, access.audience(),
+                    access.responseScope(), idToken, renewed, clientInfo));
+        }
+        return responses.token(accessToken, idToken, request.lifetimeSeconds(), access.responseScope(), clientInfo,
+                renewed);
     }
 }

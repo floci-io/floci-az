@@ -82,15 +82,34 @@ class DiscoveryGoldenTest {
         assertEquals(List.copyOf(expected.keySet()), List.copyOf(actual.keySet()), "field order");
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {TENANT, "common", "organizations"})
-    void v1DiscoveryPathServesTheSameDocument(String segment) throws Exception {
-        assertEquals(expectedDocument(segment), fetch("/" + segment + "/.well-known/openid-configuration"));
+    /**
+     * The v1 document names the v1 issuer and endpoints, as live Entra's does
+     * ({@code /{tenant}/.well-known/openid-configuration} answered {@code /oauth2/authorize}, {@code /oauth2/token}
+     * and {@code /oauth2/logout}); everything else is the v2 document's.
+     */
+    private Map<String, Object> expectedV1Document(String segment) {
+        String tenantBase = baseUrl() + "/" + segment;
+        Map<String, Object> doc = expectedDocument(segment);
+        doc.put("issuer", tenantBase + "/");
+        doc.put("authorization_endpoint", tenantBase + "/oauth2/authorize");
+        doc.put("token_endpoint", tenantBase + "/oauth2/token");
+        doc.put("end_session_endpoint", tenantBase + "/oauth2/logout");
+        return doc;
     }
 
-    @Test
-    void everyAdvertisedGrantIsAcceptedByTheTokenEndpoint() throws Exception {
-        Map<String, Object> doc = fetch("/" + TENANT + "/v2.0/.well-known/openid-configuration");
+    @ParameterizedTest
+    @ValueSource(strings = {TENANT, "common", "organizations"})
+    void v1DiscoveryDocumentMatchesTheV1Golden(String segment) throws Exception {
+        Map<String, Object> expected = expectedV1Document(segment);
+        Map<String, Object> actual = fetch("/" + segment + "/.well-known/openid-configuration");
+        assertEquals(expected, actual);
+        assertEquals(List.copyOf(expected.keySet()), List.copyOf(actual.keySet()), "field order");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/v2.0/.well-known/openid-configuration", "/.well-known/openid-configuration"})
+    void everyAdvertisedGrantIsAcceptedByTheTokenEndpoint(String discoveryPath) throws Exception {
+        Map<String, Object> doc = fetch("/" + TENANT + discoveryPath);
         @SuppressWarnings("unchecked")
         List<String> grants = (List<String>) doc.get("grant_types_supported");
         for (String grant : grants) {
@@ -104,9 +123,10 @@ class DiscoveryGoldenTest {
         }
     }
 
-    @Test
-    void everyAdvertisedEndpointIsRouted() throws Exception {
-        Map<String, Object> doc = fetch("/" + TENANT + "/v2.0/.well-known/openid-configuration");
+    @ParameterizedTest
+    @ValueSource(strings = {"/v2.0/.well-known/openid-configuration", "/.well-known/openid-configuration"})
+    void everyAdvertisedEndpointIsRouted(String discoveryPath) throws Exception {
+        Map<String, Object> doc = fetch("/" + TENANT + discoveryPath);
         for (Map.Entry<String, Object> field : doc.entrySet()) {
             boolean endpointField = field.getKey().endsWith("_endpoint") || field.getKey().equals("jwks_uri");
             // end_session_endpoint is kept for msal-js, which refuses to log out without it; the

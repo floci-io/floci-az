@@ -21,7 +21,7 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 - **JWKS**: `/discovery/v2.0/keys` exposing the public signing key (`kty`, `use`, `alg`, `kid`,
   `n`, `e`) plus the self-signed cert chain (`x5c`, `x5t`)
 - **Grants**: `client_credentials`, `password` (ROPC), and `authorization_code` (auth code + PKCE),
-  v1.0 and v2.0 token shapes; `refresh_token` at the v2.0 token endpoint
+  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints
 - **Azure-shaped errors**: token errors return `error`, `error_description` (with the `AADSTS`
   code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`
 - **Dev seed**: a default tenant, a well-known dev app registration, a dev user and a dev group
@@ -65,6 +65,14 @@ early with a clear message instead of calling a route that does not exist:
 | `response_modes_supported` | `query`, `fragment` |
 | `scopes_supported` | `openid`, `profile`, `email`, `offline_access` |
 | `end_session_endpoint` | `{base}/{tenant}/oauth2/v2.0/logout` |
+
+The v1.0 document, `GET /{tenant}/.well-known/openid-configuration`, is the same document with the
+v1.0 names, as live Entra's v1.0 document has them: `issuer` is `{base}/{tenant}/` (the `iss` of a
+v1.0 token, where live Entra says `https://sts.windows.net/{tenant}/`), and the authorize, token
+and end-session endpoints are `/oauth2/authorize`, `/oauth2/token` and `/oauth2/logout`. The rest
+still follows the v2.0 document: live Entra's v1.0 document lists `scopes_supported` as `openid`
+alone, names `/common/discovery/keys` as `jwks_uri`, and adds `/oauth2/devicecode`,
+`check_session_iframe` and `/openid/userinfo`, which floci-az does not serve.
 
 There is no `device_authorization_endpoint` and the device code grant is not listed, because it is
 not implemented yet. msal-python's `initiate_device_flow` therefore stops with "You need to provide
@@ -162,9 +170,19 @@ lists every permission the code asked of that resource, and none for other resou
 `id_token` for every code, with or without `openid` (Learn's v1.0 OpenID Connect page says v1.0
 ignores OIDC scopes); the v2.0 endpoint returns one only when `openid` was asked for.
 
-The v1.0 token response still has the v2.0 shape: Entra's v1.0 response also carries `resource`,
-`expires_on` and `not_before`, sends `expires_in` as a string, and returns a `refresh_token` without
-`offline_access`. floci-az does not model those yet, for any grant.
+### The v1.0 token response
+
+Every grant answers `POST /{tenant}/oauth2/token` with the v1.0 response, the shape live Entra
+returned there: `token_type`, `scope` (when there is one), `expires_in`, `ext_expires_in`,
+`expires_on`, `not_before`, `resource`, `access_token`, and `refresh_token` and `id_token` when
+issued. `expires_in`, `ext_expires_in`, `expires_on` and `not_before` are JSON strings, the last two
+in epoch seconds, equal to the access token's `exp` and `nbf`. `resource` is the access token's
+`aud`. The v2.0 endpoint keeps its own shape, with `expires_in` as a number and no `resource`,
+`expires_on` or `not_before`.
+
+A code redeemed at v1.0 returns a `refresh_token` whether or not `offline_access` was asked for, as
+live Entra and Learn's v1.0 code flow page do. Client credentials never return one. The password
+grant returns one only at v2.0, as before: Learn has no v1.0 page for it to follow.
 
 The v1.0 authorize path is matched only as `{tenant}/oauth2/authorize`, so a blob named
 `oauth2/authorize` still reaches storage. The v1.0 token path is matched by suffix, so a blob whose
@@ -174,7 +192,8 @@ name ends in `oauth2/token` reaches Entra instead.
 
 Include `offline_access` in the original authorization request or directory-backed password
 request to receive an opaque `refresh_token` at the v2.0 token endpoint. A request without
-this scope does not receive one. Synthetic password-grant identities do not receive refresh tokens.
+this scope does not receive one. A code redeemed at the v1.0 token endpoint always receives one.
+Synthetic password-grant identities do not receive refresh tokens.
 Renew the session without another authorization request:
 
 ```bash
@@ -196,6 +215,13 @@ scopes, including another resource such as Graph after an ARM sign-in. The emula
 model consent, so additional scopes are accepted for the same client and user session.
 Omitting `scope` uses the original authorization scopes, even after a replacement was issued
 for a different resource. A narrowed access token does not remove those default scopes.
+
+A session whose code was for a resource, through a v1.0 `resource` or through a
+`{resource}/{permission}` scope redeemed at v1.0, stays bound to that resource: refreshing it without `scope` at v2.0, or without `resource` at v1.0, mints a token whose
+`aud` is that resource with the code's `scp` (`user_impersonation` for a `resource` code). At
+v1.0, `POST /{tenant}/oauth2/token` with `grant_type=refresh_token` takes an optional `resource`, as
+Learn's v1.0 code flow page sends it, for a token for another resource; the replacement refresh
+token keeps the original resource.
 
 Refresh tokens last 90 days by default, and a replacement starts a new 90-day lifetime. A redirect
 URI registered under the application's `spa.redirectUris` instead creates a 24-hour session;

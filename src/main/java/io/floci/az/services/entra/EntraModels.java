@@ -86,7 +86,20 @@ public final class EntraModels {
         Instant expiresAt
     ) {}
 
-    /** Refresh consent; only a SHA-256 digest of its opaque bearer token is stored as the key. */
+    /**
+     * Refresh consent; only a SHA-256 digest of its opaque bearer token is stored as the key. {@code resource} and
+     * {@code resourceScp} are the {@code aud} and {@code scp} of the access token the grant first minted when it was
+     * for a resource rather than for scopes (a v1 code, or a code redeemed at v1); both are null otherwise, as they
+     * are in a grant persisted before they existed.
+     */
     public record RefreshToken(String tenantId, String directoryTenantId, String clientId, String userObjectId,
-                               String scope, boolean confidentialClient, boolean spa, Instant expiresAt) {}
+                               String scope, boolean confidentialClient, boolean spa, Instant expiresAt,
+                               String resource, String resourceScp) {
+
+        public RefreshToken(String tenantId, String directoryTenantId, String clientId, String userObjectId,
+                            String scope, boolean confidentialClient, boolean spa, Instant expiresAt) {
+            this(tenantId, directoryTenantId, clientId, userObjectId, scope, confidentialClient, spa, expiresAt,
+                    null, null);
+        }
+    }
 }
