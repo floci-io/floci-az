@@ -357,10 +357,14 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private void removeQueue(String accountName, String queueName) {
+        // Messages go before the record, so a sweep that throws leaves the record for a retry to find. Both steps
+        // hold the message lock, under which Put Message rechecks the record, so no send lands between them.
         synchronized (queueRecordLock) {
-            store.delete(nsKey(accountName, queueName));
+            synchronized (messageLock(accountName, queueName)) {
+                removeMessages(accountName, queueName);
+                store.delete(nsKey(accountName, queueName));
+            }
         }
-        removeMessages(accountName, queueName);
     }
 
     private void removeMessages(String accountName, String queueName) {
@@ -553,8 +557,8 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
             // Keys sort in send order; the counter orders messages sent in the same millisecond.
             String key = String.format("%013d-%012d-%s", System.currentTimeMillis(), SEND_SEQUENCE.incrementAndGet(), messageId);
-            // A queue deleted while the body was read has had its messages swept already; removeQueue drops the
-            // record before it sweeps under this lock, so a recheck here cannot write a message the sweep missed.
+            // A queue deleted while the body was read has had its messages swept already; removeQueue sweeps them
+            // and drops the record under this lock, so a recheck here cannot write a message the sweep missed.
             synchronized (messageLock(request.accountName(), queueName)) {
                 if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
                     return queueNotFound();

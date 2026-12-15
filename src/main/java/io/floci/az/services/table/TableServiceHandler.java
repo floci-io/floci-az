@@ -551,8 +551,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .filter(k -> k.startsWith(namespacePrefix))
                     .map(k -> k.substring(namespacePrefix.length()))
                     .collect(Collectors.toSet());
+            // Entities go before the table records, so a sweep that throws leaves the records for a retry to find.
             keys.stream()
-                    .filter(k -> k.startsWith(namespacePrefix) || isEntityOfTable(k, entityPrefix, tables))
+                    .filter(k -> isEntityOfTable(k, entityPrefix, tables))
+                    .forEach(store::delete);
+            keys.stream()
+                    .filter(k -> k.startsWith(namespacePrefix))
                     .forEach(store::delete);
         }
     }

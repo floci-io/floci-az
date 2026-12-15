@@ -1149,8 +1149,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private void removeContainer(String accountName, String containerName) {
         // The sweep runs under the lease monitor so no lease op or guarded
         // write can interleave and resurrect blob or lease state mid-deletion.
+        // The record goes last, so a sweep that throws leaves it for a retry to find.
         leaseService.exclusively(() -> {
-            store.delete(nsKey(accountName, containerName));
             String objPrefix = accountName + "/" + containerName + "/";
             String blkPrefix = BLK_PREFIX + objPrefix;
             String snapshotPrefix = SNAPSHOT_PREFIX + objPrefix;
@@ -1161,6 +1161,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toList()
                     .forEach(store::delete);
             leaseService.onContainerDeleted(objPrefix);
+            store.delete(nsKey(accountName, containerName));
         });
     }
 
