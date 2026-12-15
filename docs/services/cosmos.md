@@ -227,7 +227,10 @@ string, number, boolean or `null`; an object or array at a partition key path is
 
 A transactional batch works in the one logical partition its `x-ms-documentdb-partitionkey` header names, and is
 refused with `400` without that header (the SDKs always send it), unless the container's definition names no
-partition key path.
+partition key path. A bulk request (`executeBulkOperations` in Java, `AllowBulkExecution` in .NET) is not atomic
+(`x-ms-cosmos-batch-atomic: false`) and sends no header: each operation runs on its own, in the partition its
+`partitionKey` names, and one that fails does not undo the others. An operation that names no partition answers
+`400`. Without `x-ms-cosmos-batch-continue-on-error: true`, the operations after a failed one answer `424`.
 
 Items that older floci-az versions stored under the `persistent`, `hybrid` or `wal` storage modes were kept under a
 key made of the first partition key value alone, or of an empty value when a transactional batch sent no partition

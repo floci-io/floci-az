@@ -79,6 +79,34 @@ class CosmosHybridRowBatchCodecTest {
         assertEquals(2, ((Map<?, ?>) operations.get(2).get("resourceBody")).get("value"));
     }
 
+    /** A bulk operation carries its partition key, as JSON text, in the first variable column. */
+    @Test
+    void decodesABulkOperationsPartitionKey() throws IOException {
+        byte[] partitionKey = "[\"t\",\"d1\"]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] id = "m".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ByteBuffer row = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        row.put(new byte[] {(byte) 0x81, 0x70, 0x54, (byte) 0xe1, 0x7f});
+        // Present: the two fixed columns, partitionKey (variable column 0) and id (variable column 2).
+        row.put((byte) 0x17);
+        row.putInt(2);
+        row.putInt(2);
+        row.put((byte) partitionKey.length).put(partitionKey);
+        row.put((byte) id.length).put(id);
+        byte[] body = Arrays.copyOf(row.array(), row.position());
+        CRC32 crc = new CRC32();
+        crc.update(body);
+        ByteBuffer payload = ByteBuffer.allocate(23 + body.length).order(ByteOrder.LITTLE_ENDIAN);
+        payload.put(new byte[] {(byte) 0x81, (byte) 0xf0, (byte) 0xd8, (byte) 0xff, 0x7f, 0x01, 0x0a, 0, 0, 0});
+        payload.put(new byte[] {(byte) 0x81, (byte) 0xf1, (byte) 0xd8, (byte) 0xff, 0x7f});
+        payload.putInt(body.length).putInt((int) crc.getValue()).put(body);
+
+        Map<String, Object> read = CosmosHybridRowBatchCodec.decodeOperations(payload.array()).getFirst();
+
+        assertEquals("Read", read.get("operationType"));
+        assertEquals("m", read.get("id"));
+        assertEquals("[\"t\",\"d1\"]", read.get("partitionKey"));
+    }
+
     @Test
     void rejectsCorruptRecordCrc() {
         byte[] payload = decode(PATCH_CAPTURE);

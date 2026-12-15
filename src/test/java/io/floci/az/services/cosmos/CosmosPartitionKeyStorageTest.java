@@ -96,6 +96,70 @@ class CosmosPartitionKeyStorageTest {
         given().get(FLAT).then().statusCode(200).body("_count", is(0));
     }
 
+    /**
+     * A bulk request (Java executeBulkOperations, .NET AllowBulkExecution) sends no partition key header, is not
+     * atomic, and names each operation's partition in its own partitionKey, as JSON text: each operation runs in its
+     * partition, and one that fails leaves the others written.
+     */
+    @Test
+    void aBulkRequestRunsEachOperationInItsOwnPartition() {
+        createD1();
+
+        bulk(TREE, true, "[{\"operationType\":\"Create\",\"partitionKey\":\"[\\\"t\\\",\\\"d1\\\"]\","
+                + "\"resourceBody\":{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d1\"}},"
+                + "{\"operationType\":\"Create\",\"partitionKey\":\"[\\\"t\\\",\\\"d2\\\"]\","
+                + "\"resourceBody\":{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d2\",\"v\":2}},"
+                + "{\"operationType\":\"Upsert\",\"partitionKey\":\"[\\\"t\\\",\\\"d3\\\"]\","
+                + "\"resourceBody\":{\"id\":\"m\",\"tenant\":\"t\",\"device\":\"d3\"}},"
+                + "{\"operationType\":\"Read\",\"id\":\"m\",\"partitionKey\":\"[\\\"t\\\",\\\"d1\\\"]\"}]")
+                .statusCode(207).body("statusCode", contains(409, 201, 201, 200))
+                .body("[3].resourceBody.device", is("d1"));
+
+        devices().body("Documents.device", containsInAnyOrder("d1", "d2", "d3"));
+        read(TREE, "[\"t\",\"d2\"]", "m").statusCode(200).body("v", is(2));
+    }
+
+    /** An operation of a bulk request that names no partition is refused on its own. */
+    @Test
+    void aBulkOperationWithoutAPartitionKeyIsRefusedAlone() {
+        bulk(FLAT, true, "[{\"operationType\":\"Upsert\",\"resourceBody\":{\"id\":\"a\",\"pk\":\"p\"}},"
+                + "{\"operationType\":\"Upsert\",\"partitionKey\":\"[\\\"p\\\"]\","
+                + "\"resourceBody\":{\"id\":\"b\",\"pk\":\"p\"}}]")
+                .statusCode(207).body("statusCode", contains(400, 201));
+
+        read(FLAT, "[\"p\"]", "b").statusCode(200);
+        read(FLAT, "[\"p\"]", "a").statusCode(404);
+    }
+
+    /** A non-atomic batch that does send the header runs its operations in that partition. */
+    @Test
+    void aBulkRequestWithAHeaderUsesItsPartition() {
+        given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", "[\"p\"]")
+                .header("x-ms-cosmos-is-batch-request", "true")
+                .header("x-ms-cosmos-batch-atomic", "false")
+                .header("x-ms-cosmos-batch-continue-on-error", "true")
+                .body("[{\"operationType\":\"Upsert\",\"resourceBody\":{\"id\":\"a\",\"pk\":\"p\"}}]")
+                .post(FLAT).then().statusCode(200).body("statusCode", contains(201));
+
+        read(FLAT, "[\"p\"]", "a").statusCode(200);
+    }
+
+    /** Without continue-on-error, the operations after a failed one answer 424; those before it stay written. */
+    @Test
+    void aBulkRequestThatStopsOnAnErrorKeepsTheEarlierWrites() {
+        bulk(FLAT, false, "[{\"operationType\":\"Create\",\"partitionKey\":\"[\\\"p\\\"]\","
+                + "\"resourceBody\":{\"id\":\"a\",\"pk\":\"p\"}},"
+                + "{\"operationType\":\"Create\",\"partitionKey\":\"[\\\"p\\\"]\","
+                + "\"resourceBody\":{\"id\":\"a\",\"pk\":\"p\"}},"
+                + "{\"operationType\":\"Create\",\"partitionKey\":\"[\\\"q\\\"]\","
+                + "\"resourceBody\":{\"id\":\"c\",\"pk\":\"q\"}}]")
+                .statusCode(207).body("statusCode", contains(201, 409, 424));
+
+        read(FLAT, "[\"p\"]", "a").statusCode(200);
+        read(FLAT, "[\"q\"]", "c").statusCode(404);
+    }
+
     @Test
     void aStringAndANumberAreDifferentPartitions() {
         upsert(FLAT, "[\"1\"]", "{\"id\":\"m\",\"pk\":\"1\"}").statusCode(201);
@@ -218,6 +282,14 @@ class CosmosPartitionKeyStorageTest {
         return given().contentType("application/json")
                 .header("x-ms-documentdb-partitionkey", partition)
                 .header("x-ms-cosmos-is-batch-request", "true")
+                .body(operations).post(docs).then();
+    }
+
+    private static ValidatableResponse bulk(String docs, boolean continueOnError, String operations) {
+        return given().contentType("application/json")
+                .header("x-ms-cosmos-is-batch-request", "true")
+                .header("x-ms-cosmos-batch-atomic", "false")
+                .header("x-ms-cosmos-batch-continue-on-error", String.valueOf(continueOnError))
                 .body(operations).post(docs).then();
     }
 

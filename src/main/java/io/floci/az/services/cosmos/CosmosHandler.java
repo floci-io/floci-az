@@ -1733,10 +1733,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         Object defaultTtl = containerDefaultTtl(collFound);
         Map<String, Object> collMeta = parseData(collFound.get());
-        // A batch works in the one logical partition the header names (the SDKs always send it): without it, a
-        // container with partition key paths refuses the batch.
         String partition = partitionKeyHeader(req);
-        String pkEnc = partitionSegment(partition, collMeta);
+        // A transactional batch works in the one logical partition the header names: without it, a container with
+        // partition key paths refuses the batch. A bulk request (the SDKs' executeBulkOperations and
+        // AllowBulkExecution) is not atomic: it sends no header, and each operation names its own partition.
+        boolean atomic = !"false".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-batch-atomic"));
+        String pkEnc = atomic ? partitionSegment(partition, collMeta) : null;
 
         List<Map<String, Object>> operations;
         boolean hybridRow;
@@ -1750,7 +1752,40 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return errorResponse(400, "BadRequest", "Invalid batch request body.");
         }
 
-        String partitionPrefix = docKey(req.accountName(), dbId, collId, pkEnc, "");
+        List<Map<String, Object>> results = atomic
+                ? runBatchOperations(req.accountName(), dbId, collId, collMeta, defaultTtl, partition, pkEnc,
+                        operations)
+                : runBulkOperations(req, dbId, collId, collMeta, defaultTtl, partition, operations);
+        boolean failed = results.stream().anyMatch(result -> ((Number) result.get("statusCode")).intValue() >= 400);
+
+        try {
+            Object responseBody = hybridRow
+                    ? CosmosHybridRowBatchCodec.encodeResults(results)
+                    : MAPPER.writeValueAsString(results);
+            String contentType = hybridRow ? "application/octet-stream" : "application/json";
+            int status = failed ? 207 : 200;
+            return Response.status(status).entity(responseBody).type(contentType)
+                    .header("x-ms-request-charge",  String.valueOf(results.size()))
+                    .header("x-ms-session-token",   "0:0#1")
+                    .header("x-ms-activity-id",     UUID.randomUUID().toString())
+                    .header("x-ms-version",         "2018-12-31")
+                    .build();
+        } catch (JacksonException | IOException e) {
+            return Response.serverError().build();
+        }
+    }
+
+    /**
+     * Runs {@code operations} as one transactional batch in the partition whose segment is {@code pkEnc}
+     * ({@code partition} names it): when one fails, the others answer 424 and nothing is written.
+     *
+     * @return one result for each operation
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> runBatchOperations(String account, String dbId, String collId,
+            Map<String, Object> collMeta, Object defaultTtl, String partition, String pkEnc,
+            List<Map<String, Object>> operations) {
+        String partitionPrefix = docKey(account, dbId, collId, pkEnc, "");
         Map<String, StoredObject> original = store.scan(k -> k.startsWith(partitionPrefix)).stream()
                 .collect(Collectors.toMap(StoredObject::key, object -> object,
                         (left, right) -> left, LinkedHashMap::new));
@@ -1770,27 +1805,27 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             String ifNoneMatch = op.get("ifNoneMatch") instanceof String value ? value : null;
             String targetId = docId != null ? docId
                     : body != null && body.get("id") != null ? String.valueOf(body.get("id")) : null;
-            String targetKey = targetId == null ? null : docKey(req.accountName(), dbId, collId, pkEnc, targetId);
+            String targetKey = targetId == null ? null : docKey(account, dbId, collId, pkEnc, targetId);
             // An expired item counts as absent, as it does for the write itself: upserting it creates a new item.
             boolean targetExisted = targetKey != null && liveBatchDocument(staged, targetKey, defaultTtl).isPresent();
 
-            StoredObject beforeWrite = staged.get(docKey(req.accountName(), dbId, collId, pkEnc, docId));
+            StoredObject beforeWrite = staged.get(docKey(account, dbId, collId, pkEnc, docId));
             boolean partitionMismatch = body != null && Set.of("Create", "Upsert", "Replace").contains(opType)
-                    && partitionKeyFailure(req, collMeta, body) != null;
+                    && partitionKeyFailure(partition, collMeta, body) != null;
             // An item over the size limit throws a Refusal that refuses the whole request (routeDocs answers it):
             // Azure answers such a batch with 413 RequestEntityTooLarge, not a 207 with a failed operation. Nothing
             // staged so far is written.
             Map<String, Object> result = partitionMismatch ? batchResultError(400) : switch (opType) {
-                case "Create"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, false,
+                case "Create"  -> batchCreate(staged, account, dbId, collId, pkEnc, body, false,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Upsert"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, true,
+                case "Upsert"  -> batchCreate(staged, account, dbId, collId, pkEnc, body, true,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Read"    -> batchRead(staged, req.accountName(), dbId, collId, pkEnc, docId, defaultTtl);
-                case "Replace" -> batchReplace(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
+                case "Read"    -> batchRead(staged, account, dbId, collId, pkEnc, docId, defaultTtl);
+                case "Replace" -> batchReplace(staged, account, dbId, collId, pkEnc, docId, body,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Patch"   -> batchPatch(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
+                case "Patch"   -> batchPatch(staged, account, dbId, collId, pkEnc, docId, body,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Delete"  -> batchDelete(staged, req.accountName(), dbId, collId, pkEnc, docId,
+                case "Delete"  -> batchDelete(staged, account, dbId, collId, pkEnc, docId,
                         defaultTtl, ifMatch, ifNoneMatch);
                 default        -> batchResultError(400);
             };
@@ -1798,7 +1833,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             if (((Number) result.get("statusCode")).intValue() < 400
                     && "Patch".equals(opType)) {
                 Map<String, Object> written = (Map<String, Object>) result.get("resourceBody");
-                if (partitionKeyFailure(req, collMeta, written) != null
+                if (partitionKeyFailure(partition, collMeta, written) != null
                         || (beforeWrite != null && !CosmosQueryPartition.samePartition(
                                 parseData(beforeWrite), written, collMeta))) {
                     result = batchResultError(400);
@@ -1836,27 +1871,50 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .filter(entry -> !entry.getValue().equals(original.get(entry.getKey())))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
-            store.apply(StorageBatch.of(withLsns(req.accountName(), dbId, collId, puts,
+            store.apply(StorageBatch.of(withLsns(account, dbId, collId, puts,
                     key -> lastWriteOperation.getOrDefault(key, original.containsKey(key)
                             ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE)),
                     deletes));
         }
+        return results;
+    }
 
-        try {
-            Object responseBody = hybridRow
-                    ? CosmosHybridRowBatchCodec.encodeResults(results)
-                    : MAPPER.writeValueAsString(results);
-            String contentType = hybridRow ? "application/octet-stream" : "application/json";
-            int status = failed ? 207 : 200;
-            return Response.status(status).entity(responseBody).type(contentType)
-                    .header("x-ms-request-charge",  String.valueOf(results.size()))
-                    .header("x-ms-session-token",   "0:0#1")
-                    .header("x-ms-activity-id",     UUID.randomUUID().toString())
-                    .header("x-ms-version",         "2018-12-31")
-                    .build();
-        } catch (JacksonException | IOException e) {
-            return Response.serverError().build();
+    /**
+     * Runs the operations of a bulk request, each on its own, in its own partition: the header's, or else the one
+     * its {@code partitionKey} names. One that fails does not undo the others; unless the request asks to continue
+     * on an error ({@code x-ms-cosmos-batch-continue-on-error}, as the SDKs' bulk requests do), the operations after
+     * it answer 424.
+     *
+     * @return one result for each operation
+     */
+    private List<Map<String, Object>> runBulkOperations(AzureRequest req, String dbId, String collId,
+            Map<String, Object> collMeta, Object defaultTtl, String partition, List<Map<String, Object>> operations) {
+        boolean continueOnError = "true".equalsIgnoreCase(
+                req.headers().getHeaderString("x-ms-cosmos-batch-continue-on-error"));
+        List<Map<String, Object>> results = new ArrayList<>();
+        boolean stopped = false;
+        for (Map<String, Object> operation : operations) {
+            if (stopped) {
+                results.add(batchResultError(424));
+                continue;
+            }
+            String operationPartition = partition != null ? partition : operationPartition(operation);
+            Map<String, Object> result;
+            try {
+                result = runBatchOperations(req.accountName(), dbId, collId, collMeta, defaultTtl, operationPartition,
+                        partitionSegment(operationPartition, collMeta), List.of(operation)).getFirst();
+            } catch (Refusal refusal) {
+                result = batchResultError(refusal.status());
+            }
+            results.add(result);
+            stopped = !continueOnError && ((Number) result.get("statusCode")).intValue() >= 400;
         }
+        return results;
+    }
+
+    /** The partition key a bulk operation names, as a partition key header: the SDKs send it as JSON text. */
+    private static String operationPartition(Map<String, Object> operation) {
+        return operation.get("partitionKey") instanceof String partitionKey ? partitionKey : null;
     }
 
     /**
@@ -2372,8 +2430,14 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     private Response partitionKeyFailure(AzureRequest req, Map<String, Object> container,
             Map<String, Object> document) {
+        return partitionKeyFailure(partitionKeyHeader(req), container, document);
+    }
+
+    /** As {@link #partitionKeyFailure(AzureRequest, Map, Map)}, for the partition key header {@code partition}. */
+    private Response partitionKeyFailure(String partition, Map<String, Object> container,
+            Map<String, Object> document) {
         try {
-            if (!CosmosQueryPartition.parse(partitionKeyHeader(req), container).test(document)) {
+            if (!CosmosQueryPartition.parse(partition, container).test(document)) {
                 return Response.fromResponse(errorResponse(400, "BadRequest",
                         "PartitionKey extracted from document doesn't match the one specified in the header"))
                         .header("x-ms-substatus", "1001").build();
