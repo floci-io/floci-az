@@ -23,7 +23,7 @@ class EntraStoreTest {
     @Test
     void authorizationCodeIsSingleUse() {
         var code = new AuthorizationCode("code-" + UUID.randomUUID(), "tenant-a", "client-id",
-            "https://app.local/callback", "challenge", "S256", "openid", EntraStore.DEV_USER_OBJECT_ID,
+            "https://app.local/callback", "challenge", "S256", "openid", null, EntraStore.DEV_USER_OBJECT_ID,
             "nonce-1", "state-1", Instant.now().plusSeconds(300));
         store.putAuthorizationCode(code);
 
@@ -34,7 +34,7 @@ class EntraStoreTest {
     @Test
     void concurrentConsumptionOfSameCodeSucceedsExactlyOnce() throws Exception {
         var code = new AuthorizationCode("code-" + UUID.randomUUID(), "tenant-a", "client-id",
-            "https://app.local/callback", null, "plain", "openid", EntraStore.DEV_USER_OBJECT_ID,
+            "https://app.local/callback", null, "plain", "openid", null, EntraStore.DEV_USER_OBJECT_ID,
             "nonce-1", "state-1", Instant.now().plusSeconds(300));
         store.putAuthorizationCode(code);
 

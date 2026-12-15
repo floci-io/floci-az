@@ -87,7 +87,7 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return responses.error(AadstsError.MISSING_CLIENT_CREDENTIAL);
         }
         String scp = Scopes.normalize(authCode.scope());
-        String accessAudience = request.v2() ? appId : Scopes.firstScope(authCode.scope(), request.baseUrl());
+        String accessAudience = accessAudience(authCode, request);
         String accessToken = tokenIssuer.issue(new TokenIssuer.TokenSpec(
                 request.tenantId(), request.issuer(), accessAudience, user.id(), user.id(), appId,
                 Scopes.delegatedScopes(authCode.scope()), request.tokenVersion(), null, request.lifetimeSeconds()),
@@ -106,6 +106,27 @@ public class AuthorizationCodeGrant implements GrantHandler {
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), request.directoryTenantId()) : null;
         return responses.token(accessToken, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
+    }
+
+    /**
+     * The access token's {@code aud}. A code from the v1 {@code /oauth2/authorize} that named a {@code resource} is
+     * issued for it at either token endpoint. Otherwise v2 keeps the client id, and v1 takes the token request's
+     * {@code resource} (Learn requires it on one of the two v1 legs) before the code's first scope. Learn also
+     * requires the two legs' {@code resource} to match but documents no error for a mismatch, so none is modelled:
+     * the code's own resource wins.
+     */
+    private static String accessAudience(AuthorizationCode authCode, TokenRequest request) {
+        if (authCode.resource() != null) {
+            return authCode.resource();
+        }
+        if (request.v2()) {
+            return request.appId();
+        }
+        String formResource = request.form().get("resource");
+        if (formResource == null || formResource.isBlank()) {
+            return Scopes.firstScope(authCode.scope(), request.baseUrl());
+        }
+        return formResource;
     }
 
     /**

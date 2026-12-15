@@ -1,6 +1,7 @@
 package io.floci.az.services;
 
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
+import io.floci.az.services.entra.EntraStore;
 import io.floci.az.testing.StorageSigning;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +14,7 @@ import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -197,6 +199,48 @@ class BlobStrictStorageAccessTest {
 
         given().auth().oauth2("anything").get("/" + ACCOUNT + "/bearer-c/a.txt").then().statusCode(401)
                 .header("WWW-Authenticate", CHALLENGE);
+    }
+
+    /**
+     * The challenge is followed the way a client would: an authorization code from the advertised v1
+     * {@code authorization_uri}, asked for the advertised {@code resource_id}, redeemed at the tenant's v1 token
+     * endpoint, gives a token the gate accepts.
+     */
+    @Test
+    void theChallengesAuthorizationUriIssuesATokenTheGateAccepts() {
+        createContainer("challenge-c", null);
+        putBlob("challenge-c", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/challenge-c/a.txt";
+
+        String challenge = given().get(blob).then().statusCode(401).extract().header("WWW-Authenticate");
+        Map<String, String> parameters = challengeParameters(challenge);
+        URI authorize = URI.create(parameters.get("authorization_uri"));
+
+        String location = given().redirects().follow(false)
+                .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+                .queryParam("redirect_uri", "https://app.local/callback")
+                .queryParam("response_type", "code")
+                .queryParam("resource", parameters.get("resource_id"))
+                .get(authorize.getPath()).then().statusCode(302).extract().header("Location");
+        String code = URI.create(location).getQuery().replaceFirst("^code=([^&]+).*$", "$1");
+        String token = given().formParam("grant_type", "authorization_code")
+                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+                .formParam("redirect_uri", "https://app.local/callback")
+                .formParam("code", code)
+                .post(authorize.getPath().replace("/oauth2/authorize", "/oauth2/token"))
+                .then().statusCode(200).extract().path("access_token");
+
+        given().auth().oauth2(token).header("x-ms-version", VERSION).get(blob).then().statusCode(200)
+                .body(equalTo("secret"));
+    }
+
+    private static Map<String, String> challengeParameters(String challenge) {
+        Map<String, String> parameters = new HashMap<>();
+        for (String part : challenge.substring("Bearer ".length()).split(" ")) {
+            int eq = part.indexOf('=');
+            parameters.put(part.substring(0, eq), part.substring(eq + 1));
+        }
+        return parameters;
     }
 
     @Test

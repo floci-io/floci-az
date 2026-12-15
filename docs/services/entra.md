@@ -40,6 +40,7 @@ All endpoints are tenant-rooted at the base URL (port `4577`). `{tenant}` may be
 | Path | Purpose |
 |---|---|
 | `GET /{tenant}/oauth2/v2.0/authorize` | Authorize endpoint (auth code + PKCE) |
+| `GET /{tenant}/oauth2/authorize` | Authorize endpoint (v1.0, takes `resource`) |
 | `POST /{tenant}/oauth2/v2.0/token` | Token endpoint (v2.0) |
 | `POST /{tenant}/oauth2/token` | Token endpoint (v1.0) |
 | `GET /{tenant}/v2.0/.well-known/openid-configuration` | OpenID discovery |
@@ -129,6 +130,29 @@ bound to the code, so an omitted challenge no longer hands a usable code to a ca
 know the client. There is no app-registration redirect-URI allow-list yet,
 so any `client_id` is accepted at `/authorize`, matching this phase's permissive client validation
 elsewhere (`client_credentials` is likewise accepted without strict validation).
+
+### The v1.0 authorize endpoint
+
+`GET /{tenant}/oauth2/authorize` is the v1.0 form of the same leg. It is the `authorization_uri` a
+storage `401` advertises under `parity-overrides.strict-storage-access`. Following Microsoft Learn's
+v1.0 authorization code flow page, it names the API with `resource` instead of a permission `scope`,
+and its redirect also carries a `session_state`:
+
+```
+GET /{tenant}/oauth2/authorize
+    ?client_id=11111111-1111-1111-1111-111111111111
+    &redirect_uri=https://app.local/callback
+    &response_type=code
+    &resource=https://storage.azure.com
+    &state=...
+```
+
+`302`s to `{redirect_uri}?code=...&state=...&session_state=...`. The access token redeemed from
+that code has `aud` set to the `resource`, at the v1.0 and the v2.0 token endpoint alike. Learn
+requires `resource` on one of the two v1.0 legs, so a code issued without one takes the `resource`
+of the v1.0 token request. Learn also says the two must match when both are sent, but documents no
+error for a mismatch; floci-az does not reject one and keeps the authorize request's `resource`.
+`scope=openid` still asks for an ID token, as on the v2.0 endpoint.
 
 ## Refreshing a session
 

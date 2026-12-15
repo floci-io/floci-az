@@ -92,13 +92,14 @@ public class ScopeResolver {
 
     /**
      * Whether {@code path} is one of the Entra (OpenID Connect) endpoints served at the ARM base URL:
-     * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/v2.0/token}, {@code {tenant}/oauth2/token},
-     * {@code {tenant}/discovery/v2.0/keys}, {@code {tenant}[/v2.0]/.well-known/openid-configuration} and
+     * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/authorize}, {@code {tenant}/oauth2/v2.0/token},
+     * {@code {tenant}/oauth2/token}, {@code {tenant}/discovery/v2.0/keys},
+     * {@code {tenant}[/v2.0]/.well-known/openid-configuration} and
      * {@code common/userrealm/{username}} and {@code common/discovery/instance}.
      */
     public static boolean isEntraPath(String path) {
         return "oidc/userinfo".equals(path) || path.contains("oauth2/v2.0/token") || path.endsWith("oauth2/token")
-            || path.contains("oauth2/v2.0/authorize")
+            || path.contains("oauth2/v2.0/authorize") || path.endsWith("oauth2/authorize")
             || path.endsWith("discovery/v2.0/keys")
             || path.endsWith(".well-known/openid-configuration")
             || isUserRealmPath(path)

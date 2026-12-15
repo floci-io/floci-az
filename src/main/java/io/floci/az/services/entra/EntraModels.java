@@ -68,6 +68,8 @@ public final class EntraModels {
      * {@code common}/{@code organizations}/{@code consumers}) tenant the code was issued under, so
      * redemption can reject cross-tenant use. {@code codeChallenge}/{@code codeChallengeMethod}
      * carry the PKCE challenge to verify against the token request's {@code code_verifier}.
+     * {@code resource} is the v1 {@code /oauth2/authorize} request's {@code resource}, null for a
+     * v2 code: the access token redeemed from it is issued for that resource.
      */
     public record AuthorizationCode(
         String code,
@@ -77,6 +79,7 @@ public final class EntraModels {
         String codeChallenge,
         String codeChallengeMethod,
         String scope,
+        String resource,
         String userObjectId,
         String nonce,
         String state,
