@@ -31,7 +31,7 @@ public class PublishLoopbackAdvisor {
 
     void onStart(@Observes StartupEvent event) {
         switch (outcome()) {
-            case LOOPBACK -> LOG.info("Sidecar ports are published on 127.0.0.1 only "
+            case LOOPBACK -> LOG.info("Sidecar port mappings use host address 127.0.0.1 "
                     + "(FLOCI_AZ_DOCKER_PUBLISH_LOOPBACK).");
             case REMOTE_DAEMON -> LOG.warn("FLOCI_AZ_DOCKER_PUBLISH_LOOPBACK is set, but the Docker daemon is "
                     + "remote, whose loopback floci-az cannot reach, so sidecar ports are published on every "
