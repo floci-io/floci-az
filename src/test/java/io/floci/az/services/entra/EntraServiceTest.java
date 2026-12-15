@@ -194,10 +194,12 @@ class EntraServiceTest {
 
         Response token = redeem(code, "/{tenant}/oauth2/token", null);
 
-        token.then().statusCode(200).body("access_token", not(emptyOrNullString()));
+        token.then().statusCode(200).body("access_token", not(emptyOrNullString()))
+            .body("scope", is("user_impersonation"));
         Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
         assertEquals("https://storage.azure.com", claims.get("aud"));
         assertEquals("1.0", claims.get("ver"));
+        assertEquals("user_impersonation", claims.get("scp"));
     }
 
     @Test
@@ -206,9 +208,12 @@ class EntraServiceTest {
 
         Response token = redeem(code, "/{tenant}/oauth2/v2.0/token", null);
 
-        token.then().statusCode(200);
+        token.then().statusCode(200)
+            .body("scope", is("https://storage.azure.com/user_impersonation"))
+            .body("id_token", nullValue());
         Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
         assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals("user_impersonation", claims.get("scp"));
     }
 
     @Test
@@ -223,27 +228,28 @@ class EntraServiceTest {
     }
 
     @Test
-    void aV1CodesOwnResourceWinsOverADifferentTokenRequestResource() throws Exception {
+    void theV1TokenRequestsResourceWinsOverADifferentOneOnTheCode() throws Exception {
         String code = codeOf(v1Authorize("https://storage.azure.com", null));
 
         Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
 
         token.then().statusCode(200);
         Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
-        assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals("https://vault.azure.net", claims.get("aud"));
     }
 
     @Test
-    void aV1CodeIssuesAnIdTokenOnlyWhenItsScopeAsksForOpenid() throws Exception {
-        redeem(codeOf(v1Authorize("https://storage.azure.com", null)), "/{tenant}/oauth2/token", null)
-            .then().statusCode(200).body("id_token", nullValue());
-
-        Response token = redeem(codeOf(v1Authorize("https://storage.azure.com", "openid")),
-                "/{tenant}/oauth2/token", null);
+    void theV1TokenEndpointReturnsAnIdTokenWithoutOpenid() throws Exception {
+        Response token = redeem(codeOf(v1Authorize("https://storage.azure.com", null)), "/{tenant}/oauth2/token", null);
 
         token.then().statusCode(200).body("id_token", not(emptyOrNullString()));
-        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
-        assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals(EntraStore.DEV_CLIENT_ID, decodeJwtClaims(token.jsonPath().getString("id_token")).get("aud"));
+    }
+
+    @Test
+    void theV2TokenEndpointReturnsAnIdTokenForAV1CodeOnlyWithOpenid() {
+        redeem(codeOf(v1Authorize("https://storage.azure.com", "openid")), "/{tenant}/oauth2/v2.0/token", null)
+            .then().statusCode(200).body("id_token", not(emptyOrNullString()));
     }
 
     @Test

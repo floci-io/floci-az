@@ -147,14 +147,19 @@ GET /{tenant}/oauth2/authorize
     &state=...
 ```
 
-`302`s to `{redirect_uri}?code=...&state=...&session_state=...`. The access token redeemed from
-that code has `aud` set to the `resource`, at the v1.0 and the v2.0 token endpoint alike. Learn
-requires `resource` on one of the two v1.0 legs, so a code issued without one takes the `resource`
-of the v1.0 token request. Learn also says the two must match when both are sent, but documents no
-error for a mismatch; floci-az does not reject one and keeps the authorize request's `resource`.
-Learn's v1.0 OpenID Connect page says the v1.0 endpoint ignores OIDC scopes, and neither v1.0
-page says when the token endpoint returns an `id_token`. floci-az keeps one rule for both versions:
-the code exchange returns an `id_token` only when the authorize request's `scope` has `openid`.
+`302`s to `{redirect_uri}?code=...&state=...&session_state=...`. A live Entra tenant was probed
+for the rest of this section. The access token redeemed from that code is issued for the `resource`
+(its `aud`) with `scp=user_impersonation`, at the v1.0 and the v2.0 token endpoint alike; the
+response's `scope` is `user_impersonation` at v1.0 and `{resource}/user_impersonation` at v2.0.
+Learn requires `resource` on one of the two v1.0 legs and says the two must match, but Entra
+answers a mismatch with a token for the v1.0 token request's `resource`, and so does floci-az. A
+code issued without a `resource` takes the token request's. The v1.0 token endpoint returns an
+`id_token` for every code, with or without `openid` (Learn's v1.0 OpenID Connect page says v1.0
+ignores OIDC scopes); the v2.0 endpoint returns one only when `openid` was asked for.
+
+The v1.0 token response still has the v2.0 shape: Entra's v1.0 response also carries `resource`,
+`expires_on` and `not_before`, sends `expires_in` as a string, and returns a `refresh_token` without
+`offline_access`. floci-az does not model those yet, for any grant.
 
 Entra paths are matched by suffix, so a path-style storage request whose path ends in
 `oauth2/authorize` (a blob named `oauth2/authorize`) reaches Entra instead of storage. A blob
