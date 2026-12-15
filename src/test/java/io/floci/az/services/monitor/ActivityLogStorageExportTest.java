@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.isOneOf;
@@ -38,9 +39,13 @@ class ActivityLogStorageExportTest {
     }
 
     private static void setting(String category) {
+        setting(SA, category);
+    }
+
+    private static void setting(String storageAccountId, String category) {
         given().contentType("application/json")
-                .body("{\"properties\": {\"storageAccountId\": \"" + SA + "\", \"logs\": [{\"category\": \"" + category
-                        + "\", \"enabled\": true}]}}")
+                .body("{\"properties\": {\"storageAccountId\": \"" + storageAccountId
+                        + "\", \"logs\": [{\"category\": \"" + category + "\", \"enabled\": true}]}}")
                 .when().put(SETTING + "?api-version=2021-05-01-preview").then().statusCode(200);
     }
 
@@ -95,6 +100,18 @@ class ActivityLogStorageExportTest {
         assertEquals("Administrative", success.path("category").asString());
         assertTrue(success.path("properties").has("hierarchy"));
         assertTrue(!blob.asString().startsWith("{\"records\""), "no records wrapper");
+    }
+
+    @Test
+    void anUppercasedStorageAccountIdWritesToTheAccount() {
+        // ARM ids are case-insensitive, and an account name is lowercase letters and digits only.
+        setting(SA.toUpperCase(Locale.ROOT), "Administrative");
+        write(ACCOUNT, "corr-upper");
+
+        String listing = given().queryParam("restype", "container").queryParam("comp", "list")
+                .when().get("/" + ACCOUNT + "/" + ActivityLogStorageExport.CONTAINER).then().statusCode(200)
+                .extract().asString();
+        assertTrue(listing.contains("<Name>resourceId=/SUBSCRIPTIONS/" + SUB_ID.toUpperCase(Locale.ROOT)), listing);
     }
 
     @Test

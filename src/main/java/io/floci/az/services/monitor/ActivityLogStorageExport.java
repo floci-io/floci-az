@@ -55,11 +55,15 @@ public class ActivityLogStorageExport {
             + "/PT1H.json";
     }
 
-    /** The storage account a setting's {@code storageAccountId} names, or empty when it names none. */
+    /**
+     * The storage account a setting's {@code storageAccountId} names, or empty when it names none. An ARM id is
+     * case-insensitive and an account name is lowercase letters and digits only, so an id in any case names the
+     * lowercase account.
+     */
     static Optional<String> accountName(String storageAccountId) {
         return ArmResourceId.parse(storageAccountId)
             .filter(id -> STORAGE_ACCOUNTS.equalsIgnoreCase(id.typePath()))
-            .map(ArmResourceId::name);
+            .map(id -> id.name().toLowerCase(Locale.ROOT));
     }
 
     /** Appends {@code exported}'s record to its hourly blob in the storage account {@code storageAccountId}. */
