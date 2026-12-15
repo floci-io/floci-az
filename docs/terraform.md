@@ -122,7 +122,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = ">= 3.0"   # works with the 3.x, 4.x and 5.x provider lines
+      version = ">= 4.0"   # 4.x is the minimum; works with the 4.x and 5.x provider lines
     }
   }
 }
@@ -141,7 +141,7 @@ provider "azurerm" {
 }
 ```
 
-No `skip_provider_registration` (3.x) or `resource_provider_registrations = "none"` (4.x) is needed:
+No `resource_provider_registrations = "none"` is needed:
 floci-az lists every namespace it serves as already registered, so the provider has nothing to register.
 See [Resource providers](services/arm.md#resource-providers).
 
@@ -164,7 +164,7 @@ service's data plane at its real Azure hostname, on the standard port:
 | Resource | Calls | Port |
 |---|---|---|
 | `azurerm_key_vault` and its secrets, keys and certificates | `https://<vault>.vault.azure.net/` | 443 (HTTPS) |
-| `azurerm_storage_account` (azurerm 3.x, every read: queue and static website properties) | `https://<account>.queue.core.windows.net/`, `https://<account>.blob.core.windows.net/` | 443 (HTTPS) |
+| `azurerm_storage_account` (azurerm 4.x, every read: queue and static website properties) | `https://<account>.queue.core.windows.net/`, `https://<account>.blob.core.windows.net/` | 443 (HTTPS) |
 | `azurerm_storage_blob`, and `azurerm_storage_container` / `azurerm_storage_queue` when given `storage_account_name` | `https://<account>.blob.core.windows.net/`, `https://<account>.queue.core.windows.net/` | 443 (HTTPS) |
 | `backend "azurerm"` (remote state with `access_key`) | `https://<account>.blob.core.windows.net/` | 443 (HTTPS) |
 
@@ -284,7 +284,7 @@ does not enforce it, so the vault stays reachable.
 
 **`azurerm_storage_account` hangs for about two minutes, then fails reading queue or static website properties**
 
-→ After creating the account, and on every refresh, azurerm 3.x reads the account's queue properties and static
+→ After creating the account, and on every refresh, azurerm 4.x reads the account's queue properties and static
 website settings from its data plane, at the `primaryEndpoints` the account reports
 (`https://{account}.queue.core.windows.net/` and `https://{account}.blob.core.windows.net/` when TLS is enabled),
 on port 443. Those names do not reach floci-az by default.

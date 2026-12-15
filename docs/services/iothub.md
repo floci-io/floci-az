@@ -543,7 +543,7 @@ are stored and not applied, and only `DeviceMessages` routes run: the other sour
   import and export of devices, and the Device Provisioning Service
   (`Microsoft.Devices/provisioningServices`).
 - **Terraform waits about two minutes per hub write.** After every create and update, `azurerm_iothub`
-  3.x waits a fixed minute before its first `GET` and then polls once a minute, working around a `404` Azure
+  4.x waits a fixed minute before its first `GET` and then polls once a minute, working around a `404` Azure
   can answer for a while after an update (azure-rest-api-specs#27183). That wait is in the provider, so it
   is the same against floci-az as against Azure.
 - **Unverified answers.** No public source gives Azure's answer to a duplicate hub name on `PUT` or to a

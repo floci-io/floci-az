@@ -1,7 +1,7 @@
 # Storage accounts under azurerm 5.x. From 5.4.0 the provider reads the account's
 # accountMigrations/default after every create, update and refresh, and fails the
 # resource on anything but a 200 (#814). Kept apart from ../main.tf so the main
-# suite stays on 3.x.
+# suite stays on 4.x.
 
 terraform {
   required_providers {

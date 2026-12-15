@@ -78,13 +78,13 @@ resource "azurerm_storage_management_policy" "mp" {
 }
 
 resource "azurerm_storage_container" "sc" {
-  name                 = "floci-test-container"
-  storage_account_name = azurerm_storage_account.sa.name
+  name               = "floci-test-container"
+  storage_account_id = azurerm_storage_account.sa.id
 }
 
 resource "azurerm_storage_queue" "sq" {
-  name                 = "floci-test-queue"
-  storage_account_name = azurerm_storage_account.sa.name
+  name               = "floci-test-queue"
+  storage_account_id = azurerm_storage_account.sa.id
 }
 
 resource "azurerm_eventgrid_topic" "egt" {
@@ -115,6 +115,7 @@ resource "azurerm_key_vault" "kv" {
   tenant_id           = var.tenant_id
   sku_name            = "standard"
 
+  rbac_authorization_enabled = false
   soft_delete_retention_days = 7
   purge_protection_enabled   = false
 
@@ -260,14 +261,14 @@ resource "azurerm_virtual_machine_data_disk_attachment" "data" {
 }
 
 resource "azurerm_redis_cache" "redis" {
-  name                = "floci-test-redis"
-  resource_group_name = azurerm_resource_group.rg.name
-  location            = azurerm_resource_group.rg.location
-  capacity            = 0
-  family              = "C"
-  sku_name            = "Basic"
-  enable_non_ssl_port = true
-  minimum_tls_version = "1.2"
+  name                 = "floci-test-redis"
+  resource_group_name  = azurerm_resource_group.rg.name
+  location             = azurerm_resource_group.rg.location
+  capacity             = 0
+  family               = "C"
+  sku_name             = "Basic"
+  non_ssl_port_enabled = true
+  minimum_tls_version  = "1.2"
 }
 
 # azurerm dereferences storage.autoGrow, autoIoScaling and logOnDisk on every read, so a server answered without
@@ -759,7 +760,7 @@ resource "azurerm_cosmosdb_sql_container" "cosmos" {
   resource_group_name = azurerm_resource_group.rg.name
   account_name        = azurerm_cosmosdb_account.cosmos.name
   database_name       = azurerm_cosmosdb_sql_database.cosmos.name
-  partition_key_path  = "/category"
+  partition_key_paths = ["/category"]
   throughput          = 400
   default_ttl         = 3600
 }
@@ -944,11 +945,11 @@ resource "azurerm_linux_function_app" "func" {
 # A system topic for the storage account's events, with a system-assigned identity: azurerm reads
 # back its source, topic type, metric resource id and principal, and a plan after apply checks them.
 resource "azurerm_eventgrid_system_topic" "st" {
-  name                   = "floci-test-systopic"
-  resource_group_name    = azurerm_resource_group.rg.name
-  location               = azurerm_resource_group.rg.location
-  source_arm_resource_id = azurerm_storage_account.sa.id
-  topic_type             = "Microsoft.Storage.StorageAccounts"
+  name                = "floci-test-systopic"
+  resource_group_name = azurerm_resource_group.rg.name
+  location            = azurerm_resource_group.rg.location
+  source_resource_id  = azurerm_storage_account.sa.id
+  topic_type          = "Microsoft.Storage.StorageAccounts"
 
   identity {
     type = "SystemAssigned"

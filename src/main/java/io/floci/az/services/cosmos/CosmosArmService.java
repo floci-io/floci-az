@@ -411,11 +411,14 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     }
 
     /**
-     * The properties a PUT or PATCH sent, without the ones the account computes. The location names are
+     * The properties a PUT or PATCH sent, without the ones the account computes. A property sent as {@code null}
+     * counts as not sent, so the default answers for it: azurerm 4.x sends {@code "backupPolicy": null} when the
+     * configuration has no {@code backup} block, and cannot read a null policy back. The location names are
      * normalized, as Azure answers them.
      */
     private static Map<String, Object> sentProperties(Object sent, CloudProfile cloud, String accountLocation) {
         Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(sent));
+        properties.values().removeIf(Objects::isNull);
         COMPUTED.forEach(properties::remove);
         if (properties.get("locations") instanceof List<?> locations && !locations.isEmpty()) {
             List<Map<String, Object>> normalized = new ArrayList<>();

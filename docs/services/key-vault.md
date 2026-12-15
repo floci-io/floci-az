@@ -102,7 +102,9 @@ Disabled` does not block traffic, and `enablePurgeProtection` can be turned off 
 Deleting a vault with `enableSoftDelete` leaves a deleted vault behind, which `GET
 /subscriptions/{sub}/providers/Microsoft.KeyVault/deletedVaults`, `GET
 .../locations/{location}/deletedVaults/{name}` and `POST .../locations/{location}/deletedVaults/{name}/purge` serve, so
-`terraform destroy` can purge what it deleted. A PUT with `createMode: recover` restores it, keeping what the request
+`terraform destroy` can purge what it deleted. A purge answers `202 Accepted` with `Retry-After: 0` and a `Location`
+whose operation has already succeeded: `GET .../locations/{location}/operationResults/{id}` answers `200` with
+`status: Succeeded`. A PUT with `createMode: recover` restores it, keeping what the request
 does not set. Purging a vault with `enablePurgeProtection` is refused with `409 Conflict`. A deleted vault does not
 hold its name and is not purged when `scheduledPurgeDate` passes, and a plain PUT over its name succeeds and discards
 it. Managed HSMs have no deleted state, so `GET .../deletedManagedHSMs` is always empty.

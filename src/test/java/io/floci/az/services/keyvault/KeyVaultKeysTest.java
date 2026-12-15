@@ -1,5 +1,6 @@
 package io.floci.az.services.keyvault;
 
+import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmTypeRegistry;
@@ -692,7 +693,7 @@ class KeyVaultKeysTest {
         when(sources.iterator()).thenAnswer(ignored -> List.<GlobalNameSource>of(serviceRef.get()).iterator());
         GlobalNameRegistry isolatedNames = new GlobalNameRegistry(sources, directory, armTypes);
         KeyVaultArmService isolated = new KeyVaultArmService(factory, isolatedNames, directory,
-                CloudDefaults.catalogOnly());
+                CloudDefaults.catalogOnly(), mock(EmulatorConfig.class));
         serviceRef.set(isolated);
 
         // First call populates the registry once from persisted storage.
