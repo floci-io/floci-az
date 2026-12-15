@@ -76,6 +76,9 @@ environment:
   FLOCI_AZ_BASE_URL: "http://localhost:14577"
 ```
 
+The image's health check reads `FLOCI_AZ_PORT` too, so the container reports healthy on the new
+port with no `healthcheck:` override.
+
 ---
 
 ## Docker Compose example
