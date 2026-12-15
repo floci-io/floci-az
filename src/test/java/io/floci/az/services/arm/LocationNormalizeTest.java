@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -16,7 +17,8 @@ import static org.hamcrest.Matchers.equalTo;
 /**
  * {@code parity-overrides.location-normalize} alone: a display-name location is stored and echoed canonically by
  * every service, and the names built from it (the ACI FQDN, the AKS FQDN and node resource group) use the
- * canonical form too.
+ * canonical form too. Rewriting the location leaves the rest of the body as it was sent, so whether a body with content
+ * after its JSON value is accepted does not depend on how its location is spelled.
  */
 @QuarkusTest
 @TestProfile(LocationNormalizeTest.NormalizeOnly.class)
@@ -97,5 +99,38 @@ class LocationNormalizeTest {
             .when().put(RG + "/providers/Microsoft.Network/privateDnsZones/loc.example?api-version=2020-06-01")
             .then().statusCode(201)
             .body("location", equalTo("global"));
+    }
+
+    @Test
+    void aStrictHandlerRefusesTrailingContentWhateverTheLocationsSpelling() {
+        for (String location : new String[] {"Global", "global"}) {
+            given().contentType("application/json")
+                .body("{\"location\":\"" + location + "\",\"properties\":{\"groupShortName\":\"ag1\","
+                    + "\"enabled\":true}} trailing")
+                .when().put(RG + "/providers/Microsoft.Insights/actionGroups/ag-" + location + "?api-version=2023-01-01")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequestContent"));
+        }
+    }
+
+    @Test
+    void aUtf16BodyWithADisplayNameIsStoredCanonicallyAndKeepsItsTrailingContent() {
+        given().contentType("application/json")
+            .body("{\"location\":\"East US\"} trailing".getBytes(StandardCharsets.UTF_16LE))
+            .when().put("/subscriptions/" + SUB + "/resourcegroups/rg-utf16?api-version=2021-04-01")
+            .then().statusCode(201)
+            .body("location", equalTo("eastus"));
+    }
+
+    @Test
+    void aLenientHandlerAcceptsTrailingContentWhateverTheLocationsSpelling() {
+        for (String location : new String[] {"East US", "eastus"}) {
+            String group = "/subscriptions/" + SUB + "/resourcegroups/rg-trailing-" + location.replace(" ", "");
+            given().contentType("application/json")
+                .body("{\"location\":\"" + location + "\"} trailing")
+                .when().put(group + "?api-version=2021-04-01")
+                .then().statusCode(201)
+                .body("location", equalTo("eastus"));
+        }
     }
 }
