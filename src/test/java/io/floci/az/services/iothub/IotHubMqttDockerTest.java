@@ -528,11 +528,15 @@ class IotHubMqttDockerTest {
         String oldToken = deviceToken(HUB1, "rotated");
         MqttClient device = connect(HUB1, "rotated", "rotated", oldToken);
 
+        String secondary = key(HUB1, "rotated", "secondaryKey");
         regenerate("secondaryKey");
+        assertNotEquals(secondary, key(HUB1, "rotated", "secondaryKey"), "the secondary key was not renewed");
         device.publish(events("rotated"), bytes("still connected"), 1, false);
         assertArrayEquals(bytes("still connected"), ingress.next().body());
 
+        String primary = key(HUB1, "rotated", "primaryKey");
         regenerate("primaryKey");
+        assertNotEquals(primary, key(HUB1, "rotated", "primaryKey"), "the primary key was not renewed");
         awaitDisconnect(device, Duration.ofSeconds(5));
         assertEquals(5, refusal(HUB1, "rotated", "rotated", oldToken), "a token signed with the old key");
         assertTrue(connect(HUB1, "rotated").isConnected(), "a token signed with the new key");

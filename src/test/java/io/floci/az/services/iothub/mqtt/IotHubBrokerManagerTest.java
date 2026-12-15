@@ -63,16 +63,29 @@ class IotHubBrokerManagerTest {
                 mock(CurrentContainerNetworkResolver.class), generator, telemetry -> { });
     }
 
-    /** A start that succeeds against {@code broker}, whose container Docker removes only once {@code removable}. */
-    private void stubStartedBroker(ServerSocket broker, AtomicBoolean removable) {
-        ContainerLifecycleManager.EndpointInfo endpoint =
-                new ContainerLifecycleManager.EndpointInfo("127.0.0.1", broker.getLocalPort());
+    /**
+     * A start that succeeds against {@code broker}, whose container Docker removes only once {@code removable}.
+     * Returns the threads that removed it, so a test can tell which trigger did.
+     */
+    private List<Thread> stubStartedBroker(ServerSocket broker, AtomicBoolean removable) {
+        ContainerLifecycleManager.EndpointInfo endpoint = new ContainerLifecycleManager.EndpointInfo(
+                broker.getInetAddress().getHostAddress(), broker.getLocalPort());
         when(lifecycle.startCreated("container-id", spec)).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                 "container-id", Map.of(IotHubBrokerConfigGenerator.MQTT_PORT, endpoint,
                         IotHubBrokerConfigGenerator.AMQP_PORT, endpoint)));
+        List<Thread> removedBy = new CopyOnWriteArrayList<>();
         // A stale container found by name before a start is always gone.
-        when(lifecycle.removeIfExistsAndConfirm(anyString()))
-                .thenAnswer(call -> !"container-id".equals(call.getArgument(0)) || removable.get());
+        when(lifecycle.removeIfExistsAndConfirm(anyString())).thenAnswer(call -> {
+            if (!"container-id".equals(call.getArgument(0))) {
+                return true;
+            }
+            if (removable.get()) {
+                removedBy.add(Thread.currentThread());
+                return true;
+            }
+            return false;
+        });
+        return removedBy;
     }
 
     /**
@@ -102,7 +115,7 @@ class IotHubBrokerManagerTest {
     void aContainerDockerDidNotRemoveIsReportedUntilALaterStopRemovesIt() throws Exception {
         AtomicBoolean removable = new AtomicBoolean();
         try (ServerSocket broker = fakeBroker()) {
-            stubStartedBroker(broker, removable);
+            List<Thread> removedBy = stubStartedBroker(broker, removable);
             IotHubBrokerManager manager = manager();
             try {
                 manager.hubWritten(new IotHubRef("AzureCloud", "hub1", 1)).get(10, TimeUnit.SECONDS);
@@ -114,6 +127,7 @@ class IotHubBrokerManagerTest {
                 removable.set(true);
                 // Any stop tries again, even one of a hub with no broker.
                 manager.hubDeleted("hub2").get(10, TimeUnit.SECONDS);
+                assertEquals(1, removedBy.size(), "the later stop did not remove the container");
                 assertEquals(Map.of(), manager.problems());
             } finally {
                 manager.shutdown();
@@ -125,21 +139,30 @@ class IotHubBrokerManagerTest {
     void shutdownRemovesAContainerWhoseRetryIsStillQueued() throws Exception {
         AtomicBoolean removable = new AtomicBoolean();
         try (ServerSocket broker = fakeBroker()) {
-            stubStartedBroker(broker, removable);
+            List<Thread> removedBy = stubStartedBroker(broker, removable);
             IotHubBrokerManager manager = manager();
-            manager.hubWritten(new IotHubRef("AzureCloud", "hub1", 1)).get(10, TimeUnit.SECONDS);
-            manager.hubDeleted("hub1").get(10, TimeUnit.SECONDS);
-            // The failed removal queued a background retry, REMOVAL_RETRY_SECONDS away.
-            assertEquals(Set.of("iothub/hub1/container-id"), manager.problems().keySet());
+            boolean shutDown = false;
+            try {
+                manager.hubWritten(new IotHubRef("AzureCloud", "hub1", 1)).get(10, TimeUnit.SECONDS);
+                manager.hubDeleted("hub1").get(10, TimeUnit.SECONDS);
+                // The failed removal queued a background retry, REMOVAL_RETRY_SECONDS away.
+                assertEquals(Set.of("iothub/hub1/container-id"), manager.problems().keySet());
 
-            removable.set(true);
-            long started = System.nanoTime();
-            manager.shutdown();
+                removable.set(true);
+                long started = System.nanoTime();
+                manager.shutdown();
+                shutDown = true;
+                Duration took = Duration.ofNanos(System.nanoTime() - started);
 
-            Duration took = Duration.ofNanos(System.nanoTime() - started);
-            assertTrue(took.toSeconds() < IotHubBrokerManager.REMOVAL_RETRY_SECONDS,
-                    "shutdown waited for the queued retry: " + took);
-            assertEquals(Map.of(), manager.problems());
+                // Removed by shutdown on this thread, not by the queued retry, and without waiting for it.
+                assertEquals(List.of(Thread.currentThread()), removedBy);
+                assertTrue(took.toSeconds() < 5, "shutdown waited for the queued retry: " + took);
+                assertEquals(Map.of(), manager.problems());
+            } finally {
+                if (!shutDown) {
+                    manager.shutdown();
+                }
+            }
         }
     }
 
