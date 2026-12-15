@@ -76,7 +76,7 @@ class RefreshTokenGrantIntegrationTest {
                 .queryParam("response_type", "code").queryParam("scope", scope).queryParam("nonce", "original-nonce")
                 .queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256")
                 .get("/" + TENANT + "/oauth2/v2.0/authorize").then().statusCode(302).extract().header("Location");
-        String code = URI.create(location).getQuery().substring("code=".length());
+        String code = URI.create(location).getQuery().split("&")[0].substring("code=".length());
         return tokenRequest(clientId, secret).formParam("grant_type", "authorization_code").formParam("code", code)
                 .formParam("redirect_uri", REDIRECT).formParam("code_verifier", VERIFIER)
                 .post(TOKEN);

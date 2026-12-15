@@ -92,7 +92,7 @@ class PasswordGrantIntegrationTest {
                 .queryParam("redirect_uri", redirect).queryParam("response_type", "code")
                 .queryParam("scope", scope).queryParam("login_hint", user.text("userPrincipalName"))
                 .get("/" + TENANT + "/oauth2/v2.0/authorize").then().statusCode(302).extract().header("Location");
-        String code = URI.create(location).getQuery().substring("code=".length());
+        String code = URI.create(location).getQuery().split("&")[0].substring("code=".length());
         return client().formParam("grant_type", "authorization_code").formParam("code", code)
                 .formParam("redirect_uri", redirect).post(TOKEN);
     }

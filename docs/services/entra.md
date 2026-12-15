@@ -108,7 +108,8 @@ GET /{tenant}/oauth2/v2.0/authorize
     &login_hint=dev-user@floci-az.local   # optional; defaults to the seeded dev user
 ```
 
-`302`s to `{redirect_uri}?code=...&state=...` (or `#code=...&state=...` for `response_mode=fragment`).
+`302`s to `{redirect_uri}?code=...&state=...&session_state=...` (or the same in the fragment for
+`response_mode=fragment`).
 The issued code is bound to the tenant, `client_id`, and `redirect_uri` from this request: redemption
 must repeat the same `client_id`/`redirect_uri` and happen against the same tenant, or it fails with
 `invalid_grant`. Redeem the code with `grant_type=authorization_code`:
@@ -135,8 +136,8 @@ elsewhere (`client_credentials` is likewise accepted without strict validation).
 
 `GET /{tenant}/oauth2/authorize` is the v1.0 form of the same leg. It is the `authorization_uri` a
 storage `401` advertises under `parity-overrides.strict-storage-access`. Following Microsoft Learn's
-v1.0 authorization code flow page, it names the API with `resource` instead of a permission `scope`,
-and its redirect also carries a `session_state`:
+v1.0 authorization code flow page, it names the API with `resource` instead of a permission `scope`.
+Its redirect carries a `session_state`, as the v2.0 one does:
 
 ```
 GET /{tenant}/oauth2/authorize
@@ -153,7 +154,10 @@ for the rest of this section. The access token redeemed from that code is issued
 response's `scope` is `user_impersonation` at v1.0 and `{resource}/user_impersonation` at v2.0.
 Learn requires `resource` on one of the two v1.0 legs and says the two must match, but Entra
 answers a mismatch with a token for the v1.0 token request's `resource`, and so does floci-az. A
-code issued without a `resource` takes the token request's. The v1.0 token endpoint returns an
+code issued without a `resource` takes the token request's. A code with no `resource` on either
+leg, such as one from the v2.0 authorize endpoint, is redeemed at v1.0 for the resource of its first
+`{resource}/{permission}` scope: `https://storage.azure.com/user_impersonation` gives a token for
+`https://storage.azure.com` with `scp=user_impersonation`, as live Entra does. The v1.0 token endpoint returns an
 `id_token` for every code, with or without `openid` (Learn's v1.0 OpenID Connect page says v1.0
 ignores OIDC scopes); the v2.0 endpoint returns one only when `openid` was asked for.
 

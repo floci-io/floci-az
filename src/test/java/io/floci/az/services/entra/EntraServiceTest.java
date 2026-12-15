@@ -176,7 +176,7 @@ class EntraServiceTest {
     }
 
     @Test
-    void v2AuthorizeRedirectCarriesNoSessionState() {
+    void v2AuthorizeRedirectCarriesSessionStateToo() {
         String location = given()
           .redirects().follow(false)
           .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
@@ -185,7 +185,8 @@ class EntraServiceTest {
           .when().get("/{tenant}/oauth2/v2.0/authorize", TENANT)
           .then().statusCode(302).extract().header("Location");
 
-        assertThat(location, not(containsString("session_state")));
+        assertThat(queryParam(location, "session_state"),
+                matchesPattern("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
     }
 
     @Test
@@ -313,6 +314,39 @@ class EntraServiceTest {
           .then().statusCode(302).extract().header("Location");
 
         assertThat(location, matchesPattern("https://app\\.local/callback#code=[^&]+&state=xyz&session_state=[0-9a-f-]{36}"));
+    }
+
+    @Test
+    void aV2CodeRedeemedAtTheV1TokenEndpointIsForItsScopesResource() throws Exception {
+        String code = codeOf(v2Authorize("openid https://storage.azure.com/user_impersonation"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("scope", is("user_impersonation"))
+            .body("id_token", not(emptyOrNullString()));
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals("user_impersonation", claims.get("scp"));
+    }
+
+    @Test
+    void aV2DefaultScopeCodeRedeemedAtV1GetsUserImpersonation() throws Exception {
+        String code = codeOf(v2Authorize("https://storage.azure.com/.default"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("scope", is("user_impersonation"));
+        assertEquals("https://storage.azure.com", decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV1TokenRequestsResourceWinsOverAV2CodesScope() throws Exception {
+        String code = codeOf(v2Authorize("https://storage.azure.com/user_impersonation"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
+
+        token.then().statusCode(200);
+        assertEquals("https://vault.azure.net", decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
     }
 
     private static Response v1Authorize(String resource, String scope) {

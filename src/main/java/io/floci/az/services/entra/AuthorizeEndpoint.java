@@ -23,7 +23,8 @@ import java.util.UUID;
  *
  * <p>The v1 form names the API by {@code resource} rather than {@code scope} (Learn, "Understand the OAuth
  * 2.0 authorization code flow in Azure AD"); the code keeps it, so the redeemed access token is issued for
- * that resource. Its redirect also carries {@code session_state}, which Learn lists for the v1 response.
+ * that resource. Every redirect carries {@code session_state}, which Learn lists for the v1 response and live Entra
+ * also sends from the v2 endpoint.
  * The strict storage {@code 401} challenge advertises this form as its {@code authorization_uri}.
  */
 @ApplicationScoped
@@ -95,7 +96,7 @@ public class AuthorizeEndpoint implements EntraEndpoint {
                 v1Resource(v1, params), user.id(), params.get("nonce"), params.get("state"),
                 Instant.now().plusSeconds(300)));
 
-        String sessionState = v1 ? UUID.randomUUID().toString() : null;
+        String sessionState = UUID.randomUUID().toString();
         return Response.status(Response.Status.FOUND)
                 .location(URI.create(buildRedirect(redirectUri, responseMode, code, params.get("state"), sessionState)))
                 .build();
@@ -114,7 +115,7 @@ public class AuthorizeEndpoint implements EntraEndpoint {
     }
 
     /**
-     * Appends {@code code}, {@code state} and, on v1, {@code session_state} as a query string
+     * Appends {@code code}, {@code state} and {@code session_state} as a query string
      * ({@code response_mode=query}, the default) or fragment.
      */
     private static String buildRedirect(String redirectUri, String responseMode, String code, String state,
@@ -125,9 +126,7 @@ public class AuthorizeEndpoint implements EntraEndpoint {
         if (state != null) {
             location.append("&state=").append(urlEncode(state));
         }
-        if (sessionState != null) {
-            location.append("&session_state=").append(urlEncode(sessionState));
-        }
+        location.append("&session_state=").append(urlEncode(sessionState));
         return location.toString();
     }
 

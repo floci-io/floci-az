@@ -122,15 +122,26 @@ public class AuthorizationCodeGrant implements GrantHandler {
      * {@code user_impersonation} permission, which Learn's v1 code flow page gives as the default {@code scope}.
      * Live Entra, redeeming a v1 code for {@code https://storage.azure.com}, answered {@code scope=user_impersonation}
      * at the v1 token endpoint and {@code scope=https://storage.azure.com/user_impersonation} at the v2 one, with
-     * {@code scp=user_impersonation} in both tokens. Any other code keeps its scope: the client id as {@code aud}
-     * on v2, its first scope on v1.
+     * {@code scp=user_impersonation} in both tokens. Without a resource, a code redeemed at v1 is for the resource of
+     * its first {@code {resource}/{permission}} scope. Any other code keeps today's audience: the client id on v2, its
+     * first scope on v1.
      */
     private static AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
         String resource = tokenResource(authCode, request);
-        if (resource == null) {
-            return new AccessGrant(scopeAudience(authCode, request), Scopes.delegatedScopes(authCode.scope()),
-                    Scopes.normalize(authCode.scope()));
+        if (resource != null) {
+            return resourceGrant(resource, request);
         }
+        String scoped = v1PermissionScope(authCode, request);
+        if (scoped != null) {
+            int slash = scoped.lastIndexOf('/');
+            String permission = permissionClaim(scoped.substring(slash + 1));
+            return new AccessGrant(scoped.substring(0, slash), permission, permission);
+        }
+        return new AccessGrant(scopeAudience(authCode, request), Scopes.delegatedScopes(authCode.scope()),
+                Scopes.normalize(authCode.scope()));
+    }
+
+    private static AccessGrant resourceGrant(String resource, TokenRequest request) {
         if (request.v2()) {
             return new AccessGrant(resource, USER_IMPERSONATION,
                     stripTrailingSlash(resource) + "/" + USER_IMPERSONATION);
@@ -153,6 +164,44 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return authCode.resource();
         }
         return formResource;
+    }
+
+    /**
+     * On the v1 token endpoint, the code's first scope of the form {@code {resource}/{permission}}, skipping the OIDC
+     * ones; null otherwise. Live Entra
+     * redeemed a v2 code for {@code [openid] https://storage.azure.com/user_impersonation} at the v1 token endpoint
+     * as a token for {@code https://storage.azure.com} with {@code scp=user_impersonation}.
+     */
+    private static String v1PermissionScope(AuthorizationCode authCode, TokenRequest request) {
+        if (request.v2()) {
+            return null;
+        }
+        for (String value : Scopes.values(authCode.scope())) {
+            if (isPermissionScope(value)) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isPermissionScope(String value) {
+        int scheme = value.indexOf("://");
+        if (scheme < 0) {
+            return false;
+        }
+        int slash = value.lastIndexOf('/');
+        if (slash <= scheme + 2) {
+            return false;
+        }
+        return slash < value.length() - 1;
+    }
+
+    /** {@code .default} names every consented permission; the emulator's resources have one, user_impersonation. */
+    private static String permissionClaim(String permission) {
+        if (".default".equals(permission)) {
+            return USER_IMPERSONATION;
+        }
+        return permission;
     }
 
     private static String scopeAudience(AuthorizationCode authCode, TokenRequest request) {
