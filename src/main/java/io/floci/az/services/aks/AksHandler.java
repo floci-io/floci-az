@@ -265,6 +265,15 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     pool.setMode(p.path("mode").asString("System"));
                     // A pool's type is fixed when it is created: one the PUT leaves out keeps the stored type.
                     pool.setType(p.path("type").asString(storedPoolType(existing, pool.getName())));
+                    Optional<AgentPoolProfile> previous = storedPool(existing, pool.getName());
+                    if (hasValue(p, "osDiskSizeGB")) {
+                        pool.setOsDiskSizeGB(p.path("osDiskSizeGB").asInt());
+                    } else {
+                        previous.ifPresent(value -> pool.setOsDiskSizeGB(value.getOsDiskSizeGB()));
+                    }
+                    pool.setUpgradeSettings(hasValue(p, "upgradeSettings")
+                            ? upgradeSettings(p.path("upgradeSettings"))
+                            : previous.map(AgentPoolProfile::getUpgradeSettings).orElse(null));
                     pool.setProvisioningState("Succeeded");
                     pools.add(pool);
                 }
@@ -279,7 +288,13 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 }
             }
             if (pools.isEmpty()) {
-                pools.add(AgentPoolProfile.defaultPool());
+                // A cluster PUT that leaves the list out keeps the stored pools; only a create gets the default pool.
+                List<AgentPoolProfile> stored = existing.map(ManagedCluster::getAgentPoolProfiles).orElse(null);
+                if (stored != null && !stored.isEmpty()) {
+                    pools.addAll(stored);
+                } else {
+                    pools.add(AgentPoolProfile.defaultPool());
+                }
             }
 
             boolean isNew = existing.isEmpty();
@@ -532,6 +547,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 pool.setMode(props.path("mode").asString(
                         pool.getMode() != null ? pool.getMode() : "System"));
                 pool.setType(props.path("type").asString(pool.getType()));
+                if (hasValue(props, "osDiskSizeGB")) {
+                    pool.setOsDiskSizeGB(props.path("osDiskSizeGB").asInt());
+                }
+                if (hasValue(props, "upgradeSettings")) {
+                    pool.setUpgradeSettings(upgradeSettings(props.path("upgradeSettings")));
+                }
                 pool.setProvisioningState("Succeeded");
                 store.put(cluster);
                 return Response.ok(toAgentPoolArmResponse(sub, rg, clusterName, pool))
@@ -630,6 +651,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 pm.put("mode", p.getMode());
                 pm.put("type", p.getType());
                 pm.put("provisioningState", p.getProvisioningState());
+                if (p.getOsDiskSizeGB() != null) {
+                    pm.put("osDiskSizeGB", p.getOsDiskSizeGB());
+                }
+                if (p.getUpgradeSettings() != null) {
+                    pm.put("upgradeSettings", p.getUpgradeSettings());
+                }
                 poolsOut.add(pm);
             }
             props.put("agentPoolProfiles", poolsOut);
@@ -669,6 +696,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         props.put("mode", pool.getMode());
         props.put("type", pool.getType());
         props.put("provisioningState", pool.getProvisioningState());
+        if (pool.getOsDiskSizeGB() != null) {
+            props.put("osDiskSizeGB", pool.getOsDiskSizeGB());
+        }
+        if (pool.getUpgradeSettings() != null) {
+            props.put("upgradeSettings", pool.getUpgradeSettings());
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", id);
@@ -680,11 +713,32 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     /** The stored type of the cluster's pool {@code name}, or Azure's default for a new pool. */
     private static String storedPoolType(Optional<ManagedCluster> cluster, String name) {
+        return storedPool(cluster, name)
+                .map(AgentPoolProfile::getType)
+                .orElse(AgentPoolProfile.DEFAULT_TYPE);
+    }
+
+    private static Optional<AgentPoolProfile> storedPool(Optional<ManagedCluster> cluster, String name) {
         return cluster.map(ManagedCluster::getAgentPoolProfiles).orElse(List.of()).stream()
                 .filter(pool -> pool.getName().equals(name))
-                .map(AgentPoolProfile::getType)
-                .findFirst()
-                .orElse(AgentPoolProfile.DEFAULT_TYPE);
+                .findFirst();
+    }
+
+    /**
+     * True when the field carries a value. An explicit JSON null counts as absent, so it takes the
+     * same path as an omitted field and keeps what the pool stored.
+     */
+    private static boolean hasValue(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && !value.isNull();
+    }
+
+    /** The requested rolling-upgrade settings as Azure echoes them, or null when they are not an object. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> upgradeSettings(JsonNode requested) {
+        return requested != null && requested.isObject()
+                ? new LinkedHashMap<>(MAPPER.convertValue(requested, Map.class))
+                : null;
     }
 
     /**

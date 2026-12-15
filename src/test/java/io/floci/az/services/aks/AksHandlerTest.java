@@ -82,6 +82,143 @@ class AksHandlerTest {
             .body("id", containsString("/managedClusters/my-cluster"));
     }
 
+    @Test
+    @DisplayName("Cluster and agent-pool responses keep osDiskSizeGB and upgradeSettings")
+    void agentPoolResponsesKeepDiskAndUpgradeSettings() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"pool-settings",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4",
+                   "mode":"System","osDiskSizeGB":64,"upgradeSettings":{"maxSurge":"10%"}}]}}
+                """)
+            .when().put(BASE + "/managedClusters/pool-settings?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", equalTo(64))
+            .body("properties.agentPoolProfiles[0].upgradeSettings.maxSurge", equalTo("10%"));
+
+        given()
+            .when().get(BASE + "/managedClusters/pool-settings/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.osDiskSizeGB", equalTo(64))
+            .body("properties.upgradeSettings.maxSurge", equalTo("10%"));
+
+        given()
+            .contentType("application/json")
+            .body("{\"properties\":{\"count\":2,\"osDiskSizeGB\":128,\"upgradeSettings\":{\"maxUnavailable\":\"0\"}}}")
+            .when().put(BASE + "/managedClusters/pool-settings/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.count", equalTo(2))
+            .body("properties.osDiskSizeGB", equalTo(128))
+            .body("properties.upgradeSettings.maxUnavailable", equalTo("0"));
+
+        // A cluster PUT that leaves both fields out keeps what the pool already has.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"pool-settings",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4","mode":"System"}]}}
+                """)
+            .when().put(BASE + "/managedClusters/pool-settings?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", equalTo(128))
+            .body("properties.agentPoolProfiles[0].upgradeSettings.maxUnavailable", equalTo("0"));
+
+        // The agent-pool PUT keeps them too when its properties omit them.
+        given()
+            .contentType("application/json")
+            .body("{\"properties\":{\"count\":3}}")
+            .when().put(BASE + "/managedClusters/pool-settings/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.count", equalTo(3))
+            .body("properties.osDiskSizeGB", equalTo(128))
+            .body("properties.upgradeSettings.maxUnavailable", equalTo("0"));
+    }
+
+    @Test
+    @DisplayName("Cluster PUT without agentPoolProfiles keeps the stored pools and their settings")
+    void clusterPutWithoutAgentPoolsKeepsStoredPools() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"keep-pools",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4",
+                   "mode":"System","osDiskSizeGB":64,"upgradeSettings":{"maxSurge":"10%"}}]}}
+                """)
+            .when().put(BASE + "/managedClusters/keep-pools?api-version=2025-07-01")
+            .then().statusCode(201);
+
+        // A cluster-only PUT leaves agentPoolProfiles out: the stored list must stay.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"keep-pools","kubernetesVersion":"1.30"}}
+                """)
+            .when().put(BASE + "/managedClusters/keep-pools?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.kubernetesVersion", equalTo("1.30"))
+            .body("properties.agentPoolProfiles", hasSize(1))
+            .body("properties.agentPoolProfiles[0].name", equalTo("system"))
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", equalTo(64))
+            .body("properties.agentPoolProfiles[0].upgradeSettings.maxSurge", equalTo("10%"));
+
+        given()
+            .when().get(BASE + "/managedClusters/keep-pools/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("name", equalTo("system"))
+            .body("properties.osDiskSizeGB", equalTo(64))
+            .body("properties.upgradeSettings.maxSurge", equalTo("10%"));
+    }
+
+    @Test
+    @DisplayName("Explicit null on pool fields behaves like an omitted field")
+    void explicitNullPoolFieldsKeepStoredValues() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"null-pools",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4",
+                   "mode":"System","osDiskSizeGB":64,"upgradeSettings":{"maxSurge":"10%"}}]}}
+                """)
+            .when().put(BASE + "/managedClusters/null-pools?api-version=2025-07-01")
+            .then().statusCode(201);
+
+        // A pool listed with explicit nulls keeps what it stored.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"null-pools",
+                 "agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D2as_v4",
+                   "mode":"System","osDiskSizeGB":null,"upgradeSettings":null}]}}
+                """)
+            .when().put(BASE + "/managedClusters/null-pools?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", equalTo(64))
+            .body("properties.agentPoolProfiles[0].upgradeSettings.maxSurge", equalTo("10%"));
+
+        // The agent-pool PUT takes the same path for null.
+        given()
+            .contentType("application/json")
+            .body("{\"properties\":{\"count\":2,\"osDiskSizeGB\":null,\"upgradeSettings\":null}}")
+            .when().put(BASE + "/managedClusters/null-pools/agentPools/system?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.count", equalTo(2))
+            .body("properties.osDiskSizeGB", equalTo(64))
+            .body("properties.upgradeSettings.maxSurge", equalTo("10%"));
+
+        // On a new pool, null leaves the fields unset, exactly like omission.
+        given()
+            .contentType("application/json")
+            .body("""
+                {"location":"eastus","properties":{"dnsPrefix":"null-new",
+                 "agentPoolProfiles":[{"name":"fresh","count":1,"osDiskSizeGB":null,"upgradeSettings":null}]}}
+                """)
+            .when().put(BASE + "/managedClusters/null-new?api-version=2025-07-01")
+            .then().statusCode(201)
+            .body("properties.agentPoolProfiles[0].osDiskSizeGB", nullValue())
+            .body("properties.agentPoolProfiles[0].upgradeSettings", nullValue());
+    }
+
     // ── GET cluster after create ───────────────────────────────────────────────
 
     @Test
