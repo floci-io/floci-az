@@ -127,7 +127,7 @@ class IotHubMqttDockerTest {
         given().post("/_admin/reset").then().statusCode(204);
         createHub(HUB1);
         createHub(HUB2);
-        for (String device : List.of("d1", "d2", "lab.sensor-1", "victim", "iothub", "activemq.d3")) {
+        for (String device : List.of("d1", "d2", "lab.sensor-1", "victim", "rotated", "iothub", "activemq.d3")) {
             register(HUB1, device);
         }
         register(HUB2, "d1");
@@ -518,6 +518,29 @@ class IotHubMqttDockerTest {
         assertEquals(5, refusal(HUB1, "victim", "victim", deviceToken(HUB1, "victim")));
         setStatus("victim", "enabled");
         assertTrue(connect(HUB1, "victim").isConnected());
+    }
+
+    @Test
+    @Order(14)
+    @DisplayName("renewing the key that signed a session ends it, and renewing the other key does not")
+    // IotHubDevicesTest checks which key renewals end a session; this checks a live socket through the front door.
+    void regeneratingTheSigningKey() throws Exception {
+        String oldToken = deviceToken(HUB1, "rotated");
+        MqttClient device = connect(HUB1, "rotated", "rotated", oldToken);
+
+        regenerate("secondaryKey");
+        device.publish(events("rotated"), bytes("still connected"), 1, false);
+        assertArrayEquals(bytes("still connected"), ingress.next().body());
+
+        regenerate("primaryKey");
+        awaitDisconnect(device, Duration.ofSeconds(5));
+        assertEquals(5, refusal(HUB1, "rotated", "rotated", oldToken), "a token signed with the old key");
+        assertTrue(connect(HUB1, "rotated").isConnected(), "a token signed with the new key");
+    }
+
+    private static void regenerate(String policyKey) {
+        owner(HUB1).body("{\"policyKey\": \"" + policyKey + "\", \"devices\": [{\"id\": \"rotated\"}]}")
+            .when().post("/devices/keys/regenerate" + SERVICE_API).then().statusCode(200);
     }
 
     private static void setStatus(String deviceId, String status) {
