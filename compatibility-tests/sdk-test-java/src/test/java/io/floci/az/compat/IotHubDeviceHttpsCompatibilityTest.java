@@ -1,5 +1,8 @@
 package io.floci.az.compat;
 
+import com.azure.cosmos.CosmosClient;
+import com.azure.cosmos.CosmosContainer;
+import com.azure.cosmos.models.CosmosQueryRequestOptions;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.microsoft.azure.sdk.iot.device.ClientOptions;
@@ -162,6 +165,67 @@ class IotHubDeviceHttpsCompatibilityTest {
         } finally {
             client.close();
         }
+    }
+
+    /**
+     * A route to a Cosmos DB endpoint: the device SDK sends, and the Cosmos DB SDK reads the document from the
+     * container the endpoint names. The SDK's client reaches floci-az's default account, {@code devstoreaccount1}.
+     */
+    @Test
+    void aMessageRoutedToCosmosDbIsReadByTheCosmosSdk() throws Exception {
+        String database = "iothub-routes-" + UUID.randomUUID().toString().substring(0, 8);
+        try (CosmosClient cosmos = EmulatorConfig.buildCosmosClient()) {
+            cosmos.createDatabaseIfNotExists(database);
+            cosmos.getDatabase(database).createContainerIfNotExists("readings", "/deviceId");
+            CosmosContainer readings = cosmos.getDatabase(database).getContainer("readings");
+            try {
+                routeToCosmos(database, true);
+                DeviceClient client = deviceClient("https-device-4", register("https-device-4"));
+                try {
+                    client.open(false);
+                    client.sendEvent(jsonMessage("{\"temperature\": 35}"), SEND_TIMEOUT_MILLIS);
+                    client.sendEvent(jsonMessage("{\"temperature\": 20}"), SEND_TIMEOUT_MILLIS);
+
+                    List<JsonNode> written = routedDocuments(readings);
+                    assertEquals(1, written.size(), "only the hot reading matches the route");
+                    assertEquals(35, written.get(0).at("/body/temperature").asInt());
+                    assertEquals("application/json", written.get(0).at("/systemProperties/contentType").asText());
+
+                    routeToCosmos(database, false);
+                    client.sendEvent(jsonMessage("{\"temperature\": 36}"), SEND_TIMEOUT_MILLIS);
+                    assertEquals(1, routedDocuments(readings).size(), "a disabled route writes nothing");
+                } finally {
+                    client.close();
+                }
+            } finally {
+                cosmos.getDatabase(database).delete();
+            }
+        }
+    }
+
+    /** Puts the hub again, with a route of hot readings to the Cosmos DB container {@code database/readings}. */
+    private static void routeToCosmos(String database, boolean enabled) throws Exception {
+        arm("PUT", hubUrl(), """
+                {"location": "westus2", "sku": {"name": "S1", "capacity": 1},
+                 "properties": {"routing": {
+                   "endpoints": {"cosmosDBSqlContainers": [
+                     {"name": "store", "endpointUri": "https://devstoreaccount1.documents.azure.com:443/",
+                      "databaseName": "%s", "containerName": "readings", "primaryKey": "a2V5",
+                      "partitionKeyName": "deviceId", "partitionKeyTemplate": "{deviceid}"}]},
+                   "routes": [{"name": "hot", "source": "DeviceMessages", "condition": "$body.temperature > 30",
+                               "endpointNames": ["store"], "isEnabled": %s}]}}}""".formatted(database, enabled));
+    }
+
+    private static Message jsonMessage(String body) {
+        Message message = new Message(body);
+        message.setContentType("application/json");
+        message.setContentEncoding("utf-8");
+        return message;
+    }
+
+    private static List<JsonNode> routedDocuments(CosmosContainer container) {
+        return container.queryItems("SELECT * FROM c WHERE c.deviceId = 'https-device-4'",
+                new CosmosQueryRequestOptions(), JsonNode.class).stream().toList();
     }
 
     private static DeviceClient deviceClient(String deviceId, String key) {

@@ -204,13 +204,13 @@ class RouteConditionTest {
     void theHubStampsTheDeviceGenerationAuthMethodAndCreationTime() throws Exception {
         IotHubRef hub = new IotHubRef("AzureCloud", "hub", 1);
         IotHubTelemetry telemetry = new IotHubTelemetry(hub, "d1", "638700000000000000", new byte[0],
-                Map.of("ctime", "2026-12-03T10:00:00Z"), Map.of(), Instant.now());
+                Map.of("ctime", "2026-12-03T10:00:00Z"), Map.of(), Instant.now(), "m1");
         RoutingMessage message = RoutingMessage.of(telemetry);
         assertTrue(RouteCondition.parse("$connectionDeviceGenerationId = '638700000000000000'").matches(message));
         assertTrue(RouteCondition.parse("STARTS_WITH($connectionAuthMethod, '{\"scope\":\"device\"')").matches(message));
         assertTrue(RouteCondition.parse("$creation-time-utc = '2026-12-03T10:00:00Z'").matches(message));
         assertFalse(RouteCondition.parse("IS_DEFINED($connectionDeviceGenerationId)")
                 .matches(RoutingMessage.of(new IotHubTelemetry(hub, "d1", null, new byte[0], Map.of(), Map.of(),
-                        Instant.now()))), "a message whose generation is not known has none");
+                        Instant.now(), "m2"))), "a message whose generation is not known has none");
     }
 }

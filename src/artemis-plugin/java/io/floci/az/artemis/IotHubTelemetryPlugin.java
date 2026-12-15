@@ -20,9 +20,12 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Binds an IoT Hub broker's MQTT clients to their own topics, and stamps each telemetry message with who sent it.
+ *
+ * <p>Each telemetry message is also stamped with an id of its own ({@link #MESSAGE_ID_PROPERTY}).
  *
  * <p>Only floci-az connects to the broker, and it proves it with the secret it wrote into this plugin's
  * {@code secret} property: an MQTT session's user name is {@code {secret}:{generationId}:{device user name}}, the
@@ -52,6 +55,12 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
      * a message still queued when the device is deleted and created again keeps the generation that sent it.
      */
     public static final String GENERATION_ID_PROPERTY = "floci_iothub_generation_id";
+
+    /**
+     * floci-az's identity of a telemetry message, a random UUID stamped when the broker takes the publish. It stays
+     * with the message when the broker offers it again, so a destination can write it idempotently.
+     */
+    public static final String MESSAGE_ID_PROPERTY = "floci_iothub_message_id";
 
     /** The plugin property that holds the broker's secret. */
     public static final String SECRET_PROPERTY = "secret";
@@ -154,6 +163,7 @@ public class IotHubTelemetryPlugin implements ActiveMQServerPlugin {
         message.putStringProperty(DEVICE_ID_PROPERTY, deviceId);
         message.putStringProperty(GENERATION_ID_PROPERTY, generationOf(session.getUsername()));
         message.putStringProperty(PROPERTIES_PROPERTY, bag);
+        message.putStringProperty(MESSAGE_ID_PROPERTY, UUID.randomUUID().toString());
     }
 
     /** The size IoT Hub's limit counts: the body and the properties the topic carries. */

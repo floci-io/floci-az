@@ -5,6 +5,8 @@ import io.floci.az.services.iothub.mqtt.IotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubMqttFrontDoor;
 import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
 import io.floci.az.services.iothub.mqtt.MqttTestPackets;
+import io.floci.az.services.iothub.routing.CosmosRouteDestination;
+import io.floci.az.services.iothub.routing.IotHubRouter;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -98,6 +100,12 @@ class IotHubMqttDockerTest {
     IotHubMqttFrontDoor frontDoor;
 
     private RecordingIngress ingress;
+
+    @Inject
+    IotHubArmService arm;
+
+    @Inject
+    CosmosRouteDestination cosmosRoutes;
     private final List<MqttClient> clients = new ArrayList<>();
     private boolean hubsStarted;
     private SSLContext tls;
@@ -338,6 +346,62 @@ class IotHubMqttDockerTest {
         // The broker's receipt time, not the retry's a second later.
         assertTrue(retried.enqueuedTime().isBefore(published.plusMillis(500)),
                 retried.enqueuedTime() + " is after the publish at " + published);
+    }
+
+    @Test
+    @Order(8)
+    @DisplayName("a refused message waits on the broker while the messages after it are delivered")
+    void aRefusedMessageDoesNotHoldUpTheRest() throws Exception {
+        ingress.refuseNext.set(1);
+        MqttClient device = connect(HUB1, "d1");
+        device.publish(events("d1"), bytes("refused once"), 1, false);
+        device.publish(events("d1"), bytes("next"), 1, false);
+
+        IotHubTelemetry next = ingress.next();
+        IotHubTelemetry retried = ingress.next();
+        assertArrayEquals(bytes("next"), next.body(), "the message after the refused one does not wait for it");
+        assertArrayEquals(bytes("refused once"), retried.body());
+        // Timed between the broker's two offers of the refused message, as the ingress saw them arrive.
+        int retry = ingress.offers.indexOf(retried);
+        long heldMillis = TimeUnit.NANOSECONDS.toMillis(ingress.offeredAt.get(retry) - ingress.offeredAt.getFirst());
+        assertTrue(heldMillis >= 500, "the broker holds a refused message for its redelivery delay, not "
+                + heldMillis + " ms");
+        assertEquals(ingress.offers.getFirst().id(), retried.id(), "a message offered again keeps its id");
+        assertNotEquals(next.id(), retried.id(), "each publish has an id of its own");
+    }
+
+    @Test
+    @Order(20)
+    @DisplayName("a publish routed to a Cosmos DB endpoint is written once, even when it is offered again")
+    void aPublishRoutedToCosmosDb() throws Exception {
+        String docs = "/mqttroutes-cosmos/dbs/telemetry/colls/readings/docs";
+        given().contentType("application/json").body("{\"id\": \"telemetry\"}")
+                .post("/mqttroutes-cosmos/dbs").then().statusCode(201);
+        given().contentType("application/json")
+                .body("{\"id\": \"readings\", \"partitionKey\": {\"paths\": [\"/deviceId\"], \"kind\": \"Hash\"}}")
+                .post("/mqttroutes-cosmos/dbs/telemetry/colls").then().statusCode(201);
+        given().contentType("application/json").body("""
+                {"location": "westus2", "sku": {"name": "S1", "capacity": 1},
+                 "properties": {"routing": {
+                   "endpoints": {"cosmosDBSqlContainers": [
+                     {"name": "store", "endpointUri": "https://mqttroutes.documents.azure.com:443/",
+                      "databaseName": "telemetry", "containerName": "readings", "primaryKey": "a2V5",
+                      "partitionKeyName": "deviceId", "partitionKeyTemplate": "{deviceid}"}]},
+                   "routes": [{"name": "all", "source": "DeviceMessages", "condition": "true",
+                               "endpointNames": ["store"], "isEnabled": true}]}}}""")
+                .when().put(IotHubTestClient.hubPath(HUB1) + "?api-version=2023-06-30").then().statusCode(201);
+        ingress.forward = new IotHubRouter(arm::routing, List.of(cosmosRoutes)) {
+        };
+        ingress.refuseNextAfterForward.set(1);
+
+        connect(HUB1, "d1").publish(events("d1") + BAG, bytes("{\"t\":40}"), 1, false);
+        ingress.next();
+
+        assertEquals(2, ingress.offered.get(), "the first offer was routed, then refused");
+        List<Map<String, Object>> written = given().get(docs).then().statusCode(200).extract().path("Documents");
+        assertEquals(1, written.size(), "the message offered again replaced its document");
+        assertEquals("d1", written.getFirst().get("deviceId"));
+        assertEquals(Map.of("t", 40), written.getFirst().get("body"));
     }
 
     @Test

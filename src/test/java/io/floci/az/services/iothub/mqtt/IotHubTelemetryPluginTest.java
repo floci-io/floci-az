@@ -36,6 +36,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -160,6 +161,14 @@ class IotHubTelemetryPluginTest {
         assertEquals("638700000000000001", message.getStringProperty("floci_iothub_generation_id"),
                 "the generation of the device floci-az authenticated goes with the message");
         assertEquals("$.ct=application%2Fjson&$.ce=utf-8", message.getStringProperty("floci_iothub_properties"));
+    }
+
+    @Test
+    void eachPublishIsStampedWithAnIdOfItsOwn() throws Exception {
+        String first = send("devices.d1.messages.events.").getStringProperty("floci_iothub_message_id");
+        String second = send("devices.d1.messages.events.").getStringProperty("floci_iothub_message_id");
+        assertNotNull(first);
+        assertNotEquals(first, second);
     }
 
     @ParameterizedTest

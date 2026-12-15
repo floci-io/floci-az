@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -249,8 +250,10 @@ public class IotHubDeviceMessages {
     private static IotHubTelemetry telemetry(IotHubRef hub, Device device, byte[] body,
                                              Map<String, String> system, Map<String, String> application)
             throws Malformed {
+        // Each message of a batch gets its own id. A request answered 500 is sent again whole, and its messages then
+        // get new ids, so those routed before the failure are delivered twice, as a device's resend is.
         IotHubTelemetry message = new IotHubTelemetry(hub, device.deviceId(), device.generationId(), body, system,
-                application, Instant.now());
+                application, Instant.now(), UUID.randomUUID().toString());
         if (size(message) > MAX_MESSAGE_BYTES) {
             throw new Malformed(tooLarge());
         }

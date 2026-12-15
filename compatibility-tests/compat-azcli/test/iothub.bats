@@ -13,6 +13,7 @@ teardown_file() {
     load 'test_helper/common-setup'
 
     az iot hub delete -n "$IOTHUB_NAME" -g "$RG_NAME" -o none 2>/dev/null || true
+    az cosmosdb delete -n "$IOTHUB_COSMOS_NAME" -g "$RG_NAME" --yes -o none 2>/dev/null || true
 }
 
 setup() {
@@ -306,13 +307,36 @@ teardown() {
     assert_output --partial "DeviceNotFound"
 }
 
-# Message routing: the CLI reads the hub and writes it back whole, so this checks a routing edit keeps the rest of
-# the hub. Updates, deletes and refusals are covered by IotHubArmServiceTest, where they cost no CLI round trips.
-@test "az iot hub message-endpoint and message-route: a Cosmos DB endpoint and a route to it are stored" {
+# Sends one JSON telemetry message as the device $1 over HTTPS, the way the device SDKs' HTTP transports do.
+send_telemetry() {
+    local sas
+    sas="$(az iot hub generate-sas-token -n "$IOTHUB_NAME" -g "$RG_NAME" -d "$1" --query sas -o tsv 2>/dev/null)"
+    curl -sS -o /dev/null -w '%{http_code}' --cacert "$REQUESTS_CA_BUNDLE" -X POST \
+        "https://${IOTHUB_NAME}.azure-devices.net/devices/$1/messages/events?api-version=2020-03-13" \
+        -H "Authorization: $sas" -H "Content-Type: application/json" \
+        -H "iothub-contenttype: application/json" -H "iothub-contentencoding: utf-8" --data "$2"
+}
+
+routed_documents() {
+    curl -sS "${FLOCI_AZ_ENDPOINT}/${IOTHUB_COSMOS_NAME}-cosmos/dbs/telemetry/colls/readings/docs" | jq -c '.Documents'
+}
+
+# Message routing, end to end: a Cosmos DB account made with az cosmosdb, an endpoint that names it by the
+# documentEndpoint floci-az answers, a route, and a device's message read back as a document. The CLI reads the
+# hub and writes it back whole, so this also checks a routing edit keeps the rest of the hub. Updates, deletes and
+# refusals are covered by IotHubArmServiceTest and IotHubCosmosRoutingTest, where they cost no CLI round trips.
+@test "az iot hub message-endpoint and message-route: a device's message reaches the Cosmos DB container" {
     key_before="$(owner_key)"
+    az cosmosdb create -n "$IOTHUB_COSMOS_NAME" -g "$RG_NAME" --locations regionName="$LOCATION" -o none
+    az cosmosdb sql database create -a "$IOTHUB_COSMOS_NAME" -g "$RG_NAME" -n telemetry -o none
+    az cosmosdb sql container create -a "$IOTHUB_COSMOS_NAME" -g "$RG_NAME" -d telemetry -n readings \
+        -p /deviceId -o none
+    endpoint="$(az cosmosdb show -n "$IOTHUB_COSMOS_NAME" -g "$RG_NAME" --query documentEndpoint -o tsv)"
+
+    # The extension reads the account's connection string, whose AccountEndpoint is floci-az's documentEndpoint.
     run az iot hub message-endpoint create cosmosdb-container -n "$IOTHUB_NAME" -g "$RG_NAME" \
-        --en floci-store --db telemetry --container readings \
-        -c "AccountEndpoint=https://floci-routing.documents.azure.com:443/;AccountKey=Y29zbW9zLWtleQ==;" -o none
+        --en floci-store --endpoint-account "$IOTHUB_COSMOS_NAME" --erg "$RG_NAME" --db telemetry \
+        --container readings --pkn deviceId --pkt "{deviceid}" -o none
     assert_success
     run az iot hub message-route create -n "$IOTHUB_NAME" -g "$RG_NAME" --rn floci-hot --en floci-store \
         --source DeviceMessages --condition "\$body.temperature > 30" -o none
@@ -321,9 +345,25 @@ teardown() {
     run az_json iot hub show -n "$IOTHUB_NAME" -g "$RG_NAME"
     assert_success
     assert_equal "$(echo "$output" | jq -r '.properties.routing.endpoints.cosmosDBSqlContainers[0].primaryKey')" "****"
+    assert_equal "$(echo "$output" | jq -r '.properties.routing.endpoints.cosmosDBSqlContainers[0].endpointUri')" \
+        "$endpoint"
     assert_equal "$(echo "$output" | jq -r '.properties.routing.routes[0].condition')" "\$body.temperature > 30"
     assert_equal "$(echo "$output" | jq -r '.properties.routing.routes[0].endpointNames[0]')" "floci-store"
     assert_equal "$(owner_key)" "$key_before"
+
+    az iot hub device-identity create -n "$IOTHUB_NAME" -g "$RG_NAME" -d floci-sensor -o none
+    assert_equal "$(send_telemetry floci-sensor '{"temperature": 35}')" "204"
+    assert_equal "$(send_telemetry floci-sensor '{"temperature": 20}')" "204"
+    run routed_documents
+    assert_equal "$(echo "$output" | jq 'length')" "1"
+    assert_equal "$(echo "$output" | jq -r '.[0].deviceId')" "floci-sensor"
+    assert_equal "$(echo "$output" | jq -r '.[0].body.temperature')" "35"
+
+    run az iot hub message-route update -n "$IOTHUB_NAME" -g "$RG_NAME" --rn floci-hot --enabled false -o none
+    assert_success
+    assert_equal "$(send_telemetry floci-sensor '{"temperature": 36}')" "204"
+    run routed_documents
+    assert_equal "$(echo "$output" | jq 'length')" "1"
 }
 
 @test "az iot hub: delete removes the hub" {

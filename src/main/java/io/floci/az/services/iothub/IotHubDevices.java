@@ -89,13 +89,8 @@ public class IotHubDevices {
     /** Stores {@code device} in {@code registry}, replacing the one with its ID. */
     void put(Registry registry, Device device) {
         String key = key(registry, device.deviceId());
-        try {
-            storage.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(device), Map.of(), Instant.now(),
-                    device.etag()));
-        } catch (JacksonException e) {
-            throw new IllegalStateException("A device identity could not be written as JSON", e);
-        }
-        sessions.deviceChanged(registry.hub(), registry.incarnation(), device.deviceId(), Optional.of(device));
+        storage.put(key, stored(key, device));
+        changed(registry, device);
     }
 
     /**
@@ -109,17 +104,23 @@ public class IotHubDevices {
         Map<String, StoredObject> puts = new LinkedHashMap<>();
         for (Device device : updated) {
             String key = key(registry, device.deviceId());
-            try {
-                puts.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(device), Map.of(), Instant.now(),
-                        device.etag()));
-            } catch (JacksonException e) {
-                throw new IllegalStateException("A device identity could not be written as JSON", e);
-            }
+            puts.put(key, stored(key, device));
         }
         storage.apply(StorageBatch.of(puts, Set.of()));
-        for (Device device : updated) {
-            sessions.deviceChanged(registry.hub(), registry.incarnation(), device.deviceId(), Optional.of(device));
+        updated.forEach(device -> changed(registry, device));
+    }
+
+    private static StoredObject stored(String key, Device device) {
+        try {
+            return new StoredObject(key, MAPPER.writeValueAsBytes(device), Map.of(), Instant.now(), device.etag());
+        } catch (JacksonException e) {
+            throw new IllegalStateException("A device identity could not be written as JSON", e);
         }
+    }
+
+    /** Tells the MQTT sessions {@code device} was written: a write that revokes what authorized one ends it. */
+    private void changed(Registry registry, Device device) {
+        sessions.deviceChanged(registry.hub(), registry.incarnation(), device.deviceId(), Optional.of(device));
     }
 
     /** Removes the device {@code deviceId} of {@code registry}. */
@@ -161,9 +162,18 @@ public class IotHubDevices {
 
     /** How many devices {@code registry} holds, by status. */
     public Counts counts(Registry registry) {
-        List<Device> devices = list(registry);
+        String prefix = prefix(registry);
+        List<Device> devices = storage.scan(key -> key.startsWith(prefix)).stream()
+                .map(IotHubDevices::decode)
+                .toList();
         int enabled = (int) devices.stream().filter(Device::enabled).count();
         return new Counts(devices.size(), enabled, devices.size() - enabled);
+    }
+
+    /** How many devices {@code registry} holds, counted from the keys alone. */
+    public int size(Registry registry) {
+        String prefix = prefix(registry);
+        return (int) storage.keys().stream().filter(key -> key.startsWith(prefix)).count();
     }
 
     /**

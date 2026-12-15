@@ -49,6 +49,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The {@code Microsoft.Devices} management plane: IoT hubs and their shared access policies.
@@ -161,6 +163,21 @@ public class IotHubArmService {
     private final AzureDirectory directory;
     private final IotHubBrokerManager brokers;
     private final IotHubRouter router;
+    /**
+     * How many writes this service has made to {@link #hubs}: raised by {@link #hubsWritten()} after each, so the
+     * routing cache can tell, without the store's lock, that what it holds may be stale. Every write to the store
+     * must be followed by it.
+     */
+    private final AtomicLong hubWrites = new AtomicLong();
+    /**
+     * The router's reads of each hub incarnation's routing, made since the last hub write: the router asks for every
+     * message, and a store read decodes the whole hub under the store's lock. Replaced, not cleared, when a hub has
+     * been written since, so it holds no more than the hubs that sent since then.
+     */
+    private volatile RoutingCache routingCache = new RoutingCache(-1, new ConcurrentHashMap<>());
+
+    private record RoutingCache(long writes, Map<IotHubRef, Optional<StoredRouting>> byHub) {
+    }
 
     @Inject
     public IotHubArmService(StorageFactory storageFactory, GlobalNameRegistry names, CloudDefaults defaults,
@@ -263,12 +280,11 @@ public class IotHubArmService {
      * the az CLI. The two lists come in one page, without a {@code nextLink}.
      */
     private Object hubView(AzureRequest req, String view, IotHubResource hub) {
-        IotHubDevices.Counts counts = devices.counts(registry(req, hub));
         return switch (view) {
             case "skus" -> Map.of("value", validSkus(hub.sku()));
             case "quotametrics" -> Map.of("value",
-                    IotHubCatalog.quotaMetrics(hub.sku(), hub.capacity(), counts.total()));
-            default -> IotHubCatalog.registryStatistics(counts);
+                    IotHubCatalog.quotaMetrics(hub.sku(), hub.capacity(), devices.size(registry(req, hub))));
+            default -> IotHubCatalog.registryStatistics(devices.counts(registry(req, hub)));
         };
     }
 
@@ -421,6 +437,8 @@ public class IotHubArmService {
                 });
             } catch (Refused refusal) {
                 return refusal.response();
+            } finally {
+                hubsWritten();
             }
             // Every write: an update starts a broker that failed to start, and leaves a running one alone.
             IotHubResource stored = written.stored().value();
@@ -447,6 +465,8 @@ public class IotHubArmService {
                     .orElseGet(() -> hubNotFound(id));
         } catch (Refused refusal) {
             return refusal.response();
+        } finally {
+            hubsWritten();
         }
     }
 
@@ -469,6 +489,7 @@ public class IotHubArmService {
                     }
                 }
                 removed = hubs.delete(id);
+                hubsWritten();
                 removed.ifPresent(hub -> {
                     brokers.hubDeleted(hub.value().name());
                     router.forget(hub.value().name());
@@ -625,6 +646,8 @@ public class IotHubArmService {
             written = updated.get();
         } catch (Refused refusal) {
             return refusal.response();
+        } finally {
+            hubsWritten();
         }
         IotHubResource hub = written.value();
         ConsumerGroup group = findGroup(hub, endpoint, name).orElseThrow();
@@ -654,6 +677,8 @@ public class IotHubArmService {
             }
         } catch (Refused refusal) {
             return refusal.response();
+        } finally {
+            hubsWritten();
         }
         LOG.infov("ARM: deleted consumer group {0} on IoT hub {1}", name, id.id());
         return Response.ok().build();
@@ -725,9 +750,12 @@ public class IotHubArmService {
     public void clear() {
         synchronized (hubs) {
             hubs.clear();
+            hubsWritten();
             brokers.allHubsDeleted();
-            router.forgetAll();
         }
+        // Outside the store's lock: it waits for the deliveries under way, which read the store. A message routed from
+        // now on finds no hub.
+        router.forgetAll();
         devices.clear();
     }
 
@@ -750,6 +778,24 @@ public class IotHubArmService {
      * another of its name.
      */
     public Optional<StoredRouting> routing(IotHubRef ref) {
+        long writes = hubWrites.get();
+        RoutingCache cache = routingCache;
+        if (cache.writes() != writes) {
+            cache = new RoutingCache(writes, new ConcurrentHashMap<>());
+            routingCache = cache;
+        }
+        return cache.byHub().computeIfAbsent(ref, this::readRouting);
+    }
+
+    /**
+     * Marks the routing cache stale: called after every write to {@link #hubs}, once the write is done, so a read
+     * that began before it is cached under the old count and is not served again.
+     */
+    private void hubsWritten() {
+        hubWrites.incrementAndGet();
+    }
+
+    private Optional<StoredRouting> readRouting(IotHubRef ref) {
         Optional<CloudProfile> cloud = CloudCatalog.forName(ref.cloud());
         if (cloud.isEmpty()) {
             return Optional.empty();

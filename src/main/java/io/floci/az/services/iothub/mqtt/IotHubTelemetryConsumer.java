@@ -32,21 +32,25 @@ import java.util.Optional;
 /**
  * Reads a hub's {@code iothub.telemetry} queue over AMQP and hands each message to the {@link IotHubIngress}.
  *
- * <p>A message is accepted on the broker once the ingress has taken it, and released when the ingress throws, so
- * the broker offers it again. After a failure the consumer waits before it asks for more, so an ingress that keeps
- * failing does not spin. It reconnects when the broker drops the connection, as the Service Bus CBS responder does.
- * It never logs a payload.
+ * <p>A message is accepted on the broker once the ingress has taken it. When the ingress throws, the message is
+ * marked as a failed delivery: the broker offers it again after its {@code redelivery-delay}, and drops it after
+ * {@code max-delivery-attempts}, while the consumer goes on with the next messages. One failing message, or one
+ * failing endpoint, therefore does not hold up the hub's other messages.
+ *
+ * <p>It reconnects when the broker drops the connection, as the Service Bus CBS responder does. It never logs a
+ * payload.
  */
 public class IotHubTelemetryConsumer {
 
     private static final Logger LOG = Logger.getLogger(IotHubTelemetryConsumer.class);
     private static final long RECONNECT_BACKOFF_MS = 2_000;
-    static final int RETRY_DELAY_MS = 1_000;
     /**
-     * One message at a time: the consumer and the broker share a host, so a round trip costs little, and an ingress
-     * that fails is offered one message a second rather than a window of them as fast as they come back.
+     * How many messages the broker may send ahead of the ones the ingress has taken: they are handed over one at a
+     * time on the reactor thread, and each settled message asks for one more. The broker's backlog stays the
+     * backpressure. A refused message waits out its redelivery delay on the broker, not here, so the window keeps
+     * the hub's other messages moving.
      */
-    private static final int CREDIT = 1;
+    private static final int CREDIT = 16;
     /** The annotation Artemis stamps with the broker's receipt time when {@code enable-ingress-timestamp} is on. */
     static final Symbol INGRESS_TIME = Symbol.valueOf("x-opt-ingress-time");
 
@@ -54,6 +58,8 @@ public class IotHubTelemetryConsumer {
     static final String PROPERTIES_PROPERTY = "floci_iothub_properties";
     /** Must match {@code IotHubTelemetryPlugin.GENERATION_ID_PROPERTY}. */
     static final String GENERATION_ID_PROPERTY = "floci_iothub_generation_id";
+    /** Must match {@code IotHubTelemetryPlugin.MESSAGE_ID_PROPERTY}. */
+    static final String MESSAGE_ID_PROPERTY = "floci_iothub_message_id";
     static final String RETAIN_PROPERTY = "mqtt.message.retain";
     /** What IoT Hub adds to a message a device published with RETAIN set; it keeps no retained message. */
     static final String RETAIN_APPLICATION_PROPERTY = "mqtt-retain";
@@ -131,10 +137,6 @@ public class IotHubTelemetryConsumer {
     }
 
     /**
-     * The telemetry {@code message} carries, or empty when it names no device: only the broker's plugin stamps
-     * one, so such a message did not come from a device.
-     */
-    /**
      * The telemetry the {@code read} bytes of {@code encoded} hold, or nothing when they are not a message floci-az
      * can read: the broker's own conversion makes them, so this guards against a bug rather than a device.
      */
@@ -152,6 +154,10 @@ public class IotHubTelemetryConsumer {
         }
     }
 
+    /**
+     * The telemetry {@code message} carries, or empty when it names no device or carries no id: only the broker's
+     * plugin stamps them, so such a message did not come from a device.
+     */
     static Optional<IotHubTelemetry> telemetry(IotHubRef hub, Message message, Instant now) {
         Map<String, Object> properties = new HashMap<>();
         ApplicationProperties sent = message.getApplicationProperties();
@@ -170,8 +176,11 @@ public class IotHubTelemetryConsumer {
         }
         String generation = properties.get(GENERATION_ID_PROPERTY) instanceof String text && !text.isEmpty()
                 ? text : null;
+        if (!(properties.get(MESSAGE_ID_PROPERTY) instanceof String id) || id.isEmpty()) {
+            return Optional.empty();
+        }
         return Optional.of(new IotHubTelemetry(hub, device, generation, body(message.getBody()), decoded.system(),
-                application, enqueuedTime(message, now)));
+                application, enqueuedTime(message, now), id));
     }
 
     /**
@@ -208,6 +217,13 @@ public class IotHubTelemetryConsumer {
 
     private final class Handler extends BaseHandler {
 
+        /**
+         * How many messages the ingress has refused since it last took one. Only the first of a run is logged at
+         * WARN: with a backlog, each refused message comes back every second, and a WARN for each would flood the
+         * log. Read and written on the reactor thread only.
+         */
+        private long refusals;
+
         @Override
         public void onReactorInit(Event event) {
             Connection connection = event.getReactor().connectionToHost(host, port, this);
@@ -242,7 +258,7 @@ public class IotHubTelemetryConsumer {
             if (telemetry.isEmpty()) {
                 // Settled here rather than left to the reconnect: an unsettled message would be redelivered after
                 // it, fail the same way, and keep the consumer reconnecting.
-                LOG.warnv("IoT hub {0}: dropped a telemetry message that could not be read or names no device",
+                LOG.warnv("IoT hub {0}: dropped a telemetry message that could not be read, or names no device or id",
                         hub.name());
                 settle(delivery, receiver);
                 return;
@@ -250,21 +266,26 @@ public class IotHubTelemetryConsumer {
             try {
                 ingress.accept(telemetry.get());
             } catch (Exception e) {
-                LOG.warnv("IoT hub {0}: the ingress refused a message from device {1}, offering it again: {2}",
-                        hub.name(), telemetry.get().deviceId(), e.getMessage());
+                if (refusals++ == 0) {
+                    LOG.warnv("IoT hub {0}: the ingress refused a message from device {1}, offering it again; further"
+                            + " refusals are logged at DEBUG until a message is taken: {2}", hub.name(),
+                            telemetry.get().deviceId(), e.getMessage());
+                } else {
+                    LOG.debugv("IoT hub {0}: the ingress refused a message from device {1}, offering it again: {2}",
+                            hub.name(), telemetry.get().deviceId(), e.getMessage());
+                }
                 // A failed delivery, unlike a release, counts towards the queue's max-delivery-attempts, so a
                 // message the ingress always refuses is dropped in the end instead of holding up the hub's queue.
                 Modified failed = new Modified();
                 failed.setDeliveryFailed(true);
                 delivery.disposition(failed);
                 delivery.settle();
-                event.getReactor().schedule(RETRY_DELAY_MS, new BaseHandler() {
-                    @Override
-                    public void onTimerTask(Event timer) {
-                        receiver.flow(1);
-                    }
-                });
+                receiver.flow(1);
                 return;
+            }
+            if (refusals > 0) {
+                LOG.infov("IoT hub {0}: the ingress takes messages again, after {1} refusals", hub.name(), refusals);
+                refusals = 0;
             }
             settle(delivery, receiver);
         }
