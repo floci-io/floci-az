@@ -993,16 +993,21 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             return;
         }
         ActivityLogExport.Exported exported = export.export(event, durationMs);
+        // Azure exports apart from the operation: one destination failing neither fails it nor skips the others.
         for (MonitorResource setting : settings) {
             String storageAccountId = setting.property("storageAccountId");
             if (storageAccountId != null) {
-                storageExport.deliver(storageAccountId, exported);
+                try {
+                    storageExport.deliver(storageAccountId, exported);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Monitor: the Activity Log entry {0} was not exported to {1}", event.eventDataId(),
+                        storageAccountId);
+                }
             }
             String workspaceResourceId = setting.property("workspaceId");
             if (workspaceResourceId == null) {
                 continue;
             }
-            // Azure exports apart from the operation: one destination failing neither fails it nor skips the others.
             try {
                 ArmResourceId.parse(workspaceResourceId)
                     .filter(id -> WORKSPACE_TYPE.equalsIgnoreCase(id.typePath()))
