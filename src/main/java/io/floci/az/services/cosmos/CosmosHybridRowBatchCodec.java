@@ -36,6 +36,7 @@ final class CosmosHybridRowBatchCodec {
     private static final int RECORD_HEADER_LENGTH = 13;
     private static final int RECORD_LENGTH_OFFSET = 5;
     private static final int RECORD_CRC_OFFSET = 9;
+    private static final int PARTITION_KEY_VARIABLE_INDEX = 0;
     private static final int ID_VARIABLE_INDEX = 2;
     private static final int RESOURCE_BODY_VARIABLE_INDEX = 4;
     private static final int TYPE_INT32 = 7;
@@ -143,6 +144,11 @@ final class CosmosHybridRowBatchCodec {
 
         Map<String, Object> operation = new LinkedHashMap<>();
         operation.put("operationType", operationType);
+        if (variableColumns[PARTITION_KEY_VARIABLE_INDEX] != null) {
+            // A bulk operation's partition key, as JSON text.
+            operation.put("partitionKey",
+                    new String(variableColumns[PARTITION_KEY_VARIABLE_INDEX], StandardCharsets.UTF_8));
+        }
         if (variableColumns[ID_VARIABLE_INDEX] != null) {
             operation.put("id", new String(variableColumns[ID_VARIABLE_INDEX], StandardCharsets.UTF_8));
         }
