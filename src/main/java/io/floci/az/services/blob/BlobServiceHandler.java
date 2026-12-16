@@ -3473,12 +3473,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateEtagAndTagConditions(request, object);
+        StoredObject so = object.get();
+        Response conditionFailure = validateReadConditions(request, so);
         if (conditionFailure != null) {
             return conditionFailure;
         }
 
-        StoredObject so = object.get();
         Response keyFailure = validateCustomerProvidedKey(so,
                 request.headers().getHeaderString("x-ms-encryption-key"),
                 request.headers().getHeaderString("x-ms-encryption-key-sha256"));
@@ -4086,12 +4086,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
 
-        Response conditionFailure = validateEtagAndTagConditions(request, object);
+        StoredObject so = object.get();
+        Response conditionFailure = validateReadConditions(request, so);
         if (conditionFailure != null) {
             return conditionFailure;
         }
 
-        StoredObject so = object.get();
         Response.ResponseBuilder rb = Response.ok()
                 .header("Last-Modified", RFC1123_DATE_TIME.format(so.lastModified()))
                 .header("ETag", so.etag());
@@ -5748,13 +5748,40 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The ETags and {@code x-ms-if-tags}, without the dates: what Get Blob and Get Blob Properties evaluate today (a
-     * read answers a failed {@code If-Modified-Since} with 304, not the 412 of a write), and Data Lake Append Data,
-     * whose operation declares no conditional header.
+     * The ETags and {@code x-ms-if-tags}, without the dates, for Data Lake Append Data, whose operation declares no
+     * conditional header.
      */
     private static Response validateEtagAndTagConditions(AzureRequest request, Optional<StoredObject> object) {
         Response etagFailure = validateEtagConditions(request, object);
         return etagFailure != null ? etagFailure : validateIfTags(request, object);
+    }
+
+    /**
+     * The ETags and {@code x-ms-if-tags} on a read of an existing blob (Get Blob, Get Blob Properties, Get Blob
+     * Metadata), without the dates. Unlike a write, a read answers an {@code If-None-Match} that matches with
+     * {@code 304 Not Modified}, which is how a client revalidates what it has cached, and refuses
+     * {@code If-None-Match: *} with {@code 400 UnsatisfiableCondition}, as Azurite's read validator does. A failed
+     * {@code If-Match} is still {@code 412}.
+     */
+    private static Response validateReadConditions(AzureRequest request, StoredObject object) {
+        String ifMatch = request.headers().getHeaderString(HttpHeaders.IF_MATCH);
+        if (ifMatch != null && !etagMatches(ifMatch, object.etag())) {
+            return conditionNotMet();
+        }
+        String ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH);
+        if (ifNoneMatch != null && "*".equals(ifNoneMatch.trim())) {
+            return new AzureErrorResponse("UnsatisfiableCondition",
+                    "The request includes an unsatisfiable condition for this operation.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (ifNoneMatch != null && etagMatches(ifNoneMatch, object.etag())) {
+            return Response.notModified()
+                    .header("x-ms-error-code", "ConditionNotMet")
+                    .header("ETag", object.etag())
+                    .header("Last-Modified", RFC1123_DATE_TIME.format(object.lastModified()))
+                    .build();
+        }
+        return validateIfTags(request, Optional.of(object));
     }
 
     private static Response validateEtagConditions(AzureRequest request, Optional<StoredObject> object) {
