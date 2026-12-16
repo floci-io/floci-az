@@ -165,18 +165,19 @@ public class IotHubArmService {
     private final IotHubRouter router;
     /**
      * How many writes this service has made to {@link #hubs}: raised by {@link #hubsWritten()} after each, so the
-     * routing cache can tell, without the store's lock, that what it holds may be stale. Every write to the store
+     * hub cache can tell, without the store's lock, that what it holds may be stale. Every write to the store
      * must be followed by it.
      */
     private final AtomicLong hubWrites = new AtomicLong();
     /**
-     * The router's reads of each hub incarnation's routing, made since the last hub write: the router asks for every
-     * message, and a store read decodes the whole hub under the store's lock. Replaced, not cleared, when a hub has
-     * been written since, so it holds no more than the hubs that sent since then.
+     * The hubs read since the last hub write, for the lookups made per message or per request (routing, HTTPS
+     * telemetry and the registry, MQTT connections): a store read decodes the whole hub under the store's lock.
+     * Replaced, not cleared, when a hub has been written since, so it holds no more than the hubs read since then.
+     * Its hubs are shared: callers only read them.
      */
-    private volatile RoutingCache routingCache = new RoutingCache(-1, new ConcurrentHashMap<>());
+    private volatile HubCache hubCache = new HubCache(-1, new ConcurrentHashMap<>());
 
-    private record RoutingCache(long writes, Map<IotHubRef, Optional<StoredRouting>> byHub) {
+    private record HubCache(long writes, Map<String, Optional<IotHubResource>> byKey) {
     }
 
     @Inject
@@ -404,7 +405,7 @@ public class IotHubArmService {
                         refuseLocationChange(hub, location);
                         refuseSkuChange(hub, sku.get());
                     }, () -> refuseETagOfMissingHub(id, ifMatch));
-                    refusePartitionCount(sent, sku.get(), existing);
+                    refusePartitionCount(sent, sku.get());
                     // The id keeps the casing of the PUT that created the hub.
                     ArmResourceId stored = existing.map(hub -> ArmResourceId.parse(hub.id()).orElseThrow()).orElse(id);
                     List<AccessPolicy> policies = sentPolicies
@@ -778,33 +779,33 @@ public class IotHubArmService {
      * another of its name.
      */
     public Optional<StoredRouting> routing(IotHubRef ref) {
-        long writes = hubWrites.get();
-        RoutingCache cache = routingCache;
-        if (cache.writes() != writes) {
-            cache = new RoutingCache(writes, new ConcurrentHashMap<>());
-            routingCache = cache;
-        }
-        return cache.byHub().computeIfAbsent(ref, this::readRouting);
-    }
-
-    /**
-     * Marks the routing cache stale: called after every write to {@link #hubs}, once the write is done, so a read
-     * that began before it is cached under the old count and is not served again.
-     */
-    private void hubsWritten() {
-        hubWrites.incrementAndGet();
-    }
-
-    private Optional<StoredRouting> readRouting(IotHubRef ref) {
         Optional<CloudProfile> cloud = CloudCatalog.forName(ref.cloud());
         if (cloud.isEmpty()) {
             return Optional.empty();
         }
         return names.owner(cloud.get(), CloudSuffix.IOTHUB, ref.name())
-                .flatMap(hubs::get)
-                .map(ArmResourceStore.Stored::value)
+                .flatMap(this::cachedHub)
                 .filter(hub -> hub.incarnation() == ref.incarnation())
                 .map(hub -> new StoredRouting(hub.version(), ArmJson.cast(hub.properties().get("routing"))));
+    }
+
+    /** The stored hub {@code id} names, from {@link #hubCache}; for lookups that only read it. */
+    private Optional<IotHubResource> cachedHub(ArmResourceId id) {
+        long writes = hubWrites.get();
+        HubCache cache = hubCache;
+        if (cache.writes() != writes) {
+            cache = new HubCache(writes, new ConcurrentHashMap<>());
+            hubCache = cache;
+        }
+        return cache.byKey().computeIfAbsent(id.canonicalKey(), key -> hubs.get(id).map(ArmResourceStore.Stored::value));
+    }
+
+    /**
+     * Marks the hub cache stale: called after every write to {@link #hubs}, once the write is done, so a read
+     * that began before it is cached under the old count and is not served again.
+     */
+    private void hubsWritten() {
+        hubWrites.incrementAndGet();
     }
 
     /**
@@ -817,8 +818,7 @@ public class IotHubArmService {
         return names.owner(cloud, CloudSuffix.IOTHUB, name)
                 .filter(owner -> directory.cloudOfTenant(directory.tenantOfSubscription(owner.subscriptionId()))
                         .name().equalsIgnoreCase(cloud.name()))
-                .flatMap(hubs::get)
-                .map(ArmResourceStore.Stored::value);
+                .flatMap(this::cachedHub);
     }
 
     /**
@@ -842,8 +842,8 @@ public class IotHubArmService {
             return names.owner(cloud, CloudSuffix.IOTHUB, name)
                     .filter(owner -> directory.cloudOfTenant(directory.tenantOfSubscription(owner.subscriptionId()))
                             .name().equalsIgnoreCase(cloud.name()))
-                    .flatMap(hubs::get)
-                    .map(stored -> new IotHubRef(cloud.name(), stored.value().name(), stored.value().incarnation()));
+                    .flatMap(this::cachedHub)
+                    .map(hub -> new IotHubRef(cloud.name(), hub.name(), hub.incarnation()));
         }
         return Optional.empty();
     }
@@ -1072,7 +1072,7 @@ public class IotHubArmService {
             return Optional.of(iotError(400, 400089, tls + " is not a valid MinTlsVersion value."));
         }
         Map<String, Object> events = ArmJson.cast(ArmJson.cast(sent.get("eventHubEndpoints")).get(EVENTS_ENDPOINT));
-        // The partition count's range is checked under the store's lock (refusePartitionCount), against the hub.
+        // The partition count's range is checked after the checks against the stored hub (refusePartitionCount).
         Object retention = events.get("retentionTimeInDays");
         if (retention != null) {
             long maxDays = FREE_SKU.equals(sku) ? 1 : MAX_RETENTION_DAYS;
@@ -1086,26 +1086,15 @@ public class IotHubArmService {
         return Optional.empty();
     }
 
-    /**
-     * Keeps the stored hub's partition count: Azure fixes it at creation. A request that leaves it out gets the
-     * stored one rather than the default, and one that sends another is refused.
-     */
-    /**
-     * Refuses a partition count outside the SKU's range, with Azure's error. An existing hub's own count passes
-     * whatever the range: the count cannot change after creation, and a release of floci-az before the limit of
-     * {@value #MAX_PARTITIONS} stored hubs with up to 128, which a read-modify-write update sends back.
-     */
-    private static void refusePartitionCount(Map<String, Object> sent, String sku, Optional<IotHubResource> existing) {
+    /** Refuses a partition count outside the SKU's range, with Azure's error. */
+    private static void refusePartitionCount(Map<String, Object> sent, String sku) {
         Object partitions = ArmJson.cast(ArmJson.cast(sent.get("eventHubEndpoints")).get(EVENTS_ENDPOINT))
                 .get("partitionCount");
         if (partitions == null) {
             return;
         }
-        boolean storedCount = partitions instanceof Integer count
-                && existing.flatMap(IotHubArmService::storedPartitionCount).filter(count::equals).isPresent();
         int max = FREE_SKU.equals(sku) ? MIN_PARTITIONS : MAX_PARTITIONS;
-        if (!storedCount
-                && (!(partitions instanceof Integer count) || count < MIN_PARTITIONS || count > max)) {
+        if (!(partitions instanceof Integer count) || count < MIN_PARTITIONS || count > max) {
             throw new Refused(iotError(400, 400016, "Invalid PartitionCount " + partitions
                     + " - value must be between " + MIN_PARTITIONS + " and " + max + "."));
         }
@@ -1117,6 +1106,10 @@ public class IotHubArmService {
         return stored instanceof Number count ? Optional.of(count.intValue()) : Optional.empty();
     }
 
+    /**
+     * Keeps the stored hub's partition count: Azure fixes it at creation. A request that leaves it out gets the
+     * stored one rather than the default, and one that sends another is refused.
+     */
     private static void keepPartitionCount(IotHubResource hub, Map<String, Object> sent,
                                            Map<String, Object> properties) {
         Optional<Integer> stored = storedPartitionCount(hub);
@@ -1189,11 +1182,9 @@ public class IotHubArmService {
             }
             for (String field : List.of("primaryKey", "secondaryKey")) {
                 Object key = policy.get(field);
-                boolean leftOut = key == null || (key instanceof String text && text.isBlank());
-                if (!leftOut && !(key instanceof String text && IotHubKeys.valid(text))) {
-                    return Optional.of(invalid("The " + field + " of shared access policy '" + keyName + "' must be"
-                            + " base64 of " + IotHubKeys.MIN_KEY_BYTES + " to " + IotHubKeys.MAX_KEY_BYTES
-                            + " bytes."));
+                if (!IotHubKeys.leftOut(key) && !(key instanceof String text && IotHubKeys.valid(text))) {
+                    return Optional.of(invalid(IotHubKeys.invalidKey(
+                            field + " of shared access policy '" + keyName + "'")));
                 }
             }
             if (accessRights(policy.get("rights")).isEmpty()) {
@@ -1214,7 +1205,7 @@ public class IotHubArmService {
     }
 
     private String keyOrNew(Object sent) {
-        return sent instanceof String key && !key.isBlank() ? key : newKey();
+        return IotHubKeys.leftOut(sent) ? newKey() : (String) sent;
     }
 
     /** The spec's spelling of an {@code AccessRights} value, matched ignoring case and spacing. */

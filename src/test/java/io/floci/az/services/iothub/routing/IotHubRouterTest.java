@@ -309,6 +309,23 @@ class IotHubRouterTest {
     }
 
     @Test
+    void aHubCreatedAgainKeepsItsRoutesWhateverItsIncarnationNumber() throws Exception {
+        // Incarnations are random: the old hub's may be the larger number. Its routes are compiled last, as by a
+        // message read just before the delete; the new hub's routes still stay after its first message.
+        IotHubRef older = new IotHubRef(HUB.cloud(), HUB.name(), 1000);
+        IotHubRef newer = new IotHubRef(HUB.cloud(), HUB.name(), 5);
+        hubs.put(older, new StoredRouting(1, Map.of("fallbackRoute", fallback(true))));
+        router.accept(new IotHubTelemetry(older, "d0", null, new byte[0], Map.of(), Map.of(), Instant.now(), "m-d0"));
+        hubs.put(newer, new StoredRouting(1, Map.of("fallbackRoute", fallback(true))));
+        for (int i = 1; i <= 3; i++) {
+            router.accept(new IotHubTelemetry(newer, "d" + i, null, new byte[0], Map.of(), Map.of(), Instant.now(),
+                    "m-d" + i));
+        }
+        assertEquals(List.of("forget:" + HUB.name()), cosmos.forgotten,
+                "the new hub's routes are compiled once, not for every message");
+    }
+
+    @Test
     void routesReadTheGenerationOfTheDeviceThatSentTheMessage() throws Exception {
         routing(1, List.of(route("gen", "$connectionDeviceGenerationId = 'gen-d1'", "store", true)), fallback(true));
         router.accept(telemetry("d1", Map.of()));

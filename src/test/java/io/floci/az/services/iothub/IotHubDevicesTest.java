@@ -122,6 +122,12 @@ class IotHubDevicesTest {
                 + "{\"primaryKey\": \"c2hvcnQ=\", \"secondaryKey\": \"" + secondary + "\"}}}")
             .when().put("/devices/d2" + SERVICE_API).then().statusCode(400)
             .header("iothub-errorcode", equalTo("ArgumentInvalid"));
+        // A blank key is left out, as on a shared access policy: the device gets a new one.
+        owner("devhub-keys").body("{\"authentication\": {\"type\": \"sas\", \"symmetricKey\": "
+                + "{\"primaryKey\": \"  \", \"secondaryKey\": \"" + secondary + "\"}}}")
+            .when().put("/devices/d3" + SERVICE_API).then().statusCode(200)
+            .body("authentication.symmetricKey.primaryKey", matchesPattern(BASE64_32))
+            .body("authentication.symmetricKey.secondaryKey", equalTo(secondary));
     }
 
     @Test

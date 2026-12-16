@@ -418,17 +418,16 @@ public class IotHubDataPlane {
         throw refused("The authentication type '" + sent + "' is not one of " + String.join(", ", AUTH_TYPES) + ".");
     }
 
-    /** The key sent, which must be base64 of 16 to 64 bytes, or a new one. */
+    /** The key sent, which must be base64 of 16 to 64 bytes, or a new one when it is left out. */
     private String keyOrNew(Object sent, String field) {
         String key = optionalString(sent, field);
-        if (key == null || key.isEmpty()) {
+        if (IotHubKeys.leftOut(key)) {
             return IotHubKeys.newKey(random);
         }
         if (IotHubKeys.valid(key)) {
             return key;
         }
-        throw refused("The " + field + " must be base64 of " + IotHubKeys.MIN_KEY_BYTES + " to "
-                + IotHubKeys.MAX_KEY_BYTES + " bytes.");
+        throw refused(IotHubKeys.invalidKey(field));
     }
 
     /** A generation ID in the shape of Azure's: a tick count, unique to this identity. */
