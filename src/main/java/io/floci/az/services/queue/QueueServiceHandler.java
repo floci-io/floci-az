@@ -42,6 +42,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -56,6 +57,8 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             .withZone(ZoneId.of("GMT"));
 
     private static final String NS_PREFIX = "__ns__:";
+    private static final Set<String> SERVICE_COMPS = Set.of("list", "properties", "stats");
+    private static final Set<String> QUEUE_COMPS = Set.of("acl", "metadata");
     private static final StoredObject NS_SENTINEL =
             new StoredObject("", new byte[0], Map.of(), Instant.EPOCH, "");
     private static final long DEFAULT_MESSAGE_TTL_SECONDS = 604800;
@@ -114,6 +117,74 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
     }
 
+    /** Whether the request is Get Queue Service Stats ({@code GET ?restype=service&comp=stats} on the service). */
+    static boolean isGetServiceStats(String method, Map<String, String> query) {
+        return "GET".equalsIgnoreCase(method)
+                && "service".equals(query.get("restype"))
+                && "stats".equals(query.get("comp"));
+    }
+
+    /**
+     * Get Queue Service Stats exists only on the secondary endpoint of a geo-redundant account. floci-az has one
+     * endpoint, which acts as the primary, and Azure's primary answers the request this way for any credential
+     * (live probe, 2026-12-13).
+     */
+    private static Response serviceStatsOnPrimary() {
+        return invalidComp("stats");
+    }
+
+    /** Whether a service-level request names a {@code comp} other than list, properties or stats. */
+    static boolean hasUnknownServiceComp(Map<String, String> query) {
+        String comp = query.get("comp");
+        return comp != null && !SERVICE_COMPS.contains(comp);
+    }
+
+    /** Whether the queue-level request names a {@code comp} other than {@code acl} or {@code metadata}. */
+    static boolean hasUnknownQueueComp(Map<String, String> query) {
+        String comp = query.get("comp");
+        return comp != null && !QUEUE_COMPS.contains(comp);
+    }
+
+    /**
+     * A queue-level request with a {@code comp} the service does not know: Azure answers {@code 400 InvalidUri} for
+     * any credential rather than running Create Queue or another operation (live probe 2026-12-13, a PUT).
+     */
+    private static Response invalidUri() {
+        String body = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+                .start("Error")
+                .elem("Code", "InvalidUri")
+                .elem("Message", "The requested URI does not represent any resource on the server.")
+                .end("Error")
+                .build();
+        return Response.status(Response.Status.BAD_REQUEST)
+                .type(MediaType.APPLICATION_XML)
+                .header("x-ms-error-code", "InvalidUri")
+                .entity(body)
+                .build();
+    }
+
+    /**
+     * {@code 400 InvalidQueryParameterValue} naming the {@code comp}: Azure's answer at the service to an unknown
+     * {@code comp}, and to Get Queue Service Stats on the primary, for any credential (live probe 2026-12-13).
+     */
+    private static Response invalidComp(String comp) {
+        String body = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+                .start("Error")
+                .elem("Code", "InvalidQueryParameterValue")
+                .elem("Message", "Value for one of the query parameters specified in the request URI is invalid.")
+                .elem("QueryParameterName", "comp")
+                .elem("QueryParameterValue", comp)
+                .end("Error")
+                .build();
+        return Response.status(Response.Status.BAD_REQUEST)
+                .type(MediaType.APPLICATION_XML)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .entity(body)
+                .build();
+    }
+
     @Override
     public Response handle(AzureRequest request) {
         String path = request.resourcePath();
@@ -129,6 +200,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (refusal.isPresent()) {
             response = refusal.get().toXml();
+        } else if ((path.isEmpty() || path.equals("/")) && isGetServiceStats(method, query)) {
+            response = serviceStatsOnPrimary();
+        } else if ((path.isEmpty() || path.equals("/")) && hasUnknownServiceComp(query)) {
+            response = invalidComp(query.get("comp"));
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listQueues(request);
@@ -151,7 +226,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             String queueName = parts[0];
             String subPath = parts.length > 1 ? parts[1] : "";
 
-            if (subPath.isEmpty()) {
+            if (subPath.isEmpty() && hasUnknownQueueComp(query)) {
+                response = invalidUri();
+            } else if (subPath.isEmpty()) {
                 if ("acl".equals(query.get("comp"))) {
                     response = handleQueueAcl(request, queueName);
                 } else if ("PUT".equalsIgnoreCase(method) && "metadata".equals(query.get("comp"))) {
@@ -267,11 +344,27 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    private void removeQueue(String accountName, String queueName) {
+    /** Deletes every queue of an account and their messages, for an ARM delete of the storage account. */
+    public void deleteQueues(String accountName) {
+        String accountPrefix = NS_PREFIX + accountName + "/";
         synchronized (queueRecordLock) {
-            store.delete(nsKey(accountName, queueName));
+            store.keys().stream()
+                    .filter(k -> k.startsWith(accountPrefix))
+                    .map(k -> k.substring(accountPrefix.length()))
+                    .toList()
+                    .forEach(queueName -> removeQueue(accountName, queueName));
         }
-        removeMessages(accountName, queueName);
+    }
+
+    private void removeQueue(String accountName, String queueName) {
+        // Messages go before the record, so a sweep that throws leaves the record for a retry to find. Both steps
+        // hold the message lock, under which Put Message rechecks the record, so no send lands between them.
+        synchronized (queueRecordLock) {
+            synchronized (messageLock(accountName, queueName)) {
+                removeMessages(accountName, queueName);
+                store.delete(nsKey(accountName, queueName));
+            }
+        }
     }
 
     private void removeMessages(String accountName, String queueName) {
@@ -464,8 +557,15 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
             // Keys sort in send order; the counter orders messages sent in the same millisecond.
             String key = String.format("%013d-%012d-%s", System.currentTimeMillis(), SEND_SEQUENCE.incrementAndGet(), messageId);
-            store.put(objKey(request.accountName(), queueName, key),
-                    new StoredObject(key, msgReq.MessageText().getBytes(), metadata, Instant.now(), messageId));
+            // A queue deleted while the body was read has had its messages swept already; removeQueue sweeps them
+            // and drops the record under this lock, so a recheck here cannot write a message the sweep missed.
+            synchronized (messageLock(request.accountName(), queueName)) {
+                if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
+                    return queueNotFound();
+                }
+                store.put(objKey(request.accountName(), queueName, key),
+                        new StoredObject(key, msgReq.MessageText().getBytes(), metadata, Instant.now(), messageId));
+            }
 
             QueueModels.QueueMessageItem item = new QueueModels.QueueMessageItem(
                     messageId, insertionTime, expirationTime, popReceipt,

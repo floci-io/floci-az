@@ -29,7 +29,8 @@ import java.util.function.Function;
  * operation runs. A request passes with an account key signature (Shared Key, Shared Key Lite, account SAS granting
  * the Queue service, the resource type and the operation's permission), a service SAS for the queue whose signature matches and whose
  * permissions cover the operation, or a Bearer token this emulator's Entra issued for storage. Queues have no public
- * access, so an anonymous request is always refused (with {@code AuthenticationFailed}, as Azurite answers it). Without the switch every request passes, as before.
+ * access, so an anonymous request is always refused, with Azure's {@code 401 NoAuthenticationInformation} and its
+ * Bearer challenge (live probe 2026-12-13). Without the switch every request passes, as before.
  */
 @ApplicationScoped
 public class QueueAccessGate {
@@ -37,30 +38,40 @@ public class QueueAccessGate {
     private static final String SHARED_KEY_MISMATCH =
             "The MAC signature found in the HTTP request is not the same as any computed signature.";
 
+    /** The permissions a queue service SAS can grant. */
+    private static final String QUEUE_SAS_PERMISSIONS = "raup";
+
+    /** The service SAS permission of an operation no service SAS reaches. */
+    private static final char NO_SERVICE_SAS = 0;
+
     /**
      * What a request does, as far as access goes: the account SAS resource type it addresses ({@code s}, {@code c}
-     * or {@code o}), the service SAS permission it needs, or {@code 0} when no service SAS reaches it, and the
-     * account SAS permissions that grant it (any one of them; none for a shape the service does not route).
+     * or {@code o}), the service SAS permission it needs, or {@link #NO_SERVICE_SAS} when no service SAS reaches it,
+     * and the account SAS permissions that grant it (any one of them; none when no account SAS reaches it: the ACL
+     * operations and the shapes the service does not route).
      */
     enum Operation {
-        LIST_QUEUES('s', (char) 0, "l"),
-        SERVICE_READ('s', (char) 0, "r"),
-        SERVICE_WRITE('s', (char) 0, "w"),
-        SERVICE_OTHER('s', (char) 0),
-        CREATE_QUEUE('c', (char) 0, "c", "w"),
-        DELETE_QUEUE('c', (char) 0, "d"),
-        SET_QUEUE_METADATA('c', (char) 0, "w"),
-        GET_QUEUE_ACL('c', (char) 0),
-        SET_QUEUE_ACL('c', (char) 0),
+        LIST_QUEUES('s', NO_SERVICE_SAS, "l"),
+        SERVICE_READ('s', NO_SERVICE_SAS, "r"),
+        SERVICE_WRITE('s', NO_SERVICE_SAS, "w"),
+        GET_SERVICE_STATS('s', NO_SERVICE_SAS, "r"),
+        SERVICE_OTHER('s', NO_SERVICE_SAS),
+        SERVICE_UNKNOWN_COMP('s', NO_SERVICE_SAS),
+        CREATE_QUEUE('c', NO_SERVICE_SAS, "c", "w"),
+        DELETE_QUEUE('c', NO_SERVICE_SAS, "d"),
+        SET_QUEUE_METADATA('c', NO_SERVICE_SAS, "w"),
+        GET_QUEUE_ACL('c', NO_SERVICE_SAS),
+        SET_QUEUE_ACL('c', NO_SERVICE_SAS),
         QUEUE_READ('c', 'r', "r"),
-        QUEUE_OTHER('c', (char) 0),
+        QUEUE_OTHER('c', NO_SERVICE_SAS),
+        QUEUE_UNKNOWN_COMP('c', NO_SERVICE_SAS),
         PEEK_MESSAGES('o', 'r', "r"),
         PUT_MESSAGE('o', 'a', "a"),
         UPDATE_MESSAGE('o', 'u', "u"),
         GET_MESSAGES('o', 'p', "p"),
         DELETE_MESSAGE('o', 'p', "p"),
-        CLEAR_MESSAGES('o', (char) 0, "d"),
-        MESSAGES_OTHER('o', (char) 0);
+        CLEAR_MESSAGES('o', NO_SERVICE_SAS, "d"),
+        MESSAGES_OTHER('o', NO_SERVICE_SAS);
 
         private final char resourceType;
         private final char permission;
@@ -81,13 +92,36 @@ public class QueueAccessGate {
             return resourceType;
         }
 
-        /** Get and Set Queue ACL, which Learn authorizes with Microsoft Entra ID or Shared Key only. */
+        /**
+         * Whether any account SAS reaches this operation. Get and Set Queue ACL do not: Learn authorizes them with
+         * Microsoft Entra ID or Shared Key only. Nor does a shape the service does not route: floci-az maps no
+         * permission to it.
+         */
+        boolean reachableByAccountSas() {
+            return accountPermissions.length > 0;
+        }
+
+        /** Get or Set Queue ACL: an account SAS that reaches the Queue service and the queue level lacks permission. */
         boolean isAcl() {
             return this == GET_QUEUE_ACL || this == SET_QUEUE_ACL;
         }
 
+        /** A {@code comp} the service does not know, which the handler answers {@code 400}. */
+        boolean isUnknownComp() {
+            return this == SERVICE_UNKNOWN_COMP || this == QUEUE_UNKNOWN_COMP;
+        }
+
+        /**
+         * An unknown {@code comp}, or Get Queue Service Stats, which the primary refuses: Azure answers both
+         * {@code 400} whatever resource types and permissions an account SAS grants, once it grants the Queue service
+         * (live probe 2026-12-13).
+         */
+        boolean answeredWhateverTheAccountSasGrants() {
+            return isUnknownComp() || this == GET_SERVICE_STATS;
+        }
+
         boolean reachableByServiceSas() {
-            return permission != 0;
+            return permission != NO_SERVICE_SAS;
         }
 
         char permission() {
@@ -118,8 +152,7 @@ public class QueueAccessGate {
         }
         AuthContext auth = request.authContext();
         if (auth == null || auth.type() == AuthType.ANONYMOUS) {
-            // Azurite answers an anonymous queue request this way, not with AuthorizationFailure.
-            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+            return Optional.of(StorageAccessRefusal.noAuthenticationInformation(StorageChallenge.header(request, config)));
         }
         if (!auth.isValid()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(auth.failureDetail()));
@@ -170,7 +203,10 @@ public class QueueAccessGate {
      * An account SAS: signed by one of the account's keys, then granting the Queue service ({@code ss}) and the
      * level the request addresses ({@code srt}), then the operation's permission ({@code sp}) as Azure's account SAS
      * table lists it. The ACL operations are not in that table: Learn's Get and Set Queue ACL pages authorize them with
-     * Microsoft Entra ID or Shared Key only, so an account SAS gets {@code AuthorizationFailure} there, as in Azurite.
+     * Microsoft Entra ID or Shared Key only, and Azure answers an account SAS there, whatever it grants, with
+     * {@code AuthorizationPermissionMismatch} (live probe 2026-12-13). An unknown {@code comp} and Get Queue Service
+     * Stats need only the Queue service and go on to the handler's {@code 400}. Any other shape the service does not
+     * route gets {@code AuthorizationFailure}.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
@@ -182,6 +218,12 @@ public class QueueAccessGate {
             return unsigned;
         }
         if (operation.isAcl()) {
+            return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(), any -> false);
+        }
+        if (operation.answeredWhateverTheAccountSasGrants()) {
+            return StorageAccessRefusal.accountServiceRefusal(token, 'q');
+        }
+        if (!operation.reachableByAccountSas()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
         return StorageAccessRefusal.accountScopeRefusal(token, 'q', operation.resourceType(),
@@ -191,12 +233,22 @@ public class QueueAccessGate {
     /**
      * A service SAS names one queue and reaches only its properties and messages. Its signature covers the fields
      * as the SAS carries them; the time window and permissions come from the SAS merged with the stored access
-     * policy its {@code si} names.
+     * policy its {@code si} names. A permission letter a queue SAS does not take ({@code raup} are the only ones), and
+     * a SAS presented at the service, whose resource it cannot be signed for, fail authentication (live probe
+     * 2026-12-13).
      */
     private Optional<StorageAccessRefusal> serviceSasRefusal(
             AzureRequest request, StorageSasToken presented, String queue, Operation operation,
             Function<String, Optional<List<SignedIdentifiers.SignedIdentifier>>> storedPolicies) {
-        if (queue.isEmpty() || !operation.reachableByServiceSas()) {
+        if (!StorageSasAuthorization.permissionsWithin(presented.permissions(), QUEUE_SAS_PERMISSIONS)) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        if (queue.isEmpty()) {
+            return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
+        }
+        // An unknown comp on the SAS's own queue goes on to the handler's 400, whatever the SAS grants; on another
+        // queue the signature does not match (live probe 2026-12-13).
+        if (!operation.reachableByServiceSas() && !operation.isUnknownComp()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
         Optional<StorageSasToken> effective =
@@ -222,6 +274,9 @@ public class QueueAccessGate {
         if (keys.signer(request.accountName(), stringToSign, presented.signature()).isEmpty()) {
             return Optional.of(StorageAccessRefusal.authenticationFailed(
                     Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));
+        }
+        if (operation.isUnknownComp()) {
+            return Optional.empty();
         }
         if (!effective.get().hasPermission(operation.permission())) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
@@ -258,6 +313,12 @@ public class QueueAccessGate {
         if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
             return Operation.LIST_QUEUES;
         }
+        if (QueueServiceHandler.isGetServiceStats(method, query)) {
+            return Operation.GET_SERVICE_STATS;
+        }
+        if (QueueServiceHandler.hasUnknownServiceComp(query)) {
+            return Operation.SERVICE_UNKNOWN_COMP;
+        }
         if (!"service".equals(query.get("restype")) || !"properties".equals(query.get("comp"))) {
             return Operation.SERVICE_OTHER;
         }
@@ -272,6 +333,9 @@ public class QueueAccessGate {
 
     private static Operation queueOperation(String method, Map<String, String> query) {
         boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        if (QueueServiceHandler.hasUnknownQueueComp(query)) {
+            return Operation.QUEUE_UNKNOWN_COMP;
+        }
         if ("acl".equals(query.get("comp")) && read) {
             return Operation.GET_QUEUE_ACL;
         }

@@ -23,6 +23,7 @@ import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.queue.QueueServiceHandler;
+import io.floci.az.services.table.TableServiceHandler;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -131,6 +132,7 @@ public class StorageAccountArmService
     private final EmulatorConfig config;
     private final BlobServiceHandler blobHandler;
     private final QueueServiceHandler queueHandler;
+    private final TableServiceHandler tableHandler;
 
     private final CloudDefaults defaults;
     private final StorageAccountKeys keys;
@@ -138,7 +140,7 @@ public class StorageAccountArmService
     @Inject
     public StorageAccountArmService(StorageFactory storageFactory, GlobalNameRegistry names, EmulatorConfig config,
                                     BlobServiceHandler blobHandler, QueueServiceHandler queueHandler,
-                                    CloudDefaults defaults, StorageAccountKeys keys) {
+                                    TableServiceHandler tableHandler, CloudDefaults defaults, StorageAccountKeys keys) {
         this.defaults = defaults;
         this.keys = keys;
         // Typed, so the account's child documents can share the backend: accounts were only ever written under
@@ -153,6 +155,7 @@ public class StorageAccountArmService
         this.config = config;
         this.blobHandler = blobHandler;
         this.queueHandler = queueHandler;
+        this.tableHandler = tableHandler;
     }
 
     @SuppressWarnings("unchecked")
@@ -694,38 +697,29 @@ public class StorageAccountArmService
         return tags;
     }
 
-    /** {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it. */
+    /**
+     * {@code StorageAccounts_Delete}: 200 whether or not there was an account. Its policy and service go with it, and
+     * so do its containers, queues and tables with their blobs, messages and entities. Azure deletes all of it (live
+     * probe 2026-12-13: an account recreated under the same name is empty), and a container must not outlive the
+     * account and serve its stored public level to anonymous callers under a later account.
+     */
     private synchronized Response delete(ArmResourceId id) {
-        // Keys are held by account name, so only a delete that found the account in this scope drops them.
-        accounts.delete(id).ifPresent(stored -> {
+        // Keys are held by account name, so only a delete that found the account in this scope drops them. The record
+        // goes last: a sweep that throws leaves it in place, so a retried delete finds the account and sweeps again.
+        accounts.get(id).ifPresent(stored -> {
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
-            closePublicContainers(account);
+            blobHandler.deleteContainers(account);
+            queueHandler.deleteQueues(account);
+            tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
         });
+        accounts.delete(id);
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
         blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();
-    }
-
-    /**
-     * Before a deleted account's public access goes back on, the default for an account with no ARM resource: under
-     * strict storage access, a container that kept a public level while the account disallowed it becomes private.
-     * The data plane keeps a deleted account's containers, and an anonymous caller must not read through a level the
-     * account never let it use. The level is stored, so this holds after a restart too.
-     */
-    private void closePublicContainers(String account) {
-        if (!config.strictStorageAccess()) {
-            return;
-        }
-        if (blobHandler.publicAccessAllowed(account)) {
-            return;
-        }
-        for (String container : blobHandler.containerNames(account)) {
-            blobHandler.updateContainer(account, container, "", null);
-        }
     }
 
     /**

@@ -167,6 +167,18 @@ public record StorageSasToken(
     }
 
     /**
+     * Whether {@code spr} is absent or one of the two values Learn permits, {@code https} and {@code https,http}. Azure
+     * refuses any other value, {@code http} included, as {@code 403 AuthenticationFailed} (live probe 2026-12-13).
+     */
+    public boolean hasPermittedProtocol() {
+        if (protocol == null) {
+            return true;
+        }
+        String signed = protocol.trim().toLowerCase(Locale.ROOT);
+        return "https".equals(signed) || "https,http".equals(signed);
+    }
+
+    /**
      * Whether the SAS's signed protocol ({@code spr}) lets a request over {@code scheme} through: {@code https}
      * admits HTTPS only, and {@code https,http} or no value admits both. Those are the only values Learn's SAS pages
      * permit ("HTTP only isn't a permitted value"), so any other, {@code http} included, admits neither.

@@ -210,10 +210,14 @@ class BlobStrictStorageAccessTest {
     }
 
     @Test
-    void anUnknownPublicAccessValueStaysPrivate() {
-        createContainer("odd-level", "everyone");
-        putBlob("odd-level", "a.txt", "secret");
-        given().get("/" + ACCOUNT + "/odd-level/a.txt").then().statusCode(401);
+    void anUnknownPublicAccessValueIsRefusedAndCreatesNoContainer() {
+        TreeMap<String, String> ms = new TreeMap<>();
+        ms.put("x-ms-blob-public-access", "everyone");
+        signedWith(ms, "PUT", "/odd-level", Map.of("restype", "container"), null, DEV_KEY)
+                .put("/" + ACCOUNT + "/odd-level?restype=container").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue");
+        signed("GET", "/odd-level", Map.of("restype", "container"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/odd-level?restype=container").then().statusCode(404);
     }
 
     @Test
@@ -341,7 +345,9 @@ class BlobStrictStorageAccessTest {
 
     /**
      * Learn's Get and Set Container ACL pages authorize with Microsoft Entra ID or Shared Key only, and the account
-     * SAS table has no row for them: no SAS of any kind reaches the ACL, whatever it grants.
+     * SAS table has no row for them: no SAS of any kind reaches the ACL, whatever it grants. A live probe against
+     * Azure on 2026-12-13 answered an account SAS AuthorizationPermissionMismatch and a service or user delegation
+     * SAS AuthorizationFailure.
      */
     @Test
     void noSasReachesTheContainerAcl() {
@@ -350,9 +356,11 @@ class BlobStrictStorageAccessTest {
         String key = keyMaterial.signingKeyForAccount(ACCOUNT);
 
         given().queryParams(accountSas("sco", "rwdlacup")).get(acl)
-                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
         given().queryParams(accountSas("sco", "rwdlacup")).put(acl)
-                .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().queryParams(accountSas("c", "rwdl")).put(acl)
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
         given().queryParams(containerSas("sas-acl", "racwdl")).get(acl)
                 .then().statusCode(403).header("x-ms-error-code", "AuthorizationFailure");
         given().queryParams(userDelegationSas("sas-acl", null, "racwdl", key)).put(acl)
@@ -510,20 +518,76 @@ class BlobStrictStorageAccessTest {
                 .header("x-ms-lease-action", "break").put(container).then().statusCode(202);
     }
 
+    /**
+     * The request's {@code x-ms-version}, when it sends one, decides whether Delete breaks a lease, not the SAS's
+     * {@code sv}: a live probe against Azure on 2026-12-13 on Lease Container. Lease Blob is held to the same rule.
+     */
+    @Test
+    void theRequestVersionDecidesWhetherAnAccountSasDeleteBreaksABlobLease() {
+        createContainer("acct-verbreak", null);
+        putBlob("acct-verbreak", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/acct-verbreak/a.txt?comp=lease";
+        given().queryParams(accountSas("o", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "-1").put(blob).then().statusCode(201);
+
+        given().queryParams(StorageSigning.accountSas("b", "o", "d").version("2022-11-02").query())
+                .header("x-ms-version", "2017-04-17").header("x-ms-lease-action", "break").put(blob)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(StorageSigning.accountSas("b", "o", "d").version("2017-04-17").query())
+                .header("x-ms-version", "2025-11-05").header("x-ms-lease-action", "break").put(blob)
+                .then().statusCode(202);
+    }
+
+    /** A service SAS Lease Blob break follows the request's {@code x-ms-version} the same way. */
+    @Test
+    void theRequestVersionDecidesWhetherAServiceSasDeleteBreaksABlobLease() {
+        createContainer("svc-verbreak", null);
+        putBlob("svc-verbreak", "a.txt", "secret");
+        String blob = "/" + ACCOUNT + "/svc-verbreak/a.txt?comp=lease";
+        given().queryParams(containerSas("svc-verbreak", "w")).header("x-ms-lease-action", "acquire")
+                .header("x-ms-lease-duration", "-1").put(blob).then().statusCode(201);
+
+        given().queryParams(containerSas("svc-verbreak", "d")).header("x-ms-version", "2017-04-17")
+                .header("x-ms-lease-action", "break").put(blob)
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(containerSas("svc-verbreak", "d")).header("x-ms-version", "2025-11-05")
+                .header("x-ms-lease-action", "break").put(blob).then().statusCode(202);
+    }
+
     @Test
     void anAccountSasRenameNeedsWriteAndDelete() {
         createContainer("acct-ren", null);
         putBlob("acct-ren", "old.txt", "moved");
+        String source = "/acct-ren/old.txt?" + queryString(accountSas("o", "wd"));
 
         List<String> errorCodes = given().queryParams(accountSas("o", "rwc"))
                 .header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/acct-ren/old.txt").put("/acct-ren/new.txt")
+                .header("x-ms-rename-source", source).put("/acct-ren/new.txt")
                 .then().statusCode(403).body("error.code", equalTo("AuthorizationPermissionMismatch"))
                 .extract().headers().getValues("x-ms-error-code");
         assertThat(errorCodes, contains("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("o", "wd")).header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/acct-ren/old.txt").put("/acct-ren/new.txt")
+                .header("x-ms-rename-source", source).put("/acct-ren/new.txt")
                 .then().statusCode(201);
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13: an account SAS on the destination, {@code sp=wd} or {@code sp=cd},
+     * with a bare rename source (no SAS of its own) got 403 AuthorizationPermissionMismatch, and nothing moved.
+     */
+    @Test
+    void anAccountSasRenameWithABareSourceIsRefused() {
+        createContainer("acct-bare", null);
+        putBlob("acct-bare", "old.txt", "stays");
+
+        for (String permissions : new String[] {"wd", "cd"}) {
+            given().queryParams(accountSas("o", permissions)).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                    .header("x-ms-rename-source", "/acct-bare/old.txt").put("/acct-bare/new.txt")
+                    .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        }
+        given().queryParams(accountSas("o", "r")).get("/" + ACCOUNT + "/acct-bare/old.txt").then().statusCode(200)
+                .body(equalTo("stays"));
+        given().queryParams(accountSas("o", "r")).get("/" + ACCOUNT + "/acct-bare/new.txt").then().statusCode(404);
     }
 
     @Test
@@ -690,8 +754,9 @@ class BlobStrictStorageAccessTest {
     }
 
     /**
-     * Learn's Move-AzDataLakeGen2Item renames with a container SAS of {@code rdw}: the destination needs Write, the
-     * source Read and Delete. Move ({@code m}) alone covers both sides.
+     * Learn's Move-AzDataLakeGen2Item renames with a container SAS of read, write and delete: the destination needs
+     * Write, the source Read and Delete. Move ({@code m}) alone covers both sides. The source carries the same SAS, as
+     * Azure renames only a source that carries a SAS of its own ({@link #aSasRenameWithABareSourceIsRefused}).
      */
     @Test
     void aServiceSasRenamesWithMoveOrWithReadDeleteAndWrite() {
@@ -699,21 +764,20 @@ class BlobStrictStorageAccessTest {
         putBlob("svc-ren", "old.txt", "moved");
         String host = ACCOUNT + ".dfs.core.windows.net";
 
-        given().queryParams(containerSas("svc-ren", "rcd")).header("Host", host)
-                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(containerSas("svc-ren", "cwd")).header("Host", host)
-                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(containerSas("svc-ren", "rcw")).header("Host", host)
-                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        for (String permissions : new String[] {"rcd", "cwd", "rcw"}) {
+            Map<String, String> sas = containerSas("svc-ren", permissions);
+            given().queryParams(sas).header("Host", host)
+                    .header("x-ms-rename-source", "/svc-ren/old.txt?" + queryString(sas)).put("/svc-ren/new.txt")
+                    .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        }
 
-        given().queryParams(containerSas("svc-ren", "rdw")).header("Host", host)
-                .header("x-ms-rename-source", "/svc-ren/old.txt").put("/svc-ren/new.txt")
-                .then().statusCode(201);
-        given().queryParams(containerSas("svc-ren", "m")).header("Host", host)
-                .header("x-ms-rename-source", "/svc-ren/new.txt").put("/svc-ren/newer.txt")
+        Map<String, String> readWriteDelete = containerSas("svc-ren", "rwd");
+        given().queryParams(readWriteDelete).header("Host", host)
+                .header("x-ms-rename-source", "/svc-ren/old.txt?" + queryString(readWriteDelete))
+                .put("/svc-ren/new.txt").then().statusCode(201);
+        Map<String, String> move = containerSas("svc-ren", "m");
+        given().queryParams(move).header("Host", host)
+                .header("x-ms-rename-source", "/svc-ren/new.txt?" + queryString(move)).put("/svc-ren/newer.txt")
                 .then().statusCode(201);
     }
 
@@ -724,15 +788,44 @@ class BlobStrictStorageAccessTest {
         String key = keyMaterial.signingKeyForAccount(ACCOUNT);
         String host = ACCOUNT + ".dfs.core.windows.net";
 
-        given().queryParams(userDelegationSas("ud-ren", null, "rcd", key)).header("Host", host)
-                .header("x-ms-rename-source", "/ud-ren/old.txt").put("/ud-ren/new.txt")
-                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(userDelegationSas("ud-ren", null, "rdw", key)).header("Host", host)
-                .header("x-ms-rename-source", "/ud-ren/old.txt").put("/ud-ren/new.txt")
+        Map<String, String> readCreateDelete = userDelegationSas("ud-ren", null, "rcd", key);
+        given().queryParams(readCreateDelete).header("Host", host)
+                .header("x-ms-rename-source", "/ud-ren/old.txt?" + queryString(readCreateDelete))
+                .put("/ud-ren/new.txt").then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        Map<String, String> readWriteDelete = userDelegationSas("ud-ren", null, "rwd", key);
+        given().queryParams(readWriteDelete).header("Host", host)
+                .header("x-ms-rename-source", "/ud-ren/old.txt?" + queryString(readWriteDelete))
+                .put("/ud-ren/new.txt").then().statusCode(201);
+        Map<String, String> move = userDelegationSas("ud-ren", null, "m", key);
+        given().queryParams(move).header("Host", host)
+                .header("x-ms-rename-source", "/ud-ren/new.txt?" + queryString(move)).put("/ud-ren/newer.txt")
                 .then().statusCode(201);
-        given().queryParams(userDelegationSas("ud-ren", null, "m", key)).header("Host", host)
-                .header("x-ms-rename-source", "/ud-ren/new.txt").put("/ud-ren/newer.txt")
-                .then().statusCode(201);
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13: with a bare rename source (no SAS of its own) every SAS on the
+     * destination got 403 AuthorizationPermissionMismatch, a container SAS of Move or of every permission and a blob
+     * SAS of Move among them, and nothing moved. A user delegation SAS was not probed and is held to the same rule.
+     */
+    @Test
+    void aSasRenameWithABareSourceIsRefused() {
+        createContainer("bare-ren", null);
+        putBlob("bare-ren", "old.txt", "stays");
+        String host = ACCOUNT + ".dfs.core.windows.net";
+        String key = keyMaterial.signingKeyForAccount(ACCOUNT);
+        List<Map<String, String>> destinations = List.of(containerSas("bare-ren", "m"),
+                containerSas("bare-ren", "rwd"), containerSas("bare-ren", "racwdlm"),
+                blobSas("bare-ren", "new.txt", "m"), userDelegationSas("bare-ren", null, "m", key));
+
+        for (Map<String, String> sas : destinations) {
+            given().queryParams(sas).header("Host", host).header("x-ms-rename-source", "/bare-ren/old.txt")
+                    .put("/bare-ren/new.txt")
+                    .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        }
+        signed("GET", "/bare-ren/old.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/bare-ren/old.txt")
+                .then().statusCode(200).body(equalTo("stays"));
+        signed("GET", "/bare-ren/new.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/bare-ren/new.txt")
+                .then().statusCode(404);
     }
 
     @Test
@@ -776,8 +869,10 @@ class BlobStrictStorageAccessTest {
         given().queryParams(accountSas("o", "cwd")).header("Host", host)
                 .header("x-ms-rename-source", "/acct-ren/b.txt?" + queryString(accountSas("o", "cwd")))
                 .put("/acct-ren/b2.txt").then().statusCode(201);
+        // Azure renames only a source that carries a SAS of its own (live probe, 2026-12-13).
         given().queryParams(accountSas("o", "cwd")).header("Host", host)
-                .header("x-ms-rename-source", "/acct-ren/b2.txt").put("/acct-ren/b3.txt").then().statusCode(201);
+                .header("x-ms-rename-source", "/acct-ren/b2.txt").put("/acct-ren/b3.txt")
+                .then().statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
     }
 
     @Test
@@ -847,13 +942,53 @@ class BlobStrictStorageAccessTest {
         String sas = queryString(directorySas("dot-ren", "dir", "m"));
 
         given().urlEncodingEnabled(false).header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/dot-ren/dir/old.txt")
+                .header("x-ms-rename-source", "/dot-ren/dir/old.txt?" + sas)
                 .put("/dot-ren/dir/%2E%2E/other/new.txt?" + sas)
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
         given().urlEncodingEnabled(false).header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/dot-ren/dir/old.txt")
+                .header("x-ms-rename-source", "/dot-ren/dir/old.txt?" + sas)
                 .put("/dot-ren/dir/new.txt?" + sas)
                 .then().statusCode(201);
+    }
+
+    /**
+     * Behind a {@code %2F}-encoded slash a {@code ..} is not resolved by the HTTP layer, only once the path is
+     * decoded. The gate checks the blob the handler acts on, so the directory SAS is checked against {@code other/f}.
+     */
+    @Test
+    void aDirectorySasCannotLeaseOutsideItsDirectoryThroughEncodedSlashes() {
+        createContainer("dot-enc", null);
+        putBlob("dot-enc", "dir/f", "inside");
+        putBlob("dot-enc", "other/f", "outside");
+        String sas = queryString(directorySas("dot-enc", "dir", "w"));
+
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-enc/dir%2F..%2Fother%2Ff?comp=lease&" + sas).then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        signed("GET", "/dot-enc/other/f", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/dot-enc/other/f")
+                .then().statusCode(200).header("x-ms-lease-state", "available");
+
+        // A dot segment that stays inside the signed directory still reaches the blob it resolves to.
+        leaseWithRawUrl("/" + ACCOUNT + "/dot-enc/dir%2F.%2Ff?comp=lease&" + sas).then().statusCode(201);
+        signed("GET", "/dot-enc/dir/f", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/dot-enc/dir/f")
+                .then().statusCode(200).header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void aDirectorySasCannotRenameOutsideItsDirectoryThroughEncodedSlashes() {
+        createContainer("dot-enc-ren", null);
+        putBlob("dot-enc-ren", "dir/old.txt", "moved");
+        // The destination's parent must exist, or the rename stops at 404 whatever the gate decided.
+        putBlob("dot-enc-ren", "other/keep.txt", "parent");
+        String sas = queryString(directorySas("dot-enc-ren", "dir", "m"));
+
+        given().urlEncodingEnabled(false).header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .header("x-ms-rename-source", "/dot-enc-ren/dir/old.txt")
+                .put("/dot-enc-ren/dir%2F..%2Fother%2Fnew.txt?" + sas)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        signed("GET", "/dot-enc-ren/other/new.txt", Map.of(), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/dot-enc-ren/other/new.txt").then().statusCode(404);
+        signed("GET", "/dot-enc-ren/dir/old.txt", Map.of(), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/dot-enc-ren/dir/old.txt").then().statusCode(200);
     }
 
     @Test
@@ -979,32 +1114,41 @@ class BlobStrictStorageAccessTest {
         createContainer("old-sv", null);
         putBlob("old-sv", "old.txt", "moved");
 
-        given().queryParams(legacyContainerSas("old-sv", "m", "2019-12-12"))
+        Map<String, String> moveBeforeMove = legacyContainerSas("old-sv", "m", "2019-12-12");
+        given().queryParams(moveBeforeMove)
                 .header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/old-sv/old.txt").put("/old-sv/new.txt")
+                .header("x-ms-rename-source", "/old-sv/old.txt?" + queryString(moveBeforeMove)).put("/old-sv/new.txt")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
-        given().queryParams(legacyContainerSas("old-sv", "m", "2020-02-10"))
+        Map<String, String> move = legacyContainerSas("old-sv", "m", "2020-02-10");
+        given().queryParams(move)
                 .header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/old-sv/old.txt").put("/old-sv/new.txt")
+                .header("x-ms-rename-source", "/old-sv/old.txt?" + queryString(move)).put("/old-sv/new.txt")
                 .then().statusCode(201);
-        given().queryParams(legacyContainerSas("old-sv", "rdw", "2019-12-12"))
+        Map<String, String> readWriteDelete = legacyContainerSas("old-sv", "rwd", "2019-12-12");
+        given().queryParams(readWriteDelete)
                 .header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/old-sv/new.txt").put("/old-sv/newer.txt")
+                .header("x-ms-rename-source", "/old-sv/new.txt?" + queryString(readWriteDelete))
+                .put("/old-sv/newer.txt")
                 .then().statusCode(201);
     }
 
+    /**
+     * A rename source whose query carries no SAS is a source without one, refused as a bare source is. Azure was
+     * probed with a bare source path only; a query of other parameters is taken the same way here.
+     */
     @Test
-    void aRenameSourceWithoutASasIsCheckedWithTheRequestsSas() {
+    void aRenameSourceWhoseQueryCarriesNoSasIsRefused() {
         createContainer("nosig-ren", null);
         putBlob("nosig-ren", "old.txt", "moved");
-        putBlob("nosig-ren", "other.txt", "kept");
 
         given().queryParams(blobSas("nosig-ren", "new.txt", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .header("x-ms-rename-source", "/nosig-ren/other.txt?foo=bar").put("/nosig-ren/new.txt")
-                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+                .header("x-ms-rename-source", "/nosig-ren/old.txt?foo=bar").put("/nosig-ren/new.txt")
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(containerSas("nosig-ren", "m")).header("Host", ACCOUNT + ".dfs.core.windows.net")
                 .header("x-ms-rename-source", "/nosig-ren/old.txt?foo=bar").put("/nosig-ren/new.txt")
-                .then().statusCode(201);
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        signed("GET", "/nosig-ren/old.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/nosig-ren/old.txt")
+                .then().statusCode(200).body(equalTo("moved"));
     }
 
     @Test
@@ -1016,6 +1160,10 @@ class BlobStrictStorageAccessTest {
                 .then().statusCode(400).body(containsString("InvalidSourceUri"));
     }
 
+    /**
+     * An account that disallows public access refuses an anonymous request as a private container does: 401
+     * NoAuthenticationInformation with the challenge, on the blob and Data Lake hosts alike.
+     */
     @Test
     void anAccountThatDisallowsPublicAccessRefusesAnonymousReads() {
         createContainer("no-pub", "container");
@@ -1026,22 +1174,133 @@ class BlobStrictStorageAccessTest {
                 .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure")
-                .header("WWW-Authenticate", nullValue());
-        given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(403);
-        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+        given().get("/" + ACCOUNT + "/no-pub?restype=container&comp=list").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+        given().get("/" + ACCOUNT + "?comp=list").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
         given().header("Host", ACCOUNT + ".dfs.core.windows.net")
-                .get("/no-pub?resource=filesystem&recursive=false").then().statusCode(403);
+                .get("/no-pub?resource=filesystem&recursive=false").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
+        given().header("Host", ACCOUNT + ".dfs.core.windows.net")
+                .head("/no-pub/?action=getStatus").then().statusCode(401)
+                .header("WWW-Authenticate", CHALLENGE);
         given().header("x-ms-blob-type", "BlockBlob").body("x".getBytes())
-                .put("/" + ACCOUNT + "/no-pub/b.txt").then().statusCode(403)
-                .header("x-ms-error-code", "AuthorizationFailure");
+                .put("/" + ACCOUNT + "/no-pub/b.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
         signed("GET", "/no-pub/a.txt", Map.of(), null, DEV_KEY).get("/" + ACCOUNT + "/no-pub/a.txt")
                 .then().statusCode(200);
 
         given().contentType("application/json").body("{\"properties\":{\"allowBlobPublicAccess\":true}}")
                 .patch(ARM_ACCOUNT + ARM_API).then().statusCode(200);
         given().get("/" + ACCOUNT + "/no-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+    }
+
+    /**
+     * The case probed against Azure on 2026-12-13: a container at level {@code blob}, then the account's
+     * {@code allowBlobPublicAccess} set to false. The anonymous read got 401 NoAuthenticationInformation with the
+     * Bearer challenge, and Get Container ACL with a key still returned the stored level.
+     */
+    @Test
+    void anAnonymousBlobReadOnAnAccountThatDisallowsPublicAccessGetsTheChallengeAndKeepsTheStoredLevel() {
+        createContainer("probe-pub", "blob");
+        putBlob("probe-pub", "a.txt", "hello");
+        given().get("/" + ACCOUNT + "/probe-pub/a.txt").then().statusCode(200).body(equalTo("hello"));
+
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        given().get("/" + ACCOUNT + "/probe-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE)
+                .body(containsString("Server failed to authenticate the request. Please refer to the information in "
+                        + "the www-authenticate header."));
+        signed("GET", "/probe-pub", Map.of("restype", "container", "comp", "acl"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/probe-pub?restype=container&comp=acl").then().statusCode(200)
+                .header("x-ms-blob-public-access", "blob");
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13, on an account whose {@code allowBlobPublicAccess} is false: an empty or
+     * blank {@code x-ms-blob-public-access} got 409 PublicAccessNotPermitted on Create Container and Set Container
+     * ACL, although that value means private; {@code foo} got 400 InvalidHeaderValue on both, the value check running
+     * before the account check; and Set Container ACL without the header answered 200.
+     */
+    @Test
+    void anAccountThatDisallowsPublicAccessRefusesEveryPresentPublicAccessHeader() {
+        createContainer("hdr-private", null);
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        Map<String, String> create = Map.of("restype", "container");
+        Map<String, String> acl = Map.of("restype", "container", "comp", "acl");
+        String createPath = "/" + ACCOUNT + "/hdr-new?restype=container";
+        String aclPath = "/" + ACCOUNT + "/hdr-private?restype=container&comp=acl";
+
+        for (String value : new String[] {"", "   "}) {
+            signedWithPublicAccess(value, "PUT", "/hdr-new", create).put(createPath).then().statusCode(409)
+                    .header("x-ms-error-code", "PublicAccessNotPermitted")
+                    .body(containsString("Public access is not permitted on this storage account."));
+            signedWithPublicAccess(value, "PUT", "/hdr-private", acl).put(aclPath).then().statusCode(409)
+                    .header("x-ms-error-code", "PublicAccessNotPermitted")
+                    .body(containsString("Public access is not permitted on this storage account."));
+        }
+        signed("GET", "/hdr-new", create, null, DEV_KEY).get(createPath).then().statusCode(404);
+
+        signedWithPublicAccess("foo", "PUT", "/hdr-new", create).put(createPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue")
+                .body(containsString("<HeaderName>x-ms-blob-public-access</HeaderName>"))
+                .body(containsString("<HeaderValue>foo</HeaderValue>"));
+        signedWithPublicAccess("foo", "PUT", "/hdr-private", acl).put(aclPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue")
+                .body(containsString("<HeaderValue>foo</HeaderValue>"));
+        signed("PUT", "/hdr-private", acl, null, DEV_KEY).put(aclPath).then().statusCode(200);
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+    }
+
+    /**
+     * A live probe against Azure on 2026-12-13 of Set Container ACL's check order: on an account that disallows public
+     * access a bad header value is 400 InvalidHeaderValue, then any present header is 409 PublicAccessNotPermitted,
+     * and only then is the body read, so an empty header or {@code container} with a malformed body is the 409. On an
+     * account that allows public access the same empty header and body is 400 InvalidXmlDocument.
+     */
+    @Test
+    void setContainerAclRefusesThePublicAccessHeaderBeforeReadingTheBody() {
+        createContainer("acl-order", null);
+        Map<String, String> acl = Map.of("restype", "container", "comp", "acl");
+        String aclPath = "/" + ACCOUNT + "/acl-order?restype=container&comp=acl";
+        byte[] malformed = "<SignedIdentifiers><SignedIdentifier>".getBytes(StandardCharsets.UTF_8);
+
+        signedWith(new TreeMap<>(Map.of("x-ms-blob-public-access", "")), "PUT", "/acl-order", acl, malformed,
+                "application/xml", DEV_KEY).put(aclPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidXmlDocument");
+
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":false}}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+
+        for (String value : new String[] {"", "container"}) {
+            signedWith(new TreeMap<>(Map.of("x-ms-blob-public-access", value)), "PUT", "/acl-order", acl, malformed,
+                    "application/xml", DEV_KEY).put(aclPath).then().statusCode(409)
+                    .header("x-ms-error-code", "PublicAccessNotPermitted");
+        }
+        signedWith(new TreeMap<>(Map.of("x-ms-blob-public-access", "foo")), "PUT", "/acl-order", acl, malformed,
+                "application/xml", DEV_KEY).put(aclPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidHeaderValue");
+        signed("PUT", "/acl-order", acl, malformed, DEV_KEY).put(aclPath).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidXmlDocument");
+
+        given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
     }
 
     /**
@@ -1060,8 +1319,9 @@ class BlobStrictStorageAccessTest {
         given().get(ARM_ACCOUNT + ARM_API).then().statusCode(200)
                 .body("properties.allowBlobPublicAccess", equalTo(false));
 
-        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(403)
-                .body(containsString("AuthorizationFailure"));
+        given().get("/" + ACCOUNT + "/unset-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation")
+                .header("WWW-Authenticate", CHALLENGE);
         signedWith(new TreeMap<>(Map.of("x-ms-blob-public-access", "blob")), "PUT", "/unset-new",
                 Map.of("restype", "container"), null, DEV_KEY)
                 .put("/" + ACCOUNT + "/unset-new?restype=container").then().statusCode(409)
@@ -1082,40 +1342,44 @@ class BlobStrictStorageAccessTest {
     }
 
     /**
-     * Deleting the ARM account turns public access back on, as for any account with no ARM resource, but the data
-     * plane keeps its containers. A container that kept a public level while the account disallowed it is private
-     * after the delete, so anonymous callers still cannot read it.
+     * Deleting the ARM account deletes its containers and their blobs, as Azure deletes all of a deleted account's
+     * data, whether the account allowed public access or not. No container is left to serve its stored public level
+     * to anonymous callers once public access is allowed again.
      */
     @Test
-    void deletingAnArmAccountKeepsItsBlockedContainersPrivate() {
+    void deletingAnArmAccountDeletesItsContainers() {
         createContainer("del-pub", "blob");
         putBlob("del-pub", "a.txt", "hello");
         given().contentType("application/json").body("{\"location\":\"eastus\"}")
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
-        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(403);
+        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(401)
+                .header("x-ms-error-code", "NoAuthenticationInformation");
 
         given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        // Public access is allowed again, so the private container's refusal is the 401 one.
-        given().get("/" + ACCOUNT + "/del-pub/a.txt").then().statusCode(401)
-                .body(containsString("NoAuthenticationInformation"));
         signed("GET", "/del-pub", Map.of("restype", "container"), null, DEV_KEY)
-                .get("/" + ACCOUNT + "/del-pub?restype=container").then().statusCode(200)
-                .header("x-ms-blob-public-access", nullValue());
+                .get("/" + ACCOUNT + "/del-pub?restype=container").then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
     }
 
-    /** An account that allowed public access leaves its containers' levels as they are when it is deleted. */
+    /** An account that allowed public access loses its public containers on delete too. */
     @Test
-    void deletingAnArmAccountThatAllowedPublicAccessKeepsTheLevels() {
+    void deletingAnArmAccountThatAllowedPublicAccessDeletesItsContainers() {
         createContainer("del-open", "blob");
         putBlob("del-open", "a.txt", "hello");
         given().contentType("application/json")
                 .body("{\"location\":\"eastus\",\"properties\":{\"allowBlobPublicAccess\":true}}")
                 .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
+        given().get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(200).body(equalTo("hello"));
 
         given().delete(ARM_ACCOUNT + ARM_API).then().statusCode(200);
 
-        given().get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(200).body(equalTo("hello"));
+        signed("GET", "/del-open", Map.of("restype", "container"), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/del-open?restype=container").then().statusCode(404)
+                .header("x-ms-error-code", "ContainerNotFound");
+        createContainer("del-open", null);
+        signed("GET", "/del-open/a.txt", Map.of(), null, DEV_KEY)
+                .get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(404);
     }
 
     /** Learn's Blob Batch page: a service or user delegation SAS on a container batch needs Write. */
@@ -1325,6 +1589,24 @@ class BlobStrictStorageAccessTest {
             spec.contentType(contentType).body(body);
         }
         return spec;
+    }
+
+    /**
+     * A bodiless request carrying {@code x-ms-blob-public-access} exactly as {@code value}, signed with the dev key over
+     * its trimmed value, the form the service canonicalizes it to, so a blank value still authenticates.
+     */
+    private static RequestSpecification signedWithPublicAccess(String value, String method, String resource,
+                                                               Map<String, String> query) {
+        TreeMap<String, String> msHeaders = new TreeMap<>(Map.of("x-ms-blob-public-access", value.trim()));
+        msHeaders.put("x-ms-date", now());
+        msHeaders.put("x-ms-version", VERSION);
+        String authorization = sharedKey(method, msHeaders, resource, query, "", "", DEV_KEY);
+        return given().config(RestAssured.config().encoderConfig(
+                        EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .header("x-ms-blob-public-access", value)
+                .header("x-ms-date", msHeaders.get("x-ms-date"))
+                .header("x-ms-version", VERSION)
+                .header("Authorization", authorization);
     }
 
     /** The {@code Authorization} value for a request with these x-ms- headers, signed with {@code key}. */
