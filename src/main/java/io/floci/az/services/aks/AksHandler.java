@@ -15,6 +15,7 @@ import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudDefaults;
+import io.floci.az.core.cloud.ScopeContext;
 import io.floci.az.services.aks.AksModels.AgentPoolProfile;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
 import io.floci.az.services.managedidentity.ArmIdentities;
@@ -259,7 +260,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             if (malformedIdentity.isPresent()) {
                 return badRequest(malformedIdentity.get());
             }
-            Optional<String> malformedProperties = malformedSupportPlanOrUpgradeProfile(body.path("properties"));
+            Optional<String> malformedProperties = malformedSupportPlanOrUpgradeProfile(body.path("properties"))
+                    .or(() -> malformedLocalAccountsAadOrNodeProvisioning(body.path("properties")));
             if (malformedProperties.isPresent()) {
                 return badRequest(malformedProperties.get());
             }
@@ -356,6 +358,14 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             cluster.setSupportPlan(Objects.requireNonNullElse(nonBlankString(props.path("supportPlan")),
                     Objects.requireNonNullElse(cluster.getSupportPlan(), ManagedCluster.DEFAULT_SUPPORT_PLAN)));
             cluster.setAutoUpgradeProfile(autoUpgradeProfile);
+            // Local accounts, the Entra ID profile and node provisioning are kept like the support plan: a PUT keeps
+            // what it leaves out. Only node provisioning has a default on a new cluster (Manual, Auto node pools).
+            if (props.path("disableLocalAccounts").isBoolean()) {
+                cluster.setDisableLocalAccounts(props.path("disableLocalAccounts").asBoolean());
+            }
+            cluster.setAadProfile(updatedAadProfile(cluster.getAadProfile(), props.path("aadProfile"), req.scope()));
+            cluster.setNodeProvisioningProfile(updatedNodeProvisioningProfile(cluster.getNodeProvisioningProfile(),
+                    props.path("nodeProvisioningProfile")));
             // A PUT without a networkProfile object keeps the cluster's: most of it can't change after creation.
             // One that sends the object keeps the stored settings it leaves out, so the create-time defaults never
             // replace what the cluster has.
@@ -676,6 +686,15 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         props.put("autoUpgradeProfile", cluster.getAutoUpgradeProfile() != null
                 ? cluster.getAutoUpgradeProfile()
                 : Map.of("nodeOSUpgradeChannel", ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL));
+        if (cluster.getDisableLocalAccounts() != null) {
+            props.put("disableLocalAccounts", cluster.getDisableLocalAccounts());
+        }
+        if (cluster.getAadProfile() != null) {
+            props.put("aadProfile", cluster.getAadProfile());
+        }
+        props.put("nodeProvisioningProfile", cluster.getNodeProvisioningProfile() != null
+                ? cluster.getNodeProvisioningProfile()
+                : updatedNodeProvisioningProfile(null, MAPPER.createObjectNode()));
         props.put("nodeResourceGroup",
                 "MC_" + cluster.getResourceGroup() + "_" + cluster.getName() + "_" + cluster.getLocation());
 
@@ -1048,16 +1067,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         if (!sent.isObject() && stored != null) {
             return stored;
         }
-        Map<String, Object> profile = stored != null ? new LinkedHashMap<>(stored) : new LinkedHashMap<>();
-        if (sent.isObject()) {
-            for (Map.Entry<String, JsonNode> member : sent.properties()) {
-                if (member.getValue().isNull()) {
-                    profile.remove(member.getKey());
-                } else {
-                    profile.put(member.getKey(), MAPPER.convertValue(member.getValue(), Object.class));
-                }
-            }
-        }
+        Map<String, Object> profile = withSentMembers(stored, sent);
         profile.putIfAbsent(NODE_OS_UPGRADE_CHANNEL, ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL);
         // The legacy node-image cluster channel sets the node OS channel to NodeImage.
         if (LEGACY_NODE_IMAGE_CHANNEL.equals(profile.get(UPGRADE_CHANNEL))) {
@@ -1078,6 +1088,54 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     + "cluster upgrade channel is 'node-image': that channel keeps the node OS channel at 'NodeImage'.");
         }
         return Optional.empty();
+    }
+
+    /**
+     * The Entra ID profile to store: the members {@code sent} names over the {@code stored} profile, with the request's
+     * tenant when neither names one, as Azure uses the deployment subscription's. A PUT that sends no object keeps the
+     * stored profile, or none. The legacy {@code serverAppSecret} is not kept: Azure never returns it.
+     */
+    private static Map<String, Object> updatedAadProfile(Map<String, Object> stored, JsonNode sent,
+                                                         ScopeContext scope) {
+        if (!sent.isObject()) {
+            return stored;
+        }
+        Map<String, Object> profile = withSentMembers(stored, sent);
+        profile.remove("serverAppSecret");
+        if (!profile.containsKey("tenantID") && scope != null && scope.tenantId() != null) {
+            profile.put("tenantID", scope.tenantId());
+        }
+        return profile;
+    }
+
+    /**
+     * The node provisioning profile to store: the members {@code sent} names over the {@code stored} profile, with
+     * Azure's defaults for any neither has ({@code mode} Manual, {@code defaultNodePools} Auto). A PUT that sends no
+     * object keeps the stored profile.
+     */
+    private static Map<String, Object> updatedNodeProvisioningProfile(Map<String, Object> stored, JsonNode sent) {
+        if (!sent.isObject() && stored != null) {
+            return stored;
+        }
+        Map<String, Object> profile = withSentMembers(stored, sent);
+        profile.putIfAbsent("mode", ManagedCluster.DEFAULT_NODE_PROVISIONING_MODE);
+        profile.putIfAbsent("defaultNodePools", ManagedCluster.DEFAULT_NODE_PROVISIONING_NODE_POOLS);
+        return profile;
+    }
+
+    /** A copy of {@code stored} (empty when null) with the members {@code sent} names; a null member removes it. */
+    private static Map<String, Object> withSentMembers(Map<String, Object> stored, JsonNode sent) {
+        Map<String, Object> profile = stored != null ? new LinkedHashMap<>(stored) : new LinkedHashMap<>();
+        if (sent.isObject()) {
+            for (Map.Entry<String, JsonNode> member : sent.properties()) {
+                if (member.getValue().isNull()) {
+                    profile.remove(member.getKey());
+                } else {
+                    profile.put(member.getKey(), MAPPER.convertValue(member.getValue(), Object.class));
+                }
+            }
+        }
+        return profile;
     }
 
     /**
@@ -1143,8 +1201,73 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         return Optional.empty();
     }
 
+    /**
+     * Why the PUT's {@code disableLocalAccounts}, {@code aadProfile} or {@code nodeProvisioningProfile} is not one a
+     * client could read back: a flag that is sent but is not a boolean, a profile that is not an object, or a member of
+     * the wrong type. A missing or null value counts as left out. The node provisioning values are not checked against
+     * their enums, which the spec declares extensible.
+     */
+    private static Optional<String> malformedLocalAccountsAadOrNodeProvisioning(JsonNode props) {
+        if (!isBooleanOrAbsent(props.path("disableLocalAccounts"))) {
+            return Optional.of("The property 'properties.disableLocalAccounts' must be a boolean.");
+        }
+        Optional<String> malformedAad = malformedAadProfile(props.path("aadProfile"));
+        if (malformedAad.isPresent()) {
+            return malformedAad;
+        }
+        JsonNode profile = props.path("nodeProvisioningProfile");
+        if (profile.isMissingNode() || profile.isNull()) {
+            return Optional.empty();
+        }
+        if (!profile.isObject()) {
+            return Optional.of("The property 'properties.nodeProvisioningProfile' must be an object.");
+        }
+        for (String member : List.of("mode", "defaultNodePools")) {
+            if (!isNonBlankStringOrAbsent(profile.path(member))) {
+                return Optional.of("The property 'properties.nodeProvisioningProfile." + member
+                        + "' must be a non-empty string.");
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<String> malformedAadProfile(JsonNode profile) {
+        if (profile.isMissingNode() || profile.isNull()) {
+            return Optional.empty();
+        }
+        if (!profile.isObject()) {
+            return Optional.of("The property 'properties.aadProfile' must be an object.");
+        }
+        for (String member : List.of("managed", "enableAzureRBAC")) {
+            if (!isBooleanOrAbsent(profile.path(member))) {
+                return Optional.of("The property 'properties.aadProfile." + member + "' must be a boolean.");
+            }
+        }
+        if (!isNonBlankStringOrAbsent(profile.path("tenantID"))) {
+            return Optional.of("The property 'properties.aadProfile.tenantID' must be a non-empty string.");
+        }
+        JsonNode groups = profile.path("adminGroupObjectIDs");
+        if (groups.isMissingNode() || groups.isNull()) {
+            return Optional.empty();
+        }
+        if (!groups.isArray()) {
+            return Optional.of("The property 'properties.aadProfile.adminGroupObjectIDs' must be an array.");
+        }
+        for (JsonNode group : groups) {
+            if (nonBlankString(group) == null) {
+                return Optional.of("Each entry of 'properties.aadProfile.adminGroupObjectIDs' must be a non-empty "
+                        + "string.");
+            }
+        }
+        return Optional.empty();
+    }
+
     private static boolean isNonBlankStringOrAbsent(JsonNode value) {
         return value.isMissingNode() || value.isNull() || (value.isString() && !value.asString().isBlank());
+    }
+
+    private static boolean isBooleanOrAbsent(JsonNode value) {
+        return value.isMissingNode() || value.isNull() || value.isBoolean();
     }
 
     private static Response badRequest(String message) {
