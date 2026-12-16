@@ -85,6 +85,7 @@ floci-az:
   docker:
     docker-host: unix:///var/run/docker.sock
     endpoint-mode: auto                # auto · published: address sidecars at the Docker daemon's host + published port (remote daemons)
+    publish-loopback: false            # true: publish sidecar ports on 127.0.0.1 only (local daemons)
     log-max-size: "10m"
     log-max-file: "3"
     resource-namespace: ""            # Optional; inserted into sidecar container/volume names (floci-az-<ns>-...)
@@ -191,6 +192,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_SEARCH_VECTORIZER_ALLOW_PRIVATE_IMAGE_URLS` | `false` | Let `imageUrl` vector queries, and the redirects they follow, fetch from loopback, private and link-local addresses, which Azure cannot reach |
 | `FLOCI_AZ_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
 | `FLOCI_AZ_DOCKER_ENDPOINT_MODE` | `auto` | How sidecar containers are addressed: `auto` (container name or IP and internal port inside Docker, `localhost` and the published port otherwise) or `published` (the Docker daemon's host and the published port, for remote daemons such as docker-in-docker or kubedock) |
+| `FLOCI_AZ_DOCKER_PUBLISH_LOOPBACK` | `false` | Publish sidecar container ports on `127.0.0.1` instead of every interface, when the Docker daemon is local. Applies to containers created after it changes; on Docker Engine before 28.0, hosts on the same network segment can still reach loopback-published ports, and a routed-mode bridge network ignores the address |
 | `FLOCI_AZ_DOCKER_RESOURCE_NAMESPACE` | _(unset)_ | Namespace inserted into the name of every container and volume floci-az creates (`floci-az-<ns>-...`) and added as the `floci_namespace` label, so parallel emulator instances on one Docker host don't collide |
 
 `auth.mode` is not read by any service today. Setting it to `strict` does not turn on Shared Key
