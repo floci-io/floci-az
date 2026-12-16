@@ -74,6 +74,20 @@ class BlobContainerLeaseTest {
     }
 
     @Test
+    void containerLeasesTakeEveryGuidStringFormatAndRefuseMalformedIds() {
+        for (String proposed : BlobLeaseTest.VALID_PROPOSED_IDS) {
+            lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", proposed)
+                    .then().statusCode(201).header("x-ms-lease-id", equalTo(proposed));
+            lease(CONTAINER, "release", "x-ms-lease-id", proposed).then().statusCode(200);
+        }
+        for (String proposed : BlobLeaseTest.MALFORMED_PROPOSED_IDS) {
+            lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", proposed)
+                    .then().statusCode(400).header("x-ms-error-code", "InvalidHeaderValue");
+        }
+        given().get(PROPS).then().header("x-ms-lease-state", "available");
+    }
+
+    @Test
     void acquireOnALeasedContainerIsAConflict() {
         acquire(CONTAINER, "-1");
 

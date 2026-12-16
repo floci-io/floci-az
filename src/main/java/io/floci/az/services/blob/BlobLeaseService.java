@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Shared Blob Storage and ADLS Gen2 Path lease state, and the leases of containers (Lease Container), kept under
@@ -31,6 +32,21 @@ import java.util.function.Supplier;
 public class BlobLeaseService {
 
     private static final String CONTAINER_LEASE_PREFIX = "container-lease:";
+
+    private static final String HEX = "[0-9a-fA-F]";
+    private static final String HYPHENATED = HEX + "{8}-" + HEX + "{4}-" + HEX + "{4}-" + HEX + "{4}-" + HEX + "{12}";
+    private static final String X_BYTE = "0[xX]" + HEX + "{2}";
+    private static final String X_FORMAT = "\\{0[xX]" + HEX + "{8},0[xX]" + HEX + "{4},0[xX]" + HEX + "{4},\\{"
+            + X_BYTE + "(?:," + X_BYTE + "){7}\\}\\}";
+
+    /**
+     * The GUID string formats a proposed lease ID may take: Learn's Lease Blob and Lease Container point to .NET's
+     * {@code Guid(String)} constructor, whose five formats are 32 digits ("N", which the Functions host sends),
+     * hyphenated ("D"), braced ("B"), parenthesised ("P") and hexadecimal ("X"). Azurite accepts the same five
+     * (Azure/Azurite#2812). The ID is kept as proposed, never normalised.
+     */
+    private static final Pattern PROPOSED_LEASE_ID = Pattern.compile(
+            HEX + "{32}|" + HYPHENATED + "|\\{" + HYPHENATED + "\\}|\\(" + HYPHENATED + "\\)|" + X_FORMAT);
 
     /** The message Azure gives when a container with an active lease is deleted without its lease ID. */
     public static final String CONTAINER_LEASE_ID_MISSING =
@@ -310,12 +326,7 @@ public class BlobLeaseService {
     }
 
     private static boolean isGuid(String value) {
-        try {
-            UUID.fromString(value);
-            return true;
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        return PROPOSED_LEASE_ID.matcher(value).matches();
     }
 
     /**
