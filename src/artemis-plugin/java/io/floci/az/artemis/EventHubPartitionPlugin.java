@@ -2,6 +2,9 @@ package io.floci.az.artemis;
 
 import org.apache.activemq.artemis.api.core.Message;
 import org.apache.activemq.artemis.api.core.SimpleString;
+import org.apache.activemq.artemis.core.io.IOCallback;
+import org.apache.activemq.artemis.core.postoffice.RoutingStatus;
+import org.apache.activemq.artemis.core.server.ActiveMQServer;
 import org.apache.activemq.artemis.core.server.ServerSession;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.core.transaction.Transaction;
@@ -12,6 +15,8 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -35,6 +40,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * mapping is stable across runs and JVMs. It deliberately does not reproduce Azure's own hash:
  * that is undocumented, and client code depends on the guarantee (same key, same partition;
  * ordering within a partition) rather than on which index a key lands in.
+ *
+ * <p>A partition's events enter its queues in the order of their sequence numbers, as Event Hubs
+ * delivers them. The number is given in {@code beforeSend}, but the broker adds the event to the
+ * partition queues later: when it routes the event, or, for a durable event, once the journal has
+ * stored it. Two sends to one partition that overlap could therefore enter it in the other order,
+ * and a reader would see the sequence number go back. So a send to a partition waits for the
+ * partition's turn before it takes a number, and gives the turn back only once its event is in the
+ * partition queues. Sends to other partitions and other hubs do not wait.
  */
 public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
 
@@ -61,13 +74,33 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     private static final String PARTITIONS_SEGMENT = "/Partitions/";
     /** Plugin property: "eh1:4,eh2:2". */
     private static final String ENTITIES_PROPERTY = "entities";
+    /**
+     * How long a send waits for its partition's turn. A turn is held for one routing, and for a
+     * durable event one journal write, so a wait this long means the broker's threads are all
+     * busy. The send then takes its number out of turn: an event out of order is better than a
+     * broker that stops.
+     */
+    private static final long TURN_TIMEOUT_SECONDS = 10;
 
     private static final System.Logger LOG =
             System.getLogger(EventHubPartitionPlugin.class.getName());
 
     private final Map<String, Integer> partitionCounts = new HashMap<>();
     private final ConcurrentHashMap<String, AtomicInteger> roundRobin = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, AtomicLong> sequences = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, PartitionStream> streams = new ConcurrentHashMap<>();
+    /** The turn the send on this thread holds, from {@code beforeSend} to {@code afterSend}. */
+    private final ThreadLocal<Semaphore> turnHeld = new ThreadLocal<>();
+    private volatile ActiveMQServer server;
+
+    /**
+     * One partition's stream: the sequence number of its next event, and the turn a send holds
+     * from taking that number until its event is in the partition queues.
+     */
+    private record PartitionStream(AtomicLong nextSequence, Semaphore turn) {
+        PartitionStream() {
+            this(new AtomicLong(), new Semaphore(1, true));
+        }
+    }
 
     @Override
     public void init(Map<String, String> properties) {
@@ -87,6 +120,11 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
                         "Ignoring malformed partition count in '" + token + "'");
             }
         }
+    }
+
+    @Override
+    public void registered(ActiveMQServer registeredWith) {
+        server = registeredWith;
     }
 
     /**
@@ -120,10 +158,74 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
         // Keyed by the hub, not the address: a send pinned to {hub}/Partitions/{id} and one to
         // {hub} land in the same partition queue, so they have to draw from the same counter or
         // consumers would see the offset go backwards.
-        stampStreamPosition(message, hub, partition);
+        PartitionStream stream = streams.computeIfAbsent(hub + "#" + partition, k -> new PartitionStream());
+        takeTurn(stream.turn(), hub, partition);
+        stampStreamPosition(message, partition, stream.nextSequence().getAndIncrement());
         // An AMQP message is sent from its encoded form, so the annotations set here reach the
         // consumer only once the message is encoded again.
         message.reencode();
+    }
+
+    /**
+     * Gives the partition's turn back once the event is in the partition queues.
+     *
+     * <p>Routing does not always add the event to the queues at once. It asks the storage manager
+     * to add it once the session's pending operations are complete: at once if there are none,
+     * otherwise later, for example after the journal has stored a durable event. The storage
+     * manager runs the callbacks of a session in the order they were registered, and routing
+     * registered its callback before this one, so the turn passes on only after the event is in
+     * the queues. When the event entered the queues during routing, the callback runs at once.
+     */
+    @Override
+    public void afterSend(ServerSession session, Transaction tx, Message message, boolean direct,
+                          boolean noAutoCreateQueue, RoutingStatus result) {
+        Semaphore turn = turnHeld.get();
+        if (turn == null) {
+            return;
+        }
+        turnHeld.remove();
+        ActiveMQServer registeredWith = server;
+        if (registeredWith == null) {
+            turn.release();
+            return;
+        }
+        registeredWith.getStorageManager().afterCompleteOperations(new IOCallback() {
+            @Override
+            public void done() {
+                turn.release();
+            }
+
+            @Override
+            public void onError(int errorCode, String errorMessage) {
+                turn.release();
+            }
+        });
+    }
+
+    /** A send that failed adds nothing to the partition, so its turn passes on at once. */
+    @Override
+    public void onSendException(ServerSession session, Transaction tx, Message message, boolean direct,
+                                boolean noAutoCreateQueue, Exception e) {
+        Semaphore turn = turnHeld.get();
+        if (turn != null) {
+            turnHeld.remove();
+            turn.release();
+        }
+    }
+
+    private void takeTurn(Semaphore turn, String hub, int partition) {
+        try {
+            if (turn.tryAcquire(TURN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                turnHeld.set(turn);
+                return;
+            }
+            LOG.log(System.Logger.Level.WARNING, "Waited " + TURN_TIMEOUT_SECONDS + " s for partition "
+                    + partition + " of " + hub + "; numbering the event out of turn");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.log(System.Logger.Level.WARNING, "Interrupted while waiting for partition "
+                    + partition + " of " + hub + "; numbering the event out of turn");
+        }
     }
 
     /**
@@ -142,10 +244,7 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
      * <p>Offsets and sequence numbers are the same counter here: Artemis keeps neither, and a
      * consumer only needs them to be monotonic per partition for a resume point to mean anything.
      */
-    private void stampStreamPosition(Message message, String hub, int partition) {
-        long sequence = sequences
-                .computeIfAbsent(hub + "#" + partition, k -> new AtomicLong())
-                .getAndIncrement();
+    private static void stampStreamPosition(Message message, int partition, long sequence) {
         long enqueuedTime = System.currentTimeMillis();
 
         message.setAnnotation(SimpleString.of(PARTITION_ID_ANNOTATION), Integer.toString(partition));

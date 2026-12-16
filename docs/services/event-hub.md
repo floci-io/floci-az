@@ -74,6 +74,8 @@ producer.close();
 
 Reading an event does not remove it, as in Azure. Every receiver reads a partition from its own start position (earliest, latest, an offset, a sequence number or an enqueued time) and keeps receiving the events sent after it attached. Two receivers on the same partition and consumer group each get every event, and a new receiver can read the same events again.
 
+A receiver gets the events of a partition in the order of their sequence numbers, as in Azure, also when several producers send to the partition at the same time. Sends to one partition take turns from the moment an event gets its sequence number until it is in the partition, so they wait for each other. Sends to different partitions do not.
+
 An event stays until its hub's retention ends, measured from the time it was enqueued, and then it is gone for every receiver. Set the retention per hub in the entities, for example `eh1:4:PT10M`.
 
 Azure sets a retention in whole hours, one hour or more ([`retentionTimeInHours`](https://github.com/Azure/azure-rest-api-specs/blob/7efab4ca79331ad2ac48eb67fb944d030745918d/specification/eventhub/resource-manager/Microsoft.EventHub/Eventhub/stable/2026-01-01/openapi.json#L6531)). A retention that is not a whole number of hours, such as `PT10M`, is an emulator allowance: it lets a test watch events leave without waiting an hour.
