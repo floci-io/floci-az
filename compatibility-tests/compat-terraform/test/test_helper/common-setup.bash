@@ -54,9 +54,9 @@ arm_get() {
 }
 
 kv_get() {
-    # azurerm v3 provider sends key vault data-plane to the ARM base URL when
-    # metadata/endpoints returns 404. Read from the same path so the account
-    # namespace matches what the provider wrote.
+    # The provider writes secrets through the vault's vault.azure.net URI. The
+    # emulator also serves the data plane at the ARM base URL, for the vault
+    # when exactly one exists, so this reads what the provider wrote.
     curl -sf -H "Authorization: Bearer fake" \
         "${FLOCI_AZ_ENDPOINT}/$1?api-version=7.4"
 }
