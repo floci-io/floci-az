@@ -3,12 +3,15 @@ package io.floci.az.services.servicebus;
 import org.apache.activemq.artemis.api.core.Message;
 import org.apache.activemq.artemis.api.core.SimpleString;
 import org.apache.activemq.artemis.core.filter.impl.FilterImpl;
+import org.apache.activemq.artemis.core.persistence.StorageManager;
 import org.apache.activemq.artemis.core.postoffice.Binding;
+import org.apache.activemq.artemis.core.postoffice.PostOffice;
 import org.apache.activemq.artemis.core.postoffice.QueueBinding;
 import org.apache.activemq.artemis.core.server.ActiveMQServer;
 import org.apache.activemq.artemis.core.server.MessageReference;
 import org.apache.activemq.artemis.core.server.Queue;
 import org.apache.activemq.artemis.core.server.RoutingContext;
+import org.apache.activemq.artemis.core.server.impl.AddressInfo;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPMessage;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPStandardMessage;
@@ -219,7 +222,16 @@ class ServiceBusManagementPluginTest {
      */
     @Test
     void overlappingCancelsOfOneNumberLetOnlyOneSucceed() throws Exception {
-        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        // Plain mocks, all stubbed before the threads start: a deep stub records the stub for a call
+        // it has not seen yet on the shared mock, and Mockito stubbing is not thread safe, so two
+        // threads calling at once could give one call the answer stubbed for the other.
+        ActiveMQServer server = mock(ActiveMQServer.class);
+        PostOffice postOffice = mock(PostOffice.class);
+        StorageManager storageManager = mock(StorageManager.class);
+        when(server.getPostOffice()).thenReturn(postOffice);
+        when(server.getStorageManager()).thenReturn(storageManager);
+        SimpleString entity = SimpleString.of("orders");
+        when(postOffice.getAddressInfo(entity)).thenReturn(new AddressInfo(entity));
         MessageReference reference = scheduled(7L, 7L);
         List<MessageReference> scheduledReferences = new CopyOnWriteArrayList<>(List.of(reference));
         CountDownLatch bothArrived = new CountDownLatch(2);
@@ -232,7 +244,7 @@ class ServiceBusManagementPluginTest {
         });
         when(orders.deleteReference(7L)).thenAnswer(invocation -> scheduledReferences.remove(reference));
         List<Binding> bindings = List.of(binding(orders));
-        when(server.getPostOffice().getAllBindings()).thenAnswer(invocation -> bindings.stream());
+        when(postOffice.getAllBindings()).thenAnswer(invocation -> bindings.stream());
 
         try (URLClassLoader loader = jarLoader()) {
             ActiveMQServerPlugin plugin = (ActiveMQServerPlugin) Class.forName(
@@ -254,7 +266,7 @@ class ServiceBusManagementPluginTest {
         }
 
         ArgumentCaptor<Message> routed = ArgumentCaptor.forClass(Message.class);
-        verify(server.getPostOffice(), times(2)).route(routed.capture(), eq(false));
+        verify(postOffice, times(2)).route(routed.capture(), eq(false));
         assertEquals(List.of(200, 404), routed.getAllValues().stream()
                 .map(response -> (Integer) propertiesOnTheWire((AMQPMessage) response).get("statusCode"))
                 .sorted().toList());
