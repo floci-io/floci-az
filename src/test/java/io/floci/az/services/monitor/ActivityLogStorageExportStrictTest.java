@@ -48,7 +48,8 @@ class ActivityLogStorageExportStrictTest {
 
         String container = "/" + ACCOUNT + "/" + ActivityLogStorageExport.CONTAINER;
         given().queryParam("restype", "container").queryParam("comp", "list")
-                .when().get(container).then().statusCode(403);
+                .when().get(container).then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
         String token = tokenFor("https://storage.azure.com");
         String listing = given().auth().oauth2(token)
                 .queryParam("restype", "container").queryParam("comp", "list")

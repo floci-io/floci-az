@@ -1450,6 +1450,16 @@ public interface EmulatorConfig {
         @WithDefault("auto")
         DockerEndpointMode endpointMode();
 
+        /**
+         * Publishes every sidecar container port on {@code 127.0.0.1} instead of every interface, so a
+         * sidecar such as a Service Bus broker or SQL Server is reachable only from the Docker host.
+         * Applies only when the Docker daemon is local, like the IoT Hub broker's loopback ports; a
+         * remote daemon's loopback is not reachable from floci-az, so there ports are published as
+         * usual. Off by default, Docker's own behaviour.
+         */
+        @WithDefault("false")
+        boolean publishLoopback();
+
         /** Path to a directory containing Docker's config.json. */
         Optional<String> dockerConfigPath();
 
