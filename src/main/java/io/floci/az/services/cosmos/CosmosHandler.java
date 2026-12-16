@@ -850,9 +850,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             throw new Refusal(400, "BadRequest", e.getMessage());
         }
         String key = documentKey(account, dbId, collId, container, body);
-        boolean created = liveDoc(store.get(key), container.get("defaultTtl")).isEmpty();
-        writeDocument(account, dbId, collId, key, body, created);
-        return new DocumentWrite(body, created);
+        Optional<StoredObject> existing = liveDoc(store.get(key), container.get("defaultTtl"));
+        writeDocument(account, dbId, collId, key, body, existing);
+        return new DocumentWrite(body, existing.isEmpty());
     }
 
     /**
@@ -1118,19 +1118,26 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * Writes {@code document} as a new item at {@code key}, or over the live item there, with fresh system
-     * properties. {@code created} says which, for the change feed.
+     * Writes {@code document} as a new item at {@code key}, or over {@code existing}, the live item there, with
+     * fresh system properties; an item written over keeps its {@code _rid}, as a replace does.
      *
      * @return the item's new ETag
      * @throws Refusal 413 when the item is over {@link #MAX_ITEM_BYTES}
      */
     private String writeDocument(String account, String dbId, String collId, String key,
-                                 Map<String, Object> document, boolean created) {
+                                 Map<String, Object> document, Optional<StoredObject> existing) {
         Instant now = Instant.now();
         String etag = newEtag();
-        stampSystemProperties(document, dbId, collId, newRid(12), now, etag);
-        putDocument(account, dbId, collId, storedDocument(key, document, now, etag), created);
+        stampSystemProperties(document, dbId, collId, itemRid(existing), now, etag);
+        putDocument(account, dbId, collId, storedDocument(key, document, now, etag), existing.isEmpty());
         return etag;
+    }
+
+    /** The {@code _rid} of a write over {@code existing}: the item's own, or a new one for a new item. */
+    private String itemRid(Optional<StoredObject> existing) {
+        return existing.map(stored -> parseData(stored).get("_rid"))
+                .map(String::valueOf)
+                .orElseGet(() -> newRid(12));
     }
 
     /** Sets the system properties a create or replace gives an item. */
@@ -1254,9 +1261,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (!upsert && existing.isPresent())
             return errorResponse(409, "Conflict", "Document with id '" + id + "' already exists.");
 
-        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing.isEmpty());
+        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing);
+        // An upsert that replaced an item answers 200, as a replace does.
+        Response.Status status = existing.isPresent() ? Response.Status.OK : Response.Status.CREATED;
         // x-ms-alt-content-path = parent container path (required by the Java SDK's SessionContainer)
-        return cosmosResponse(body, Response.Status.CREATED, etag, "dbs/" + dbId + "/colls/" + collId);
+        return cosmosResponse(body, status, etag, "dbs/" + dbId + "/colls/" + collId);
     }
 
     private Response getDocument(AzureRequest req, String dbId, String collId, String docId) {
@@ -1287,9 +1296,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         Instant now  = Instant.now();
         String  etag = newEtag();
-        Map<String, Object> old = parseData(existing.get());
 
-        stampSystemProperties(body, dbId, collId, String.valueOf(old.getOrDefault("_rid", newRid(12))), now, etag);
+        stampSystemProperties(body, dbId, collId, itemRid(existing), now, etag);
         putDocument(req.accountName(), dbId, collId, storedDocument(docKey, body, now, etag), false);
         return cosmosResponse(body, Response.Status.OK, etag, "dbs/" + dbId + "/colls/" + collId);
     }
@@ -1966,7 +1974,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Instant now  = Instant.now();
         String  etag = newEtag();
 
-        stampSystemProperties(body, dbId, collId, newRid(12), now, etag);
+        stampSystemProperties(body, dbId, collId, itemRid(existing), now, etag);
         documents.put(key, storedDocument(key, body, now, etag));
         return batchResultOk(upsert && existed ? 200 : 201, etag, body);
     }
@@ -1998,12 +2006,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         body = new LinkedHashMap<>(body);
         body.put("id", docId);
-        Map<String, Object> old = parseData(found.get());
 
         Instant now  = Instant.now();
         String  etag = newEtag();
 
-        stampSystemProperties(body, dbId, collId, String.valueOf(old.getOrDefault("_rid", newRid(12))), now, etag);
+        stampSystemProperties(body, dbId, collId, itemRid(found), now, etag);
         documents.put(key, storedDocument(key, body, now, etag));
         return batchResultOk(200, etag, body);
     }

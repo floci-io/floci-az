@@ -191,15 +191,16 @@ class CosmosCompatibilityTest {
         db.createContainerIfNotExists("items", "/category");
         CosmosContainer container = db.getContainer("items");
 
-        container.upsertItem(doc("item-1", "tools", "stock", 10));
+        assertEquals(201, container.upsertItem(doc("item-1", "tools", "stock", 10)).getStatusCode());
         Map<String, Object> v1 = container
             .readItem("item-1", new PartitionKey("tools"), Map.class).getItem();
         assertEquals(10, ((Number) v1.get("stock")).intValue());
 
-        container.upsertItem(doc("item-1", "tools", "stock", 5));
+        assertEquals(200, container.upsertItem(doc("item-1", "tools", "stock", 5)).getStatusCode());
         Map<String, Object> v2 = container
             .readItem("item-1", new PartitionKey("tools"), Map.class).getItem();
         assertEquals(5, ((Number) v2.get("stock")).intValue());
+        assertEquals(v1.get("_rid"), v2.get("_rid"), "an upsert that replaces the item keeps its _rid");
 
         db.delete();
     }

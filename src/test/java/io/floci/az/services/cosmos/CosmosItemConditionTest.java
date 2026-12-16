@@ -99,7 +99,7 @@ class CosmosItemConditionTest {
                 .header("x-ms-documentdb-is-upsert", "True")
                 .header("If-Match", etag)
                 .body("{\"id\":\"one\",\"pk\":\"p\",\"value\":2}")
-                .post(DOCS).then().statusCode(201);
+                .post(DOCS).then().statusCode(200);
 
         readDocument().then().statusCode(200).body("value", is(2));
     }
