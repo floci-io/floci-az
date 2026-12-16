@@ -162,6 +162,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
 
     private final ActivityLogEndpoint activityLog;
     private final ActivityLogExport export;
+    private final ActivityLogStorageExport storageExport;
     /** Diagnostic settings by the canonical key of their scope; null until first needed, and after a write. */
     private Map<String, List<MonitorResource>> settingsByScope;
     private final Object settingsByScopeLock = new Object();
@@ -171,8 +172,10 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     public MonitorHandler(StorageFactory factory, EmulatorConfig config,
                           @ConfigProperty(name = "quarkus.http.limits.max-body-size", defaultValue = "2G")
                           MemorySize maxBodySize,
-                          CloudDefaults defaults, ActivityLogEndpoint activityLog, ActivityLogExport export) {
+                          CloudDefaults defaults, ActivityLogEndpoint activityLog, ActivityLogExport export,
+                          ActivityLogStorageExport storageExport) {
         this.export = export;
+        this.storageExport = storageExport;
         this.defaults = defaults;
         this.activityLog = activityLog;
         this.store = factory.create("monitor");
@@ -981,8 +984,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
 
     /**
      * Exports an Activity Log entry, as it is recorded, through every diagnostic setting of its subscription that takes
-     * its category: an {@code AzureActivity} row in the setting's Log Analytics workspace. Azure delivers within
-     * minutes; the emulator delivers at once.
+     * its category: an {@code AzureActivity} row in the setting's Log Analytics workspace, and a line of the hourly
+     * blob in its storage account. Azure delivers within minutes; the emulator delivers at once.
      */
     void onActivityLogEntry(@Observes ActivityLogEvent event) {
         if (!config.services().monitor().enabled()) {
@@ -999,12 +1002,21 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             return;
         }
         ActivityLogExport.Exported exported = export.export(event, durationMs);
+        // Azure exports apart from the operation: one destination failing neither fails it nor skips the others.
         for (MonitorResource setting : settings) {
+            String storageAccountId = setting.property("storageAccountId");
+            if (storageAccountId != null) {
+                try {
+                    storageExport.deliver(storageAccountId, exported);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Monitor: the Activity Log entry {0} was not exported to {1}", event.eventDataId(),
+                        storageAccountId);
+                }
+            }
             String workspaceResourceId = setting.property("workspaceId");
             if (workspaceResourceId == null) {
                 continue;
             }
-            // Azure exports apart from the operation: one destination failing neither fails it nor skips the others.
             try {
                 ArmResourceId.parse(workspaceResourceId)
                     .filter(id -> WORKSPACE_TYPE.equalsIgnoreCase(id.typePath()))
