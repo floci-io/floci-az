@@ -1284,6 +1284,35 @@ class AksHandlerTest {
     }
 
     @Test
+    @DisplayName("A null member of aadProfile or nodeProvisioningProfile removes that member and keeps the others")
+    void nullProfileMemberRemovesIt() {
+        putCluster("null-members", """
+                {"location": "eastus", "properties": {"dnsPrefix": "null-members",
+                 "aadProfile": {"managed": true, "enableAzureRBAC": true,
+                  "adminGroupObjectIDs": ["00000000-0000-0000-0000-000000000001"]},
+                 "nodeProvisioningProfile": {"mode": "Auto", "defaultNodePools": "None"}}}
+                """)
+            .then().statusCode(201);
+
+        // A removed node provisioning member falls back to Azure's default.
+        putCluster("null-members", """
+                {"location": "eastus", "properties": {"dnsPrefix": "null-members",
+                 "aadProfile": {"enableAzureRBAC": null, "adminGroupObjectIDs": null},
+                 "nodeProvisioningProfile": {"mode": null, "defaultNodePools": null}}}
+                """)
+            .then().statusCode(200);
+
+        given().when().get(BASE + "/managedClusters/null-members?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.aadProfile.managed", equalTo(true))
+            .body("properties.aadProfile.tenantID", matchesPattern(GUID))
+            .body("properties.aadProfile", not(hasKey("enableAzureRBAC")))
+            .body("properties.aadProfile", not(hasKey("adminGroupObjectIDs")))
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Manual"))
+            .body("properties.nodeProvisioningProfile.defaultNodePools", equalTo("Auto"));
+    }
+
+    @Test
     @DisplayName("A malformed local accounts flag or profile is refused and the stored values are kept")
     void malformedLocalAccountsAadOrNodeProvisioningIsRejected() {
         putCluster("bad-aad", """
