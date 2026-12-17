@@ -1,6 +1,7 @@
 package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.services.iothub.IotHubModels.Device;
+import io.floci.az.services.iothub.IotHubRef;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
@@ -42,7 +43,7 @@ public class IotHubMqttSessions {
         boolean authorizedBy(Device device) {
             return device.generationId().equals(generationId)
                     && device.enabled()
-                    && "sas".equals(device.authType())
+                    && device.usesSas()
                     && Objects.equals(primaryKey ? device.primaryKey() : device.secondaryKey(), signingKey);
         }
 
@@ -109,7 +110,7 @@ public class IotHubMqttSessions {
         endWhere(key -> key.hub().equals(name));
     }
 
-    /** Ends every session: {@code POST /_admin/reset}, or shutdown. */
+    /** Ends every session: {@code POST /_floci/state/reset}, or shutdown. */
     public void closeAll() {
         endWhere(key -> true);
     }

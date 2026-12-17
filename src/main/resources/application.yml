@@ -409,7 +409,7 @@ floci-az:
         timeout-seconds: 30   # for an embedding call or an image URL
         allow-private-image-urls: false   # true: imageUrl queries may fetch from loopback and private addresses
     iothub:
-      enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
+      enabled: true       # Microsoft.Devices: Azure IoT Hub hubs, device registry, HTTPS telemetry and routing
       mqtt:
         enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
         port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)

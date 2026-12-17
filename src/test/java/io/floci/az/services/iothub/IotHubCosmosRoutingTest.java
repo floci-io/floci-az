@@ -1,6 +1,5 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.floci.az.services.iothub.routing.IotHubRouter.StoredRouting;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;

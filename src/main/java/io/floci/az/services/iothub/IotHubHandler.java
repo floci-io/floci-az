@@ -9,7 +9,6 @@ import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.GlobalNameSource;
 import io.floci.az.core.arm.StoreIndexSource;
-import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudSuffix;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,8 +26,9 @@ import java.util.Map;
  * {@link IotHubArmService}.
  *
  * <h2>Service API</h2>
- * <p>Requests to {@code {hub}.azure-devices.net} ({@code .us} in the US Government cloud), served by {@link IotHubDataPlane}: the device identity registry so
- * far. The device endpoints (MQTT, AMQP, HTTPS) are not served yet.
+ * <p>Requests to {@code {hub}.azure-devices.net} ({@code .us} in the US Government cloud), served by {@link IotHubDataPlane}: the device identity registry
+ * and device-to-cloud telemetry over HTTPS. Devices publish over MQTT through
+ * {@link io.floci.az.services.iothub.mqtt.IotHubMqttFrontDoor} when it is enabled; AMQP is not served.
  */
 @ApplicationScoped
 public class IotHubHandler implements AzureServiceHandler, Resettable, StoreIndexSource, GlobalNameSource {
@@ -36,16 +36,6 @@ public class IotHubHandler implements AzureServiceHandler, Resettable, StoreInde
     private static final Logger LOG = Logger.getLogger(IotHubHandler.class);
 
     static final String SERVICE_TYPE = "iothub";
-
-    /**
-     * The host suffixes of every cloud whose IoT Hub suffix the catalog settles ({@code azure-devices.net},
-     * {@code azure-devices.us}), so a hub answers on the {@code hostName} its own cloud gives it. They are read from
-     * the catalog rather than spelled here.
-     */
-    private static final List<String> HOST_SUFFIXES = CloudCatalog.all().stream()
-            .flatMap(cloud -> cloud.suffix(CloudSuffix.IOTHUB).stream())
-            .distinct()
-            .toList();
 
     private final EmulatorConfig config;
     private final IotHubArmService arm;
@@ -71,7 +61,7 @@ public class IotHubHandler implements AzureServiceHandler, Resettable, StoreInde
     @Override
     public ServiceRoutes routes() {
         ServiceRoutes.Builder routes = ServiceRoutes.builder();
-        HOST_SUFFIXES.forEach(suffix -> routes.host("." + suffix));
+        IotHubHosts.SUFFIXES.forEach(routes::host);
         return routes.provider(IotHubArmSurface.NAMESPACE).build();
     }
 

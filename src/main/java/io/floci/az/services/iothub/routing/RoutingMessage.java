@@ -1,7 +1,8 @@
 package io.floci.az.services.iothub.routing;
 
 import io.floci.az.core.JacksonConfig;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubText;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -137,10 +138,8 @@ public final class RoutingMessage {
         if (type == null || encoding == null || body == null) {
             return Optional.empty();
         }
-        int parameters = type.indexOf(';');
-        String mediaType = (parameters < 0 ? type : type.substring(0, parameters)).trim();
         String charset = encoding.trim().toLowerCase(Locale.ROOT);
-        if (!BODY_CONTENT_TYPE.equalsIgnoreCase(mediaType) || !BODY_ENCODINGS.contains(charset)) {
+        if (!IotHubText.hasMediaType(type, BODY_CONTENT_TYPE) || !BODY_ENCODINGS.contains(charset)) {
             return Optional.empty();
         }
         try {
