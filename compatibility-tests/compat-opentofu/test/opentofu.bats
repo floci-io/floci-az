@@ -862,6 +862,25 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: Log Analytics solution created on the workspace with the plan Azure answers" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.OperationsManagement/solutions/ContainerInsights(floci-test-law)?api-version=2015-11-01-preview"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.name')" "ContainerInsights(floci-test-law)"
+    assert_equal "$(echo "$output" | jq -r '.plan.name')" "ContainerInsights(floci-test-law)"
+    assert_equal "$(echo "$output" | jq -r '.plan.publisher')" "Microsoft"
+    assert_equal "$(echo "$output" | jq -r '.plan.product')" "OMSGallery/ContainerInsights"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.workspaceResourceId | ascii_downcase | endswith("/providers/microsoft.operationalinsights/workspaces/floci-test-law")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+@test "OpenTofu: a plan after apply leaves the Log Analytics workspace and solution unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_log_analytics_workspace.law -target=azurerm_log_analytics_solution.containers
+    assert_success
+    assert_output --partial "No changes"
+}
+
 # Runs last: the destroy in teardown_file ignores failures, and leaves nothing to do when this passes.
 @test "OpenTofu: destroying everything removes the resource group and purges the key vault and the API Management service" {
     cd "$TOFU_DIR"
