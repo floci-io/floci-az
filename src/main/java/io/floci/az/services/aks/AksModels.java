@@ -23,6 +23,9 @@ public class AksModels {
         public static final String DEFAULT_SUPPORT_PLAN = "KubernetesOfficial";
         /** Azure's {@code properties.autoUpgradeProfile.nodeOSUpgradeChannel} for a cluster created without one. */
         public static final String DEFAULT_NODE_OS_UPGRADE_CHANNEL = "NodeImage";
+        /** Azure's {@code properties.nodeProvisioningProfile} members for a cluster created without them. */
+        public static final String DEFAULT_NODE_PROVISIONING_MODE = "Manual";
+        public static final String DEFAULT_NODE_PROVISIONING_NODE_POOLS = "Auto";
 
         /** Short unique ID used for Docker container naming: floci-az-aks-{instanceId}. */
         private String instanceId;
@@ -60,6 +63,15 @@ public class AksModels {
          * {@code null} on a cluster stored before it was kept.
          */
         private Map<String, Object> autoUpgradeProfile;
+        /** {@code properties.disableLocalAccounts}; {@code null} when no PUT sent it. */
+        private Boolean disableLocalAccounts;
+        /** {@code properties.aadProfile} as sent, the request's tenant filled in; {@code null} when no PUT sent it. */
+        private Map<String, Object> aadProfile;
+        /**
+         * {@code properties.nodeProvisioningProfile} as sent, Azure's {@code mode} and {@code defaultNodePools}
+         * defaults filled in; {@code null} on a cluster stored before it was kept.
+         */
+        private Map<String, Object> nodeProvisioningProfile;
 
         public String getInstanceId() { return instanceId; }
         public void setInstanceId(String instanceId) { this.instanceId = instanceId; }
@@ -132,6 +144,19 @@ public class AksModels {
         public Map<String, Object> getAutoUpgradeProfile() { return autoUpgradeProfile; }
         public void setAutoUpgradeProfile(Map<String, Object> autoUpgradeProfile) {
             this.autoUpgradeProfile = autoUpgradeProfile;
+        }
+
+        public Boolean getDisableLocalAccounts() { return disableLocalAccounts; }
+        public void setDisableLocalAccounts(Boolean disableLocalAccounts) {
+            this.disableLocalAccounts = disableLocalAccounts;
+        }
+
+        public Map<String, Object> getAadProfile() { return aadProfile; }
+        public void setAadProfile(Map<String, Object> aadProfile) { this.aadProfile = aadProfile; }
+
+        public Map<String, Object> getNodeProvisioningProfile() { return nodeProvisioningProfile; }
+        public void setNodeProvisioningProfile(Map<String, Object> nodeProvisioningProfile) {
+            this.nodeProvisioningProfile = nodeProvisioningProfile;
         }
 
         /** ARM resource ID for this cluster. */
