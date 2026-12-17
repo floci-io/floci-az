@@ -100,7 +100,7 @@ public class IotHubRouter implements IotHubIngress {
             routes = had;
         } else {
             // Compiled outside the map's lock: two senders may both compile one version, which is harmless, and the
-            // newer of two versions stays, whichever is put last.
+            // newer of two versions of one incarnation stays, whichever is put last.
             routes = compile(hub, stored.get());
             compiled.merge(hub.name(), routes, IotHubRouter::newer);
             if (had != null) {
@@ -134,9 +134,14 @@ public class IotHubRouter implements IotHubIngress {
         }
     }
 
+    /**
+     * Which of two compiled routes of one hub name to keep. Of two incarnations, the one just compiled: the lookup
+     * has just found it live, and incarnation numbers are random, so their order says nothing. A message of a deleted
+     * incarnation that compiles after the new one costs the new one a recompile at its next message, no more.
+     */
     private static Compiled newer(Compiled had, Compiled fresh) {
         if (had.hub().incarnation() != fresh.hub().incarnation()) {
-            return had.hub().incarnation() > fresh.hub().incarnation() ? had : fresh;
+            return fresh;
         }
         return had.version() > fresh.version() ? had : fresh;
     }
