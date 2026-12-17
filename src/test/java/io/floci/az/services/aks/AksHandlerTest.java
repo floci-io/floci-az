@@ -4,12 +4,14 @@ import io.floci.az.testing.NoDockerProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -217,6 +219,90 @@ class AksHandlerTest {
             .then().statusCode(201)
             .body("properties.agentPoolProfiles[0].osDiskSizeGB", nullValue())
             .body("properties.agentPoolProfiles[0].upgradeSettings", nullValue());
+    }
+
+    @Test
+    @DisplayName("Pool tags are returned on the cluster and the agent pool, apart from the cluster's own tags")
+    void poolTagsAreReturnedOnBothReads() {
+        putCluster("pool-tags", """
+                {"location":"eastus","tags":{"scope":"cluster"},"properties":{"dnsPrefix":"pool-tags",
+                 "agentPoolProfiles":[{"name":"system","count":1,"mode":"System","tags":{"scope":"pool"}},
+                   {"name":"plain","count":1,"mode":"User"}]}}
+                """, 201);
+
+        given()
+            .when().get(BASE + "/managedClusters/pool-tags?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("tags", equalTo(Map.of("scope", "cluster")))
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("scope", "pool")))
+            .body("properties.agentPoolProfiles[1]", not(hasKey("tags")));
+        agentPool("pool-tags", "system").body("properties.tags", equalTo(Map.of("scope", "pool")));
+        agentPool("pool-tags", "plain").body("properties", not(hasKey("tags")));
+    }
+
+    @Test
+    @DisplayName("A cluster PUT keeps the pool tags it omits or sends as null, replaces those it sends, clears on {}")
+    void clusterPutUpdatesPoolTags() {
+        String body = """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-cluster",
+                 "agentPoolProfiles":[{"name":"system","count":1,"mode":"System"%s}]}}
+                """;
+        putCluster("tags-cluster", body.formatted(",\"tags\":{\"a\":\"1\",\"b\":\"2\"}"), 201);
+
+        putCluster("tags-cluster", body.formatted(""), 200)
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("a", "1", "b", "2")));
+        putCluster("tags-cluster", body.formatted(",\"tags\":null"), 200)
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("a", "1", "b", "2")));
+        putCluster("tags-cluster", body.formatted(",\"tags\":{\"a\":\"3\"}"), 200)
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("a", "3")));
+        putCluster("tags-cluster", body.formatted(",\"tags\":{}"), 200)
+            .body("properties.agentPoolProfiles[0]", not(hasKey("tags")));
+        agentPool("tags-cluster", "system").body("properties", not(hasKey("tags")));
+    }
+
+    @Test
+    @DisplayName("An agent-pool PUT keeps the tags it omits or sends as null, replaces those it sends, clears on {}")
+    void agentPoolPutUpdatesTags() {
+        putCluster("tags-pool", """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-pool"}}
+                """, 201);
+
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":1,\"tags\":{\"a\":\"1\",\"b\":\"2\"}}}")
+            .body("properties.tags", equalTo(Map.of("a", "1", "b", "2")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2}}")
+            .body("properties.tags", equalTo(Map.of("a", "1", "b", "2")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2,\"tags\":null}}")
+            .body("properties.tags", equalTo(Map.of("a", "1", "b", "2")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2,\"tags\":{\"a\":\"3\"}}}")
+            .body("properties.tags", equalTo(Map.of("a", "3")));
+        given()
+            .when().get(BASE + "/managedClusters/tags-pool?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles.find { it.name == 'extra' }.tags", equalTo(Map.of("a", "3")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2,\"tags\":{}}}")
+            .body("properties", not(hasKey("tags")));
+    }
+
+    private static ValidatableResponse putCluster(String cluster, String body, int status) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+            .when().put(BASE + "/managedClusters/" + cluster + "?api-version=2025-07-01")
+            .then().statusCode(status);
+    }
+
+    private static ValidatableResponse putAgentPool(String cluster, String body) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+            .when().put(BASE + "/managedClusters/" + cluster + "/agentPools/extra?api-version=2025-07-01")
+            .then().statusCode(200);
+    }
+
+    private static ValidatableResponse agentPool(String cluster, String pool) {
+        return given()
+            .when().get(BASE + "/managedClusters/" + cluster + "/agentPools/" + pool + "?api-version=2025-07-01")
+            .then().statusCode(200);
     }
 
     // ── GET cluster after create ───────────────────────────────────────────────

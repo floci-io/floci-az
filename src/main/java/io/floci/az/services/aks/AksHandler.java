@@ -300,6 +300,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                     pool.setUpgradeSettings(hasValue(p, "upgradeSettings")
                             ? upgradeSettings(p.path("upgradeSettings"))
                             : previous.map(AgentPoolProfile::getUpgradeSettings).orElse(null));
+                    pool.setTags(hasValue(p, "tags")
+                            ? parseTags(p.path("tags"))
+                            : previous.map(AgentPoolProfile::getTags).orElse(null));
                     pool.setProvisioningState("Succeeded");
                     pools.add(pool);
                 }
@@ -596,6 +599,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 if (hasValue(props, "upgradeSettings")) {
                     pool.setUpgradeSettings(upgradeSettings(props.path("upgradeSettings")));
                 }
+                if (hasValue(props, "tags")) {
+                    pool.setTags(parseTags(props.path("tags")));
+                }
                 pool.setProvisioningState("Succeeded");
                 store.put(cluster);
                 return Response.ok(toAgentPoolArmResponse(sub, rg, clusterName, pool))
@@ -715,6 +721,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 if (p.getUpgradeSettings() != null) {
                     pm.put("upgradeSettings", p.getUpgradeSettings());
                 }
+                if (p.getTags() != null && !p.getTags().isEmpty()) {
+                    pm.put("tags", p.getTags());
+                }
                 poolsOut.add(pm);
             }
             props.put("agentPoolProfiles", poolsOut);
@@ -762,6 +771,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         }
         if (pool.getUpgradeSettings() != null) {
             props.put("upgradeSettings", pool.getUpgradeSettings());
+        }
+        if (pool.getTags() != null && !pool.getTags().isEmpty()) {
+            props.put("tags", pool.getTags());
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
