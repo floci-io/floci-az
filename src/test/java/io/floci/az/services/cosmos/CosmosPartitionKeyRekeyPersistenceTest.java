@@ -62,7 +62,7 @@ class CosmosPartitionKeyRekeyPersistenceTest {
                 "{\"id\":\"m2\",\"tenant\":\"t\",\"device\":\"d2\"}"));
         assertEquals(201, call(before, "POST", "dbs/db/colls/tree/docs", Map.of(),
                 "{\"id\":\"n\",\"tenant\":1,\"device\":\"d\",\"v\":1}"));
-        assertEquals(201, call(before, "POST", "dbs/db/colls/tree/docs", Map.of(),
+        assertEquals(200, call(before, "POST", "dbs/db/colls/tree/docs", Map.of(),
                 "{\"id\":\"n\",\"tenant\":1,\"device\":\"d\",\"v\":2}"), "the replace");
         StorageBackend<String, StoredObject> store = first.create("cosmos");
         Map<String, StoredObject> items = new HashMap<>();

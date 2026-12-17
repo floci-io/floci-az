@@ -19,7 +19,7 @@ Compatible with the `azure-cosmos` SDK (Java, Python, JavaScript, .NET).
   - `SELECT VALUE COUNT(1)` aggregation
   - Named parameters (`@param`), including array values in `ARRAY_CONTAINS(@values, c.field)`;
     both membership arguments may be expressions, and `NOT ARRAY_CONTAINS(...)` excludes matches
-- **System properties**: `_rid`, `_self`, `_etag`, `_ts`, `_attachments` auto-generated on every write
+- **System properties**: `_rid`, `_self`, `_etag`, `_ts`, `_attachments` set on every write; a write that replaces an item (replace, upsert, patch) keeps its `_rid`
 - **Partition keys**: an item is identified by its id and its whole partition key (every path of a hierarchical key), read from the document at the container's configured paths; the `x-ms-documentdb-partitionkey` header must agree with it
 
 Queries with `x-ms-documentdb-partitionkey` (including .NET `QueryRequestOptions.PartitionKey`)
@@ -430,7 +430,8 @@ Full [Azure Cosmos DB SQL grammar](https://learn.microsoft.com/en-us/azure/cosmo
 
 ## Upsert
 
-Set `x-ms-documentdb-is-upsert: True` on `POST /docs` to create or silently overwrite:
+Set `x-ms-documentdb-is-upsert: True` on `POST /docs` to create or silently overwrite. It answers `201` when it
+creates the item and `200` when it replaces one, which keeps its `_rid`, as a replace does:
 
 ```bash
 curl -X POST .../docs \

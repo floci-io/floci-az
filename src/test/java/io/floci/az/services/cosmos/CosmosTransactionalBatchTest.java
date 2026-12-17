@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 
 @QuarkusTest
@@ -100,6 +101,33 @@ class CosmosTransactionalBatchTest {
         read("one").then().statusCode(200)
                 .body("value", is(1))
                 .body("counter", is(2));
+    }
+
+    @Test
+    void anUpsertThatReplacesAnItemKeepsItsRid() {
+        String rid = read("one").then().statusCode(200).extract().path("_rid");
+
+        given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", PARTITION_KEY)
+                .header("x-ms-cosmos-is-batch-request", "true")
+                .body("""
+                        [
+                          {
+                            "operationType":"Upsert",
+                            "resourceBody":{"id":"one","pk":"p","value":7}
+                          },
+                          {
+                            "operationType":"Upsert",
+                            "resourceBody":{"id":"two","pk":"p","value":8}
+                          }
+                        ]""")
+                .post(DOCS)
+                .then().statusCode(200)
+                .body("statusCode", contains(200, 201));
+
+        read("one").then().statusCode(200)
+                .body("value", is(7))
+                .body("_rid", equalTo(rid));
     }
 
     private Response read(String id) {

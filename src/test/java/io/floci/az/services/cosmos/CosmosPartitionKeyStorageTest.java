@@ -188,7 +188,7 @@ class CosmosPartitionKeyStorageTest {
     @Test
     void oneNumberSpelledTwoWaysIsOneItem() {
         upsert(FLAT, "[1]", "{\"id\":\"m\",\"pk\":1,\"v\":1}").statusCode(201);
-        upsert(FLAT, "[1.0]", "{\"id\":\"m\",\"pk\":1.0,\"v\":2}").statusCode(201);
+        upsert(FLAT, "[1.0]", "{\"id\":\"m\",\"pk\":1.0,\"v\":2}").statusCode(200);
 
         given().get(FLAT).then().statusCode(200).body("_count", is(1));
         given().contentType("application/json").header("x-ms-documentdb-partitionkey", "[1.0]")
