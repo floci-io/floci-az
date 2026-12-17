@@ -299,6 +299,36 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: disk encryption set created with its identity and the key's versioned URL" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/diskEncryptionSets/floci-test-des?api-version=2022-03-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.identity.type')" "SystemAssigned"
+    assert_equal "$(echo "$output" | jq -r '.identity.principalId | test("^[0-9a-f-]{36}$")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.activeKey.keyUrl | test("/keys/floci-test-des-key/[^/]+$")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.activeKey.sourceVault.id | ascii_downcase | endswith("/providers/microsoft.keyvault/vaults/floci-test-kv")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.encryptionType')" "EncryptionAtRestWithCustomerKey"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+}
+
+@test "OpenTofu: the encrypted disk names the set, which lists it as associated" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/disks/floci-test-encrypted-disk?api-version=2023-04-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.encryption.type')" "EncryptionAtRestWithCustomerKey"
+    assert_equal "$(echo "$output" | jq -r '.properties.encryption.diskEncryptionSetId | ascii_downcase | endswith("/providers/microsoft.compute/diskencryptionsets/floci-test-des")')" "true"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/diskEncryptionSets/floci-test-des/associatedResources?api-version=2022-03-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.value | length')" "1"
+    assert_equal "$(echo "$output" | jq -r '.value[0] | ascii_downcase | endswith("/providers/microsoft.compute/disks/floci-test-encrypted-disk")')" "true"
+}
+
+@test "OpenTofu: a plan after apply leaves the disk encryption set and the encrypted disk unchanged" {
+    cd "$TF_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_key_vault_key.des -target=azurerm_disk_encryption_set.des -target=azurerm_managed_disk.encrypted
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: redis cache created with Succeeded state" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Cache/redis/${REDIS_NAME}"
     assert_success

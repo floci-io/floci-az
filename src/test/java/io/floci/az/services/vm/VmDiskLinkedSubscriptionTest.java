@@ -9,6 +9,7 @@ import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.DirectoryOrigin;
 import io.floci.az.core.directory.Subscription;
 import io.floci.az.core.directory.SubscriptionState;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.Response;
@@ -49,9 +50,9 @@ class VmDiskLinkedSubscriptionTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("vm")).thenReturn(new InMemoryStorage<String, StoredObject>());
         when(factory.<StoredObject>create("vm-extensions")).thenReturn(new InMemoryStorage<String, StoredObject>());
-        when(factory.<StoredObject>create("vm-disks")).thenReturn(new InMemoryStorage<String, StoredObject>());
+        when(factory.<StoredObject>create("vm-disks")).thenReturn(new InMemoryStorage<String, StoredObject>());        when(factory.<StoredObject>create("vm-disk-encryption-sets")).thenReturn(new InMemoryStorage<String, StoredObject>());        VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class));
         handler = new VmHandler(config, mock(VmContainerManager.class), factory, CloudDefaults.catalogOnly(),
-            new VmDisks(config, factory, directory));
+            new VmDisks(config, factory, directory, sets), sets);
         assertThat(send("PUT", DISK, "{\"location\":\"eastus\",\"properties\":{\"creationData\":"
             + "{\"createOption\":\"Empty\"},\"diskSizeGB\":4}}").getStatus(), equalTo(200));
     }

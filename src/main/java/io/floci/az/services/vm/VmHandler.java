@@ -65,6 +65,9 @@ import java.util.stream.Stream;
  *   POST   .../virtualMachines/{vm}/{start|powerOff|deallocate|restart|redeploy|reapply}
  *   GET    subscriptions/{sub}[/resourceGroups/{rg}]/providers/Microsoft.Compute/disks              (list, {@link VmDisks})
  *   PUT    .../disks/{disk}                    create/update; also GET, PATCH, DELETE
+ *   GET    subscriptions/{sub}[/resourceGroups/{rg}]/providers/Microsoft.Compute/diskEncryptionSets (list, {@link VmDiskEncryptionSets})
+ *   PUT    .../diskEncryptionSets/{set}        create/update; also GET, PATCH, DELETE
+ *   GET    .../diskEncryptionSets/{set}/associatedResources                                      (the disks that name it)
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/operations/{opId}   (LRO status; &amp;monitor=true for the Location form)
  * </pre>
  *
@@ -93,11 +96,15 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             "(?i:virtualMachines)/([^/?]+)/(?i:extensions)(?:/([^/?]+))?/?(?:[?].*)?");
     /** The disks collection, or one disk: its name when there is one. */
     private static final Pattern DISKS = Pattern.compile("(?i:disks)(?:/([^/?]+))?/?(?:[?].*)?");
+    /** The disk encryption sets collection, or one set: its name, then whether it is its associatedResources. */
+    private static final Pattern DISK_ENCRYPTION_SETS = Pattern.compile(
+            "(?i:diskEncryptionSets)(?:/([^/?]+)(/(?i:associatedResources))?)?/?(?:[?].*)?");
     private static final String ATTACH = "Attach";
 
     private final VmOperations operations = new VmOperations();
     private final VmExtensions extensions;
     private final VmDisks disks;
+    private final VmDiskEncryptionSets encryptionSets;
 
     private final EmulatorConfig config;
     private final VmContainerManager containerManager;
@@ -125,7 +132,8 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                      VmContainerManager containerManager,
                      StorageFactory storageFactory,
                      CloudDefaults defaults,
-                     VmDisks disks) {
+                     VmDisks disks,
+                     VmDiskEncryptionSets encryptionSets) {
         this.defaults = defaults;
         this.config = config;
         this.containerManager = containerManager;
@@ -133,6 +141,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                 key -> true);
         this.extensions = new VmExtensions(storageFactory);
         this.disks = disks;
+        this.encryptionSets = encryptionSets;
     }
 
     @PostConstruct
@@ -214,6 +223,18 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                 return armNotFound("Unsupported Microsoft.Compute path: " + tail);
             }
             return disks.handle(req, method, scope, disk.group(1), this::holders);
+        }
+
+        // ── Disk encryption sets ────────────────────────────────────────────────
+        Matcher set = DISK_ENCRYPTION_SETS.matcher(tail);
+        if (set.matches()) {
+            ArmScope scope = new ArmScope(extractSubscriptionId(fullPath),
+                    ArmPaths.containsIgnoreCase(fullPath, "/resourceGroups/") ? extractResourceGroup(fullPath) : null);
+            if (scope.resourceGroup() == null && set.group(1) != null) {
+                return armNotFound("Unsupported Microsoft.Compute path: " + tail);
+            }
+            return encryptionSets.handle(req, method, scope, set.group(1), set.group(2) != null,
+                    disks::encryptedWith, disks::exclusively);
         }
 
         // ── List in subscription ───────────────────────────────────────────────
@@ -1022,6 +1043,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         store.clear();
         extensions.clear();
         disks.clear();
+        encryptionSets.clear();
         operations.clear();
     }
 

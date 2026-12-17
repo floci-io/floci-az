@@ -75,13 +75,16 @@ public class VmDisks implements StoreIndexSource {
 
     private final EmulatorConfig config;
     private final AzureDirectory directory;
+    private final VmDiskEncryptionSets sets;
     private final ArmResourceStore<Map<String, Object>> disks;
     private final Object lock = new Object();
 
     @Inject
-    public VmDisks(EmulatorConfig config, StorageFactory factory, AzureDirectory directory) {
+    public VmDisks(EmulatorConfig config, StorageFactory factory, AzureDirectory directory,
+                   VmDiskEncryptionSets sets) {
         this.config = config;
         this.directory = directory;
+        this.sets = sets;
         this.disks = ArmResourceStore.create(factory, "vm-disks", TYPE, documentType(),
             document -> String.valueOf(document.get("id")), key -> false);
     }
@@ -162,6 +165,9 @@ public class VmDisks implements StoreIndexSource {
                     refused = sizeOutOfRange(body, properties);
                 }
             }
+            if (refused == null) {
+                refused = sets.diskRefused(id.name(), location, properties);
+            }
             if (refused != null) {
                 return Written.refusedWith(refused);
             }
@@ -209,6 +215,9 @@ public class VmDisks implements StoreIndexSource {
         Response refused = sizeOutOfRange(body.get("sku") != null ? body : stored, sent);
         if (refused == null) {
             refused = refusedChange(id, stored, sent);
+        }
+        if (refused == null) {
+            refused = sets.diskRefused(id.name(), String.valueOf(stored.get("location")), sent);
         }
         if (refused != null) {
             return Written.refusedWith(refused);
@@ -261,6 +270,16 @@ public class VmDisks implements StoreIndexSource {
         synchronized (lock) {
             return action.get();
         }
+    }
+
+    /** The ids of the disks that name the disk encryption set {@code set}, in order. */
+    List<String> encryptedWith(ArmResourceId set) {
+        return disks.all().stream()
+            .filter(stored -> VmDiskEncryptionSets.setOf(stored.value())
+                .filter(named -> named.canonicalKey().equals(set.canonicalKey())).isPresent())
+            .map(stored -> String.valueOf(stored.value().get("id")))
+            .sorted(String.CASE_INSENSITIVE_ORDER)
+            .toList();
     }
 
     /** The location of the disk {@code id} names, when it exists. */

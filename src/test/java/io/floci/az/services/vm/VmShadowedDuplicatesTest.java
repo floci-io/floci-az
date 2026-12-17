@@ -5,6 +5,7 @@ import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
@@ -55,9 +56,9 @@ class VmShadowedDuplicatesTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("vm")).thenReturn(backend);
         VmContainerManager containers = mock(VmContainerManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);        VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class));
         VmHandler handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
-                new VmDisks(config, factory, mock(AzureDirectory.class)));
+                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets);
 
         handler.dropShadowedVms();
 

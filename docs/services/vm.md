@@ -1,8 +1,8 @@
 # Azure Virtual Machines (VM)
 
 Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azurerm_linux_virtual_machine`,
-`azurerm_virtual_machine_extension`, `azurerm_managed_disk` and `azurerm_virtual_machine_data_disk_attachment`, and any
-ARM-speaking client.
+`azurerm_virtual_machine_extension`, `azurerm_managed_disk`, `azurerm_virtual_machine_data_disk_attachment` and
+`azurerm_disk_encryption_set`, and any ARM-speaking client.
 
 > **Mocked mode (default): no Docker required.** VMs are emulated as pure ARM control-plane
 > resources: they provision instantly and report power state.
@@ -26,6 +26,9 @@ ARM-speaking client.
   documents under their VM; see [Extensions](#extensions)
 - **Managed disks** (`disks`): CreateOrUpdate, Get, Update, Delete and List (by subscription and by resource group),
   attached to a VM through its `storageProfile.dataDisks`; see [Managed disks](#managed-disks)
+- **Disk encryption sets** (`diskEncryptionSets`): CreateOrUpdate, Get, Update, Delete, List (by subscription and by
+  resource group) and ListAssociatedResources, named by a disk's `encryption.diskEncryptionSetId`; see
+  [Disk encryption sets](#disk-encryption-sets)
 - **Network integration**: VM ARM resources can reference `Microsoft.Network` network
   interfaces. The Network emulator supplies VNet, subnet, NIC, public IP, and NSG ARM resources
   so `azurerm_linux_virtual_machine` and its dependencies apply end-to-end.
@@ -67,6 +70,13 @@ PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disk
 DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks
 GET    /subscriptions/{sub}/providers/Microsoft.Compute/disks
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets/{set}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets/{set}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets/{set}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets/{set}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets/{set}/associatedResources
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets
+GET    /subscriptions/{sub}/providers/Microsoft.Compute/diskEncryptionSets
 
 # Network resources are handled by the Microsoft.Network emulator.
 ```
@@ -204,6 +214,47 @@ it. The behaviour below was checked against Azure.
 - Not reproduced: `diskIOPSReadWrite`, `diskMBpsReadWrite` and a Premium disk's `tier`, which Azure fills in from a
   table per sku and size; a disk answers them only when they were sent. The OS disk a VM is created with is not a
   `disks` resource. `beginGetAccess` and `endGetAccess` are not served.
+- A disk can name a [disk encryption set](#disk-encryption-sets) in `encryption.diskEncryptionSetId`; the checks it
+  gets are listed there.
+
+## Disk encryption sets
+
+`Microsoft.Compute/diskEncryptionSets`, at the shapes of Compute 2022-03-02, the version azurerm calls. A set is an ARM
+document naming the Key Vault key its disks are to be encrypted with. The emulator never reaches the key or its vault:
+no disk is encrypted, and the refusals Azure answers when the set's identity cannot reach the key are not reproduced.
+Every other answer below is the one Azure gave for the same request.
+
+- A PUT or PATCH answers `200` with the finished set and `provisioningState: Succeeded`. Azure answers `202` and
+  finishes within a second; the spec allows `200`. A DELETE answers `200`, and `204` for a set that does not exist.
+- A new set needs an `identity`; a system-assigned one gets a `principalId` and `tenantId`, which a replacement or a
+  PATCH that keeps the identity keeps. `encryptionType` defaults to `EncryptionAtRestWithCustomerKey` and is answered in
+  the spec's spelling whatever its case. `rotationToLatestKeyVersionEnabled` and `federatedClientId` are answered only
+  when they were sent, and `previousKeys`, `lastKeyRotationTimestamp` and `provisioningState` sent by a client are
+  dropped.
+- `activeKey.keyUrl` must be a versioned key URL (`https://<vault>/keys/<name>/<version>`), even with
+  `rotationToLatestKeyVersionEnabled`, or the write answers `400 InvalidParameter`. An `activeKey.sourceVault` must be
+  the vault the URL names (`400 BadRequest`).
+- A create answers `400 InvalidParameter` for a missing `identity`, `properties`, `activeKey` or `keyUrl`, and for a
+  name that is not 1 to 80 letters, digits, `_`, `.` and `-` starting with a letter or digit and not ending with `-`.
+  An identity of `None` answers `400 BadRequest`, a user-assigned identity naming none `400 MissingIdentityIds`, and an
+  unknown `encryptionType` or identity type `400`.
+- A set cannot change its `encryptionType` (`409 PropertyChangeNotAllowed`) or its location
+  (`409 InvalidResourceLocation`). A replacement or PATCH can set the identity to `None`, which removes it, but a
+  replacement that also changes the key answers `409 OperationNotAllowed`. A PATCH member sent as null changes
+  nothing.
+- `associatedResources` lists the ids of the disks that name the set, with their resource group and name in capitals,
+  as Azure answers them. A set a disk names cannot be deleted: `409 OperationNotAllowed` names the first such disk.
+  With `parity-overrides.resource-group-delete`, deleting the resource group deletes the set once its disks are gone.
+- A disk that names a set takes the type it was sent, or the set's when it was sent none, and answers the set's id
+  with the resource group in capitals, as Azure does (azurerm compares it without case). A disk write is refused for:
+    - a `diskEncryptionSetId` that is not a resource id: `400 LinkedInvalidPropertyId`;
+    - `EncryptionAtRestWithPlatformKey` with a set, or a customer-key type with none: `400 InvalidParameter`;
+    - an id of a resource that is not a set, a set that does not exist or is in another region, and a type that is not
+      the set's: `400 BadRequest`;
+    - a set whose identity was removed: `409 OperationNotAllowed`.
+- A PATCH of a disk's `encryption` replaces it whole, so `{"type": "EncryptionAtRestWithPlatformKey"}` drops the set.
+- Not reproduced: key access checks, key rotation, `ConfidentialVmEncryptedWithCustomerKey` sets used by a VM's OS
+  disk, and a VM's OS disk naming a set.
 
 ---
 
