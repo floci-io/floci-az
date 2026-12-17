@@ -296,6 +296,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         response = dataLakeNotImplemented();
                     }
                 } else if (dataLakeRequest && "HEAD".equalsIgnoreCase(method)
+                        && action == null && path.endsWith("/")) {
+                    response = new AzureErrorResponse("InvalidUri", "The request URI is invalid.")
+                            .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+                } else if (dataLakeRequest && "HEAD".equalsIgnoreCase(method)
                         && (action == null || "getStatus".equals(action))) {
                     response = getDataLakeRootPathStatus(request, containerName);
                 } else if (dataLakeRequest && "HEAD".equalsIgnoreCase(method)
