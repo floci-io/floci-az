@@ -121,6 +121,7 @@ jobs:
       # network blip used to fail the shard before anything compiled. `--version` only fetches
       # and checks the distribution (against distributionSha256Sum), so retrying it is cheap.
       - name: Fetch the Maven distribution
+        id: maven-distribution
         run: |
           for attempt in 1 2 3; do
             ./mvnw --version -B && exit 0
@@ -160,10 +161,12 @@ jobs:
       # `on.push.branches` is [main] only in this workflow, so `push` means main.
       # `always()` so a failed test run still saves the dependencies it resolved.
       # Skipped on an exact hit: the key is immutable, so saving it again only fails to reserve it.
+      # Skipped without the Maven distribution for the same reason: later runs could not add it.
       - uses: actions/cache/save@v6.1.0
         if: >-
           always() && matrix.shard == '1' && github.event_name == 'push'
           && steps.maven-cache.outputs.cache-hit != 'true'
+          && steps.maven-distribution.outcome == 'success'
         with:
           path: |
             ~/.m2/repository
