@@ -8,6 +8,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
@@ -283,6 +285,36 @@ class AksHandlerTest {
             .body("properties", not(hasKey("tags")));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\"a\"", "[]", "1", "{\"a\":1}", "{\"a\":\"9\",\"b\":null}"})
+    @DisplayName("Malformed pool tags are refused on both PUT routes and leave the stored pool as it was")
+    void malformedPoolTagsAreRefused(String tags) {
+        putCluster("tags-bad", """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-bad",
+                 "agentPoolProfiles":[{"name":"first","count":1,"mode":"System"},
+                   {"name":"extra","count":1,"mode":"User","tags":{"a":"1"}}]}}
+                """, 201);
+
+        putCluster("tags-bad", """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-bad",
+                 "agentPoolProfiles":[{"name":"first","count":1,"mode":"System"},
+                   {"name":"extra","count":5,"mode":"User","tags":%s}]}}
+                """.formatted(tags), 400)
+            .body("error.message", containsString("properties.agentPoolProfiles[1].tags"));
+        putAgentPool("tags-bad", "extra", "{\"properties\":{\"count\":5,\"tags\":" + tags + "}}", 400)
+            .body("error.message", containsString("'properties.tags'"));
+        agentPool("tags-bad", "extra")
+            .body("properties.count", equalTo(1))
+            .body("properties.tags", equalTo(Map.of("a", "1")));
+
+        // A refused create must not leave a pool behind.
+        putAgentPool("tags-bad", "fresh", "{\"properties\":{\"count\":1,\"tags\":" + tags + "}}", 400);
+        given()
+            .when().get(BASE + "/managedClusters/tags-bad?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles.name", contains("first", "extra"));
+    }
+
     private static ValidatableResponse putCluster(String cluster, String body, int status) {
         return given()
             .contentType("application/json")
@@ -292,11 +324,15 @@ class AksHandlerTest {
     }
 
     private static ValidatableResponse putAgentPool(String cluster, String body) {
+        return putAgentPool(cluster, "extra", body, 200);
+    }
+
+    private static ValidatableResponse putAgentPool(String cluster, String pool, String body, int status) {
         return given()
             .contentType("application/json")
             .body(body)
-            .when().put(BASE + "/managedClusters/" + cluster + "/agentPools/extra?api-version=2025-07-01")
-            .then().statusCode(200);
+            .when().put(BASE + "/managedClusters/" + cluster + "/agentPools/" + pool + "?api-version=2025-07-01")
+            .then().statusCode(status);
     }
 
     private static ValidatableResponse agentPool(String cluster, String pool) {

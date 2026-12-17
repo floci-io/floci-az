@@ -261,7 +261,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 return badRequest(malformedIdentity.get());
             }
             Optional<String> malformedProperties = malformedSupportPlanOrUpgradeProfile(body.path("properties"))
-                    .or(() -> malformedLocalAccountsAadOrNodeProvisioning(body.path("properties")));
+                    .or(() -> malformedLocalAccountsAadOrNodeProvisioning(body.path("properties")))
+                    .or(() -> malformedPoolTags(body.path("properties").path("agentPoolProfiles")));
             if (malformedProperties.isPresent()) {
                 return badRequest(malformedProperties.get());
             }
@@ -575,6 +576,10 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             try {
                 JsonNode body = readBody(req.bodyStream());
                 JsonNode props = body.path("properties");
+                Optional<String> malformedTags = malformedTags(props.path("tags"), "properties.tags");
+                if (malformedTags.isPresent()) {
+                    return badRequest(malformedTags.get());
+                }
                 List<AgentPoolProfile> finalPools = pools;
                 AgentPoolProfile pool = pools.stream()
                         .filter(p -> poolName.equals(p.getName()))
@@ -1241,6 +1246,30 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             }
         }
         return Optional.empty();
+    }
+
+    private static Optional<String> malformedPoolTags(JsonNode pools) {
+        for (int i = 0; i < pools.size(); i++) {
+            Optional<String> malformed = malformedTags(pools.path(i).path("tags"),
+                    "properties.agentPoolProfiles[" + i + "].tags");
+            if (malformed.isPresent()) {
+                return malformed;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Why {@code tags} cannot be stored: anything but an object of strings. Absent and null are fine. */
+    private static Optional<String> malformedTags(JsonNode tags, String path) {
+        if (tags.isMissingNode() || tags.isNull()) {
+            return Optional.empty();
+        }
+        if (!tags.isObject()) {
+            return Optional.of("The property '" + path + "' must be an object.");
+        }
+        return tags.valueStream().allMatch(JsonNode::isString)
+                ? Optional.empty()
+                : Optional.of("Every value of '" + path + "' must be a string.");
     }
 
     private static Optional<String> malformedAadProfile(JsonNode profile) {
