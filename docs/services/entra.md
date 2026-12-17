@@ -245,7 +245,11 @@ Learn's v1.0 code flow page sends it, for a token for another resource. These ma
 
 Two more rules were not probed. A v2.0 refresh whose `scope` names the session's resource, such as
 the `https://storage.azure.com/user_impersonation` its last response reported, stays on that
-resource. Other scopes still give a token for the client. A v2.0 refresh does not change the
+resource, with only the held permissions that `scope` asks for: `api://res/read` on a session for
+`read write` gives `scp=read`, and an `id_token` only when `scope` includes `openid`. A
+permission the session never held is dropped, and the resource's `/.default`, or a `scope` naming
+no held permission, keeps every permission of the session. Other scopes still give a token for the
+client. A v2.0 refresh does not change the
 resource a later v1.0 refresh without `resource` falls back to.
 
 Refresh tokens last 90 days by default, and a replacement starts a new 90-day lifetime. A redirect

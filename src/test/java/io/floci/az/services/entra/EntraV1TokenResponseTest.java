@@ -19,6 +19,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -336,6 +337,45 @@ class EntraV1TokenResponseTest {
         Map<?, ?> claims = claims(token);
         assertEquals("api://res", claims.get("aud"));
         assertEquals("read write", claims.get("scp"));
+    }
+
+    @Test
+    void aNarrowerV2RefreshForTheGrantsResourceGetsOnlyTheRequestedPermissions() throws Exception {
+        String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
+        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = scopedRefresh(refresh, "api://res/read");
+
+        token.then().statusCode(200).body("scope", is("api://res/read")).body("id_token", nullValue());
+        Map<?, ?> claims = claims(token);
+        assertEquals("api://res", claims.get("aud"));
+        assertEquals("read", claims.get("scp"));
+    }
+
+    @Test
+    void aV2RefreshCannotAddAPermissionTheSessionNeverHeld() throws Exception {
+        String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
+        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response mixed = scopedRefresh(refresh, "api://res/read api://res/admin");
+        mixed.then().statusCode(200).body("scope", is("api://res/read"));
+        assertEquals("read", claims(mixed).get("scp"));
+
+        String next = mixed.jsonPath().getString("refresh_token");
+        Response unheld = scopedRefresh(next, "api://res/admin");
+        unheld.then().statusCode(200).body("scope", is("api://res/read api://res/write"));
+        assertEquals("read write", claims(unheld).get("scp"));
+    }
+
+    @Test
+    void aDefaultScopeV2RefreshForTheGrantsResourceKeepsEveryPermission() throws Exception {
+        String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
+        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = scopedRefresh(refresh, "api://res/.default");
+
+        token.then().statusCode(200).body("scope", is("api://res/read api://res/write"));
+        assertEquals("read write", claims(token).get("scp"));
     }
 
     @Test

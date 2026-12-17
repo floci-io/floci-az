@@ -9,6 +9,8 @@ import jakarta.ws.rs.core.Response;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Set;
 
 /** Redeems an opaque, directory-backed user session at the v1 and v2 token endpoints. */
 @ApplicationScoped
@@ -53,6 +55,10 @@ public class RefreshTokenGrant implements GrantHandler {
      */
     private static Access access(RefreshToken grant, TokenRequest request) {
         String resource = resource(grant, request);
+        if (resource != null && namesScopes(request)) {
+            String scp = requestedPermissions(grant, resource, request.scope());
+            return new Access(resource, scp, Scopes.resourceScope(resource, scp), request.scope(), resource);
+        }
         if (resource != null) {
             String scp = permissions(grant, resource);
             String responseScope = request.v2() ? Scopes.resourceScope(resource, scp) : scp;
@@ -79,6 +85,36 @@ public class RefreshTokenGrant implements GrantHandler {
             return Scopes.USER_IMPERSONATION;
         }
         return named;
+    }
+
+    private static boolean namesScopes(TokenRequest request) {
+        return request.v2() && request.scope() != null && !request.scope().isBlank();
+    }
+
+    /**
+     * The {@code scp} of a v2 refresh whose scopes name the grant's resource: the held permissions those scopes ask
+     * for, so a narrower request gets a narrower token and a wider one gains nothing. The resource's
+     * {@code .default}, or scopes naming none of the held permissions, keep every permission the grant holds. Not
+     * probed live.
+     */
+    private static String requestedPermissions(RefreshToken grant, String resource, String scope) {
+        String held = permissions(grant, resource);
+        if (namesDefault(resource, scope)) {
+            return held;
+        }
+        Set<String> heldSet = Scopes.values(held);
+        List<String> kept = Scopes.values(Scopes.v1Permissions(resource, scope, true)).stream()
+                .filter(heldSet::contains).toList();
+        if (kept.isEmpty()) {
+            return held;
+        }
+        return String.join(" ", kept);
+    }
+
+    private static boolean namesDefault(String resource, String scope) {
+        String suffix = "/.default";
+        return Scopes.values(scope).stream().filter(value -> value.endsWith(suffix))
+                .anyMatch(value -> Scopes.sameResource(resource, value.substring(0, value.length() - suffix.length())));
     }
 
     private static String resource(RefreshToken grant, TokenRequest request) {
