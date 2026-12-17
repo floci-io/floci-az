@@ -65,7 +65,7 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
   `containedResources` and `workbookTemplates`, and `referencedResources` only when it is sent. A gallery solution
   (product `OMSGallery/{type}`) must be named `{type}({workspace})`, and its plan is answered as Azure rewrites it:
   named after the type and the workspace's own name, published by `Microsoft`. Any other product keeps its plan as
-  sent. The workspace must be in the solution's resource group (`400 InvalidParameter`) and exist in its region
+  sent. The workspace must be in the solution's subscription and resource group (`400 InvalidParameter`) and exist in its region
   (`400 LinkedResourceNotFound`). A body missing the workspace id or a plan member answers `400 InvalidParameter`
   naming it, or `400 InvalidInput` listing them all; a replacement in another location answers
   `409 InvalidResourceLocation`, and one with another plan than the solution was created with

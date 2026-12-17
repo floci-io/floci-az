@@ -268,6 +268,18 @@ class MonitorSolutionsTest {
         put("VMInsights(other)", gallery("VMInsights(other)", "VMInsights", missing))
             .statusCode(400)
             .body("error.code", equalTo("LinkedResourceNotFound"));
+
+        String otherSubscription = WS1.replace(SUB, "/subscriptions/sub-other");
+        workspace(otherSubscription, "eastus");
+        put("VMInsights(ws1)", gallery("VMInsights(ws1)", "VMInsights", otherSubscription))
+            .statusCode(400)
+            .body("error.code", equalTo("InvalidParameter"))
+            .body("error.message", startsWith(sameGroup))
+            .body("error.target", equalTo("properties.workspaceResourceId"));
+        String upperSubscription = WS1.replace(SUB, SUB.toUpperCase());
+        put("VMInsights(ws1)", gallery("VMInsights(ws1)", "VMInsights", upperSubscription))
+            .statusCode(201)
+            .body("properties.workspaceResourceId", equalTo(upperSubscription));
     }
 
     @Test

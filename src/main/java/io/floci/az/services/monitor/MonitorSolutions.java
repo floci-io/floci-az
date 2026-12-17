@@ -138,7 +138,9 @@ class MonitorSolutions {
         Map<String, Object> sentPlan = ArmJson.cast(body.get(PLAN));
         String workspaceId = text(properties.get(WORKSPACE_ID));
         ArmResourceId workspaceRef = ArmResourceId.parse(workspaceId).orElseThrow();
-        if (!workspaceRef.resourceGroup().equalsIgnoreCase(id.resourceGroup())) {
+        // Azure answers a workspace in another subscription the same way, whatever its group is named.
+        if (!workspaceRef.subscriptionId().equalsIgnoreCase(id.subscriptionId())
+                || !workspaceRef.resourceGroup().equalsIgnoreCase(id.resourceGroup())) {
             return providerError("InvalidParameter", "Solution resource and the associated Workspace must be in the "
                 + "same resource group.", WORKSPACE_TARGET);
         }
