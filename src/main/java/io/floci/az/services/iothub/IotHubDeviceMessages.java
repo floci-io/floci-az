@@ -1,12 +1,12 @@
 package io.floci.az.services.iothub;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
 import io.floci.az.services.iothub.mqtt.IotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -52,7 +52,7 @@ public class IotHubDeviceMessages {
     private static final Logger LOG = Logger.getLogger(IotHubDeviceMessages.class);
 
     /** Reads one JSON document: a batch with anything after its array is not read. */
-    private static final ObjectReader JSON = JacksonConfig.jsonMapper().reader()
+    private static final ObjectReader JSON = CoreJackson.jsonMapper().reader()
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** IoT Hub's limit on a device-to-cloud message, body and properties together, and on a batch. */

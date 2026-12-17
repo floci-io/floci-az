@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -27,7 +27,7 @@ final class SearchErrors {
     /** Azure's prefix of a refused request's message. */
     static final String INVALID_PREFIX = "The request is invalid. Details: ";
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private SearchErrors() {
     }

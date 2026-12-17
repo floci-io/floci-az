@@ -1,9 +1,9 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -38,7 +38,7 @@ import java.util.Map;
 public class SearchAnalyze {
 
     private static final Logger LOG = Logger.getLogger(SearchAnalyze.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     static final String OPERATION = "search.analyze";
     private static final String UNAVAILABLE = "ServiceUnavailable";
 

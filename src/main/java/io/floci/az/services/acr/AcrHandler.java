@@ -3,9 +3,7 @@ package io.floci.az.services.acr;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmPaths;
@@ -21,6 +19,8 @@ import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.acr.AcrModels.Registry;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -92,7 +92,7 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static final Logger LOG = Logger.getLogger(AcrHandler.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private static final String TYPE = "Microsoft.ContainerRegistry/registries";
 

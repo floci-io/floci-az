@@ -1,6 +1,8 @@
 package io.floci.az.core.docker;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -63,7 +65,7 @@ public class DockerNetworkAdvisor {
                 || config.docker().endpointMode() == EmulatorConfig.DockerEndpointMode.PUBLISHED) {
             return Optional.empty();
         }
-        Optional<String> network = config.services().dockerNetwork()
+        Optional<String> network = config.docker().network()
                 .filter(name -> !name.isBlank())
                 .or(networkResolver::resolveNetworkName);
         return network.filter(name -> !ContainerLifecycleManager.resolvesContainerNames(name));

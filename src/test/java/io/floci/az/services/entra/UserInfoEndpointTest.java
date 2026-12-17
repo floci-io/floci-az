@@ -1,12 +1,12 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.ScopeContext;
 import io.floci.az.core.cloud.ScopeSource;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -50,7 +50,7 @@ class UserInfoEndpointTest {
                 .then().statusCode(200).extract().path("userinfo_endpoint");
         assertEquals(root.resolve("oidc/userinfo").toString(), endpoint);
         Map<String, String> pair = codeTokens("openid profile email");
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         JsonNode idClaims = mapper.readTree(Base64.getUrlDecoder().decode(pair.get("id_token").split("\\.")[1]));
         JsonNode accessClaims = mapper.readTree(Base64.getUrlDecoder().decode(pair.get("access_token").split("\\.")[1]));
         assertEquals(EntraStore.DEV_USER_UPN, idClaims.path("preferred_username").asString());

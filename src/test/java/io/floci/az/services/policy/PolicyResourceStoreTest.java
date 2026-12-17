@@ -1,7 +1,7 @@
 package io.floci.az.services.policy;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -40,7 +40,7 @@ class PolicyResourceStoreTest {
             {"properties": {"mode": "All",
                             "policyRule": {"if": {"field": "type", "equals": "Microsoft.Network/networkSecurityGroups"},
                                            "then": {"effect": "deny"}}}}""";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @Inject
     StorageFactory storageFactory;

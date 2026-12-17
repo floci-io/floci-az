@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("ExpressionEvaluator: the template function library")
 class ArmExpressionEvaluatorTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String SUB = "00000000-0000-0000-0000-000000000001";
 
     /** A fixed scope: two parameters, two variables, a resource group and recorded reference and list calls. */
@@ -374,7 +374,7 @@ class ArmExpressionEvaluatorTest {
         "[flatten(createArray(createArray(0, 1), createArray(), createArray(createArray(2))))] | [0,1,[2]]",
     })
     void theLambdaFunctionsAndFlattenAnswerAsDocumented(String expression, String expected) throws Exception {
-        assertEquals(JacksonConfig.jsonMapper().readTree(expected), eval(expression));
+        assertEquals(CoreJackson.jsonMapper().readTree(expected), eval(expression));
     }
 
     @ParameterizedTest
@@ -390,7 +390,7 @@ class ArmExpressionEvaluatorTest {
         "[cidrHost('::/0', 1)] | \"::1\"",
     })
     void theCidrFunctionsAnswerAsDocumented(String expression, String expected) throws Exception {
-        assertEquals(JacksonConfig.jsonMapper().readTree(expected), eval(expression));
+        assertEquals(CoreJackson.jsonMapper().readTree(expected), eval(expression));
     }
 
     @ParameterizedTest

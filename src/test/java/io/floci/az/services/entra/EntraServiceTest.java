@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
@@ -104,7 +104,7 @@ class EntraServiceTest {
             .body("id_token", matchesPattern("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*"))
             .extract().path("client_info");
 
-        JsonNode info = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(clientInfo));
+        JsonNode info = CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(clientInfo));
         assertEquals(TENANT, info.path("utid").asString());
         assertFalse(info.path("uid").asString().isBlank());
     }
@@ -371,7 +371,7 @@ class EntraServiceTest {
 
     private static Map<?, ?> decodeJwtClaims(String jwt) throws Exception {
         String[] parts = jwt.split("\\.");
-        return JacksonConfig.jsonMapper().readValue(Base64.getUrlDecoder().decode(parts[1]), Map.class);
+        return CoreJackson.jsonMapper().readValue(Base64.getUrlDecoder().decode(parts[1]), Map.class);
     }
 
     @Test

@@ -1,7 +1,7 @@
 package io.floci.az.services.table;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
@@ -30,7 +30,7 @@ class TableEntityKeysTest {
 
     private static final String NS_PREFIX = "__ns__:";
     private static final TypeReference<Map<String, StoredObject>> TYPE_REF = new TypeReference<>() {};
-    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper objectMapper = CoreJackson.jsonMapper();
 
     @Test
     void keysContainingTheSeparatorDoNotCollide() {

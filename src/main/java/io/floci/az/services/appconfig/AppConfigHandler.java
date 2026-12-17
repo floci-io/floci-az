@@ -3,13 +3,13 @@ package io.floci.az.services.appconfig;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.appconfig.AppConfigModels.OperationDetails;
 import io.floci.az.services.appconfig.AppConfigModels.Page;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -54,7 +54,7 @@ import static io.floci.az.services.appconfig.AppConfigModels.STATUS_READY;
 public class AppConfigHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOG = Logger.getLogger(AppConfigHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSSS'Z'")
             .withZone(ZoneId.of("UTC"));

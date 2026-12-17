@@ -1,8 +1,8 @@
 package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.Response;
@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 
 class ServiceBusHandlerRuleConsistencyTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @Test
     @SuppressWarnings("unchecked")

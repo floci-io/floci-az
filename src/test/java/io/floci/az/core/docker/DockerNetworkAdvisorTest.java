@@ -1,6 +1,8 @@
 package io.floci.az.core.docker;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +25,7 @@ class DockerNetworkAdvisorTest {
     void setUp() {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.docker().endpointMode()).thenReturn(EmulatorConfig.DockerEndpointMode.AUTO);
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         containerDetector = mock(ContainerDetector.class);
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         networkResolver = mock(CurrentContainerNetworkResolver.class);
@@ -42,7 +44,7 @@ class DockerNetworkAdvisorTest {
 
     @Test
     void configuredDefaultBridgeIsReported() {
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("bridge"));
+        when(config.docker().network()).thenReturn(Optional.of("bridge"));
         assertEquals(Optional.of("bridge"), advice());
         verify(networkResolver, never()).resolveNetworkName();
     }
@@ -55,7 +57,7 @@ class DockerNetworkAdvisorTest {
 
     @Test
     void configuredUserDefinedNetworkIsFine() {
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("app-net"));
+        when(config.docker().network()).thenReturn(Optional.of("app-net"));
         assertEquals(Optional.empty(), advice());
     }
 
