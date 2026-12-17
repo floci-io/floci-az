@@ -286,9 +286,8 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
     /**
      * The refusal Azure answers a disk write with for its {@code encryption}, or null, in which case a disk that names
      * a set has its {@code encryption} put in {@code properties} as Azure stores it: the type it was sent, or the
-     * set's when it was sent none, and the set's id with its resource group in capitals, as Azure answers it. Azure
-     * was seen to give the set's type only for a set of the default type, {@code EncryptionAtRestWithCustomerKey}.
-     * Each refusal was seen on Azure:
+     * set's when it was sent none, in the spec's spelling, and the set's id with its resource group in capitals, as
+     * Azure answers it. Each refusal was seen on Azure:
      * <ul>
      *   <li>a {@code diskEncryptionSetId} that is not a resource id: 400 {@code LinkedInvalidPropertyId};</li>
      *   <li>a platform key with a set, or a customer key with none: 400 {@code InvalidParameter};</li>

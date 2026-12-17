@@ -313,6 +313,11 @@ class VmDiskEncryptionSetsTest {
             .body("properties.encryption.diskEncryptionSetId", equalTo(SET_IN_DISK.replace("des1", "des2")));
         given().when().get(DISKS + "/d8" + DISK_API).then().statusCode(200)
             .body("properties.encryption.diskEncryptionSetId", equalTo(SET_IN_DISK.replace("des1", "des2")));
+        putDisk("d9", namingSet(SETS + "/des2")).statusCode(200)
+            .body("properties.encryption.type", equalTo("EncryptionAtRestWithPlatformAndCustomerKeys"));
+        putDisk("d10", "{\"type\":\"encryptionatrestwithplatformandcustomerkeys\",\"diskEncryptionSetId\":\""
+                + SETS + "/des2\"}").statusCode(200)
+            .body("properties.encryption.type", equalTo("EncryptionAtRestWithPlatformAndCustomerKeys"));
 
         send("PATCH", DISKS + "/d8" + DISK_API, "{\"properties\":{\"encryption\":{\"type\":"
                 + "\"EncryptionAtRestWithPlatformKey\"}}}").statusCode(200)

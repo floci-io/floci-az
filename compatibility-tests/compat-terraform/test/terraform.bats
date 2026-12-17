@@ -305,7 +305,6 @@ setup() {
     assert_equal "$(echo "$output" | jq -r '.identity.type')" "SystemAssigned"
     assert_equal "$(echo "$output" | jq -r '.identity.principalId | test("^[0-9a-f-]{36}$")')" "true"
     assert_equal "$(echo "$output" | jq -r '.properties.activeKey.keyUrl | test("/keys/floci-test-des-key/[^/]+$")')" "true"
-    assert_equal "$(echo "$output" | jq -r '.properties.activeKey.sourceVault.id | ascii_downcase | endswith("/providers/microsoft.keyvault/vaults/floci-test-kv")')" "true"
     assert_equal "$(echo "$output" | jq -r '.properties.encryptionType')" "EncryptionAtRestWithCustomerKey"
     assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
 }

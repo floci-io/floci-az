@@ -260,9 +260,8 @@ resource "azurerm_virtual_machine_data_disk_attachment" "data" {
   caching            = "ReadWrite"
 }
 
-# A disk encryption set over a key in the vault, and a disk that names it. azurerm finds the vault from the key's URL
-# through the resources list, checks the vault has soft delete, creates the set, and reads the set back for its
-# encryption type before it creates the disk.
+# A disk encryption set over a key in the vault, and a disk that names it. azurerm creates the set with the key's
+# versioned URL, and reads the set back for its encryption type before it creates the disk.
 resource "azurerm_key_vault_key" "des" {
   name         = "floci-test-des-key"
   key_vault_id = azurerm_key_vault.kv.id
