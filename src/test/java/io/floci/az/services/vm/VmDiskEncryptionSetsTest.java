@@ -30,6 +30,8 @@ class VmDiskEncryptionSetsTest {
     private static final String VAULT = GROUP + "/providers/Microsoft.KeyVault/vaults/kv1";
     private static final String KEY = "https://kv1.vault.azure.net/keys/des-key/918b6ca8b4e442ef8fdcf7d8caf16637";
     private static final String OTHER_KEY = "https://kv1.vault.azure.net/keys/des-key/813b26115c444cc89000899778127c6e";
+    /** A subscription the emulator's directory does not know. */
+    private static final String UNKNOWN_SUB = "00000000-0000-4000-8000-0000000000ff";
     private static final String GUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     /** The set's id as Azure answers it in a disk: its resource group in capitals. */
     private static final String SET_IN_DISK = "/subscriptions/" + SUB + "/resourceGroups/RG-DES"
@@ -61,6 +63,11 @@ class VmDiskEncryptionSetsTest {
 
     private static ValidatableResponse putDisk(String name, String encryption) {
         return send("PUT", DISKS + "/" + name + DISK_API, disk(encryption));
+    }
+
+    /** The set azurerm creates, with {@code vault} as its key's {@code sourceVault}. */
+    private static String withVault(String vault) {
+        return set(KEY, "").replace("\"}}}", "\",\"sourceVault\":" + vault + "}}}");
     }
 
     private static String namingSet(String setId) {
@@ -189,6 +196,78 @@ class VmDiskEncryptionSetsTest {
                 + "invalid."));
         putSet(SET, set(KEY, "").replace("\"}}}", "\",\"sourceVault\":{\"id\":\"" + VAULT.toUpperCase() + "\"}}}}"))
             .statusCode(200);
+    }
+
+    @Test
+    void aSourceVaultIsReadAsAzureReadsIt() {
+        putSet(SET, withVault("\"just-a-string\""))
+            .statusCode(400)
+            .body("error.code", equalTo("BadRequest"))
+            .body("error.message", equalTo("Error converting value \"just-a-string\" to type "
+                + "'Microsoft.WindowsAzure.DiskRP.DiskService.API.SourceVault'. Path 'properties.activeKey.sourceVault'."))
+            .body("error.target", equalTo("apiDiskEncryptionSet.properties.activeKey.sourceVault"));
+        putSet(SET, withVault("{}"))
+            .statusCode(400)
+            .body("error.code", equalTo("InvalidParameter"))
+            .body("error.message", equalTo("Required parameter 'diskEncryptionSet.properties.activeKey.sourceVault.id' "
+                + "is missing (null)."))
+            .body("error.target", equalTo("diskEncryptionSet.properties.activeKey.sourceVault.id"));
+        putSet(SET, withVault("{\"id\":5}"))
+            .statusCode(400)
+            .body("error.code", equalTo("LinkedAuthorizationFailed"))
+            .body("error.message", equalTo("The client has permission to perform action "
+                + "'Microsoft.Compute/diskEncryptionSets/write' on scope '" + SET + "'; however, the linked  property "
+                + "'properties.activeKey.sourceVault.id' has values which are of invalid types 'Integer'. The values can "
+                + "only be of type 'String' or Null."));
+        String notAVault = GROUP + "/providers/Microsoft.Compute/disks/kv1";
+        putSet(SET, withVault("{\"id\":\"" + notAVault + "\"}"))
+            .statusCode(400)
+            .body("error.code", equalTo("InvalidParameter"))
+            .body("error.message", equalTo(notAVault + " is not a valid Key Vault resource Id. It should be in the "
+                + "format /subscriptions/<subscriptionId>/resourceGroups/<resourceGroupName>/providers/"
+                + "Microsoft.KeyVault/(vaults|managedHSMs)/<vaultName>."))
+            .body("error.target", equalTo("diskEncryptionSet.properties.activeKey.sourceVault.id"));
+        putSet(SET, withVault("{\"id\":\"/subscriptions/" + UNKNOWN_SUB + "/resourceGroups/rg/providers/"
+                + "Microsoft.KeyVault/vaults/kv1\"}"))
+            .statusCode(403)
+            .body("error.code", equalTo("LinkedAuthorizationFailed"))
+            .body("error.message", equalTo("The client has permission to perform action "
+                + "'Microsoft.KeyVault/vaults/deploy/action' on scope '" + SET + "', however the linked subscription '"
+                + UNKNOWN_SUB + "' was not found. "));
+        given().when().get(SET + API).then().statusCode(404);
+
+        String otherGroup = "/subscriptions/" + SUB + "/resourceGroups/other-rg/providers/Microsoft.KeyVault/vaults/kv1";
+        putSet(SET, withVault("{\"id\":\"" + otherGroup + "\"}"))
+            .statusCode(200)
+            .body("properties.activeKey.sourceVault.id", equalTo(otherGroup));
+        putSet(SETS + "/des2", withVault("null"))
+            .statusCode(200)
+            .body("properties.activeKey", equalTo(Map.of("keyUrl", KEY)));
+    }
+
+    @Test
+    void aRotationFlagIsReadAsAzureReadsIt() {
+        putSet(SET, set(KEY, ",\"rotationToLatestKeyVersionEnabled\":\"false\""))
+            .statusCode(200)
+            .body("properties.rotationToLatestKeyVersionEnabled", equalTo(false));
+        putSet(SETS + "/des2", set(KEY, ",\"rotationToLatestKeyVersionEnabled\":1"))
+            .statusCode(200)
+            .body("properties.rotationToLatestKeyVersionEnabled", equalTo(true));
+        putSet(SETS + "/des3", set(KEY, ",\"rotationToLatestKeyVersionEnabled\":{}"))
+            .statusCode(400)
+            .body("error.code", equalTo("BadRequest"))
+            .body("error.message", equalTo("The request message is invalid."));
+        given().when().get(SETS + "/des3" + API).then().statusCode(404);
+
+        send("PATCH", SET + API, "{\"properties\":{\"rotationToLatestKeyVersionEnabled\":\"yes\"}}")
+            .statusCode(400)
+            .body("error.code", equalTo("BadRequest"))
+            .body("error.message", equalTo("Could not convert string to boolean: yes. Path "
+                + "'properties.rotationToLatestKeyVersionEnabled'."))
+            .body("error.target", equalTo("apiDiskEncryptionSet.properties.rotationToLatestKeyVersionEnabled"));
+        send("PATCH", SET + API, "{\"properties\":{\"rotationToLatestKeyVersionEnabled\":\"TRUE\"}}")
+            .statusCode(200)
+            .body("properties.rotationToLatestKeyVersionEnabled", equalTo(true));
     }
 
     @Test
@@ -381,6 +460,61 @@ class VmDiskEncryptionSetsTest {
         for (String name : new String[] {"d1", "d2", "d3", "d4", "d5", "d6", "d7"}) {
             given().when().get(DISKS + "/" + name + DISK_API).then().statusCode(404);
         }
+    }
+
+    @Test
+    void aDiskEncryptionAzureCannotReadIsRefusedBeforeAnySetIsLookedUp() {
+        putSet(SET, set(KEY, "")).statusCode(200);
+        String typeError = "Error converting value \"Bogus\" to type 'System.Nullable`1[Microsoft.WindowsAzure.DiskRP."
+            + "DiskService.API.EncryptionType]'. Path 'properties.encryption.type'.";
+        putDisk("b1", "{\"type\":\"Bogus\",\"diskEncryptionSetId\":\"" + SETS + "/nosuch\"}")
+            .statusCode(400)
+            .body("error.code", equalTo("BadRequest"))
+            .body("error.message", equalTo(typeError))
+            .body("error.target", equalTo("diskDescription.properties.encryption.type"));
+        putDisk("b2", "{\"type\":\"Bogus\"}")
+            .statusCode(400)
+            .body("error.message", equalTo(typeError));
+        putDisk("b3", "\"platform\"")
+            .statusCode(400)
+            .body("error.code", equalTo("BadRequest"))
+            .body("error.message", equalTo("Error converting value \"platform\" to type "
+                + "'Microsoft.WindowsAzure.DiskRP.DiskService.API.Encryption'. Path 'properties.encryption'."))
+            .body("error.target", equalTo("diskDescription.properties.encryption"));
+        putDisk("b4", "{\"diskEncryptionSetId\":5}")
+            .statusCode(400)
+            .body("error.code", equalTo("LinkedAuthorizationFailed"))
+            .body("error.message", equalTo("The client has permission to perform action 'Microsoft.Compute/disks/write' "
+                + "on scope '" + DISKS + "/b4'; however, the linked  property 'properties.encryption.diskEncryptionSetId' "
+                + "has values which are of invalid types 'Integer'. The values can only be of type 'String' or Null."));
+        putDisk("b5", "{\"diskEncryptionSetId\":{\"id\":\"" + SET + "\"}}")
+            .statusCode(400)
+            .body("error.code", equalTo("LinkedAuthorizationFailed"))
+            .body("error.message", containsString("invalid types 'Object'"));
+        String unknown = "/subscriptions/" + UNKNOWN_SUB + "/resourceGroups/rg/providers/Microsoft.Compute/"
+            + "diskEncryptionSets/des1";
+        putDisk("b6", namingSet(unknown))
+            .statusCode(403)
+            .body("error.code", equalTo("LinkedAuthorizationFailed"))
+            .body("error.message", equalTo("The client has permission to perform action "
+                + "'Microsoft.Compute/diskEncryptionSets/read' on scope '" + DISKS + "/b6', however the linked "
+                + "subscription '" + UNKNOWN_SUB + "' was not found. "));
+        for (String refused : new String[] {"b1", "b2", "b3", "b4", "b5", "b6"}) {
+            given().when().get(DISKS + "/" + refused + DISK_API).then().statusCode(404);
+        }
+
+        putDisk("p1", "{\"type\":\"encryptionatrestwithplatformkey\"}")
+            .statusCode(200)
+            .body("properties.encryption", equalTo(Map.of("type", "EncryptionAtRestWithPlatformKey")));
+        send("PATCH", DISKS + "/p1" + DISK_API, "{\"properties\":{\"encryption\":{\"type\":\"Bogus\"}}}")
+            .statusCode(400)
+            .body("error.message", equalTo(typeError))
+            .body("error.target", equalTo("diskDescription.properties.encryption.type"));
+        send("PATCH", DISKS + "/p1" + DISK_API, "{\"properties\":{\"encryption\":" + namingSet(unknown) + "}}")
+            .statusCode(403)
+            .body("error.code", equalTo("LinkedAuthorizationFailed"));
+        given().when().get(DISKS + "/p1" + DISK_API).then().statusCode(200)
+            .body("properties.encryption", equalTo(Map.of("type", "EncryptionAtRestWithPlatformKey")));
     }
 
     @Test

@@ -56,7 +56,9 @@ class VmShadowedDuplicatesTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<StoredObject>create("vm")).thenReturn(backend);
         VmContainerManager containers = mock(VmContainerManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);        VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class),
+            mock(AzureDirectory.class));
         VmHandler handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
                 new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets);
 

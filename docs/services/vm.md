@@ -229,11 +229,16 @@ Every other answer below is the one Azure gave for the same request.
 - A new set needs an `identity`; a system-assigned one gets a `principalId` and `tenantId`, which a replacement or a
   PATCH that keeps the identity keeps. `encryptionType` defaults to `EncryptionAtRestWithCustomerKey` and is answered in
   the spec's spelling whatever its case. `rotationToLatestKeyVersionEnabled` and `federatedClientId` are answered only
-  when they were sent, and `previousKeys`, `lastKeyRotationTimestamp` and `provisioningState` sent by a client are
-  dropped.
+  when they were sent. The flag is answered as a boolean: `"true"` and `"false"` in any case and numbers are read as
+  Azure reads them, and another string or an object answers `400 BadRequest`. `previousKeys`,
+  `lastKeyRotationTimestamp` and `provisioningState` sent by a client are dropped, and a set whose key never rotated
+  answers neither `previousKeys` nor `lastKeyRotationTimestamp`, as on Azure.
 - `activeKey.keyUrl` must be a versioned key URL (`https://<vault>/keys/<name>/<version>`), even with
   `rotationToLatestKeyVersionEnabled`, or the write answers `400 InvalidParameter`. An `activeKey.sourceVault` must be
-  the vault the URL names (`400 BadRequest`).
+  an object (`400 BadRequest`) with an `id` (`400 InvalidParameter`) that is a string (`400 LinkedAuthorizationFailed`),
+  names a `Microsoft.KeyVault` vault or managed HSM (`400 InvalidParameter`) in a subscription the emulator knows
+  (`403 LinkedAuthorizationFailed`), and is the vault the URL names (`400 BadRequest`). It may be in another resource
+  group. A `sourceVault` sent as null is not answered.
 - A create answers `400 InvalidParameter` for a missing `identity`, `properties`, `activeKey` or `keyUrl`, and for a
   name that is not 1 to 80 letters, digits, `_`, `.` and `-` starting with a letter or digit and not ending with `-`.
   An identity of `None` answers `400 BadRequest`, a user-assigned identity naming none `400 MissingIdentityIds`, and an
@@ -246,7 +251,12 @@ Every other answer below is the one Azure gave for the same request.
   as Azure answers them. A set a disk names cannot be deleted: `409 OperationNotAllowed` names the first such disk.
   With `parity-overrides.resource-group-delete`, deleting the resource group deletes the set once its disks are gone.
 - A disk that names a set takes the type it was sent, or the set's when it was sent none, and answers the set's id
-  with the resource group in capitals, as Azure does (azurerm compares it without case). A disk write is refused for:
+  with the resource group in capitals, as Azure does (azurerm compares it without case). A type is answered in the
+  spec's spelling whatever its case. A disk write is refused for:
+    - a `diskEncryptionSetId` that is not a string: `400 LinkedAuthorizationFailed`, and one in a subscription the
+      emulator does not know: `403 LinkedAuthorizationFailed`;
+    - an `encryption` that is not an object, or a `type` that is not an `EncryptionType`, whether or not a set is
+      named: `400 BadRequest`;
     - a `diskEncryptionSetId` that is not a resource id: `400 LinkedInvalidPropertyId`;
     - `EncryptionAtRestWithPlatformKey` with a set, or a customer-key type with none: `400 InvalidParameter`;
     - an id of a resource that is not a set, a set that does not exist or is in another region, and a type that is not

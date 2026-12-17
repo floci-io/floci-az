@@ -9,6 +9,7 @@ import io.floci.az.core.arm.ArmResourceStore;
 import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.StoreIndexSource;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -49,6 +50,9 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
     /** The disk {@code EncryptionType} values that take a set. */
     private static final List<String> DISK_CUSTOMER_TYPES = List.of(CUSTOMER_KEY,
         "EncryptionAtRestWithPlatformAndCustomerKeys");
+    /** Every disk {@code EncryptionType} value, in the spec's spelling. */
+    private static final List<String> DISK_TYPES = List.of(PLATFORM_KEY, CUSTOMER_KEY,
+        "EncryptionAtRestWithPlatformAndCustomerKeys");
 
     /** The {@code DiskEncryptionSetType} values, in the spec's spelling. */
     private static final List<String> ENCRYPTION_TYPES = List.of(CUSTOMER_KEY,
@@ -69,16 +73,23 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
     private static final String KEY_URL_MEMBER = "keyUrl";
     private static final String SOURCE_VAULT = "sourceVault";
     private static final String ENCRYPTION_TYPE = "encryptionType";
+    private static final String ROTATION = "rotationToLatestKeyVersionEnabled";
+    private static final String SET_ID = "diskEncryptionSetId";
+    private static final String KEY_VAULT_FORMAT = "/subscriptions/<subscriptionId>/resourceGroups/<resourceGroupName>"
+        + "/providers/Microsoft.KeyVault/(vaults|managedHSMs)/<vaultName>";
     private static final String TARGET = "diskEncryptionSet.properties.";
 
     private final EmulatorConfig config;
     private final ArmIdentities identities;
+    private final AzureDirectory directory;
     private final ArmResourceStore<Map<String, Object>> sets;
 
     @Inject
-    public VmDiskEncryptionSets(EmulatorConfig config, StorageFactory factory, ArmIdentities identities) {
+    public VmDiskEncryptionSets(EmulatorConfig config, StorageFactory factory, ArmIdentities identities,
+                                AzureDirectory directory) {
         this.config = config;
         this.identities = identities;
+        this.directory = directory;
         this.sets = ArmResourceStore.create(factory, "vm-disk-encryption-sets", TYPE, documentType(),
             document -> String.valueOf(document.get("id")), key -> false);
     }
@@ -134,6 +145,9 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
             return invalidContent("The request content was invalid and could not be deserialized.");
         }
         Response refused = malformed(body, true);
+        if (refused == null) {
+            refused = vaultLinkRefused(id, body);
+        }
         if (refused != null) {
             return refused;
         }
@@ -194,6 +208,9 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
             return invalidContent("The request content was invalid and could not be deserialized.");
         }
         Response refused = malformed(body, false);
+        if (refused == null) {
+            refused = vaultLinkRefused(id, body);
+        }
         if (refused != null) {
             return refused;
         }
@@ -244,6 +261,7 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
         Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(stored.get(PROPERTIES)));
         READ_ONLY.forEach(sent::remove);
         sent.remove(ENCRYPTION_TYPE);
+        coerceRotation(sent);
         sent.forEach((member, value) -> {
             if (value != null) {
                 properties.put(member, ACTIVE_KEY.equals(member) ? activeKey(ArmJson.cast(value)) : value);
@@ -287,8 +305,13 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
      * The refusal Azure answers a disk write with for its {@code encryption}, or null, in which case a disk that names
      * a set has its {@code encryption} put in {@code properties} as Azure stores it: the type it was sent, or the
      * set's when it was sent none, in the spec's spelling, and the set's id with its resource group in capitals, as
-     * Azure answers it. Each refusal was seen on Azure:
+     * Azure answers it. A disk that names no set has its type put in the spec's spelling. Each refusal was seen on
+     * Azure:
      * <ul>
+     *   <li>a {@code diskEncryptionSetId} that is not a string: 400 {@code LinkedAuthorizationFailed};</li>
+     *   <li>a set in a subscription ARM cannot find: 403 {@code LinkedAuthorizationFailed};</li>
+     *   <li>an {@code encryption} that is not an object, or a type that is not an {@code EncryptionType}, whether or
+     *   not a set is named: 400 {@code BadRequest};</li>
      *   <li>a {@code diskEncryptionSetId} that is not a resource id: 400 {@code LinkedInvalidPropertyId};</li>
      *   <li>a platform key with a set, or a customer key with none: 400 {@code InvalidParameter};</li>
      *   <li>an id of something that is not a set: 400 {@code BadRequest};</li>
@@ -298,20 +321,33 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
      * </ul>
      * Azure also refuses a set whose identity cannot reach its key; the emulator does not reach the key, so it does not.
      *
-     * @param disk       the disk's name
+     * @param disk       the disk's id
      * @param location   the disk's location
      * @param properties the disk's properties as sent; its {@code encryption} is replaced when it names a set
      */
-    Response diskRefused(String disk, String location, Map<String, Object> properties) {
-        if (!(properties.get("encryption") instanceof Map<?, ?> sent)) {
+    Response diskRefused(ArmResourceId disk, String location, Map<String, Object> properties) {
+        Object encryption = properties.get("encryption");
+        if (encryption == null) {
             return null;
+        }
+        Response linked = setLinkRefused(disk, encryption);
+        if (linked != null) {
+            return linked;
+        }
+        if (!(encryption instanceof Map<?, ?> sent)) {
+            return error(400, "BadRequest", "Error converting value " + jsonValue(encryption) + " to type "
+                + "'Microsoft.WindowsAzure.DiskRP.DiskService.API.Encryption'. Path 'properties.encryption'.",
+                "diskDescription.properties.encryption");
         }
         Object sentType = sent.get("type");
-        Object sentId = sent.get("diskEncryptionSetId");
-        if (sentId != null && !(sentId instanceof String)) {
-            return null;
+        Optional<String> knownType = DISK_TYPES.stream()
+            .filter(type -> sentType instanceof String text && type.equalsIgnoreCase(text)).findFirst();
+        if (sentType != null && knownType.isEmpty()) {
+            return error(400, "BadRequest", "Error converting value " + jsonValue(sentType) + " to type 'System."
+                + "Nullable`1[Microsoft.WindowsAzure.DiskRP.DiskService.API.EncryptionType]'. Path 'properties."
+                + "encryption.type'.", "diskDescription.properties.encryption.type");
         }
-        String setId = (String) sentId;
+        String setId = (String) sent.get(SET_ID);
         if (setId != null) {
             Optional<ArmResourceId> parsed = ArmResourceId.parse(setId);
             if (parsed.isEmpty() || parsed.get().subscriptionId() == null) {
@@ -320,18 +356,18 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
                     + "start with '/subscriptions/{subscriptionId}' or '/providers/{resourceProviderNamespace}/'.");
             }
         }
-        boolean platformKey = PLATFORM_KEY.equalsIgnoreCase(String.valueOf(sentType));
+        boolean platformKey = knownType.filter(PLATFORM_KEY::equals).isPresent();
         if (platformKey && setId != null) {
-            return ArmErrors.error(400, "InvalidParameter", "Resource '" + disk + "' encrypted with platform key has "
-                + "disk encryption set id specified.");
+            return ArmErrors.error(400, "InvalidParameter", "Resource '" + disk.name() + "' encrypted with platform key "
+                + "has disk encryption set id specified.");
         }
-        Optional<String> customerType = DISK_CUSTOMER_TYPES.stream()
-            .filter(type -> type.equalsIgnoreCase(String.valueOf(sentType))).findFirst();
+        Optional<String> customerType = knownType.filter(DISK_CUSTOMER_TYPES::contains);
         if (customerType.isPresent() && setId == null) {
-            return ArmErrors.error(400, "InvalidParameter", "Resource " + disk + " encrypted with customer managed key "
-                + "has disk encryption set missing resource id");
+            return ArmErrors.error(400, "InvalidParameter", "Resource " + disk.name() + " encrypted with customer "
+                + "managed key has disk encryption set missing resource id");
         }
-        if (setId == null || sentType != null && customerType.isEmpty()) {
+        if (setId == null) {
+            knownType.ifPresent(type -> properties.put("encryption", new LinkedHashMap<>(Map.of("type", type))));
             return null;
         }
         ArmResourceId id = ArmResourceId.parse(setId).orElseThrow();
@@ -353,20 +389,35 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
                 + setId + "' which has its managed identity disabled. Please update disk encryption set '" + setId
                 + "' by enabling system-assigned managed identity on the resource.");
         }
-        Map<String, Object> encryption = new LinkedHashMap<>();
-        encryption.put("type", type);
-        encryption.put("diskEncryptionSetId", "/subscriptions/" + found.get().id().subscriptionId() + "/resourceGroups/"
+        Map<String, Object> named = new LinkedHashMap<>();
+        named.put("type", type);
+        named.put(SET_ID, "/subscriptions/" + found.get().id().subscriptionId() + "/resourceGroups/"
             + found.get().id().resourceGroup().toUpperCase(Locale.ROOT) + "/providers/" + TYPE + "/"
             + found.get().id().name());
-        properties.put("encryption", encryption);
+        properties.put("encryption", named);
         return null;
+    }
+
+    /**
+     * ARM's refusal of a disk write whose {@code diskEncryptionSetId} is not a string, or names a subscription it
+     * cannot find, or null. ARM checks these before the Compute provider reads the body.
+     */
+    private Response setLinkRefused(ArmResourceId disk, Object encryption) {
+        if (!(encryption instanceof Map<?, ?> sent) || sent.get(SET_ID) == null) {
+            return null;
+        }
+        if (!(sent.get(SET_ID) instanceof String setId)) {
+            return linkedIdType(VmDisks.TYPE + "/write", disk.id(), "properties.encryption." + SET_ID, sent.get(SET_ID));
+        }
+        return ArmResourceId.parse(setId).filter(parsed -> parsed.subscriptionId() != null)
+            .map(parsed -> linkedSubscriptionRefused(TYPE + "/read", disk, parsed)).orElse(null);
     }
 
     /** The id of the set a stored disk names, when it names one. */
     static Optional<ArmResourceId> setOf(Map<String, Object> disk) {
         return disk.get("properties") instanceof Map<?, ?> properties
                 && properties.get("encryption") instanceof Map<?, ?> encryption
-                && encryption.get("diskEncryptionSetId") instanceof String id
+                && encryption.get(SET_ID) instanceof String id
             ? ArmResourceId.parse(id) : Optional.empty();
     }
 
@@ -457,7 +508,8 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
 
     /**
      * The 400 for an {@code activeKey} Azure refuses, or null: one with no {@code keyUrl}, one whose {@code keyUrl}
-     * is not a versioned key URL, and one whose {@code sourceVault} is not the vault the URL names. Azure also
+     * is not a versioned key URL, and one whose {@code sourceVault} has no id, names no Key Vault, or is not the vault
+     * the URL names. A vault in another resource group is accepted, as on Azure. Azure also
      * refuses a URL whose vault does not exist; the emulator does not reach the vault, so it does not.
      */
     private static Response keyRefused(Map<String, Object> activeKey) {
@@ -471,7 +523,11 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
             return invalidParameter(keyUrl + " is not a valid versioned Key Vault Key URL. It should be in the format "
                 + "https://<vaultEndpoint>/keys/<keyName>/<keyVersion>.", target);
         }
-        if (activeKey.get(SOURCE_VAULT) instanceof Map<?, ?> vault && vault.get("id") instanceof String vaultId) {
+        if (activeKey.get(SOURCE_VAULT) instanceof Map<?, ?> vault) {
+            String vaultTarget = TARGET + ACTIVE_KEY + "." + SOURCE_VAULT + ".id";
+            if (!(vault.get("id") instanceof String vaultId)) {
+                return invalidParameter("Required parameter '" + vaultTarget + "' is missing (null).", vaultTarget);
+            }
             Optional<ArmResourceId> parsed = ArmResourceId.parse(vaultId);
             if (parsed.isEmpty() || parsed.get().subscriptionId() == null) {
                 return ArmErrors.error(400, "LinkedInvalidPropertyId", "Property id '" + vaultId + "' at path "
@@ -479,7 +535,13 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
                     + "start with '/subscriptions/{subscriptionId}' or '/providers/{resourceProviderNamespace}/'.");
             }
             String vaultName = parsed.get().name();
-            if (vaultName == null || !vaultName.equalsIgnoreCase(matcher.group(1))) {
+            boolean keyVault = "Microsoft.KeyVault/vaults".equalsIgnoreCase(parsed.get().typePath())
+                || "Microsoft.KeyVault/managedHSMs".equalsIgnoreCase(parsed.get().typePath());
+            if (!keyVault || vaultName == null) {
+                return invalidParameter(vaultId + " is not a valid Key Vault resource Id. It should be in the format "
+                    + KEY_VAULT_FORMAT + ".", vaultTarget);
+            }
+            if (!vaultName.equalsIgnoreCase(matcher.group(1))) {
                 return ArmErrors.error(400, "BadRequest", "KeyVaultSecret: " + keyUrl + " must belong to KeyVault: "
                     + vaultName);
             }
@@ -538,8 +600,95 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
             if (properties.get(ACTIVE_KEY) != null && !(properties.get(ACTIVE_KEY) instanceof Map<?, ?>)) {
                 return invalidContent("The property '" + ACTIVE_KEY + "' must be an object.");
             }
+            Object vault = properties.get(ACTIVE_KEY) instanceof Map<?, ?> key ? key.get(SOURCE_VAULT) : null;
+            if (vault != null && !(vault instanceof Map<?, ?>)) {
+                return error(400, "BadRequest", "Error converting value " + jsonValue(vault) + " to type "
+                    + "'Microsoft.WindowsAzure.DiskRP.DiskService.API.SourceVault'. Path 'properties." + ACTIVE_KEY + "."
+                    + SOURCE_VAULT + "'.", "apiDiskEncryptionSet.properties." + ACTIVE_KEY + "." + SOURCE_VAULT);
+            }
+            Object rotation = properties.get(ROTATION);
+            if (rotation != null && rotation(rotation).isEmpty()) {
+                return rotation instanceof String text
+                    ? error(400, "BadRequest", "Could not convert string to boolean: " + text + ". Path 'properties."
+                        + ROTATION + "'.", "apiDiskEncryptionSet.properties." + ROTATION)
+                    : ArmErrors.error(400, "BadRequest", "The request message is invalid.");
+            }
         }
         return null;
+    }
+
+    /**
+     * A {@code rotationToLatestKeyVersionEnabled} as the boolean Azure reads it, or empty when it cannot: Azure reads
+     * {@code "true"} and {@code "false"} in any case, and a number as true unless it is zero.
+     */
+    private static Optional<Boolean> rotation(Object value) {
+        return switch (value) {
+            case Boolean flag -> Optional.of(flag);
+            case String text when "true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text) ->
+                Optional.of(Boolean.parseBoolean(text));
+            case Number number -> Optional.of(number.doubleValue() != 0);
+            default -> Optional.empty();
+        };
+    }
+
+    /** Replaces a sent {@code rotationToLatestKeyVersionEnabled} with the boolean Azure answers for it. */
+    private static void coerceRotation(Map<String, Object> properties) {
+        if (properties.get(ROTATION) != null) {
+            properties.put(ROTATION, rotation(properties.get(ROTATION)).orElseThrow());
+        }
+    }
+
+    /**
+     * ARM's refusal of a set write whose {@code sourceVault.id} is not a string, or names a subscription it cannot
+     * find, or null. ARM checks these before the Compute provider reads the body.
+     */
+    private Response vaultLinkRefused(ArmResourceId id, Map<String, Object> body) {
+        if (!(body.get(PROPERTIES) instanceof Map<?, ?> properties)
+                || !(properties.get(ACTIVE_KEY) instanceof Map<?, ?> key)
+                || !(key.get(SOURCE_VAULT) instanceof Map<?, ?> vault) || vault.get("id") == null) {
+            return null;
+        }
+        if (!(vault.get("id") instanceof String vaultId)) {
+            return linkedIdType(TYPE + "/write", id.id(), "properties.activeKey.sourceVault.id", vault.get("id"));
+        }
+        return ArmResourceId.parse(vaultId).filter(parsed -> parsed.subscriptionId() != null)
+            .map(parsed -> linkedSubscriptionRefused("Microsoft.KeyVault/vaults/deploy/action", id, parsed))
+            .orElse(null);
+    }
+
+    /** ARM's 400 for a linked resource id sent as something other than a string. */
+    private static Response linkedIdType(String action, String scope, String path, Object value) {
+        return ArmErrors.error(400, "LinkedAuthorizationFailed", "The client has permission to perform action '"
+            + action + "' on scope '" + scope + "'; however, the linked  property '" + path + "' has values which are "
+            + "of invalid types '" + jsonType(value) + "'. The values can only be of type 'String' or Null.");
+    }
+
+    /** ARM's 403 for a linked resource in a subscription other than the request's that it cannot find, or null. */
+    private Response linkedSubscriptionRefused(String action, ArmResourceId scope, ArmResourceId linked) {
+        if (linked.subscriptionId().equalsIgnoreCase(scope.subscriptionId())
+                || directory.subscription(linked.subscriptionId()).isPresent()) {
+            return null;
+        }
+        return ArmErrors.error(403, "LinkedAuthorizationFailed", "The client has permission to perform action '"
+            + action + "' on scope '" + scope.id() + "', however the linked subscription '" + linked.subscriptionId()
+            + "' was not found. ");
+    }
+
+    /** The JSON type ARM names for a value, as Json.NET calls it. */
+    private static String jsonType(Object value) {
+        return switch (value) {
+            case Map<?, ?> object -> "Object";
+            case List<?> array -> "Array";
+            case Boolean flag -> "Boolean";
+            case Double number -> "Float";
+            case Float number -> "Float";
+            default -> "Integer";
+        };
+    }
+
+    /** A value as Json.NET quotes it in a conversion error: a string in quotes, anything else as it is. */
+    private static String jsonValue(Object value) {
+        return value instanceof String text ? "\"" + text + "\"" : String.valueOf(value);
     }
 
     /** The identity type a body sends, in the spec's spelling; {@code None} when it sends none. */
@@ -555,6 +704,7 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
                                          Map<String, Object> sent, Map<String, Object> previous, AzureRequest req) {
         Map<String, Object> properties = new LinkedHashMap<>(sent);
         READ_ONLY.forEach(properties::remove);
+        coerceRotation(properties);
         properties.put(ACTIVE_KEY, activeKey(ArmJson.cast(sent.get(ACTIVE_KEY))));
         properties.put(ENCRYPTION_TYPE, knownType(sent.get(ENCRYPTION_TYPE)).orElse(CUSTOMER_KEY));
 
@@ -575,13 +725,20 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
         return ordered(set);
     }
 
-    /** The members of an {@code activeKey} in the order Azure answers them: {@code sourceVault}, then the URL. */
+    /**
+     * The members of an {@code activeKey} in the order Azure answers them: {@code sourceVault}, then the URL. A member
+     * sent as null is not answered, as Azure was seen to treat {@code sourceVault}.
+     */
     private static Map<String, Object> activeKey(Map<String, Object> sent) {
         Map<String, Object> key = new LinkedHashMap<>();
         if (sent.get(SOURCE_VAULT) != null) {
             key.put(SOURCE_VAULT, sent.get(SOURCE_VAULT));
         }
-        sent.forEach(key::putIfAbsent);
+        sent.forEach((member, value) -> {
+            if (value != null) {
+                key.putIfAbsent(member, value);
+            }
+        });
         return key;
     }
 

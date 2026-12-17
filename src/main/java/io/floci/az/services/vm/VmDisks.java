@@ -166,7 +166,7 @@ public class VmDisks implements StoreIndexSource {
                 }
             }
             if (refused == null) {
-                refused = sets.diskRefused(id.name(), location, properties);
+                refused = sets.diskRefused(id, location, properties);
             }
             if (refused != null) {
                 return Written.refusedWith(refused);
@@ -217,7 +217,7 @@ public class VmDisks implements StoreIndexSource {
             refused = refusedChange(id, stored, sent);
         }
         if (refused == null) {
-            refused = sets.diskRefused(id.name(), String.valueOf(stored.get("location")), sent);
+            refused = sets.diskRefused(id, String.valueOf(stored.get("location")), sent);
         }
         if (refused != null) {
             return Written.refusedWith(refused);
