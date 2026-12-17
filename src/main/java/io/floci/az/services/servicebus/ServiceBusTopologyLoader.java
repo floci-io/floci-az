@@ -101,7 +101,7 @@ public class ServiceBusTopologyLoader {
                 continue;
             }
             boolean useConfiguredPorts = configuredPortsAvailable;
-            NamespaceStartResult startResult = startNamespace(namespace.name(), useConfiguredPorts);
+            NamespaceStartResult startResult = startNamespace(namespace, useConfiguredPorts);
             if (!startResult.started()) {
                 if (useConfiguredPorts && !startResult.portsReleased()) {
                     configuredPortsAvailable = false;
@@ -136,7 +136,9 @@ public class ServiceBusTopologyLoader {
      * The first namespace binds the configured AMQP host ports; further namespaces (the
      * official emulator supports only one) get dynamic ports so they don't collide.
      */
-    private NamespaceStartResult startNamespace(String name, boolean useConfiguredPorts) {
+    private NamespaceStartResult startNamespace(
+            ServiceBusTopologyFile.Namespace namespace, boolean useConfiguredPorts) {
+        String name = namespace.name();
         if (namespaceManager.getNamespace(name).isPresent()) {
             return new NamespaceStartResult(true, false);
         }
@@ -148,7 +150,8 @@ public class ServiceBusTopologyLoader {
         try {
             namespaceManager.startNamespace(name,
                     useConfiguredPorts ? sb.amqpPort() : 0,
-                    useConfiguredPorts ? sb.amqpTlsPort() : 0);
+                    useConfiguredPorts ? sb.amqpTlsPort() : 0,
+                    maxDeliveryCounts(namespace, sb.maxDeliveryCount()));
             return new NamespaceStartResult(true, false);
         } catch (Exception e) {
             LOG.errorf(e, "Could not start Service Bus namespace '%s' from the topology file", name);
@@ -160,6 +163,44 @@ public class ServiceBusTopologyLoader {
     }
 
     private record NamespaceStartResult(boolean started, boolean portsReleased) {}
+
+    /**
+     * Max delivery count of every queue and subscription queue the namespace declares. An entity
+     * without a name or with invalid settings is left out: applying it reports the error.
+     */
+    private static Map<String, Integer> maxDeliveryCounts(
+            ServiceBusTopologyFile.Namespace namespace, int defaultCount) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (ServiceBusTopologyFile.Queue queue : orEmpty(namespace.queues())) {
+            if (queue != null && hasValue(queue.name())) {
+                putMaxDeliveryCount(counts, queue.name(), queue.properties(), defaultCount);
+            }
+        }
+        for (ServiceBusTopologyFile.Topic topic : orEmpty(namespace.topics())) {
+            if (topic == null || !hasValue(topic.name())) {
+                continue;
+            }
+            for (ServiceBusTopologyFile.Subscription subscription : orEmpty(topic.subscriptions())) {
+                if (subscription != null && hasValue(subscription.name())) {
+                    putMaxDeliveryCount(counts, topic.name() + "/Subscriptions/" + subscription.name(),
+                            subscription.properties(), defaultCount);
+                }
+            }
+        }
+        return counts;
+    }
+
+    private static void putMaxDeliveryCount(
+            Map<String, Integer> counts, String queueName,
+            ServiceBusTopologyFile.EntityProperties declared, int defaultCount) {
+        try {
+            Integer count = delivery(properties(declared)).maxDeliveryCount();
+            counts.putIfAbsent(queueName, count == null ? defaultCount : count);
+        } catch (IllegalArgumentException e) {
+            LOG.debugf("Not declaring settings for invalid topology entity '%s': %s",
+                    queueName, e.getMessage());
+        }
+    }
 
     private void applyNamespace(ServiceBusTopologyFile.Namespace namespace, Tally tally) {
         for (ServiceBusTopologyFile.Queue queue : orEmpty(namespace.queues())) {

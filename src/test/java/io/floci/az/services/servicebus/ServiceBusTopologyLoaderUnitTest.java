@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -51,15 +52,16 @@ class ServiceBusTopologyLoaderUnitTest {
         when(serviceBus.amqpPort()).thenReturn(5672);
         when(serviceBus.amqpTlsPort()).thenReturn(5671);
         when(namespaceManager.getNamespace(anyString())).thenReturn(Optional.empty());
-        when(namespaceManager.startNamespace("failed", 5672, 5671))
+        when(serviceBus.maxDeliveryCount()).thenReturn(10);
+        when(namespaceManager.startNamespace("failed", 5672, 5671, Map.of("orphan", 10)))
                 .thenThrow(new ServiceBusNamespaceManager.NamespaceStartException(
                         "failed", false, new IllegalStateException("Docker unavailable")));
 
         new ServiceBusTopologyLoader(config, handler, namespaceManager).load();
 
-        verify(namespaceManager).startNamespace("failed", 5672, 5671);
-        verify(namespaceManager).startNamespace("working", 0, 0);
-        verify(namespaceManager, never()).startNamespace("working", 5672, 5671);
+        verify(namespaceManager).startNamespace("failed", 5672, 5671, Map.of("orphan", 10));
+        verify(namespaceManager).startNamespace("working", 0, 0, Map.of());
+        verify(namespaceManager, never()).startNamespace("working", 5672, 5671, Map.of());
         verify(namespaceManager).recordStartFailure(
                 eq("failed"), any(ServiceBusNamespaceManager.NamespaceStartException.class));
         verify(namespaceManager, never()).recordStartFailure(eq("working"), any());
@@ -92,16 +94,61 @@ class ServiceBusTopologyLoaderUnitTest {
         when(serviceBus.amqpPort()).thenReturn(5672);
         when(serviceBus.amqpTlsPort()).thenReturn(5671);
         when(namespaceManager.getNamespace(anyString())).thenReturn(Optional.empty());
-        when(namespaceManager.startNamespace("failed", 5672, 5671))
+        when(namespaceManager.startNamespace("failed", 5672, 5671, Map.of()))
                 .thenThrow(new ServiceBusNamespaceManager.NamespaceStartException(
                         "failed", true, new IllegalStateException("Readiness failed")));
 
         new ServiceBusTopologyLoader(config, handler, namespaceManager).load();
 
-        verify(namespaceManager).startNamespace("failed", 5672, 5671);
-        verify(namespaceManager).startNamespace("working", 5672, 5671);
-        verify(namespaceManager, never()).startNamespace("working", 0, 0);
+        verify(namespaceManager).startNamespace("failed", 5672, 5671, Map.of());
+        verify(namespaceManager).startNamespace("working", 5672, 5671, Map.of());
+        verify(namespaceManager, never()).startNamespace("working", 0, 0, Map.of());
         verifyNoInteractions(handler);
+    }
+
+    @Test
+    void declaresValidQueuesAndSubscriptionsBeforeTheBrokerStarts() throws Exception {
+        Path topologyFile = tempDir.resolve("declared.json");
+        Files.writeString(topologyFile, """
+                {
+                  "UserConfig": {
+                    "Namespaces": [{
+                      "Name": "namespace",
+                      "Queues": [
+                        { "Name": "defaults" },
+                        { "Name": "limited", "Properties": { "MaxDeliveryCount": 3 } },
+                        { "Name": "invalid", "Properties": { "MaxDeliveryCount": 0 } },
+                        { "Name": " " }
+                      ],
+                      "Topics": [{
+                        "Name": "topic",
+                        "Subscriptions": [
+                          { "Name": "audit", "Properties": { "MaxDeliveryCount": 5 } }
+                        ]
+                      }]
+                    }]
+                  }
+                }
+                """);
+
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ServiceBusConfig serviceBus = mock(EmulatorConfig.ServiceBusConfig.class);
+        ServiceBusNamespaceManager namespaceManager = mock(ServiceBusNamespaceManager.class);
+        when(config.services()).thenReturn(services);
+        when(services.serviceBus()).thenReturn(serviceBus);
+        when(serviceBus.topologyFile()).thenReturn(Optional.of(topologyFile.toString()));
+        when(serviceBus.mocked()).thenReturn(false);
+        when(serviceBus.maxDeliveryCount()).thenReturn(10);
+        when(namespaceManager.getNamespace(anyString())).thenReturn(Optional.empty());
+        Map<String, Integer> declared = Map.of(
+                "defaults", 10, "limited", 3, "topic/Subscriptions/audit", 5);
+        when(namespaceManager.startNamespace("namespace", 0, 0, declared))
+                .thenThrow(new IllegalStateException("Stop before applying the entities"));
+
+        new ServiceBusTopologyLoader(config, mock(ServiceBusHandler.class), namespaceManager).load();
+
+        verify(namespaceManager).startNamespace("namespace", 0, 0, declared);
     }
 
     @Test

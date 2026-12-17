@@ -61,7 +61,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(services.dockerNetwork()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
-        when(configGenerator.generate("failed")).thenReturn("<configuration/>");
+        when(configGenerator.generate("failed", Map.of())).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-failed"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
         when(containerBuilder.newContainer("artemis")).thenReturn(builder);
@@ -155,7 +155,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(services.dockerNetwork()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
-        when(configGenerator.generate("failed")).thenReturn("<configuration/>");
+        when(configGenerator.generate("failed", Map.of())).thenReturn("<configuration/>");
         when(tlsGenerator.generate(containerName))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
         when(containerBuilder.newContainer("artemis")).thenReturn(builder);
@@ -198,7 +198,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(services.dockerNetwork()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
-        when(configGenerator.generate("failed")).thenReturn("<configuration/>");
+        when(configGenerator.generate("failed", Map.of())).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-failed"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
         when(containerBuilder.newContainer("artemis")).thenReturn(builder);
@@ -246,7 +246,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(services.dockerNetwork()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
-        when(configGenerator.generate("default")).thenReturn("<configuration/>");
+        when(configGenerator.generate("default", Map.of())).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-default"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
         when(containerBuilder.newContainer("artemis")).thenReturn(builder);
@@ -328,7 +328,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(services.dockerNetwork()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
-        when(configGenerator.generate("upload")).thenReturn("<configuration/>");
+        when(configGenerator.generate("upload", Map.of())).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-upload"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
         when(containerBuilder.newContainer("artemis")).thenReturn(builder);
