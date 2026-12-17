@@ -57,11 +57,12 @@ public class RefreshTokenGrant implements GrantHandler {
         String resource = resource(grant, request);
         if (resource != null && namesScopes(request)) {
             String scp = requestedPermissions(grant, resource, request.scope());
-            return new Access(resource, scp, Scopes.resourceScope(resource, scp), request.scope(), resource);
+            return new Access(resource, scp, Scopes.resourceScope(resource, scp, request.graphUrl()), request.scope(),
+                    resource);
         }
         if (resource != null) {
             String scp = permissions(grant, resource);
-            String responseScope = request.v2() ? Scopes.resourceScope(resource, scp) : scp;
+            String responseScope = request.v2() ? Scopes.resourceScope(resource, scp, request.graphUrl()) : scp;
             return new Access(resource, scp, responseScope, grant.scope(), resource);
         }
         String scope = request.scope() == null || request.scope().isBlank() ? grant.scope() : request.scope();

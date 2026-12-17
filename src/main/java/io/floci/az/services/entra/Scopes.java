@@ -1,5 +1,7 @@
 package io.floci.az.services.entra;
 
+import io.floci.az.core.cloud.CloudCatalog;
+
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -19,8 +21,6 @@ final class Scopes {
      * token endpoint as a token with this {@code aud} and {@code resource}: a bare permission is a Graph one.
      */
     static final String GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000";
-
-    private static final String GRAPH_URL = "https://graph.microsoft.com";
 
     /** {@code {app id}/{permission}}: a GUID, a slash, and a permission with no further slash. */
     private static final Pattern APP_ID_SCOPE =
@@ -82,13 +82,17 @@ final class Scopes {
         return String.join(" ", permissions);
     }
 
-    /** Microsoft Graph by its app id or its URL. */
+    /** Microsoft Graph by its app id or by its URL in any cloud. */
     static boolean isGraph(String resource) {
         if (resource == null) {
             return false;
         }
         String trimmed = withoutTrailingSlash(resource);
-        return GRAPH_APP_ID.equalsIgnoreCase(trimmed) || GRAPH_URL.equalsIgnoreCase(trimmed);
+        if (GRAPH_APP_ID.equalsIgnoreCase(trimmed)) {
+            return true;
+        }
+        return CloudCatalog.all().stream()
+                .anyMatch(cloud -> withoutTrailingSlash(cloud.endpoints().microsoftGraph()).equalsIgnoreCase(trimmed));
     }
 
     /**
@@ -152,10 +156,11 @@ final class Scopes {
 
     /**
      * {@code {resource}/{permission}} for each space-separated permission, the v2 form of a resource's permissions,
-     * without a doubled slash. Graph's app id is written as its URL, the form Learn's v2 code flow page answers with.
+     * without a doubled slash. Graph is written as {@code graphUrl}, the request's cloud's Graph URL, the form Learn's
+     * v2 code flow page answers with.
      */
-    static String resourceScope(String resource, String permissions) {
-        String named = isGraph(resource) ? GRAPH_URL : resource;
+    static String resourceScope(String resource, String permissions, String graphUrl) {
+        String named = isGraph(resource) ? withoutTrailingSlash(graphUrl) : resource;
         String prefix = named.endsWith("/") ? named : named + "/";
         return String.join(" ", Arrays.stream(permissions.trim().split("\\s+"))
                 .map(permission -> prefix + permission).toList());

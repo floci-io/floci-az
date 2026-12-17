@@ -172,7 +172,7 @@ public class AuthorizationCodeGrant implements GrantHandler {
     private static AccessGrant resourceGrant(String resource, TokenRequest request) {
         if (request.v2()) {
             return new AccessGrant(resource, USER_IMPERSONATION,
-                    Scopes.resourceScope(resource, USER_IMPERSONATION), resource);
+                    Scopes.resourceScope(resource, USER_IMPERSONATION, request.graphUrl()), resource);
         }
         return new AccessGrant(resource, USER_IMPERSONATION, USER_IMPERSONATION, resource);
     }
