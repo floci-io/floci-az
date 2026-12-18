@@ -170,6 +170,7 @@ floci-az:
   #   strict-storage-keys: true      # default: on from strict
   #   strict-diagnostic-settings: true # default: on from strict
   #   strict-storage-access: true    # default: on from strict
+  #   strict-keyvault-access: true   # default: on from strict
   cloud:
     default: AzureCloud
   services:
@@ -197,6 +198,7 @@ floci-az:
 | `parity-overrides.strict-storage-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | on from `strict` | Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS request none of the account's current keys signed, and a Shared Key request dated more than 15 minutes ago, and Queue and Table a SAS outside its start and expiry time, with `403 AuthenticationFailed`; see [Account keys](blob.md#account-keys) |
 | `parity-overrides.strict-diagnostic-settings` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_DIAGNOSTIC_SETTINGS` | on from `strict` | A diagnostic setting is refused as Azure refuses it: a category the scope does not offer, retention, or a data sink reused for the same category; see [Diagnostic settings](monitor.md#diagnostic-settings) |
 | `parity-overrides.strict-storage-access` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` | on from `strict` | Blob, Queue and Table refuse a request without a credential they accept: anonymous requests (`401 NoAuthenticationInformation` with the `WWW-Authenticate: Bearer` challenge on Blob, Queue and Table, under an account that disallows public access too, and Blob serves those the container's public access level allows), a Shared Key or account SAS no current key signed and a service SAS whose signature does not match (`403 AuthenticationFailed`), and a Bearer token the emulator's Entra did not issue for storage (`401 InvalidAuthenticationInfo`); see Access checks in [Blob](blob.md#access-checks), [Queue](queue.md#access-checks) and [Table](table.md#access-checks) |
+| `parity-overrides.strict-keyvault-access` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS` | on from `strict` | Key Vault and Managed HSM refuse a Bearer token the emulator's Entra did not sign, an expired one, one issued for another audience, or one from a tenant other than the vault's, with `401 Unauthorized` and the Bearer challenge; access policies and RBAC are not enforced yet; see [Access checks](key-vault.md#access-checks) |
 | `cloud.default` | `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | The cloud of the default tenant and of a tenant that names none: `AzureCloud`, `AzureUSGovernment` or `AzureChinaCloud`. An unknown name fails startup. Today it changes which cloud tenants and request scopes resolve to and the default location of a new group; endpoints, token issuers, DNS suffixes and TLS names stay the public cloud's, and a startup warning says so |
 | `cloud.<name>.default-location` | `FLOCI_AZ_CLOUD_<NAME>_DEFAULT_LOCATION` | the cloud's first catalog location | The location a resource or group of that cloud gets when its request names none; see [Resource locations](#resource-locations) |
 | `tenants[n].*` | `FLOCI_AZ_TENANTS_<n>__ID`, `..._DISPLAY_NAME`, `..._DEFAULT_DOMAIN`, `..._CLOUD` | none | Extra tenants; see below |
@@ -301,7 +303,7 @@ can also be set alone to opt in piecemeal:
 |---|---|
 | `compat` (default) | Nothing a client could rely on: unknown subscriptions are registered internally on first use but not listed, ids are echoed as sent, and resource groups answer as they always have (every PUT `201`, `DELETE` `200` without cascade) |
 | `azure` | Azure's answers for the requests Azure accepts. Every parity override on: `subscription-listing`, `resource-group-semantics`, `resource-group-delete`, `location-normalize`, `tenant-scoping` |
-| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings`, `strict-storage-access` |
+| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings`, `strict-storage-access`, `strict-keyvault-access` |
 
 `auth.mode` plays no part in any of this. The startup banner prints `parity: <level>` followed by every
 override set to a value its level would not give it. At the default level the line also names the
@@ -348,7 +350,8 @@ The code `InvalidAuthenticationTokenTenant` is Azure's. Its status, its challeng
 are an emulator choice, like the refusals above.
 
 Only ARM requests are checked. Data planes (Storage, Key Vault, App Configuration, ACR and others) still accept any
-Bearer token.
+Bearer token, except Blob, Queue and Table under `strict-storage-access` and Key Vault and Managed HSM under
+`strict-keyvault-access`.
 
 ### First use and strict subscriptions
 
@@ -631,5 +634,6 @@ servers is not publicly documented either; `409` is the likeliest.
   `prevent_deletion_if_contains_resources` works). `resource-group-delete` turns the cascade on.
 - **Shared Key / ARM auth is accepted but not verified by default**: any bearer token or Shared Key is
   honored, consistent with the rest of the emulator's permissive dev auth. `strict-tokens` turns the ARM check
-  on, and `strict-storage-keys` and `strict-storage-access` the Blob, Queue and Table checks; the other data
-  planes keep accepting any Bearer token.
+  on, `strict-storage-keys` and `strict-storage-access` the Blob, Queue and Table checks, and
+  `strict-keyvault-access` the Key Vault and Managed HSM check; the other data planes keep accepting any
+  Bearer token.
