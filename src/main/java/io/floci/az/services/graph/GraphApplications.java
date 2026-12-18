@@ -33,7 +33,8 @@ import java.util.regex.Pattern;
  * the {@link GraphDirectoryStore} the token endpoint reads. {@code GET /v1.0/applications} (with
  * {@code $filter=appId eq '...'}, {@code displayName eq '...'} or {@code startswith(...)}),
  * {@code GET /v1.0/applications(appId='...')}, {@code GET} / {@code PATCH} / {@code DELETE}
- * {@code /v1.0/applications/{id}}, {@code POST /v1.0/applications}, and the {@code addPassword} /
+ * {@code /v1.0/applications/{id}} (the object id; an appId there is not found), {@code POST /v1.0/applications},
+ * and the {@code addPassword} /
  * {@code removePassword} actions, and {@code owners} ({@code GET}, {@code POST owners/$ref},
  * {@code DELETE owners/{id}/$ref}): the caller the token names becomes the first owner on create, as Graph
  * makes the signed-in principal one, followed by the principals the body binds with {@code owners@odata.bind}.
@@ -107,7 +108,8 @@ final class GraphApplications {
                 default -> responses.methodNotAllowed();
             };
         }
-        Optional<DirectoryObject> app = byObjectId(segments[1]).or(() -> byAppId(segments[1]));
+        // The segment is the object id alone, as Graph documents it: an appId is addressed by applications(appId='...').
+        Optional<DirectoryObject> app = byObjectId(segments[1]);
         if (app.isEmpty()) {
             return responses.notFound(segments[1]);
         }
