@@ -196,7 +196,7 @@ jobs:
               -e IOTHUB_MQTT_HOST=floci-az
           - test: sdk-test-python-strict
             suite: sdk-test-python
-            min_tests: 1
+            min_tests: 3
             emulator_env: >-
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS=true
