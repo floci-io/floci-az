@@ -561,7 +561,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
             return leaseService.handleLeaseOp(request, objKey(request.accountName(), containerName, blobName),
-                    isHierarchicalNamespaceEnabled(request.accountName()), object.get().etag(), RFC1123_DATE_TIME.format(object.get().lastModified()));
+                    isHierarchicalNamespaceEnabled(request.accountName()),
+                    object.get().etag(), RFC1123_DATE_TIME.format(object.get().lastModified()));
         });
     }
 
@@ -2467,7 +2468,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             StoredObject object = materializeIfImplicitDirectory(request.accountName(), filesystem, path, state);
             return leaseService.handleDataLakeLeaseOp(request,
                     objKey(request.accountName(), filesystem, path),
-                    isHierarchicalNamespaceEnabled(request.accountName()), object.etag(), RFC1123_DATE_TIME.format(object.lastModified()));
+                    isHierarchicalNamespaceEnabled(request.accountName()),
+                    object.etag(), RFC1123_DATE_TIME.format(object.lastModified()));
         });
     }
 

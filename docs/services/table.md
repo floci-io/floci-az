@@ -135,7 +135,8 @@ entities the same letters as a table service SAS (query `r`, insert `a`, update 
 authorize them with Microsoft Entra ID or Shared Key only, and Azure's account SAS table has no row for them, so a
 signed account SAS gets `403 AuthorizationFailure` there, and so does a table SAS (live probe, 2026-12-13). On
 `/Tables` itself, naming no table, Azure answers `PUT`, `PATCH`, `MERGE` and `DELETE` with `405 MethodNotAllowed` and
-`HEAD` with `501`, for a key and an account SAS alike (live probe, 2026-12-13; [captures](#live-captures)), and floci-az does the same with or
+`HEAD` with `501`, for a key and an account SAS alike (live probe, 2026-12-13; [captures](#live-captures)),
+and floci-az does the same with or
 without strict storage access; an account SAS needs only `ss=t` and `srt=c` to get that far. A `/Tables('name')`
 method floci-az does not route gets `403 AuthorizationFailure` under an account SAS and `501 NotImplemented` with a
 key. A

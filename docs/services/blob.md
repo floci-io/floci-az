@@ -14,7 +14,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
   `409 ContainerAlreadyExists`. A container `comp` the Blob service does not have is `400 InvalidQueryParameterValue`
-  naming it, for any credential (live probe, 2026-12-13; [capture](#live-captures)); `rename` and `undelete`, which it has, answer
+  naming it, for any credential (live probe, 2026-12-13; [capture](#live-captures));
+  `rename` and `undelete`, which it has, answer
   `501 NotImplemented`. List Containers reports each container's public access level as
   `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container, and each
   container's `LeaseStatus`/`LeaseState` (plus `LeaseDuration` while leased); Get Container Properties
@@ -370,7 +371,8 @@ account, so a cross-account copy was not probed), refused Put Block From URL wit
 with an HTTPS-only SAS. Asynchronous Copy Blob was not probed and keeps the check. A copy source SAS whose `spr` is
 not a permitted value is refused by every copy operation with source error code `AuthenticationFailed`, as a
 direct read is (live probe, 2026-12-17, for Put Blob From URL, Put Block From URL and Copy Blob From URL, each
-`403 CannotVerifyCopySource`; asynchronous Copy Blob was not probed). A Blob Batch sub-request has the batch's scheme, and an
+`403 CannotVerifyCopySource`; asynchronous Copy Blob was not probed).
+A Blob Batch sub-request has the batch's scheme, and an
 `X-Forwarded-Proto` inside a sub-request is not read.
 
 A Blob Batch parent request with a SAS needs Write (`w`), as Learn's Blob Batch page lists it: a service or user
@@ -598,13 +600,14 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
   for infinite), else `400 MissingRequiredHeader`. A change to the ID the lease already has answers `200`, so a
   retried change is safe. A blob's lease answers a few cases differently from a container's (live probe,
   2026-12-13): a breaking blob lease refuses every acquire, its own ID included, as `409 LeaseAlreadyPresent`, and
-  a breaking or broken one every renew, another ID included, as `409 LeaseIsBrokenAndCannotBeRenewed`. That probe
-  used an account with a hierarchical namespace. A renew where no lease is held, never taken or released, depends on
-  the account: `412 LeaseNotPresentWithBlobOperation` with a hierarchical namespace, and
-  `409 LeaseIdMismatchWithLeaseOperation` without one, as Azurite answers it (live probe of both kinds, 2026-12-17;
-  see [Live captures](#live-captures)). `devstoreaccount1` has a hierarchical namespace unless
-  `hierarchical-namespace-accounts` ([Configuration](#configuration)) leaves it out. A release where none is held is
-  `409 LeaseIdMismatchWithLeaseOperation`, as on a container. ADLS Path leases follow the blob rules, unprobed. Deleting a container drops its own lease and its
+  a breaking or broken one every renew, another ID included, as `409 LeaseIsBrokenAndCannotBeRenewed`. A release
+  where none is held is `409 LeaseIdMismatchWithLeaseOperation`, as on a container. That probe used an account with
+  a hierarchical namespace only, and floci-az applies these rules to every account. A renew where no lease is held,
+  never taken or released, depends on the account: `412 LeaseNotPresentWithBlobOperation` with a hierarchical
+  namespace, and `409 LeaseIdMismatchWithLeaseOperation` without one, as Azurite answers it (live probe of both
+  kinds, 2026-12-17; see [Live captures](#live-captures)). `devstoreaccount1` has a hierarchical namespace unless
+  `hierarchical-namespace-accounts` ([Configuration](#configuration)) leaves it out. ADLS Path leases follow the
+  blob rules, unprobed. Deleting a container drops its own lease and its
   blobs' leases, so a container created again under the same name starts unleased. Lease state is
   intentionally process-local and is lost when the emulator restarts.
 - **`x-ms-server-encrypted: true` is reported although no encryption is performed**: blob data is
@@ -617,8 +620,10 @@ These are raw exchanges with Azure for the answers above that differ from Azurit
 2026-12-17 (UTC) against a StorageV2, Standard_LRS account in northeurope with secure transfer off (so plain
 HTTP reaches it) and Shared Key access on, with `x-ms-version: 2025-11-05`. The second pair of renew captures
 comes from a second account, identical except that it has a hierarchical namespace. The account name is
-replaced with `myaccount`, and every SAS `sig` and Shared Key signature with `REDACTED`. Each group starts
-with a control that must succeed, so a refusal in it cannot come from the account's setup or a bad signature.
+replaced with `myaccount`, and every SAS `sig` and Shared Key signature with `REDACTED`. The comp and
+`spr` groups start with controls that must succeed, so a refusal in them cannot come from the account's setup or
+a bad signature. The renew captures show no control: the script created the container and uploaded the blob
+before the first renew, acquired and released a lease before the second, and stopped if any step failed.
 
 ### Renew Lease where no lease is held
 
