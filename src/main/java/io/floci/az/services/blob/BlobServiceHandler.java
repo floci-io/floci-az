@@ -5645,6 +5645,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
+    /** Drops the account's blob service properties (its CORS rules): they are the account's data, gone with it. */
+    public void removeServiceProperties(String accountName) {
+        leaseService.exclusively(() -> store.delete(corsKey(accountName)));
+    }
+
      * The account's ARM {@code allowBlobPublicAccess}, its default applied by the caller: {@code false} turns public
      * access off. An account with no ARM resource keeps it on.
      */
