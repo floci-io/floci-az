@@ -22,7 +22,7 @@ src/main/java/io/floci/az/services/eventgrid/EventGridDelivery.java	cloud-litera
 src/main/java/io/floci/az/services/keyvault/KeyVaultArmService.java	cloud-literal	2
 src/main/java/io/floci/az/services/keyvault/KeyVaultArmService.java	scope-parse	1
 src/main/java/io/floci/az/services/keyvault/KeyVaultCertificates.java	cloud-literal	1
-src/main/java/io/floci/az/services/keyvault/KeyVaultHandler.java	cloud-literal	9
+src/main/java/io/floci/az/services/keyvault/KeyVaultHandler.java	cloud-literal	6
 src/main/java/io/floci/az/services/keyvault/KeyVaultKeys.java	cloud-literal	2
 src/main/java/io/floci/az/services/managedidentity/ManagedIdentityHandler.java	scope-parse	6
 src/main/java/io/floci/az/services/mariadb/MariaDbHandler.java	scope-parse	1

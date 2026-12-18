@@ -304,6 +304,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<Boolean> strictStorageAccess();
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictKeyVaultAccess()}. */
+        @WithName("strict-keyvault-access")
         Optional<Boolean> strictKeyVaultAccess();
     }
 
