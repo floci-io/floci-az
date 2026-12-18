@@ -159,7 +159,7 @@ jobs:
       matrix:
         test:
           - sdk-test-python
-          # The tests marked strict_storage_access, against an emulator with strict storage access on.
+          # The tests marked strict_storage_access or strict_keyvault_access, against an emulator with both on.
           - sdk-test-python-strict
           - sdk-test-java
           # The Java messaging tests against an emulator in published endpoint mode (the Testcontainers shape).
@@ -199,8 +199,9 @@ jobs:
             min_tests: 1
             emulator_env: >-
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true
+              -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS=true
             extra_env: >-
-              -e PYTEST_ADDOPTS=-mstrict_storage_access
+              -e 'PYTEST_ADDOPTS=-m "strict_storage_access or strict_keyvault_access"'
           - test: sdk-test-java
             min_tests: 150
             emulator_env: >-
