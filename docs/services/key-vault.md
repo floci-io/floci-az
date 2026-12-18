@@ -224,7 +224,7 @@ on) every Key Vault and Managed HSM request needs a token the data plane would a
 |---|---|
 | No `Authorization` header, or one that is not a Bearer token | `401 Unauthorized` with the Bearer challenge |
 | Not signed by this emulator's Entra, malformed, or outside its lifetime | `401 Unauthorized` with the Bearer challenge |
-| Issued for another audience | `401 Unauthorized`, message `AKV10022: Invalid audience. Expected https://vault.azure.net, found: {aud}.` |
+| Issued for another audience | `401 Unauthorized`, message `AKV10022: Invalid audience. Expected {resource}, found: {aud}.`, where `{resource}` is the vault resource of the request's cloud (`https://vault.azure.net` in the public cloud) or, on a Managed HSM route, its Managed HSM resource (`https://managedhsm.azure.net` in the public cloud); a sovereign cloud uses its own suffix |
 | Issued by a tenant other than the vault's | `401 Unauthorized`, message `AKV10032: Invalid issuer. Expected one of https://sts.windows.net/{tenant}/, found {iss}.` |
 | Signed by this Entra, in its lifetime, for the vault's audience and tenant | Served |
 
