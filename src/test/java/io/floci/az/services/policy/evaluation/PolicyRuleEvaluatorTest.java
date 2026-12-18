@@ -1,6 +1,6 @@
 package io.floci.az.services.policy.evaluation;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("PolicyRuleEvaluator: conditions, operators, array aliases and count expressions")
 class PolicyRuleEvaluatorTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static EvaluationContext nsg(String... sourcePrefixes) {
         List<Object> rules = new ArrayList<>();

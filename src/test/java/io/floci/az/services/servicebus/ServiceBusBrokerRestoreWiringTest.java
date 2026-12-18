@@ -2,9 +2,9 @@ package io.floci.az.services.servicebus;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.docker.ContainerLifecycleManager;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.InjectMock;
@@ -49,7 +49,7 @@ class ServiceBusBrokerRestoreWiringTest {
         }
     }
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String NAMESPACE = "restore-wiring";
     private static final String QUEUE = "stored-queue";
     private static final String KEY = "sb/devstoreaccount1/" + NAMESPACE + "/queues/" + QUEUE;

@@ -147,7 +147,7 @@ public class EventHubNamespaceManager {
                 .withPortBinding(AMQP_PORT, amqpHostPort)
                 .withPortBinding(AMQPS_PORT, amqpsHostPort)
                 .withDynamicPort(JOLOKIA_PORT)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .build();
 

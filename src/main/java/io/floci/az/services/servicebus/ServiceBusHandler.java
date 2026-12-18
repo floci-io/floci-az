@@ -3,11 +3,11 @@ package io.floci.az.services.servicebus;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmPaths;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -87,7 +87,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
     private static final String SB_COUNT_NS = "http://schemas.microsoft.com/netservices/2011/06/servicebus";
     private static final DateTimeFormatter ISO8601 = ServiceBusModels.ISO8601;
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private final EmulatorConfig config;
     private final ServiceBusNamespaceManager namespaceManager;

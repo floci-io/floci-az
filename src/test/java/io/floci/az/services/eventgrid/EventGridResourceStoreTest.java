@@ -1,12 +1,12 @@
 package io.floci.az.services.eventgrid;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.eventgrid.EventGridModels.EventSubscription;
 import io.floci.az.services.eventgrid.EventGridModels.Filter;
 import io.floci.az.services.eventgrid.EventGridModels.RetryPolicy;
 import io.floci.az.services.eventgrid.EventGridModels.Topic;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("Event Grid: topics and event subscriptions in stores keyed by canonical id")
 class EventGridResourceStoreTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String API = "?api-version=2025-02-15";
     private static final String TOPIC_BODY = "{\"location\":\"eastus\",\"properties\":{}}";
 

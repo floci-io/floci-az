@@ -237,7 +237,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_APP_SERVICE_CODE_PATH` | `~/.floci-az/appservice` (`/app/data/appservice` in the Docker images) | Where packages deployed through Kudu are kept |
 
 Set `mocked: false` to run sites, which requires access to the Docker daemon. Containers join
-`floci-az.services.docker-network` when it is set, and get floci-az's embedded DNS when it runs, so a site can reach
+`floci-az.docker.network` when it is set, and get floci-az's embedded DNS when it runs, so a site can reach
 floci-az's other services by their Azure hostnames.
 
 ## Not supported yet

@@ -4,8 +4,6 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.functions.FunctionModels.AppListResponse;
@@ -16,6 +14,8 @@ import io.floci.az.services.functions.FunctionModels.FunctionApp;
 import io.floci.az.services.functions.FunctionModels.FunctionDefinition;
 import io.floci.az.services.functions.FunctionModels.FunctionListResponse;
 import io.floci.az.services.functions.FunctionModels.FunctionResponse;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -72,7 +72,7 @@ public class FunctionsServiceHandler implements AzureServiceHandler, Resettable 
         this.config    = config;
         // Built here rather than injected, so it carries the large-payload string limit itself:
         // without it a function ZIP over 20 MB is rejected, which real Azure Functions accepts.
-        this.mapper    = JacksonConfig.largePayloadMapperBuilder()
+        this.mapper    = CoreJackson.largePayloadMapperBuilder()
             .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
             .build();
     }

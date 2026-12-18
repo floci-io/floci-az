@@ -4,8 +4,8 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
-import io.floci.az.core.docker.CurrentContainerNetworkResolver;
 import io.floci.az.services.iothub.IotHubRef;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

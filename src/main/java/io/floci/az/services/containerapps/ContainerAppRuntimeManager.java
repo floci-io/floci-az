@@ -150,7 +150,7 @@ public class ContainerAppRuntimeManager {
                         .withLabels(labels)
                         .withLogRotation();
                 if (networkNamespace == null) {
-                    builder.withDockerNetwork(config.services().dockerNetwork());
+                    builder.withDockerNetwork(config.docker().network());
                 } else {
                     builder.withNetworkMode("container:" + networkNamespace);
                 }

@@ -1,6 +1,6 @@
 package io.floci.az.core.arm;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -65,7 +65,7 @@ public final class ProviderCatalog {
     }
 
     static Map<String, ProviderEntry> parse(InputStream in) throws IOException {
-        JsonNode providers = JacksonConfig.jsonMapper().readTree(in).path("providers");
+        JsonNode providers = CoreJackson.jsonMapper().readTree(in).path("providers");
         if (!providers.isArray() || providers.isEmpty()) {
             throw new IllegalStateException(RESOURCE + ": 'providers' must be a non-empty list");
         }

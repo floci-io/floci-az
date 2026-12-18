@@ -55,7 +55,7 @@ All keys live under `floci-az.ui.*`, so `FLOCI_AZ_UI_*` as environment variables
 | `FLOCI_AZ_UI_ENDPOINT` | _(derived)_ | URL the console uses to reach floci-az, instead of deriving it |
 | `FLOCI_AZ_UI_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave the console running when floci-az stops |
 
-The console joins the network in `FLOCI_AZ_SERVICES_DOCKER_NETWORK`, like every other sidecar.
+The console joins the network in `FLOCI_AZ_DOCKER_NETWORK`, like every other sidecar.
 
 ### How the console reaches floci-az
 

@@ -1,7 +1,7 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -87,7 +87,7 @@ class DirectorySeedIntegrationTest {
                 .formParam("grant_type", "authorization_code").formParam("client_id", CLIENT)
                 .formParam("client_secret", SECRET).formParam("code", code).formParam("redirect_uri", redirect)
                 .post("/" + TENANT + "/oauth2/v2.0/token").then().statusCode(200).extract().path("id_token");
-        assertEquals(USER, JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]))
+        assertEquals(USER, CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]))
                 .path("sub").asString());
         given().contentType("application/json").body("{}")
                 .post("/v1.0/users/" + USER + "/getMemberGroups").then().statusCode(200).body("value", contains(GROUP));

@@ -1,6 +1,6 @@
 package io.floci.az.services.monitor;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("Monitor: the Activity Log exported through a subscription diagnostic setting to a storage account")
 class ActivityLogStorageExportTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String SUB_ID = "00000000-0000-0000-0000-00000000abcd";
     private static final String SUB = "/subscriptions/" + SUB_ID;
     private static final String RG = SUB + "/resourceGroups/rg-blob-export";

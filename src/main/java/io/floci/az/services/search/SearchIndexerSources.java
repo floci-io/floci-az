@@ -1,7 +1,6 @@
 package io.floci.az.services.search;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudCatalog;
@@ -11,6 +10,7 @@ import io.floci.az.services.blob.BlobServiceHandler.ListedBlob;
 import io.floci.az.services.cosmos.CosmosHandler;
 import io.floci.az.services.search.SearchDataSources.DataSource;
 import io.floci.az.services.table.TableServiceHandler;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -55,7 +55,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class SearchIndexerSources {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     static final String CONTENT = "content";
     static final String STORAGE_PATH = "metadata_storage_path";

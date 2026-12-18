@@ -221,7 +221,7 @@ public class SearchSolrManager {
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("search", null, null, null, null))
                 .withEnv("SOLR_HEAP", engine.heap())
                 .withDynamicPort(SOLR_PORT)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .build();
         ContainerLifecycleManager.ContainerInfo info = containers.createAndStart(spec);

@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -73,7 +73,7 @@ class DependencyGraphTest {
 
     @Test
     void referenceAndListCallsAreImplicitReferencesAndResourceIdIsNot() throws Exception {
-        List<Expression> references = DependencyGraph.implicitReferences(JacksonConfig.jsonMapper().readTree("""
+        List<Expression> references = DependencyGraph.implicitReferences(CoreJackson.jsonMapper().readTree("""
             {"properties": {
                "a": "[reference('sa1').primaryEndpoints.blob]",
                "b": "[listKeys(parameters('account'), '2023-01-01').keys[0].value]",
@@ -83,7 +83,7 @@ class DependencyGraphTest {
             """));
 
         assertEquals(2, references.size());
-        assertEquals(new Expression.Literal(JacksonConfig.jsonMapper().getNodeFactory().textNode("sa1")), references.get(0));
+        assertEquals(new Expression.Literal(CoreJackson.jsonMapper().getNodeFactory().textNode("sa1")), references.get(0));
         assertTrue(references.get(1) instanceof Expression.FunctionCall call
             && call.name().equalsIgnoreCase("parameters"));
         assertTrue(DependencyGraph.isName("sa1"));

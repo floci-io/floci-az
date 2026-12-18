@@ -998,7 +998,7 @@ search.
   seconds later, unless a new service wants it meanwhile. The image stays in Docker's cache
 - **One container** serves every service and index, as `floci-az-search-default` (with the
   [resource namespace](../configuration/advanced/application-yml.md) when one is set), on the
-  emulator's Docker network when `FLOCI_AZ_SERVICES_DOCKER_NETWORK` is set
+  emulator's Docker network when `FLOCI_AZ_DOCKER_NETWORK` is set
 - **Unavailable engine.** Without Docker, with the engine disabled, or when the container fails to
   start or stops answering, a search answers `503` `ServiceUnavailable` with a message that names the
   cause. A failed start is tried again after 30 seconds; a container that stops answering is
