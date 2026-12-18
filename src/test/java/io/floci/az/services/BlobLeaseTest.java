@@ -21,6 +21,36 @@ public class BlobLeaseTest {
     private static final String CONTAINER = "lease-container";
     private static final String BLOB = "lock-blob";
 
+    /**
+     * One of each .NET Guid(String) format: N, D, B, P and X, plus the two X variants Guid(String) documents: groups
+     * shorter than shown, and embedded spaces (its own example).
+     */
+    static final String[] VALID_PROPOSED_IDS = {
+        "0000000000000000000000005800D27C",
+        "11111111-2222-3333-4444-555555555555",
+        "{11111111-2222-3333-4444-555555555555}",
+        "(11111111-2222-3333-4444-555555555555)",
+        "{0x11111111,0x2222,0x3333,{0x44,0x44,0x55,0x55,0x55,0x55,0x55,0x55}}",
+        "{0x1,0x2,0x3,{0x4,0x4,0x5,0x5,0x5,0x5,0x5,0x5}}",
+        "{0xCA761232, 0xED42, 0x11CE, {0xBA, 0xCD, 0x00, 0xAA, 0x00, 0x57, 0xB2, 0x23}}",
+    };
+
+    /** Shapes Azure refuses but java.util.UUID.fromString accepted, or that are just wrong. */
+    static final String[] MALFORMED_PROPOSED_IDS = {
+        "not-a-guid",
+        "1-2-3-4-5",
+        "000000000000000000000000005800D27",
+        "0000000000000000000000005800D27G",
+        "1111111-12222-3333-4444-555555555555",
+        "{11111111-2222-3333-4444-555555555555",
+        "{0x11111111,0x2222,0x3333,{0x44,0x44,0x55,0x55,0x55,0x55,0x55,0x55}}}",
+        "{0x111111111,0x2222,0x3333,{0x44,0x44,0x55,0x55,0x55,0x55,0x55,0x55}}",
+        "{0x,0x2,0x3,{0x4,0x4,0x5,0x5,0x5,0x5,0x5,0x5}}",
+        "{1,0x2,0x3,{0x4,0x4,0x5,0x5,0x5,0x5,0x5,0x5}}",
+        "{0x1,0x2,0x3,{0x4,0x4,0x5,0x5,0x5,0x5,0x5}}",
+        "1111 1111-2222-3333-4444-555555555555",
+    };
+
     @BeforeEach
     void reset() {
         given().post("/_floci/state/reset").then().statusCode(200);
@@ -68,6 +98,44 @@ public class BlobLeaseTest {
         // Re-acquire with the same proposed id succeeds (the SDK retries this way).
         leaseOp("acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", proposed)
             .then().statusCode(201).header("x-ms-lease-id", equalTo(proposed));
+    }
+
+    /**
+     * Learn's Lease Blob points to .NET's Guid(String) formats for the proposed ID. The Functions host proposes its
+     * primary-host lock as 32 digits ("N"); every format is kept exactly as proposed.
+     */
+    @Test
+    void everyGuidStringFormatIsAcceptedAndKeptAsProposed() {
+        for (String proposed : VALID_PROPOSED_IDS) {
+            leaseOp("acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(201).header("x-ms-lease-id", equalTo(proposed));
+            leaseOp("renew", "x-ms-lease-id", proposed)
+                .then().statusCode(200).header("x-ms-lease-id", equalTo(proposed));
+            leaseOp("release", "x-ms-lease-id", proposed).then().statusCode(200);
+        }
+    }
+
+    @Test
+    void changeAcceptsAGuidWithoutHyphens() {
+        String id = acquire();
+        String proposed = "0000000000000000000000005800D27C";
+        leaseOp("change", "x-ms-lease-id", id, "x-ms-proposed-lease-id", proposed)
+            .then().statusCode(200).header("x-ms-lease-id", equalTo(proposed));
+        leaseOp("renew", "x-ms-lease-id", proposed).then().statusCode(200);
+    }
+
+    @Test
+    void aMalformedProposedIdIsRefusedOnAcquireAndChange() {
+        for (String proposed : MALFORMED_PROPOSED_IDS) {
+            leaseOp("acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(400).header("x-ms-error-code", equalTo("InvalidHeaderValue"));
+        }
+        String id = acquire();
+        for (String proposed : MALFORMED_PROPOSED_IDS) {
+            leaseOp("change", "x-ms-lease-id", id, "x-ms-proposed-lease-id", proposed)
+                .then().statusCode(400).header("x-ms-error-code", equalTo("InvalidHeaderValue"));
+        }
+        leaseOp("renew", "x-ms-lease-id", id).then().statusCode(200);
     }
 
     @Test
