@@ -294,6 +294,7 @@ public class BannerLogger {
         overrides.put("strict-storage-keys", config.strictStorageKeys());
         overrides.put("strict-diagnostic-settings", config.strictDiagnosticSettings());
         overrides.put("strict-storage-access", config.strictStorageAccess());
+        overrides.put("strict-keyvault-access", config.strictKeyVaultAccess());
         Map<String, Boolean> levelDefaults = Map.ofEntries(
                 Map.entry("subscription-listing", level.includes(ParityLevel.AZURE)),
                 Map.entry("strict-subscriptions", level.includes(ParityLevel.STRICT)),
@@ -309,7 +310,8 @@ public class BannerLogger {
                 Map.entry("strict-search-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-storage-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-diagnostic-settings", level.includes(ParityLevel.STRICT)),
-                Map.entry("strict-storage-access", level.includes(ParityLevel.STRICT)));
+                Map.entry("strict-storage-access", level.includes(ParityLevel.STRICT)),
+                Map.entry("strict-keyvault-access", level.includes(ParityLevel.STRICT)));
         StringBuilder line = new StringBuilder("parity: ").append(level.name().toLowerCase(Locale.ROOT));
         overrides.forEach((name, value) -> {
             if (!value.equals(levelDefaults.get(name))) {

@@ -162,13 +162,18 @@ floci-az:
     #                               # not match or that does not grant the operation, and a Bearer token the
     #                               # emulator's Entra did not issue for storage. An ARM storage account that
     #                               # leaves allowBlobPublicAccess unset counts as false (Azure's default)
+    # strict-keyvault-access: true  # FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS; default on from strict.
+    #                               # Key Vault and Managed HSM refuse a Bearer token the emulator's Entra did
+    #                               # not sign, an expired one, one for another audience, or one from a tenant
+    #                               # other than the vault's: 401 Unauthorized with the Bearer challenge.
+    #                               # Access policies and RBAC are not enforced yet
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound
     # strict-tokens: true           # FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS; default on from strict or entra.validate-tokens.
     #                               # An ARM request with a missing, unsigned, expired or wrong-audience Bearer token
-    #                               # is 401. Data planes other than Blob, Queue and Table (see strict-storage-access)
-    #                               # still accept any token
+    #                               # is 401. Data planes other than Blob, Queue, Table and Key Vault (see
+    #                               # strict-storage-access, strict-keyvault-access) still accept any token
 
   # The cloud a tenant lives in when nothing names one: AzureCloud, AzureUSGovernment or AzureChinaCloud.
   cloud:

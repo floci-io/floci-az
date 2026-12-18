@@ -244,6 +244,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     /**
+     * Whether the Key Vault and Managed HSM data planes refuse a Bearer token this emulator's Entra did not sign, an
+     * expired one, one issued for another audience, or one from a tenant other than the vault's. On from
+     * {@code parity: strict}; {@code parity-overrides.strict-keyvault-access} overrides it either way.
+     * {@code entra.validate-tokens} does not turn it on.
+     */
+    default boolean strictKeyVaultAccess() {
+        return parityOverrides().strictKeyVaultAccess().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -292,6 +302,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageAccess()}. */
         Optional<Boolean> strictStorageAccess();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictKeyVaultAccess()}. */
+        Optional<Boolean> strictKeyVaultAccess();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */
