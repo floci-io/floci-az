@@ -1,10 +1,10 @@
 package io.floci.az.services.iothub;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -44,7 +44,7 @@ public class IotHubDataPlane {
 
     private static final Logger LOG = Logger.getLogger(IotHubDataPlane.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String JSON = "application/json; charset=utf-8";
     private static final String ERROR_CODE_HEADER = "iothub-errorcode";
 

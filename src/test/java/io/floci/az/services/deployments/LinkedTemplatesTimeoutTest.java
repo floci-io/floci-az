@@ -1,7 +1,7 @@
 package io.floci.az.services.deployments;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("LinkedTemplates: a download is bounded by its deadline, body included")
 class LinkedTemplatesTimeoutTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** Released when the test ends, so the stalled handler returns. */
     private final CountDownLatch release = new CountDownLatch(1);

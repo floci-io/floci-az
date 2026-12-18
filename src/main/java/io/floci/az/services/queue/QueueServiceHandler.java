@@ -4,15 +4,15 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
+import io.floci.az.core.XmlMappers;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -72,7 +72,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private static final int MESSAGE_LOCK_COUNT = 64;
 
     private final StorageBackend<String, StoredObject> store;
-    private final XmlMapper xmlMapper = JacksonConfig.xmlMapperBuilder().build();
+    private final XmlMapper xmlMapper = XmlMappers.xmlMapperBuilder().build();
 
     private final EmulatorConfig config;
     private final QueueAccessGate accessGate;

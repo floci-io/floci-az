@@ -2,12 +2,12 @@ package io.floci.az.services.deployments;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmTypeRegistry;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.ResourceGroups;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
@@ -60,7 +60,7 @@ class DeploymentsConcurrentPutTest {
         when(directory.subscription(SUB)).thenReturn(Optional.empty());
         when(directory.tenant(TENANT)).thenReturn(Optional.empty());
         DeploymentEngine engine = new DeploymentEngine(mock(Instance.class), new ResourceGroups(null), directory,
-                ArmTypeRegistry.empty(), JacksonConfig.jsonMapper(), CloudDefaults.catalogOnly()) {
+                ArmTypeRegistry.empty(), CoreJackson.jsonMapper(), CloudDefaults.catalogOnly()) {
             @Override
             public Prepared prepare(Request request) {
                 Prepared prepared = super.prepare(request);

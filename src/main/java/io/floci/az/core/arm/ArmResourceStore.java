@@ -1,7 +1,7 @@
 package io.floci.az.core.arm;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import org.jboss.logging.Logger;
@@ -51,7 +51,7 @@ public final class ArmResourceStore<T> {
 
     private static final Logger LOG = Logger.getLogger(ArmResourceStore.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapperBuilder()
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapperBuilder()
         .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
         .build();
 

@@ -1,9 +1,9 @@
 package io.floci.az.services.aks;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
 import io.floci.az.testing.NoDockerProfile;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -70,7 +70,7 @@ class AksResourceStoreTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("aks");
         String oldKey = "Sub-Legacy/RG-Legacy/legacycluster";
         backend.put(oldKey, new StoredObject(oldKey,
-            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            CoreJackson.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
 
         given().when().get(cluster("sub-legacy", "rg-legacy", "legacycluster") + API).then().statusCode(200)

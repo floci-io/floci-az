@@ -1,7 +1,7 @@
 package io.floci.az.services.iothub.routing;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -28,7 +28,7 @@ import java.util.TreeMap;
 public final class RoutingMessage {
 
     /** Reads one JSON document: a body with anything after its first value is not JSON, and is not queried. */
-    private static final ObjectReader JSON = JacksonConfig.jsonMapper().reader()
+    private static final ObjectReader JSON = CoreJackson.jsonMapper().reader()
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /**

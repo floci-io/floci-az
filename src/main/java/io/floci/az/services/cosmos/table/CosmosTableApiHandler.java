@@ -1,7 +1,7 @@
 package io.floci.az.services.cosmos.table;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -42,7 +42,7 @@ import java.util.stream.Collectors;
 public class CosmosTableApiHandler {
 
     private static final Logger LOG = Logger.getLogger(CosmosTableApiHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final DateTimeFormatter TS_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 

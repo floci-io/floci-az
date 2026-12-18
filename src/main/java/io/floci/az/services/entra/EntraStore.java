@@ -1,12 +1,12 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.entra.EntraModels.AuthorizationCode;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
 import io.floci.az.services.entra.EntraModels.Tenant;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -62,7 +62,7 @@ public class EntraStore implements Resettable {
     private final EmulatorConfig config;
     private final StorageBackend<String, StoredObject> store;
     private final Clock clock;
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
     private final SecureRandom random = new SecureRandom();
     private Instant nextRefreshCleanup = Instant.MIN;
 

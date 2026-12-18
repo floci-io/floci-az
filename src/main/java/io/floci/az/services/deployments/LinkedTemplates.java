@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -47,7 +47,7 @@ public class LinkedTemplates {
     static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
-    private static final JsonMapper LENIENT = JacksonConfig.jsonMapperBuilder()
+    private static final JsonMapper LENIENT = CoreJackson.jsonMapperBuilder()
         .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
         .build();

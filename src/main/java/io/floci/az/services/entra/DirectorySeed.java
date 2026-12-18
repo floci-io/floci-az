@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,7 +21,7 @@ import java.util.UUID;
 /** The public startup seed format, translated into directory objects before anything is written. */
 final class DirectorySeed {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private DirectorySeed() {
     }

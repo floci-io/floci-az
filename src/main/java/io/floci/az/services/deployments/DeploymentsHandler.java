@@ -3,15 +3,15 @@ package io.floci.az.services.deployments;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmPaths;
 import io.floci.az.core.arm.ResourceGroupCleanup;
 import io.floci.az.core.directory.ResourceGroups;
 import io.floci.az.services.managementgroups.ManagementGroupStore;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -85,7 +85,7 @@ public class DeploymentsHandler implements AzureServiceHandler, Resettable, Reso
      * unquoted key ({@code ..., template:{...}}}), so the body is JSONC: unquoted field names, comments and
      * trailing commas.
      */
-    private static final JsonMapper LENIENT = JacksonConfig.jsonMapperBuilder()
+    private static final JsonMapper LENIENT = CoreJackson.jsonMapperBuilder()
         .enable(JsonReadFeature.ALLOW_UNQUOTED_PROPERTY_NAMES)
         .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)

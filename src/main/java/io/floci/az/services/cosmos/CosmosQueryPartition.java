@@ -1,6 +1,6 @@
 package io.floci.az.services.cosmos;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -15,7 +15,7 @@ import java.util.function.Predicate;
 
 /** Logical partition scope applied before SQL evaluation, including aggregates and paging. */
 final class CosmosQueryPartition {
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     /** How every {@link #storageSegment} starts: not a base64url character, so no older segment starts with it. */
     static final String SEGMENT_MARKER = "~";
 

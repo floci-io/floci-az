@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -124,10 +125,10 @@ class CosmosPartitionKeyRekeyPersistenceTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("memory");
-        when(config.storage().hybrid().flushIntervalMs()).thenReturn(60_000L);
+        when(config.storage().hybrid().flushInterval()).thenReturn(Duration.ofMillis(60_000L));
         when(config.storage().wal().compactionIntervalMs()).thenReturn(60_000L);
         when(config.storage().services().cosmos().mode()).thenReturn(Optional.of(mode));
-        when(config.storage().services().cosmos().flushIntervalMs()).thenReturn(60_000L);
+        when(config.storage().services().cosmos().flushInterval()).thenReturn(Duration.ofMillis(60_000L));
         running = new StorageFactory(new EmulatorStorageSettings(config));
         return running;
     }

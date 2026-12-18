@@ -1,7 +1,7 @@
 package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -42,7 +42,7 @@ public class ServiceBusTopologyLoader {
     private static final String DEFAULT_RULE = "$Default";
 
     private static final Logger LOG = Logger.getLogger(ServiceBusTopologyLoader.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** Per-load application counters, local to one {@link #load()} call. */
     private static final class Tally {

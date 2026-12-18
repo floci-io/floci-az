@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -56,7 +56,7 @@ class TenantResolverTest {
           .then().statusCode(200)
           .extract().path("access_token");
 
-        Map<?, ?> claims = JacksonConfig.jsonMapper().readValue(Base64.getUrlDecoder().decode(token.split("\\.")[1]), Map.class);
+        Map<?, ?> claims = CoreJackson.jsonMapper().readValue(Base64.getUrlDecoder().decode(token.split("\\.")[1]), Map.class);
         assertEquals(UNKNOWN_TENANT, claims.get("tid"));
         assertEquals(EntraStore.DEV_SP_OBJECT_ID, claims.get("oid"),
             "an unregistered tenant id still resolves the dev app from the default directory");

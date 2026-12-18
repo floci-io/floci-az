@@ -1,10 +1,10 @@
 package io.floci.az.core.cloud;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudProfile.Endpoints;
 import io.floci.az.core.cloud.CloudProfile.Location;
 import io.floci.az.core.cloud.CloudProfile.Sourced;
 import io.floci.az.core.cloud.CloudProfile.UnsettledField;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -105,7 +105,7 @@ public final class CloudCatalog {
     static Catalog parse(InputStream in) {
         JsonNode root;
         try {
-            root = JacksonConfig.jsonMapper().readTree(in);
+            root = CoreJackson.jsonMapper().readTree(in);
         } catch (JacksonException e) {
             throw new IllegalStateException(RESOURCE + " is not valid JSON: " + e.getMessage(), e);
         }

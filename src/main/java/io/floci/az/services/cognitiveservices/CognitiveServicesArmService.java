@@ -2,7 +2,6 @@ package io.floci.az.services.cognitiveservices;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmProviderService;
@@ -18,6 +17,7 @@ import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.cloud.ScopeContext;
 import io.floci.az.services.managedidentity.ArmIdentities;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

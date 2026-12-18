@@ -1,6 +1,6 @@
 package io.floci.az.services.policy.evaluation;
 
-import io.floci.az.core.Resettable;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.util.ArrayDeque;

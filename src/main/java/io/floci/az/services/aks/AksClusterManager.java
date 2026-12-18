@@ -6,12 +6,12 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -101,7 +101,7 @@ public class AksClusterManager {
                     .withEnv("K3S_KUBECONFIG_MODE", "644")
                     .withPortBinding(K3S_API_SERVER_PORT, hostPort)
                     .withNamedVolume(volumeName, "/var/lib/rancher/k3s")
-                    .withDockerNetwork(config.services().dockerNetwork())
+                    .withDockerNetwork(config.docker().network())
                     .withPrivileged(true)
                     .withLogRotation()
                     .build();

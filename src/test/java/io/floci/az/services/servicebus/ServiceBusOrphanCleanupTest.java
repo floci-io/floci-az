@@ -3,8 +3,8 @@ package io.floci.az.services.servicebus;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
-import io.floci.az.core.docker.CurrentContainerNetworkResolver;
 import io.floci.az.services.eventhub.ArtemisTlsGenerator;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
