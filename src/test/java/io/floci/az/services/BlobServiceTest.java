@@ -202,12 +202,45 @@ public class BlobServiceTest {
 
     @Test
     void corsRulesDoNotShowAsContainers() {
+        given().when().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
         setCors(ONE_RULE);
         given()
             .when().get("/{account}?comp=list", ACCOUNT)
             .then()
             .statusCode(200)
-            .body(not(containsString("<Container>")));
+            .body("EnumerationResults.Containers.Container.size()", equalTo(1))
+            .body(not(containsString("svcprops")));
+    }
+
+    @Test
+    void aSetWithABadMaxAgeIsRejectedAndKeepsRules() {
+        setCors(ONE_RULE);
+        given()
+            .contentType("application/xml")
+            .body("<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+                + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds>abc</MaxAgeInSeconds></CorsRule></Cors>"
+                + "</StorageServiceProperties>")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidXmlDocument");
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+    }
+
+    @Test
+    void resetClearsCorsRules() {
+        setCors(ONE_RULE);
+        given().post("/_floci/state/reset").then().statusCode(200);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body(containsString("<Cors/>"))
+            .body(not(containsString("CorsRule")));
     }
 
     @Test

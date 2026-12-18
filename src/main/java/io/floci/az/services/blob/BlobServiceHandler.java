@@ -620,7 +620,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             String body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
             // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
             rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
-        } catch (IOException | XMLStreamException | JacksonException e) {
+        } catch (IOException | XMLStreamException e) {
             LOGGER.debugv("Rejecting service properties body for {0}: {1}", request.accountName(), e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
@@ -629,7 +629,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         String key = corsKey(request.accountName());
         byte[] data = BlobCorsRules.toXml(rules.get()).getBytes(StandardCharsets.UTF_8);
-        store.put(key, new StoredObject(key, data, Map.of(), Instant.now(), etags.next()));
+        StoredObject rulesObject = new StoredObject(key, data, Map.of(), Instant.now(), etags.next());
+        leaseService.exclusively(() -> store.put(key, rulesObject));
         return Response.accepted().build();
     }
 
@@ -5644,12 +5645,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         accountAccessTiers.remove(accountName.toLowerCase(Locale.ROOT));
     }
 
-    /**
     /** Drops the account's blob service properties (its CORS rules): they are the account's data, gone with it. */
     public void removeServiceProperties(String accountName) {
         leaseService.exclusively(() -> store.delete(corsKey(accountName)));
     }
 
+    /**
      * The account's ARM {@code allowBlobPublicAccess}, its default applied by the caller: {@code false} turns public
      * access off. An account with no ARM resource keeps it on.
      */

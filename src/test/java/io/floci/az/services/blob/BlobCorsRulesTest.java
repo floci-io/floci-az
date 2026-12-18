@@ -76,6 +76,39 @@ class BlobCorsRulesTest {
     }
 
     @Test
+    void aMaxAgeAboveIntRangeIsRejected() {
+        assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds>2147483648</MaxAgeInSeconds></CorsRule></Cors>"
+            + "</StorageServiceProperties>"));
+    }
+
+    @Test
+    void aMaxAgeWithSurroundingWhitespaceIsAccepted() throws Exception {
+        List<BlobCorsRules.CorsRule> rules = BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds> 500 </MaxAgeInSeconds></CorsRule></Cors>"
+            + "</StorageServiceProperties>").orElseThrow();
+        assertEquals("500", rules.get(0).maxAgeInSeconds());
+    }
+
+    @Test
+    void aSignedOrPaddedMaxAgeIsStoredAsPlainDigits() throws Exception {
+        List<BlobCorsRules.CorsRule> rules = BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds>+007</MaxAgeInSeconds></CorsRule></Cors>"
+            + "</StorageServiceProperties>").orElseThrow();
+        assertEquals("7", rules.get(0).maxAgeInSeconds());
+    }
+
+    @Test
+    void aNestedCorsRuleIsRejected() {
+        assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><CorsRule><MaxAgeInSeconds>1</MaxAgeInSeconds></CorsRule>"
+            + "</CorsRule></Cors></StorageServiceProperties>"));
+    }
+
+    @Test
     void malformedBodyThrows() {
         assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse("<StorageServiceProperties><Cors>"));
     }

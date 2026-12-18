@@ -111,8 +111,12 @@ final class BlobCorsRules {
         }
 
         private void finishRule() throws XMLStreamException {
+            if (current == null) {
+                throw new XMLStreamException("CorsRule is not allowed here");
+            }
+            String maxAge = current.getOrDefault(MAX_AGE, "").trim();
             // An empty or non-numeric max age would be stored and make every SDK fail to parse Get's reply.
-            if (!current.getOrDefault(MAX_AGE, "").matches("[0-9]+")) {
+            if (!isNonNegativeInt(maxAge)) {
                 throw new XMLStreamException("MaxAgeInSeconds must be a non-negative integer");
             }
             rules.add(new CorsRule(
@@ -120,8 +124,16 @@ final class BlobCorsRules {
                 current.getOrDefault(ALLOWED_METHODS, ""),
                 current.getOrDefault(ALLOWED_HEADERS, ""),
                 current.getOrDefault(EXPOSED_HEADERS, ""),
-                current.getOrDefault(MAX_AGE, "")));
+                String.valueOf(Integer.parseInt(maxAge))));
             current = null;
+        }
+
+        private static boolean isNonNegativeInt(String text) {
+            try {
+                return Integer.parseInt(text) >= 0;
+            } catch (NumberFormatException expected) {
+                return false;
+            }
         }
     }
 }
