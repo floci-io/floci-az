@@ -108,6 +108,7 @@ function isConnectorError(
 test("proactive Teams notifications through MSAL, Graph and the Bot Connector SDK", { timeout: 60_000 }, async () => {
   const callbackActivities: Callback[] = [];
   const callbackPaths: string[] = [];
+  let afterInstallation: (() => Promise<unknown>) | undefined;
   ChannelValidation.OpenIdMetadataEndpoint = serviceUrl + "v3/.well-known/openid-configuration";
   const credentials = new SimpleCredentialProvider(botId, botSecret);
   const receiver = createServer({
@@ -127,6 +128,9 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
         request.headers.authorization ?? "", credentials, activity.serviceUrl, activity.channelId,
       );
       callbackActivities.push(activity);
+      if (activity.type === "installationUpdate" && activity.action === "add" && afterInstallation) {
+        await afterInstallation();
+      }
       response.writeHead(200).end();
     } catch {
       response.writeHead(401).end();
@@ -165,6 +169,10 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
     assert.deepEqual(groupMembers?.map(({ id }) => id).sort(), users);
     const [alice, bob, charlie] = users;
     await http(resourceGroup + "?api-version=2021-04-01", "PUT", 201, { location: "eastus" });
+    const provider = await http<{ resourceTypes: { resourceType: string }[] }>(
+      `/subscriptions/${subscription}/providers/Microsoft.BotService${query}`, "GET", 200);
+    assert.deepEqual(provider.resourceTypes.map(type => type.resourceType), ["botServices", "botServices/channels"]);
+    await http("/v3/conversations", "POST", 401, createParameters(alice));
     await http(botResource + query, "PUT", 201, provision(botId));
     await http(secondBot + query, "PUT", 201, provision(secondBotId));
     await http(channel + query, "PUT", 201, channelProperties(true));
@@ -176,7 +184,8 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
     await http(controls + "/manifest", "PUT", 400, {
       id: appId, bots: [{ botId: secondBotId, scopes: ["personal"] }],
     });
-    await http(controls + "/manifest", "PUT", 204, { id: appId, bots: [{ botId, scopes: ["personal"] }] });
+    const manifest = { id: appId, bots: [{ botId, scopes: ["personal"] }] };
+    await http(controls + "/manifest", "PUT", 204, manifest);
     await install(alice, "install");
     await install(bob, "install", { notify: false });
     const [installation, conversationUpdate] = callbackActivities;
@@ -321,7 +330,29 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
     assert.deepEqual(await observations(), { attempts: [], acceptedActivities: [], callbacks: [] });
     await assert.rejects(restarted.conversations.sendToConversation(reference.id, message("stale")),
       isConnectorError(404, "ConversationNotFound"));
-    await http(botResource + query, "DELETE", 200);
+    await http(botResource + query, "PATCH", 200, { properties: { endpoint: callbackOrigin + "/api/messages" } });
+    await http(controls + "/manifest", "PUT", 204, manifest);
+    afterInstallation = async () => {
+      await http(channel + query, "PATCH", 200, channelProperties(false));
+      await http(channel + query, "PATCH", 200, channelProperties(true));
+    };
+    let delivered = callbackPaths.length;
+    await install(alice, "install");
+    assert.equal(callbackPaths.length, delivered + 1);
+    assert.deepEqual((await observations()).callbacks.map(event => [event.status, event.outcome]),
+      [[200, "delivered"], [0, "cancelled"]]);
+
+    afterInstallation = () => http(controls + "/state", "DELETE", 204);
+    delivered = callbackPaths.length;
+    await install(bob, "install");
+    assert.equal(callbackPaths.length, delivered + 1);
+    assert.deepEqual(await observations(), { attempts: [], acceptedActivities: [], callbacks: [] });
+
+    await http(controls + "/manifest", "PUT", 204, manifest);
+    afterInstallation = () => http(botResource + query, "DELETE", 200);
+    delivered = callbackPaths.length;
+    await install(alice, "install");
+    assert.equal(callbackPaths.length, delivered + 1);
     await http(botResource + query, "GET", 404);
     await http(channel + query, "GET", 404);
   } finally {

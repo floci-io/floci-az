@@ -84,6 +84,11 @@ public class BotTestApi {
         }
         // The receiver may call the Connector while handling its activity. Never hold the state lock during I/O.
         for (BotConversations.Callback callback : transition.callbacks()) {
+            synchronized (conversations.lock()) {
+                if (!conversations.startCallback(callback)) {
+                    continue;
+                }
+            }
             BotCallbacks.Outcome outcome = callbacks.deliver(callback);
             synchronized (conversations.lock()) {
                 conversations.callbackOutcome(callback, outcome);

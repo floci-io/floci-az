@@ -103,12 +103,16 @@ class BotResources {
         return switch (request.method()) {
             case "GET" -> existing.map(value -> Response.ok(value).build())
                     .orElseGet(() -> error(404, "ResourceNotFound", "The resource does not exist"));
-            case "PUT", "PATCH" -> write(request, id, channel, store, existing);
+            case "PUT", "PATCH" -> write(request, id, channel, store, existing, conversations);
             case "DELETE" -> {
                 boolean deleted = store.delete(id).isPresent();
-                if (!channel && deleted) {
-                    channels.delete(channelId(id));
-                    conversations.remove(id);
+                if (deleted) {
+                    if (channel) {
+                        conversations.invalidateChannelCallbacks(id.parent());
+                    } else {
+                        channels.delete(channelId(id));
+                        conversations.remove(id);
+                    }
                 }
                 yield Response.status(deleted ? 200 : 204).build();
             }
@@ -117,7 +121,8 @@ class BotResources {
     }
 
     private Response write(AzureRequest request, ArmResourceId id, boolean channel,
-                           ArmResourceStore<ObjectNode> store, Optional<ObjectNode> existing) {
+                           ArmResourceStore<ObjectNode> store, Optional<ObjectNode> existing,
+                           BotConversations conversations) {
         boolean patch = "PATCH".equals(request.method());
         if (patch && existing.isEmpty()) {
             return error(404, "ResourceNotFound", "The resource does not exist");
@@ -149,6 +154,9 @@ class BotResources {
             body.put("location", "global");
         }
         store.put(body);
+        if (channel && !props.path("properties").path("isEnabled").asBoolean()) {
+            conversations.invalidateChannelCallbacks(id.parent());
+        }
         return Response.status(existing.isEmpty() ? 201 : 200).entity(body).build();
     }
 

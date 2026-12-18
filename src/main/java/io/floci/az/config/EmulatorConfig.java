@@ -705,7 +705,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface BotServiceConfig {
-        @WithDefault("true")
+        @WithDefault("false")
         boolean enabled();
 
         @WithDefault("false")

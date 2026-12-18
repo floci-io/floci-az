@@ -75,8 +75,8 @@ class BotConversations {
 
     record Conversation(String id, String userId, String teamsUserId, String serviceUrl) {}
 
-    record Callback(Session session, ObjectNode event, ObjectNode activity, String endpoint, String audience,
-                    BotCallbacks.Authentication authentication) {}
+    record Callback(ArmResourceId botId, Session session, long channelGeneration, ObjectNode event,
+                    ObjectNode activity, String endpoint, String audience, BotCallbacks.Authentication authentication) {}
 
     record Transition(Response response, List<Callback> callbacks) {}
 
@@ -93,6 +93,7 @@ class BotConversations {
         private final List<ObjectNode> events = new ArrayList<>();
         private String appId;
         private long sequence;
+        private long channelGeneration;
 
         private ObjectNode addEvent(String operation, String userId, String conversationId, String activityId,
                                     JsonNode payload) {
@@ -289,11 +290,11 @@ class BotConversations {
         List<Callback> callbacks = new ArrayList<>();
         ObjectNode update = activity(bot, user, conversation, "installationUpdate");
         update.put("action", added ? "add" : "remove");
-        callbacks.add(callback(session, conversation, update, endpoint, audience, authentication));
+        callbacks.add(callback(id, session, conversation, update, endpoint, audience, authentication));
         if (added) {
             ObjectNode members = activity(bot, user, conversation, "conversationUpdate");
             members.putArray("membersAdded").add(members.path("recipient")).add(members.path("from"));
-            callbacks.add(callback(session, conversation, members, endpoint, audience, authentication));
+            callbacks.add(callback(id, session, conversation, members, endpoint, audience, authentication));
         }
         return new Transition(Response.noContent().build(), List.copyOf(callbacks));
     }
@@ -312,16 +313,36 @@ class BotConversations {
         return activity;
     }
 
-    private static Callback callback(Session session, Conversation conversation, ObjectNode activity,
+    private static Callback callback(ArmResourceId id, Session session, Conversation conversation, ObjectNode activity,
                                      String endpoint, String audience, BotCallbacks.Authentication authentication) {
         ObjectNode event = session.addEvent("callback", conversation.userId(), conversation.id(),
                 text(activity, "id"), activity);
-        return new Callback(session, event, activity, endpoint, audience, authentication);
+        return new Callback(id, session, session.channelGeneration, event, activity, endpoint, audience, authentication);
+    }
+
+    void invalidateChannelCallbacks(ArmResourceId id) {
+        Session session = sessions.get(id.canonicalKey());
+        if (session != null) {
+            session.channelGeneration++;
+        }
+    }
+
+    boolean startCallback(Callback callback) {
+        Session session = sessions.get(callback.botId().canonicalKey());
+        if (session != callback.session()) {
+            return false;
+        }
+        if (session.channelGeneration != callback.channelGeneration() || !resources.enabledForTeams(callback.botId())) {
+            callback.event().put("status", 0).put("outcome", "cancelled");
+            return false;
+        }
+        callback.event().put("outcome", "sending");
+        return true;
     }
 
     void callbackOutcome(Callback callback, BotCallbacks.Outcome outcome) {
         // Ignore completion of requests whose session was cleared while delivery was in flight.
-        if (sessions.containsValue(callback.session())) {
+        if (sessions.get(callback.botId().canonicalKey()) == callback.session()) {
             callback.event().put("status", outcome.status()).put("outcome", outcome.result());
         }
     }

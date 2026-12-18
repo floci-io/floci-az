@@ -27,6 +27,7 @@ for the receiver. CI runs the built test with only a loopback network interface.
 
 ## Provision a bot and enable Teams
 
+Set `FLOCI_AZ_SERVICES_BOT_SERVICE_ENABLED=true` before starting the emulator.
 Start with a single-tenant application in [the Entra directory](entra.md#startup-directory-seed-file).
 The sample uses the application in `compatibility-tests/sdk-test-bot/directory.json`. Use a bot
 resource group that belongs to the application's tenant.
@@ -56,13 +57,14 @@ curl --cacert local-ca.pem -fsS -X PUT "$bot/channels/MsTeamsChannel?api-version
 Both resources support `GET`, `PUT`, `PATCH`, and `DELETE`. Update the bot's
 `properties.endpoint` with `PATCH` to route subsequent callbacks to a different endpoint.
 Setting the channel's nested `properties.properties.isEnabled` to false or deleting it stops
-Connector sends and callback delivery. Delete the bot to remove its channel and test state.
+Connector sends and cancels callbacks that have yet to start. Deleting the bot or resetting its test
+state also cancels callbacks awaiting delivery.
 
 ## Authentication and URLs
 
 | Setting | Purpose |
 | --- | --- |
-| `FLOCI_AZ_SERVICES_BOT_SERVICE_ENABLED` | Enable Bot Service and Connector routes. Defaults to true. |
+| `FLOCI_AZ_SERVICES_BOT_SERVICE_ENABLED` | Enable Bot Service and Connector routes. Defaults to false. |
 | `FLOCI_AZ_SERVICES_BOT_SERVICE_SERVICE_URL` | Reachable Connector origin advertised with a trailing slash. Defaults to the emulator's effective base URL, using HTTPS when enabled. |
 | `FLOCI_AZ_SERVICES_BOT_SERVICE_TEST_API_ENABLED` | Enable the emulator-only test controls. Defaults to false. |
 | `FLOCI_AZ_SERVICES_BOT_SERVICE_CALLBACK_ENDPOINTS` | Comma-separated full HTTPS URLs explicitly allowed to receive activities. Use literal loopback addresses `127.0.0.1` or `[::1]` and run the receiver in the emulator's network namespace. The list defaults to empty. |

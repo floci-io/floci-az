@@ -41,6 +41,8 @@ class ArmSurfaceGoldenTest {
         Microsoft.Authorization/policySetDefinitions                                   SUBSCRIPTION    NONE      FILTER
         Microsoft.Authorization/roleAssignments                                        EXTENSION       NONE      FILTER
         Microsoft.Authorization/roleDefinitions                                        EXTENSION       NONE      FILTER
+        Microsoft.BotService/botServices                                                RESOURCE_GROUP  GLOBAL    FILTER
+        Microsoft.BotService/botServices/channels                                       RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Cache/redis                                                          RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.CognitiveServices/accounts                                           RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.CognitiveServices/accounts/deployments                               RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE

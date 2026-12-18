@@ -37,9 +37,9 @@ public class BotServiceHandler implements AzureServiceHandler, ArmSurfaceProvide
     private static final String SERVICE = "bot-service";
     private static final String CONVERSATIONS = "v3/conversations";
     private static final Pattern SEND = Pattern.compile("v3/conversations/([^/]+)/activities");
-    private static final List<ArmSurface> SURFACES = List.of(new ArmSurface(BotResources.PROVIDER, ArmLane.FILTER,
-            List.of(ArmResourceType.resourceGroup(BotResources.PROVIDER, "botServices", LocationPolicy.GLOBAL),
-                    ArmResourceType.child(BotResources.PROVIDER, "botServices/channels"))));
+    private static final List<ArmResourceType> TYPES = List.of(
+            ArmResourceType.resourceGroup(BotResources.PROVIDER, "botServices", LocationPolicy.GLOBAL),
+            ArmResourceType.child(BotResources.PROVIDER, "botServices/channels"));
 
     private final EmulatorConfig config;
     private final BotResources resources;
@@ -74,7 +74,7 @@ public class BotServiceHandler implements AzureServiceHandler, ArmSurfaceProvide
 
     @Override
     public List<ArmSurface> armSurfaces() {
-        return SURFACES;
+        return List.of(new ArmSurface(BotResources.PROVIDER, ArmLane.FILTER, TYPES, enabled(SERVICE)));
     }
 
     @Override

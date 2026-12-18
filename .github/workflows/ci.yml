@@ -115,12 +115,15 @@ jobs:
       - name: Compile
         run: ./mvnw test-compile -B
 
+      - uses: actions/setup-node@v7.1.0
+        if: matrix.shard == '1'
+        with:
+          node-version: '24'
+
       - name: Run the Bot Connector SDK with loopback networking only
         if: matrix.shard == '1'
         run: |
           ./mvnw package -B -DskipTests
-          node_bin="$(npm exec --yes --package=node@24.12.0 -- node -p 'process.execPath')"
-          export PATH="${node_bin%/*}:$PATH"
           npm ci --prefix compatibility-tests/sdk-test-bot
           npm run typecheck --prefix compatibility-tests/sdk-test-bot
           sudo env "PATH=$PATH" unshare --net bash -c '
