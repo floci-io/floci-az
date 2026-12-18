@@ -99,6 +99,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private static final String NS_PREFIX  = "__ns__:";
     private static final String BLK_PREFIX = "__blk__:";
+    /** Account-level service properties kept in the blob store; {@code __} keeps them out of container and blob listings. */
+    private static final String SERVICE_PROPS_PREFIX = "__svcprops__:";
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
     private static final String USER_METADATA_PREFIX = "UserMeta:";
     private static final String CREATION_TIME_KEY = "CreationTime";
@@ -248,9 +250,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 response = submitBatch(request, null);
             } else if ("service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
                 if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                    response = getBlobServiceProperties();
+                    response = getBlobServiceProperties(request.accountName());
                 } else if ("PUT".equalsIgnoreCase(method)) {
-                    response = Response.accepted().build();
+                    response = setBlobServiceProperties(request);
                 } else {
                     response = notImplemented();
                 }
@@ -608,8 +610,45 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && request.headers().getHeaderString("x-ms-rename-source") == null;
     }
 
-    private Response getBlobServiceProperties() {
-        String xml = new XmlBuilder()
+    /**
+     * Set Blob Service Properties keeps only the {@code <Cors>} group: a body without one leaves the stored rules
+     * alone, an empty one removes them, and a malformed one changes nothing.
+     */
+    private Response setBlobServiceProperties(AzureRequest request) {
+        Optional<List<BlobCorsRules.CorsRule>> rules;
+        try {
+            String body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
+            // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
+            rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
+        } catch (IOException | XMLStreamException e) {
+            LOGGER.debugv("Rejecting service properties body for {0}: {1}", request.accountName(), e.getMessage());
+            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (rules.isEmpty()) {
+            return Response.accepted().build();
+        }
+        String key = corsKey(request.accountName());
+        byte[] data = BlobCorsRules.toXml(rules.get()).getBytes(StandardCharsets.UTF_8);
+        StoredObject rulesObject = new StoredObject(key, data, Map.of(), Instant.now(), etags.next());
+        leaseService.exclusively(() -> store.put(key, rulesObject));
+        return Response.accepted().build();
+    }
+
+    private List<BlobCorsRules.CorsRule> storedCorsRules(String accountName) {
+        Optional<StoredObject> stored = store.get(corsKey(accountName));
+        if (stored.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return BlobCorsRules.fromXml(new String(stored.get().data(), StandardCharsets.UTF_8));
+        } catch (XMLStreamException e) {
+            LOGGER.debugv("Ignoring unreadable stored CORS rules for {0}: {1}", accountName, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private Response getBlobServiceProperties(String accountName) {
+        XmlBuilder builder = new XmlBuilder()
             .start("StorageServiceProperties")
                 .start("Logging")
                     .elem("Version", "1.0")
@@ -627,7 +666,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .elem("Version", "1.0")
                     .elem("Enabled", "false")
                     .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
-                .end("MinuteMetrics")
+                .end("MinuteMetrics");
+        BlobCorsRules.write(builder, storedCorsRules(accountName));
+        String xml = builder
                 .start("StaticWebsite").elem("Enabled", "false").end("StaticWebsite")
             .end("StorageServiceProperties")
             .build();
@@ -5604,6 +5645,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         accountAccessTiers.remove(accountName.toLowerCase(Locale.ROOT));
     }
 
+    /** Drops the account's blob service properties (its CORS rules): they are the account's data, gone with it. */
+    public void removeServiceProperties(String accountName) {
+        leaseService.exclusively(() -> store.delete(corsKey(accountName)));
+    }
+
     /**
      * The account's ARM {@code allowBlobPublicAccess}, its default applied by the caller: {@code false} turns public
      * access off. An account with no ARM resource keeps it on.
@@ -5633,6 +5679,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     static String nsKey(String accountName, String containerName) {
         return NS_PREFIX + accountName + "/" + containerName;
+    }
+
+    private static String corsKey(String accountName) {
+        return SERVICE_PROPS_PREFIX + accountName + "/cors";
     }
 
     private static String objKey(String accountName, String containerName, String blobName) {

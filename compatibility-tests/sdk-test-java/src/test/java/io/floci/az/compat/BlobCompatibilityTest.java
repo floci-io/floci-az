@@ -13,6 +13,7 @@ import com.azure.storage.blob.models.AccessTier;
 import com.azure.storage.blob.models.BlobContainerItem;
 import com.azure.storage.blob.models.BlobContainerListDetails;
 import com.azure.storage.blob.models.BlobCopyInfo;
+import com.azure.storage.blob.models.BlobCorsRule;
 import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobHttpHeaders;
 import com.azure.storage.blob.models.BlobItem;
@@ -1085,6 +1086,37 @@ class BlobCompatibilityTest {
         assertNotNull(props.getLogging());
         assertNotNull(props.getHourMetrics());
         assertNotNull(props.getMinuteMetrics());
+    }
+
+    @Test
+    @DisplayName("service properties: CORS rules set through the SDK come back from getProperties")
+    void serviceCorsRulesRoundTrip() {
+        try {
+            BlobServiceProperties props = client.getProperties();
+            props.setCors(List.of(new BlobCorsRule()
+                .setAllowedOrigins("http://app.test")
+                .setAllowedMethods("GET,PUT")
+                .setAllowedHeaders("x-ms-*")
+                .setExposedHeaders("x-ms-meta-*")
+                .setMaxAgeInSeconds(500)));
+            client.setProperties(props);
+
+            List<BlobCorsRule> rules = client.getProperties().getCors();
+            assertEquals(1, rules.size());
+            BlobCorsRule rule = rules.get(0);
+            assertEquals("http://app.test", rule.getAllowedOrigins());
+            assertEquals("GET,PUT", rule.getAllowedMethods());
+            assertEquals("x-ms-*", rule.getAllowedHeaders());
+            assertEquals("x-ms-meta-*", rule.getExposedHeaders());
+            assertEquals(500, rule.getMaxAgeInSeconds());
+
+            BlobServiceProperties cleared = client.getProperties();
+            cleared.setCors(List.of());
+            client.setProperties(cleared);
+            assertTrue(client.getProperties().getCors().isEmpty());
+        } finally {
+            client.setProperties(new BlobServiceProperties().setCors(List.of()));
+        }
     }
 
     // --- Leases (the WebJobs/Durable Functions host backplane primitive) ---
