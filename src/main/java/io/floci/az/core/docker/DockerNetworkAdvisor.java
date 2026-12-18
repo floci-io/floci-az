@@ -52,7 +52,7 @@ public class DockerNetworkAdvisor {
                         + "for Redis, PostgreSQL, MySQL, MariaDB and SQL Server are container names that "
                         + "clients on this network cannot resolve. Run floci-az on a user-defined network "
                         + "(docker network create <name>, then --network <name>) and set "
-                        + "FLOCI_AZ_SERVICES_DOCKER_NETWORK=<name>.",
+                        + "FLOCI_AZ_DOCKER_NETWORK=<name>.",
                 name));
     }
 
