@@ -209,8 +209,10 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
 - **Blob service properties (data plane)**: Set Blob Service Properties keeps the `<Cors>` rules per account, and
   Get Blob Service Properties returns them after `<MinuteMetrics>`, as sent; with no rules it returns an empty
-  `<Cors />`. A Set without `<Cors>` keeps the rules already stored, an empty `<Cors/>` clears them, and a
-  malformed body is `400 InvalidXmlDocument` and stores nothing. The rules are stored, not enforced: every
+  `<Cors/>`. A Set without `<Cors>` keeps the rules already stored, an empty `<Cors/>` clears them, a Set with
+  an empty body is accepted (`202`) and changes nothing, and a malformed body is `400 InvalidXmlDocument` and
+  stores nothing. These rules are separate from the ARM `blobServices/default` `properties.cors`: setting one
+  does not change the other. The rules are stored, not enforced: every
   origin is still allowed, because the Quarkus CORS filter (`quarkus.http.cors` in `application.yml`) answers
   browser preflights before the blob handler runs. The other sections (logging, metrics, static website and the
   rest) are still fixed. `/_floci/state/reset` clears the rules
