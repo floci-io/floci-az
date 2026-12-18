@@ -1,8 +1,8 @@
 package io.floci.az.services.mariadb;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.testing.NoDockerProfile;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -68,7 +68,7 @@ class MariaDbResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create("mariadb");
         String oldKey = "legacymaria";
-        byte[] data = JacksonConfig.isoDateMapper().writeValueAsBytes(legacy);
+        byte[] data = CoreJackson.isoDateMapper().writeValueAsBytes(legacy);
         backend.put(oldKey, new StoredObject(oldKey, data, Map.of("serverName", "LegacyMaria"), Instant.now(), oldKey));
 
         given().when().get(server("sub-legacy", "rg-legacy", "legacymaria") + API).then().statusCode(200)

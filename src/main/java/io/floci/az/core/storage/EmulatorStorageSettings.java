@@ -3,8 +3,8 @@ package io.floci.az.core.storage;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.config.EmulatorConfig.ServiceStorageConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.config.ConfigStorageSettings;
 import io.floci.core.storage.StorageSettings;
-import io.floci.core.storage.WalDialect;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Duration;
@@ -17,9 +17,7 @@ import java.util.Optional;
  * the unscoped store {@code <name>.json} of that type, and the name is the service whose
  * {@code floci-az.storage.services.<service>} mode and flush interval apply.
  */
-public final class EmulatorStorageSettings implements StorageSettings {
-
-    static final String CONFIG_PREFIX = "floci-az";
+public final class EmulatorStorageSettings extends ConfigStorageSettings {
 
     /** The value type of every floci-az store. */
     public static final TypeReference<Map<String, StoredObject>> STORED_OBJECTS = new TypeReference<>() {};
@@ -27,17 +25,8 @@ public final class EmulatorStorageSettings implements StorageSettings {
     private final EmulatorConfig config;
 
     public EmulatorStorageSettings(EmulatorConfig config) {
+        super(config);
         this.config = config;
-    }
-
-    @Override
-    public String persistentPath() {
-        return config.storage().persistentPath();
-    }
-
-    @Override
-    public String mode() {
-        return config.storage().mode();
     }
 
     @Override
@@ -46,33 +35,13 @@ public final class EmulatorStorageSettings implements StorageSettings {
     }
 
     @Override
-    public Duration hybridFlushInterval() {
-        return Duration.ofMillis(config.storage().hybrid().flushIntervalMs());
-    }
-
-    @Override
     public Optional<Duration> serviceFlushInterval(String service) {
-        return serviceStorage(service).map(storage -> Duration.ofMillis(storage.flushIntervalMs()));
-    }
-
-    @Override
-    public long walCompactionIntervalMs() {
-        return config.storage().wal().compactionIntervalMs();
-    }
-
-    @Override
-    public WalDialect walDialect() {
-        return WalDialect.AZURE_BINARY;
+        return serviceStorage(service).map(ServiceStorageConfig::flushInterval);
     }
 
     @Override
     public Optional<TypeReference<? extends Map<String, ?>>> defaultValueType() {
         return Optional.of(STORED_OBJECTS);
-    }
-
-    @Override
-    public String configPrefix() {
-        return CONFIG_PREFIX;
     }
 
     /** The services with a {@code floci-az.storage.services.<service>} block; every other store uses the global settings. */

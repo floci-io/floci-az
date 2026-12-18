@@ -1,7 +1,6 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchOData.Params;
 import io.floci.az.services.search.SearchSolrSchema.Layout;
@@ -11,6 +10,7 @@ import io.floci.az.services.search.SearchVectors.Fused;
 import io.floci.az.services.search.SearchVectors.Match;
 import io.floci.az.services.search.SearchVectors.Ranked;
 import io.floci.az.services.search.SearchVectors.VectorQuery;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -72,7 +72,7 @@ import java.util.regex.Pattern;
 public class SearchQueries {
 
     private static final Logger LOG = Logger.getLogger(SearchQueries.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static final String DOCS = "docs";
     private static final String POST_OPERATION = "search.post.search";

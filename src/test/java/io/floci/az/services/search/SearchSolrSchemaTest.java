@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
@@ -22,7 +22,7 @@ import static org.hamcrest.Matchers.not;
 @DisplayName("Azure AI Search: the Solr schema of an index")
 class SearchSolrSchemaTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> json(String text) {

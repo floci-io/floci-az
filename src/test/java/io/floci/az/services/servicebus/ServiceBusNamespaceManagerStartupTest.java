@@ -59,7 +59,9 @@ class ServiceBusNamespaceManagerStartupTest {
 
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
         when(configGenerator.generate("failed")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-failed"))
@@ -153,7 +155,9 @@ class ServiceBusNamespaceManagerStartupTest {
 
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
         when(configGenerator.generate("failed")).thenReturn("<configuration/>");
         when(tlsGenerator.generate(containerName))
@@ -196,7 +200,9 @@ class ServiceBusNamespaceManagerStartupTest {
 
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
         when(configGenerator.generate("failed")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-failed"))
@@ -244,7 +250,9 @@ class ServiceBusNamespaceManagerStartupTest {
 
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
         when(configGenerator.generate("default")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-default"))
@@ -326,7 +334,9 @@ class ServiceBusNamespaceManagerStartupTest {
 
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
         when(configGenerator.generate("upload")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-upload"))

@@ -63,6 +63,21 @@ public final class IotHubTestClient {
         return token(resource, keyName, base64Key, Instant.now().getEpochSecond() + 600);
     }
 
+    /** The symmetric key {@code which} ({@code primaryKey} or {@code secondaryKey}) of a registered device. */
+    static String deviceKey(String hub, String deviceId, String which) {
+        return owner(hub).when().get("/devices/" + deviceId + SERVICE_API).then().statusCode(200)
+                .extract().path("authentication.symmetricKey." + which);
+    }
+
+    /** A device token as the Azure IoT SDKs sign it: for {host}/devices/{id}, with the device's key, no skn. */
+    static String deviceToken(String hub, String deviceId, String base64Key) {
+        return token(host(hub) + "/devices/" + deviceId, null, base64Key);
+    }
+
+    static String deviceToken(String hub, String deviceId, String base64Key, long expiry) {
+        return token(host(hub) + "/devices/" + deviceId, null, base64Key, expiry);
+    }
+
     static String token(String resource, String keyName, String base64Key, long expiry) {
         String encoded = URLEncoder.encode(resource, StandardCharsets.UTF_8);
         String signature = sign(base64Key, encoded + "\n" + expiry);

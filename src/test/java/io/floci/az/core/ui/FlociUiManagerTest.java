@@ -2,14 +2,14 @@ package io.floci.az.core.ui;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.az.core.docker.ContainerSpec;
-import io.floci.az.core.docker.DockerHostResolver;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -68,7 +68,7 @@ class FlociUiManagerTest {
         when(config.ui().keepRunningOnShutdown()).thenReturn(false);
         when(config.hostname()).thenReturn(Optional.empty());
         when(config.port()).thenReturn(4577);
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         when(config.services().arm().defaultSubscriptionId()).thenReturn("00000000-0000-0000-0000-000000000001");
         when(config.services().entra().defaultTenantId()).thenReturn("00000000-0000-0000-0000-000000000002");
         when(config.cloud().defaultCloud()).thenReturn("AzureCloud");
@@ -97,7 +97,7 @@ class FlociUiManagerTest {
 
     private FlociUiManager manager(Executor executor) {
         return new FlociUiManager(containerBuilder, lifecycleManager, containerDetector, dockerHostResolver,
-                config, JacksonConfig.jsonMapper(), executor);
+                config, CoreJackson.jsonMapper(), executor);
     }
 
     private FlociUiManager manager() {

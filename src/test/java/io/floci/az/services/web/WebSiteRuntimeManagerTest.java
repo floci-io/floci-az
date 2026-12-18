@@ -79,7 +79,7 @@ class WebSiteRuntimeManagerTest {
         });
         listening.start();
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         when(config.services().appService().startTimeoutSeconds()).thenReturn(5);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.newContainer(any())).thenReturn(mock(ContainerBuilder.Builder.class, RETURNS_SELF));

@@ -1,7 +1,7 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -41,7 +41,7 @@ public class TokenValidator {
     public record Rejection(Reason reason, String message) {
     }
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String BEARER = "Bearer ";
     private static final String ALGORITHM = "RS256";
     private static final String JCA_ALGORITHM = "SHA256withRSA";

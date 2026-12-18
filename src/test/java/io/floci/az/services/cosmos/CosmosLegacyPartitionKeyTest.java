@@ -2,8 +2,8 @@ package io.floci.az.services.cosmos;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
  * to their keys once, as the store loads, so requests find them at their keys and need no fallback.
  */
 class CosmosLegacyPartitionKeyTest {
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String FLAT = "dbs/db/colls/flat/docs";
     private static final String TREE = "dbs/db/colls/tree/docs";
 

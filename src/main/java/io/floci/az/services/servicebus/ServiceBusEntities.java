@@ -1,11 +1,11 @@
 package io.floci.az.services.servicebus;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.servicebus.ServiceBusModels.QueueEntity;
 import io.floci.az.services.servicebus.ServiceBusModels.RuleEntity;
 import io.floci.az.services.servicebus.ServiceBusModels.SubscriptionEntity;
 import io.floci.az.services.servicebus.ServiceBusModels.TopicEntity;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -35,7 +35,7 @@ public class ServiceBusEntities {
     /** The account segment every Service Bus storage key carries; the Atom API routes all traffic under it. */
     static final String ACCOUNT = "devstoreaccount1";
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private final ServiceBusHandler handler;
     private final StorageBackend<String, StoredObject> store;

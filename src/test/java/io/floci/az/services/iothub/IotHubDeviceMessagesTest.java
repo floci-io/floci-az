@@ -1,7 +1,5 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.services.iothub.mqtt.IotHubIngress;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -50,12 +48,11 @@ class IotHubDeviceMessagesTest {
     /** The device's key, creating the device with generated keys when it is not registered yet. */
     private static String key(String deviceId, String which) {
         owner(HUB).body("{\"deviceId\": \"" + deviceId + "\"}").when().put("/devices/" + deviceId + SERVICE_API);
-        return owner(HUB).when().get("/devices/" + deviceId + SERVICE_API).then().statusCode(200)
-                .extract().path("authentication.symmetricKey." + which);
+        return deviceKey(HUB, deviceId, which);
     }
 
     private static String deviceToken(String deviceId, String key) {
-        return token(host(HUB) + "/devices/" + deviceId, null, key);
+        return IotHubTestClient.deviceToken(HUB, deviceId, key);
     }
 
     /** A request as the device {@code deviceId} sends it, signed with its primary key. */

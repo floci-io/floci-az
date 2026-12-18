@@ -5,7 +5,7 @@ import tools.jackson.dataformat.xml.XmlMapper;
 import tools.jackson.dataformat.xml.XmlWriteFeature;
 
 public class XmlUtils {
-    private static final XmlMapper mapper = JacksonConfig.xmlMapperBuilder()
+    private static final XmlMapper mapper = XmlMappers.xmlMapperBuilder()
         .configure(XmlWriteFeature.WRITE_XML_DECLARATION, true)
         .build();
 

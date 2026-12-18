@@ -4,14 +4,14 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -64,7 +64,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private static final String X_HTTP_METHOD = "X-HTTP-Method";
 
     private final StorageBackend<String, StoredObject> store;
-    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper objectMapper = CoreJackson.jsonMapper();
 
     private final EmulatorConfig config;
     private final TableAccessGate accessGate;

@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.XmlBuilder;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -253,7 +253,7 @@ final class SearchSolrSchema {
         }
     }
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final int LAYOUTS_KEPT = 64;
     /** Guarded by itself. In access order, so the least recently used goes first. */
     private static final Map<String, Layout> LAYOUTS = new LinkedHashMap<>(16, 0.75f, true) {

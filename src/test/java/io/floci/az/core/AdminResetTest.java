@@ -2,6 +2,7 @@ package io.floci.az.core;
 
 import io.floci.az.services.entra.EntraStore;
 import io.floci.az.services.entra.GraphDirectoryStore;
+import io.floci.core.lifecycle.Resettable;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.DisplayName;

@@ -7,7 +7,6 @@ import io.floci.az.services.iothub.IotHubModels.IotHubResource;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -109,7 +108,7 @@ public final class IotHubSas {
         if (unusable.isPresent()) {
             return DeviceCheck.refused(unusable.get());
         }
-        if (!"sas".equals(device.authType())) {
+        if (!device.usesSas()) {
             return DeviceCheck.refused("The device does not authenticate with symmetric keys.");
         }
         Optional<DeviceKey> key = signedBy(device.primaryKey(), device.secondaryKey(), sas.signedResource(),
@@ -147,7 +146,7 @@ public final class IotHubSas {
      */
     static Optional<String> refusal(AzureRequest req, IotHubResource hub, String hostName, Access access,
                                     Instant now) {
-        String header = req.headers() == null ? null : req.headers().getHeaderString("Authorization");
+        String header = IotHubRequests.header(req, "Authorization");
         if (header == null || !header.regionMatches(true, 0, SCHEME, 0, SCHEME.length())) {
             return Optional.of("The request carries no shared access signature.");
         }
@@ -246,11 +245,7 @@ public final class IotHubSas {
      * {@code sig} it is base64, which a client may leave unescaped, not an encoded space.
      */
     private static Optional<String> decode(String value) {
-        try {
-            return Optional.of(URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8));
-        } catch (IllegalArgumentException malformed) {
-            return Optional.empty();
-        }
+        return IotHubText.percentDecode(value);
     }
 
     /** The token's fields as sent: {@code sr} is signed in that form, and {@code sig} is URL-encoded base64. */

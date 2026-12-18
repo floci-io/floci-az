@@ -1,12 +1,9 @@
 package io.floci.az.services.iothub;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
-import io.floci.az.services.iothub.mqtt.IotHubIngress;
-import io.floci.az.services.iothub.mqtt.IotHubRef;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -52,11 +49,11 @@ public class IotHubDeviceMessages {
     private static final Logger LOG = Logger.getLogger(IotHubDeviceMessages.class);
 
     /** Reads one JSON document: a batch with anything after its array is not read. */
-    private static final ObjectReader JSON = JacksonConfig.jsonMapper().reader()
+    private static final ObjectReader JSON = CoreJackson.jsonMapper().reader()
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     /** IoT Hub's limit on a device-to-cloud message, body and properties together, and on a batch. */
-    static final int MAX_MESSAGE_BYTES = 256 * 1024;
+    public static final int MAX_MESSAGE_BYTES = 256 * 1024;
     /**
      * The most a request body may hold, whatever its messages count: room for a 256 KB batch's base64 bodies and the
      * JSON around them. floci-az's limit, not Azure's.
@@ -110,7 +107,7 @@ public class IotHubDeviceMessages {
         }
         Optional<Device> device = devices.get(IotHubArmService.registry(req, hub), deviceId);
         Optional<String> refusal = device.isEmpty() ? Optional.of("the device is not registered")
-                : IotHubSas.checkDevice(header(req, "Authorization"), IotHubArmService.hostName(req, hub.name()),
+                : IotHubSas.checkDevice(IotHubRequests.header(req, "Authorization"), IotHubArmService.hostName(req, hub.name()),
                         device.get(), Instant.now()).refusal();
         if (refusal.isPresent()) {
             // One answer for every refusal, so a caller without the device's key cannot tell which device IDs
@@ -130,9 +127,9 @@ public class IotHubDeviceMessages {
         IotHubRef ref = new IotHubRef(IotHubArmService.cloudName(req), hub.name(), hub.incarnation());
         List<IotHubTelemetry> messages;
         try {
-            messages = isBatch(header(req, "Content-Type")) ? batch(ref, device.get(), body)
+            messages = IotHubText.hasMediaType(IotHubRequests.header(req, "Content-Type"), BATCH_CONTENT_TYPE) ? batch(ref, device.get(), body)
                     : List.of(single(req, ref, device.get(), body));
-        } catch (Malformed malformed) {
+        } catch (IotHubRefusal malformed) {
             return malformed.response();
         }
         for (IotHubTelemetry message : messages) {
@@ -148,7 +145,7 @@ public class IotHubDeviceMessages {
     }
 
     private static IotHubTelemetry single(AzureRequest req, IotHubRef hub, Device device, byte[] body)
-            throws Malformed {
+            {
         Map<String, String> system = new HashMap<>();
         Map<String, String> application = new LinkedHashMap<>();
         if (req.headers() != null) {
@@ -161,18 +158,18 @@ public class IotHubDeviceMessages {
         return telemetry(hub, device, body, system, application);
     }
 
-    private static List<IotHubTelemetry> batch(IotHubRef hub, Device device, byte[] body) throws Malformed {
+    private static List<IotHubTelemetry> batch(IotHubRef hub, Device device, byte[] body) {
         JsonNode items;
         try {
             items = JSON.readTree(body);
         } catch (JacksonException e) {
-            throw new Malformed(badBatch("The batch is not JSON."));
+            throw new IotHubRefusal(badBatch("The batch is not JSON."));
         }
         if (items == null || !items.isArray() || items.isEmpty()) {
-            throw new Malformed(badBatch("A batch is a JSON array of one or more messages."));
+            throw new IotHubRefusal(badBatch("A batch is a JSON array of one or more messages."));
         }
         if ((long) items.size() * BATCH_MESSAGE_OVERHEAD > MAX_MESSAGE_BYTES) {
-            throw new Malformed(tooLarge());
+            throw new IotHubRefusal(tooLarge());
         }
         List<IotHubTelemetry> messages = new ArrayList<>();
         long total = 0;
@@ -181,27 +178,27 @@ public class IotHubDeviceMessages {
             total += size(message) + BATCH_MESSAGE_OVERHEAD + (long) BATCH_PROPERTY_OVERHEAD
                     * (message.systemProperties().size() + message.applicationProperties().size());
             if (total > MAX_MESSAGE_BYTES) {
-                throw new Malformed(tooLarge());
+                throw new IotHubRefusal(tooLarge());
             }
             messages.add(message);
         }
         return messages;
     }
 
-    private static IotHubTelemetry batchItem(IotHubRef hub, Device device, JsonNode item) throws Malformed {
+    private static IotHubTelemetry batchItem(IotHubRef hub, Device device, JsonNode item) {
         if (!item.isObject() || item.get("body") == null || !item.get("body").isString()) {
-            throw new Malformed(badBatch("Every message of a batch is an object with a string 'body'."));
+            throw new IotHubRefusal(badBatch("Every message of a batch is an object with a string 'body'."));
         }
         JsonNode encoded = item.get("base64Encoded");
         if (encoded != null && !encoded.isBoolean()) {
-            throw new Malformed(badBatch("A message's 'base64Encoded' is true or false."));
+            throw new IotHubRefusal(badBatch("A message's 'base64Encoded' is true or false."));
         }
         byte[] body;
         if (encoded == null || encoded.booleanValue()) {
             try {
                 body = Base64.getDecoder().decode(item.get("body").asString());
             } catch (IllegalArgumentException e) {
-                throw new Malformed(badBatch("A message's 'body' is not base64, and 'base64Encoded' is not false."));
+                throw new IotHubRefusal(badBatch("A message's 'body' is not base64, and 'base64Encoded' is not false."));
             }
         } else {
             body = item.get("body").asString().getBytes(StandardCharsets.UTF_8);
@@ -211,11 +208,11 @@ public class IotHubDeviceMessages {
         JsonNode properties = item.get("properties");
         if (properties != null && !properties.isNull()) {
             if (!properties.isObject()) {
-                throw new Malformed(badBatch("A message's 'properties' is an object of strings."));
+                throw new IotHubRefusal(badBatch("A message's 'properties' is an object of strings."));
             }
             for (Map.Entry<String, JsonNode> property : properties.properties()) {
                 if (!property.getValue().isString()) {
-                    throw new Malformed(badBatch("A message's 'properties' is an object of strings."));
+                    throw new IotHubRefusal(badBatch("A message's 'properties' is an object of strings."));
                 }
                 property(property.getKey(), property.getValue().asString(), system, application);
             }
@@ -228,7 +225,7 @@ public class IotHubDeviceMessages {
      * application property outside the HTTPS character set is refused.
      */
     private static void property(String name, String value, Map<String, String> system,
-                                 Map<String, String> application) throws Malformed {
+                                 Map<String, String> application) {
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.startsWith(APP_PREFIX) && lower.length() > APP_PREFIX.length()) {
             String appName = name.substring(APP_PREFIX.length());
@@ -237,7 +234,7 @@ public class IotHubDeviceMessages {
                 return;
             }
             if (!HTTPS_PROPERTY.matcher(appName).matches() || !HTTPS_PROPERTY.matcher(value).matches()) {
-                throw new Malformed(IotHubDataPlane.error(400, "ArgumentInvalid", "The application property '"
+                throw new IotHubRefusal(IotHubDataPlane.error(400, "ArgumentInvalid", "The application property '"
                         + appName + "' is invalid: over HTTPS, names and values hold only ASCII letters and digits"
                         + " and ! # $ % & ' * + - . ^ _ ` | ~."));
             }
@@ -249,13 +246,13 @@ public class IotHubDeviceMessages {
 
     private static IotHubTelemetry telemetry(IotHubRef hub, Device device, byte[] body,
                                              Map<String, String> system, Map<String, String> application)
-            throws Malformed {
+            {
         // Each message of a batch gets its own id. A request answered 500 is sent again whole, and its messages then
         // get new ids, so those routed before the failure are delivered twice, as a device's resend is.
         IotHubTelemetry message = new IotHubTelemetry(hub, device.deviceId(), device.generationId(), body, system,
                 application, Instant.now(), UUID.randomUUID().toString());
         if (size(message) > MAX_MESSAGE_BYTES) {
-            throw new Malformed(tooLarge());
+            throw new IotHubRefusal(tooLarge());
         }
         return message;
     }
@@ -291,22 +288,9 @@ public class IotHubDeviceMessages {
         return length;
     }
 
-    private static boolean isBatch(String contentType) {
-        if (contentType == null) {
-            return false;
-        }
-        int parameters = contentType.indexOf(';');
-        return (parameters < 0 ? contentType : contentType.substring(0, parameters)).trim()
-                .equalsIgnoreCase(BATCH_CONTENT_TYPE);
-    }
-
     /** The body, or {@link #MAX_REQUEST_BYTES} and one more byte of it when it is longer. */
     private static byte[] read(InputStream stream) throws IOException {
         return stream == null ? new byte[0] : stream.readNBytes(MAX_REQUEST_BYTES + 1);
-    }
-
-    private static String header(AzureRequest req, String name) {
-        return req.headers() == null ? null : req.headers().getHeaderString(name);
     }
 
     private static Response unauthorized() {
@@ -321,19 +305,5 @@ public class IotHubDeviceMessages {
 
     private static Response badBatch(String message) {
         return IotHubDataPlane.error(400, "ArgumentInvalid", message);
-    }
-
-    /** A request whose messages cannot be read; carries the answer. */
-    private static final class Malformed extends Exception {
-        private final transient Response response;
-
-        Malformed(Response response) {
-            super(null, null, false, false);
-            this.response = response;
-        }
-
-        Response response() {
-            return response;
-        }
     }
 }

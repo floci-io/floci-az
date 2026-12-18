@@ -1,7 +1,8 @@
 package io.floci.az.services.iothub.routing;
 
-import io.floci.az.services.iothub.mqtt.IotHubRef;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubModels;
+import io.floci.az.services.iothub.IotHubRef;
+import io.floci.az.services.iothub.IotHubTelemetry;
 import io.floci.az.services.iothub.routing.IotHubRouter.StoredRouting;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -70,7 +71,7 @@ class IotHubRouterTest {
     }
 
     private final List<String> delivered = new ArrayList<>();
-    private final Recording events = new Recording(RoutingRules.EVENTS_ENDPOINT, delivered);
+    private final Recording events = new Recording(IotHubModels.EVENTS_ENDPOINT, delivered);
     private final Recording cosmos = new Recording("cosmosDBSqlContainers", delivered);
     private final Map<IotHubRef, StoredRouting> hubs = new HashMap<>();
     private final IotHubRouter router = new IotHubRouter(ref -> Optional.ofNullable(hubs.get(ref)),
@@ -231,7 +232,7 @@ class IotHubRouterTest {
     void aResetWaitsForTheDeliveryUnderWay() throws Exception {
         CountDownLatch delivering = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        Recording slow = new Recording(RoutingRules.EVENTS_ENDPOINT, delivered) {
+        Recording slow = new Recording(IotHubModels.EVENTS_ENDPOINT, delivered) {
             @Override
             public void deliver(String endpointType, Map<String, Object> endpoint, IotHubTelemetry telemetry,
                                 RoutingMessage message) {

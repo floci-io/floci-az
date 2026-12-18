@@ -1,6 +1,7 @@
 package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.services.iothub.IotHubModels.Device;
+import io.floci.az.services.iothub.IotHubRef;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

@@ -1,4 +1,4 @@
-package io.floci.az.services.iothub.mqtt;
+package io.floci.az.services.iothub;
 
 /**
  * One incarnation of a hub: deleting a hub and creating it again under the same name makes another, so nothing the

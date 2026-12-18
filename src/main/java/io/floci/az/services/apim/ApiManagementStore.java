@@ -1,7 +1,7 @@
 package io.floci.az.services.apim;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,7 +33,7 @@ import java.util.UUID;
 @ApplicationScoped
 public class ApiManagementStore {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final TypeReference<Map<String, Object>> DOCUMENT = new TypeReference<>() {
     };
     private static final TypeReference<String> TEXT = new TypeReference<>() {
