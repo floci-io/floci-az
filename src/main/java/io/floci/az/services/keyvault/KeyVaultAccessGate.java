@@ -32,8 +32,8 @@ public class KeyVaultAccessGate {
 
     private static final Logger LOG = Logger.getLogger(KeyVaultAccessGate.class);
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
-    private static final String LOGIN_AUTHORITY = "https://login.microsoftonline.com/"; // cloud-literal: the challenge authority every cloud's vault named before this gate; only its resource follows the cloud
-    private static final String ISSUER_AUTHORITY = "https://sts.windows.net/"; // cloud-literal: AKV10032 names the v1 issuer Key Vault expects
+    private static final String LOGIN_AUTHORITY = "https://login.microsoftonline.com/";
+    private static final String ISSUER_AUTHORITY = "https://sts.windows.net/";
 
     private final EmulatorConfig config;
     private final TokenValidator tokenValidator;
