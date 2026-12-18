@@ -110,7 +110,11 @@ final class BlobCorsRules {
             current.put(name, text == null ? "" : text);
         }
 
-        private void finishRule() {
+        private void finishRule() throws XMLStreamException {
+            // An empty or non-numeric max age would be stored and make every SDK fail to parse Get's reply.
+            if (!current.getOrDefault(MAX_AGE, "").matches("[0-9]+")) {
+                throw new XMLStreamException("MaxAgeInSeconds must be a non-negative integer");
+            }
             rules.add(new CorsRule(
                 current.getOrDefault(ALLOWED_ORIGINS, ""),
                 current.getOrDefault(ALLOWED_METHODS, ""),

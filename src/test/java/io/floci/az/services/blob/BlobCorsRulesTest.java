@@ -53,6 +53,29 @@ class BlobCorsRulesTest {
     }
 
     @Test
+    void aRuleWithoutMaxAgeIsRejected() {
+        assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods></CorsRule></Cors></StorageServiceProperties>"));
+        assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds></MaxAgeInSeconds></CorsRule></Cors>"
+            + "</StorageServiceProperties>"));
+    }
+
+    @Test
+    void aRuleWithANonNumericMaxAgeIsRejected() {
+        assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds>abc</MaxAgeInSeconds></CorsRule></Cors>"
+            + "</StorageServiceProperties>"));
+        assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse(
+            "<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
+            + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds>-1</MaxAgeInSeconds></CorsRule></Cors>"
+            + "</StorageServiceProperties>"));
+    }
+
+    @Test
     void malformedBodyThrows() {
         assertThrows(XMLStreamException.class, () -> BlobCorsRules.parse("<StorageServiceProperties><Cors>"));
     }

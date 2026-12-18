@@ -207,7 +207,23 @@ public class BlobServiceTest {
             .when().get("/{account}?comp=list", ACCOUNT)
             .then()
             .statusCode(200)
-            .body(not(containsString("svcprops")));
+            .body(not(containsString("<Container>")));
+    }
+
+    @Test
+    void blankSetBodyIsAcceptedAndKeepsRules() {
+        setCors(ONE_RULE);
+        given()
+            .contentType("application/xml")
+            .body("")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(202);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
     }
 
     @Test
