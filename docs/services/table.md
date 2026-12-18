@@ -135,7 +135,7 @@ entities the same letters as a table service SAS (query `r`, insert `a`, update 
 authorize them with Microsoft Entra ID or Shared Key only, and Azure's account SAS table has no row for them, so a
 signed account SAS gets `403 AuthorizationFailure` there, and so does a table SAS (live probe, 2026-12-13). On
 `/Tables` itself, naming no table, Azure answers `PUT`, `PATCH`, `MERGE` and `DELETE` with `405 MethodNotAllowed` and
-`HEAD` with `501`, for a key and an account SAS alike (live probe, 2026-12-13), and floci-az does the same with or
+`HEAD` with `501`, for a key and an account SAS alike (live probe, 2026-12-13; [captures](#live-captures)), and floci-az does the same with or
 without strict storage access; an account SAS needs only `ss=t` and `srt=c` to get that far. A `/Tables('name')`
 method floci-az does not route gets `403 AuthorizationFailure` under an account SAS and `501 NotImplemented` with a
 key. A
@@ -173,3 +173,287 @@ value, `http` included, gets `403 AuthenticationFailed` (live probe, 2026-12-13)
   signature is not verified; its start and expiry time are checked with
   `parity-overrides.strict-storage-keys`. `parity-overrides.strict-storage-access` checks all of
   them, with the gaps listed under [Access checks](#access-checks).
+
+## Live captures
+
+These are raw exchanges with Azure for the `/Tables` answers above, which differ from Azurite. They were
+recorded on 2026-12-17 (UTC) against a StorageV2, Standard_LRS account in northeurope with
+`x-ms-version: 2025-11-05`. The account name is replaced with `myaccount`, and every SAS `sig` and Shared Key
+signature with `REDACTED`. The two Query Tables controls must succeed, so a refusal after them cannot come
+from a bad signature.
+
+### Methods on `/Tables`
+
+??? note "Control: Query Tables (Shared Key)"
+
+    ```http
+    GET https://myaccount.table.core.windows.net/Tables
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Cache-Control: no-cache
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: bdad460e-2002-0060-3f82-8e0d32000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:46 GMT
+
+    {"value":[]}
+    ```
+
+??? note "Control: Query Tables (account SAS)"
+
+    ```http
+    GET https://myaccount.table.core.windows.net/Tables?sv=2019-02-02&ss=t&srt=c&sp=rwdlacu&se=2026-12-18T01%3A55%3A47Z&sig=REDACTED
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+
+    HTTP/1.1 200 OK
+    Cache-Control: no-cache
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 552bad66-a002-0041-0482-8e2949000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:46 GMT
+
+    {"value":[]}
+    ```
+
+??? note "PUT /Tables (Shared Key)"
+
+    ```http
+    PUT https://myaccount.table.core.windows.net/Tables
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:48 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: f22db5c2-1002-0036-5582-8efcdd000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:f22db5c2-1002-0036-5582-8efcdd000000\nTime:2026-12-17T23:55:47.6978560Z"}}}
+    ```
+
+??? note "PUT /Tables (account SAS, ss=t srt=c)"
+
+    ```http
+    PUT https://myaccount.table.core.windows.net/Tables?sv=2019-02-02&ss=t&srt=c&sp=rwdlacu&se=2026-12-18T01%3A55%3A47Z&sig=REDACTED
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:48 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Content-Length: 0
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 540f7785-1002-006b-5082-8ef659000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:540f7785-1002-006b-5082-8ef659000000\nTime:2026-12-17T23:55:47.9152980Z"}}}
+    ```
+
+??? note "PATCH /Tables (Shared Key)"
+
+    ```http
+    PATCH https://myaccount.table.core.windows.net/Tables
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:48 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: aa899f1c-9002-0028-5482-8e1005000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:aa899f1c-9002-0028-5482-8e1005000000\nTime:2026-12-17T23:55:48.1401652Z"}}}
+    ```
+
+??? note "PATCH /Tables (account SAS, ss=t srt=c)"
+
+    ```http
+    PATCH https://myaccount.table.core.windows.net/Tables?sv=2019-02-02&ss=t&srt=c&sp=rwdlacu&se=2026-12-18T01%3A55%3A47Z&sig=REDACTED
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:48 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Content-Length: 0
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: dfa2bc18-c002-001a-4c82-8e1072000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:dfa2bc18-c002-001a-4c82-8e1072000000\nTime:2026-12-17T23:55:48.3619664Z"}}}
+    ```
+
+??? note "MERGE /Tables (Shared Key)"
+
+    ```http
+    MERGE https://myaccount.table.core.windows.net/Tables
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:48 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: c64b84d8-c002-0057-2d82-8edf9e000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:c64b84d8-c002-0057-2d82-8edf9e000000\nTime:2026-12-17T23:55:48.5705498Z"}}}
+    ```
+
+??? note "MERGE /Tables (account SAS, ss=t srt=c)"
+
+    ```http
+    MERGE https://myaccount.table.core.windows.net/Tables?sv=2019-02-02&ss=t&srt=c&sp=rwdlacu&se=2026-12-18T01%3A55%3A47Z&sig=REDACTED
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:49 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Content-Length: 0
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 0500023e-2002-0002-1c82-8ecf15000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:0500023e-2002-0002-1c82-8ecf15000000\nTime:2026-12-17T23:55:48.7965907Z"}}}
+    ```
+
+??? note "DELETE /Tables (Shared Key)"
+
+    ```http
+    DELETE https://myaccount.table.core.windows.net/Tables
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:49 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: b1e0c99a-2002-005f-0282-8ec591000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:48 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:b1e0c99a-2002-005f-0282-8ec591000000\nTime:2026-12-17T23:55:49.0059981Z"}}}
+    ```
+
+??? note "DELETE /Tables (account SAS, ss=t srt=c)"
+
+    ```http
+    DELETE https://myaccount.table.core.windows.net/Tables?sv=2019-02-02&ss=t&srt=c&sp=rwdlacu&se=2026-12-18T01%3A55%3A47Z&sig=REDACTED
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:49 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+
+    HTTP/1.1 405 Method Not Allowed
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 54277261-2002-0070-4182-8ec85a000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:48 GMT
+
+    {"odata.error":{"code":"MethodNotAllowed","message":{"lang":"en-US","value":"The requested method is not allowed on the specified resource.\nRequestId:54277261-2002-0070-4182-8ec85a000000\nTime:2026-12-17T23:55:49.2266016Z"}}}
+    ```
+
+??? note "HEAD /Tables (Shared Key)"
+
+    ```http
+    HEAD https://myaccount.table.core.windows.net/Tables
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:49 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 501 Not Implemented
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 10113a87-0002-003a-6e82-8e6bd5000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:48 GMT
+    ```
+
+??? note "HEAD /Tables (account SAS, ss=t srt=c)"
+
+    ```http
+    HEAD https://myaccount.table.core.windows.net/Tables?sv=2019-02-02&ss=t&srt=c&sp=rwdlacu&se=2026-12-18T01%3A55%3A47Z&sig=REDACTED
+    Host: myaccount.table.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+    Accept: application/json;odata=nometadata
+    DataServiceVersion: 3.0;NetFx
+
+    HTTP/1.1 501 Not Implemented
+    Transfer-Encoding: chunked
+    Content-Type: application/json;odata=nometadata;streaming=true;charset=utf-8
+    Server: Windows-Azure-Table/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 7503a257-d002-004b-0982-8e8dfe000000
+    x-ms-version: 2025-11-05
+    X-Content-Type-Options: nosniff
+    Date: Thu, 17 Dec 2026 23:55:48 GMT
+    ```

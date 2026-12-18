@@ -42,10 +42,12 @@ public class BlobLeaseService {
      * Dispatch one Lease Blob call for an existing blob. The caller has already
      * resolved the blob and 404s when it is absent; a lease operation never
      * modifies the blob, so its ETag/Last-Modified are echoed unchanged.
+     * {@code hierarchicalNamespace} is whether the account has a hierarchical namespace, which changes one answer.
      */
-    public synchronized Response handleLeaseOp(AzureRequest request, String blobKey,
+    public synchronized Response handleLeaseOp(AzureRequest request, String blobKey, boolean hierarchicalNamespace,
                                                String etag, String lastModifiedRfc1123) {
-        Response response = dispatchLeaseOperation(request, blobKey, leases.get(blobKey), Instant.now(), false);
+        Response response = dispatchLeaseOperation(request, blobKey, leases.get(blobKey), Instant.now(), false,
+                hierarchicalNamespace);
         if (response.getStatus() >= 400) {
             return response;
         }
@@ -62,8 +64,10 @@ public class BlobLeaseService {
      * with Blob leases so both endpoints observe one coherent emulator lease.
      */
     public synchronized Response handleDataLakeLeaseOp(AzureRequest request, String blobKey,
+                                                       boolean hierarchicalNamespace,
                                                        String etag, String lastModifiedRfc1123) {
-        Response response = dispatchLeaseOperation(request, blobKey, leases.get(blobKey), Instant.now(), true);
+        Response response = dispatchLeaseOperation(request, blobKey, leases.get(blobKey), Instant.now(), true,
+                hierarchicalNamespace);
         if (response.getStatus() >= 400) {
             return response;
         }
@@ -74,11 +78,11 @@ public class BlobLeaseService {
     }
 
     private Response dispatchLeaseOperation(AzureRequest request, String blobKey, BlobLease lease,
-                                            Instant now, boolean dataLake) {
+                                            Instant now, boolean dataLake, boolean hierarchicalNamespace) {
         String action = header(request, "x-ms-lease-action");
         return switch (action == null ? "" : action.toLowerCase()) {
             case "acquire" -> acquire(request, blobKey, lease, now, dataLake);
-            case "renew" -> renew(request, blobKey, lease, now, dataLake);
+            case "renew" -> renew(request, blobKey, lease, now, dataLake, hierarchicalNamespace);
             case "change" -> change(request, blobKey, lease, now, dataLake);
             case "release" -> release(request, blobKey, lease, now, dataLake);
             case "break" -> breakLease(request, blobKey, lease, now, dataLake);
@@ -131,16 +135,19 @@ public class BlobLeaseService {
                 .build();
     }
 
-    private Response renew(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake) {
+    private Response renew(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake,
+                           boolean hierarchicalNamespace) {
         String leaseId = header(request, "x-ms-lease-id");
         if (leaseId == null || leaseId.isBlank()) {
             return error("MissingRequiredHeader",
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
         boolean container = isContainerLease(blobKey);
-        if (lease == null && container) {
-            // Renewing where no lease is held (never leased, or released) is a mismatch on a container, and on a blob
-            // the blob operation's missing lease (live probe 2026-12-13).
+        // Renewing where no lease is held (never leased, or released) is a mismatch on a container and on a blob of
+        // an account without a hierarchical namespace; a blob of an account with one answers the blob operation's
+        // missing lease (live probes 2026-12-13 and 2026-12-17).
+        boolean missingLeaseIsMismatch = container || !hierarchicalNamespace;
+        if (lease == null && missingLeaseIsMismatch) {
             return leaseIdMismatch(blobKey, dataLake);
         }
         if (lease == null) {

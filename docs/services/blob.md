@@ -14,7 +14,7 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
   `409 ContainerAlreadyExists`. A container `comp` the Blob service does not have is `400 InvalidQueryParameterValue`
-  naming it, for any credential (live probe, 2026-12-13); `rename` and `undelete`, which it has, answer
+  naming it, for any credential (live probe, 2026-12-13; [capture](#live-captures)); `rename` and `undelete`, which it has, answer
   `501 NotImplemented`. List Containers reports each container's public access level as
   `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container, and each
   container's `LeaseStatus`/`LeaseState` (plus `LeaseDuration` while leased); Get Container Properties
@@ -360,7 +360,8 @@ one the request addressed (on a sovereign cloud host, that storage host). The te
 A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;
 a request a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https`
 or `https,http` (the default), the only values Learn permits; any other value, `http` included, gets
-`403 AuthenticationFailed` (live probe of the Queue service, 2026-12-13). The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
+`403 AuthenticationFailed` (live probe of the Queue service, 2026-12-13, and of the Queue and Blob services, 2026-12-17;
+[captures](#live-captures)). The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
 request's scheme) and a copy source's SAS (`403 CannotVerifyCopySource`; the scheme of the source URL, or of the
 copy request when the source is a path) for Put Block From URL and asynchronous Copy Blob. A live probe on
 2026-12-14, with source and destination in the same account (containers `src` and `dst`, one northeurope
@@ -368,7 +369,8 @@ account, so a cross-account copy was not probed), refused Put Block From URL wit
 `AuthorizationProtocolMismatch`, while Put Blob From URL and Copy Blob From URL copied from an `http://` source
 with an HTTPS-only SAS. Asynchronous Copy Blob was not probed and keeps the check. A copy source SAS whose `spr` is
 not a permitted value is refused by every copy operation with source error code `AuthenticationFailed`, as a
-direct read is (the copy case was not probed). A Blob Batch sub-request has the batch's scheme, and an
+direct read is (live probe, 2026-12-17, for Put Blob From URL, Put Block From URL and Copy Blob From URL, each
+`403 CannotVerifyCopySource`; asynchronous Copy Blob was not probed). A Blob Batch sub-request has the batch's scheme, and an
 `X-Forwarded-Proto` inside a sub-request is not read.
 
 A Blob Batch parent request with a SAS needs Write (`w`), as Learn's Blob Batch page lists it: a service or user
@@ -596,11 +598,546 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
   for infinite), else `400 MissingRequiredHeader`. A change to the ID the lease already has answers `200`, so a
   retried change is safe. A blob's lease answers a few cases differently from a container's (live probe,
   2026-12-13): a breaking blob lease refuses every acquire, its own ID included, as `409 LeaseAlreadyPresent`, and
-  a breaking or broken one every renew, another ID included, as `409 LeaseIsBrokenAndCannotBeRenewed`; a renew
-  where no lease is held is `412 LeaseNotPresentWithBlobOperation`. A release where none is held is
+  a breaking or broken one every renew, another ID included, as `409 LeaseIsBrokenAndCannotBeRenewed`. That probe
+  used an account with a hierarchical namespace. A renew where no lease is held, never taken or released, depends on
+  the account: `412 LeaseNotPresentWithBlobOperation` with a hierarchical namespace, and
+  `409 LeaseIdMismatchWithLeaseOperation` without one, as Azurite answers it (live probe of both kinds, 2026-12-17;
+  see [Live captures](#live-captures)). `devstoreaccount1` has a hierarchical namespace unless
+  `hierarchical-namespace-accounts` ([Configuration](#configuration)) leaves it out. A release where none is held is
   `409 LeaseIdMismatchWithLeaseOperation`, as on a container. ADLS Path leases follow the blob rules, unprobed. Deleting a container drops its own lease and its
   blobs' leases, so a container created again under the same name starts unleased. Lease state is
   intentionally process-local and is lost when the emulator restarts.
 - **`x-ms-server-encrypted: true` is reported although no encryption is performed**: blob data is
   stored as-is by the configured storage backend. The header mirrors the
   `x-ms-request-server-encrypted` already returned on upload and exists for SDK compatibility.
+
+## Live captures
+
+These are raw exchanges with Azure for the answers above that differ from Azurite. They were recorded on
+2026-12-17 (UTC) against a StorageV2, Standard_LRS account in northeurope with secure transfer off (so plain
+HTTP reaches it) and Shared Key access on, with `x-ms-version: 2025-11-05`. The second pair of renew captures
+comes from a second account, identical except that it has a hierarchical namespace. The account name is
+replaced with `myaccount`, and every SAS `sig` and Shared Key signature with `REDACTED`. Each group starts
+with a control that must succeed, so a refusal in it cannot come from the account's setup or a bad signature.
+
+### Renew Lease where no lease is held
+
+??? note "Renew Lease on a blob that never held a lease, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:12 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 1fa1ae2f-d866-4776-b3b5-9b19681e5676
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: bd6a4be1-c01e-0068-5882-8e173d000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Thu, 17 Dec 2026 23:57:11 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:bd6a4be1-c01e-0068-5882-8e173d000000
+    Time:2026-12-17T23:57:12.1757736Z</Message></Error>
+    ```
+
+??? note "Renew Lease with the released lease's ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:13 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 5477f259-5a70-46fa-b9b8-9fe54501b541
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: e6e422d2-f01e-005c-0f82-8e24f5000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Thu, 17 Dec 2026 23:57:11 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:e6e422d2-f01e-005c-0f82-8e24f5000000
+    Time:2026-12-17T23:57:12.7797101Z</Message></Error>
+    ```
+
+??? note "Renew Lease on a blob that never held a lease, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:14 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: e4093189-861e-4881-af6b-e55fada77541
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 412 There is currently no lease on the blob.
+    Content-Length: 241
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 61b56da6-901e-0086-1b82-8e7f9b000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseNotPresentWithBlobOperation
+    Date: Thu, 17 Dec 2026 23:57:13 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseNotPresentWithBlobOperation</Code><Message>There is currently no lease on the blob.
+    RequestId:61b56da6-901e-0086-1b82-8e7f9b000000
+    Time:2026-12-17T23:57:13.7413512Z</Message></Error>
+    ```
+
+??? note "Renew Lease with the released lease's ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:14 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 0913e4a0-192d-4166-a354-02a619bd4afa
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 412 There is currently no lease on the blob.
+    Content-Length: 241
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 69ce5851-601e-00dc-4a82-8e791a000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseNotPresentWithBlobOperation
+    Date: Thu, 17 Dec 2026 23:57:13 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseNotPresentWithBlobOperation</Code><Message>There is currently no lease on the blob.
+    RequestId:69ce5851-601e-00dc-4a82-8e791a000000
+    Time:2026-12-17T23:57:14.3818593Z</Message></Error>
+    ```
+
+### Unknown container `comp`
+
+??? note "Control: Get Container Properties (Shared Key)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:46 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:45 GMT
+    ETag: "0x8DF5C99442D0D1C"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3436d24b-d01e-0039-1682-8e8ab1000000
+    x-ms-version: 2025-11-05
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: available
+    x-ms-has-immutability-policy: false
+    x-ms-has-legal-hold: false
+    x-ms-immutable-storage-with-versioning-enabled: false
+    x-ms-default-encryption-scope: $account-encryption-key
+    x-ms-deny-encryption-scope-override: false
+    Date: Thu, 17 Dec 2026 23:55:45 GMT
+    ```
+
+??? note "Control: Get Container Properties (account SAS)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container&sv=2019-02-02&ss=b&srt=sco&sp=rwdlacup&se=2026-12-18T01%3A55%3A46Z&sig=REDACTED
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    HTTP/1.1 200 OK
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:45 GMT
+    ETag: "0x8DF5C99442D0D1C"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 068d8122-d01e-0074-2982-8e455d000000
+    x-ms-version: 2025-11-05
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: available
+    x-ms-has-immutability-policy: false
+    x-ms-has-legal-hold: false
+    x-ms-immutable-storage-with-versioning-enabled: false
+    x-ms-default-encryption-scope: $account-encryption-key
+    x-ms-deny-encryption-scope-override: false
+    Date: Thu, 17 Dec 2026 23:55:46 GMT
+    ```
+
+??? note "Container request with an unknown comp (Shared Key)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container&comp=foo
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 400 Value for one of the query parameters specified in the request URI is invalid.
+    Content-Length: 274
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: b542130a-901e-0065-3582-8edfe9000000
+    Date: Thu, 17 Dec 2026 23:55:45 GMT
+
+    <?xml version="1.0" encoding="utf-8"?>
+    <Error><Code>InvalidQueryParameterValue</Code><Message>Value for one of the query parameters specified in the request URI is invalid.
+    RequestId:b542130a-901e-0065-3582-8edfe9000000
+    Time:2026-12-17T23:55:46.8275947Z</Message></Error>
+    ```
+
+??? note "Container request with an unknown comp (account SAS)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container&comp=foo&sv=2019-02-02&ss=b&srt=sco&sp=rwdlacup&se=2026-12-18T01%3A55%3A46Z&sig=REDACTED
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    HTTP/1.1 400 Value for one of the query parameters specified in the request URI is invalid.
+    Content-Length: 274
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: befae8ba-a01e-006e-7c82-8e2482000000
+    Date: Thu, 17 Dec 2026 23:55:46 GMT
+
+    <?xml version="1.0" encoding="utf-8"?>
+    <Error><Code>InvalidQueryParameterValue</Code><Message>Value for one of the query parameters specified in the request URI is invalid.
+    RequestId:befae8ba-a01e-006e-7c82-8e2482000000
+    Time:2026-12-17T23:55:47.0283213Z</Message></Error>
+    ```
+
+### Signed protocol (`spr`)
+
+The direct reads cover the Queue and Blob services. The copy captures use an `http://` source URL in the same
+account. `spr=http` is not a value Learn permits, so it shows the refusal of a malformed `spr`.
+
+??? note "Control: Get Blob over http, container SAS without spr"
+
+    ```http
+    GET http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A50Z&sig=REDACTED
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Thu, 17 Dec 2026 23:55:45 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C99446DBCFA"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 0eeeb31e-101e-0044-2482-8efb92000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Thu, 17 Dec 2026 23:55:45 GMT
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: available
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    capture
+    ```
+
+??? note "Control: Peek Messages over http, queue SAS without spr"
+
+    ```http
+    GET http://myaccount.queue.core.windows.net/cap984q/messages?peekonly=true&sv=2019-02-02&sp=r&sig=REDACTED&se=2026-12-18T01%3A55%3A50Z
+    Host: myaccount.queue.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 200 OK
+    Cache-Control: no-cache
+    Transfer-Encoding: chunked
+    Content-Type: application/xml
+    Server: Windows-Azure-Queue/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: a40b9a98-9003-0075-0e82-8e1a81000000
+    x-ms-version: 2025-11-05
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><QueueMessagesList />
+    ```
+
+??? note "Peek Messages, queue SAS spr=https over http"
+
+    ```http
+    GET http://myaccount.queue.core.windows.net/cap984q/messages?peekonly=true&sv=2019-02-02&sp=r&sig=REDACTED&se=2026-12-18T01%3A55%3A50Z&spr=https
+    Host: myaccount.queue.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 This request is not authorized to perform this operation using this protocol.
+    Content-Length: 300
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: af582ecb-8003-0056-5682-8e8042000000
+    x-ms-error-code: AuthorizationProtocolMismatch
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthorizationProtocolMismatch</Code><Message>This request is not authorized to perform this operation using this protocol.
+    RequestId:af582ecb-8003-0056-5682-8e8042000000
+    Time:2026-12-17T23:55:49.9496568Z</Message><Protocol>http</Protocol></Error>
+    ```
+
+??? note "Get Blob, container SAS spr=https over http"
+
+    ```http
+    GET http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A50Z&sig=REDACTED&spr=https
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 This request is not authorized to perform this operation using this protocol.
+    Content-Length: 300
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: cf512bb6-001e-0048-6c82-8e6c9a000000
+    x-ms-error-code: AuthorizationProtocolMismatch
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthorizationProtocolMismatch</Code><Message>This request is not authorized to perform this operation using this protocol.
+    RequestId:cf512bb6-001e-0048-6c82-8e6c9a000000
+    Time:2026-12-17T23:55:50.0457765Z</Message><Protocol>http</Protocol></Error>
+    ```
+
+??? note "Peek Messages, queue SAS spr=http over https"
+
+    ```http
+    GET https://myaccount.queue.core.windows.net/cap984q/messages?peekonly=true&sv=2019-02-02&sp=r&sig=REDACTED&se=2026-12-18T01%3A55%3A50Z&spr=http
+    Host: myaccount.queue.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 408
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3853d26e-5003-0045-3282-8ea44e000000
+    x-ms-error-code: AuthenticationFailed
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:3853d26e-5003-0045-3282-8ea44e000000
+    Time:2026-12-17T23:55:50.2511023Z</Message><AuthenticationErrorDetail>Signature fields not well formed.</AuthenticationErrorDetail></Error>
+    ```
+
+??? note "Get Blob, container SAS spr=http over https"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A50Z&sig=REDACTED&spr=http
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 408
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: c0070cb4-b01e-0062-3c82-8eb38a000000
+    x-ms-error-code: AuthenticationFailed
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:c0070cb4-b01e-0062-3c82-8eb38a000000
+    Time:2026-12-17T23:55:50.4576860Z</Message><AuthenticationErrorDetail>Signature fields not well formed.</AuthenticationErrorDetail></Error>
+    ```
+
+??? note "Control: Put Block From URL, http source, SAS without spr"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblock-control?comp=block&blockid=YmxvY2stMDAwMQ%3D%3D
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 201 Created
+    Content-Length: 0
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 0259e0c3-501e-0055-7c82-8e6126000000
+    x-ms-version: 2025-11-05
+    x-ms-content-crc64: cz+1rlQ9gsg=
+    x-ms-request-server-encrypted: true
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+    ```
+
+??? note "Put Blob From URL, http source with spr=https"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblob-https
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-blob-type: BlockBlob
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=https
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 201 Created
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:50 GMT
+    ETag: "0x8DF5C99477D22F5"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3fc3cef1-c01e-0078-5e82-8ed255000000
+    x-ms-version: 2025-11-05
+    x-ms-content-crc64: cz+1rlQ9gsg=
+    x-ms-request-server-encrypted: true
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+    ```
+
+??? note "Put Block From URL, http source with spr=https"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblock-https?comp=block&blockid=YmxvY2stMDAwMQ%3D%3D
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=https
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 This request is not authorized to perform this operation using this protocol.
+    Content-Length: 514
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 6792bc75-401e-0014-0282-8e39c2000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthorizationProtocolMismatch
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>This request is not authorized to perform this operation using this protocol.
+    RequestId:6792bc75-401e-0014-0282-8e39c2000000
+    Time:2026-12-17T23:55:51.1240023Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthorizationProtocolMismatch</CopySourceErrorCode><CopySourceErrorMessage>This request is not authorized to perform this operation using this protocol.</CopySourceErrorMessage></Error>
+    ```
+
+??? note "Copy Blob From URL, http source with spr=https"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-copy-https
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=https
+    x-ms-requires-sync: true
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 202 Accepted
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:51 GMT
+    ETag: "0x8DF5C9947C11266"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: d804df5e-c01e-0025-7f82-8ed8d1000000
+    x-ms-version: 2025-11-05
+    x-ms-content-crc64: cz+1rlQ9gsg=
+    x-ms-copy-id: 111eea2f-e159-4a5c-b641-17e212fbaf11
+    x-ms-copy-status: success
+    x-ms-request-server-encrypted: true
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+    ```
+
+??? note "Put Blob From URL, http source with spr=http"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblob-http
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-blob-type: BlockBlob
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=http
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 613
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 18970129-701e-0042-0682-8ec82d000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthenticationFailed
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:18970129-701e-0042-0682-8ec82d000000
+    Time:2026-12-17T23:55:51.5817655Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthenticationFailed</CopySourceErrorCode><CopySourceErrorMessage>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.</CopySourceErrorMessage></Error>
+    ```
+
+??? note "Put Block From URL, http source with spr=http"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblock-http?comp=block&blockid=YmxvY2stMDAwMQ%3D%3D
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:52 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=http
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 613
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 502192b6-401e-002b-4082-8ef161000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthenticationFailed
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:51 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:502192b6-401e-002b-4082-8ef161000000
+    Time:2026-12-17T23:55:51.8007373Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthenticationFailed</CopySourceErrorCode><CopySourceErrorMessage>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.</CopySourceErrorMessage></Error>
+    ```
+
+??? note "Copy Blob From URL, http source with spr=http"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-copy-http
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:52 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=http
+    x-ms-requires-sync: true
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 613
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3aa6d71b-301e-0031-0b82-8e90be000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthenticationFailed
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:51 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:3aa6d71b-301e-0031-0b82-8e90be000000
+    Time:2026-12-17T23:55:52.0281235Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthenticationFailed</CopySourceErrorCode><CopySourceErrorMessage>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.</CopySourceErrorMessage></Error>
+    ```

@@ -1,7 +1,9 @@
 package io.floci.az.services;
 
+import io.floci.az.services.blob.BlobServiceHandler;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +22,9 @@ public class BlobLeaseTest {
     private static final String ACCOUNT = "devstoreaccount1";
     private static final String CONTAINER = "lease-container";
     private static final String BLOB = "lock-blob";
+
+    @Inject
+    BlobServiceHandler blobs;
 
     @BeforeEach
     void reset() {
@@ -101,8 +106,27 @@ public class BlobLeaseTest {
     }
 
     /**
-     * Live probe 2026-12-13: on a blob, a renew where no lease is held (never leased, or released) is the blob
-     * operation's missing lease, 412, and a release there is a mismatch.
+     * Live probe 2026-12-17: on an account without a hierarchical namespace, a renew where no lease is held (never
+     * leased, or released) is a mismatch, as Azurite answers it.
+     */
+    @Test
+    void renewWithoutALeaseIsAMismatchOnAnAccountWithoutAHierarchicalNamespace() {
+        blobs.setHierarchicalNamespaceEnabled(ACCOUNT, false);
+        leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409)
+            .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"))
+            .body(containsString("The lease ID specified did not match the lease ID for the blob."));
+        String id = acquire();
+        leaseOp("release", "x-ms-lease-id", id).then().statusCode(200);
+        leaseOp("renew", "x-ms-lease-id", id)
+            .then().statusCode(409)
+            .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
+    }
+
+    /**
+     * Live probes 2026-12-13 and 2026-12-17: on an account with a hierarchical namespace (devstoreaccount1 has one),
+     * a renew where no lease is held (never leased, or released) is the blob operation's missing lease, 412, and a
+     * release there is a mismatch.
      */
     @Test
     void renewWithoutALeaseIsABlobOperationWithNoLeaseAndReleaseIsAMismatch() {
