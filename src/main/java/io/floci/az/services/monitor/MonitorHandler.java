@@ -429,12 +429,11 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
                     ? recoverDeletedWorkspace(id) : Optional.empty();
                 workspace = workspaces.createOrUpdate(id, stored -> {
                     Optional<MonitorResource> existing = stored.or(() -> recovered);
-                    // customerId is read-only: a redeploy keeps the one the workspace was created with
+                    // customerId is read-only: Azure generates it, so one the request sends is ignored, and a
+                    // redeploy or a recovery keeps the one the workspace was created with
                     String customerId = existing.map(ws -> ws.property("customerId"))
-                        .orElse(props.get("customerId") instanceof String text ? text : null);
-                    if (isBlank(customerId)) {
-                        customerId = UUID.randomUUID().toString();
-                    }
+                        .filter(existingId -> !isBlank(existingId))
+                        .orElseGet(() -> UUID.randomUUID().toString());
                     Map<String, Object> newProps = new LinkedHashMap<>(props);
                     newProps.put("provisioningState", "Succeeded");
                     newProps.put("customerId", customerId);
@@ -1075,20 +1074,11 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         if (parts.length < 4) {
             return Response.status(400).entity("Invalid query path").build();
         }
-        String workspaceId = parts[2];
-
-        // The path names the workspace by its customerId, under which its records are kept, or by its name
-        String requested = parts[2];
-        if (indexed(workspaceIndex(), requested).isEmpty()) {
-            Optional<String> byName = workspaces.all().stream().map(ArmResourceStore.Stored::value)
-                .filter(ws -> requested.equals(ws.name()))
-                .map(ws -> ws.property("customerId"))
-                .filter(customerId -> customerId != null)
-                .findFirst();
-            if (byName.isPresent()) {
-                workspaceId = byName.get();
-            }
+        Optional<String> customerId = liveCustomerId(parts[2]);
+        if (customerId.isEmpty()) {
+            return workspaceNotFound();
         }
+        String workspaceId = customerId.get();
 
         Map<String, Object> queryBody = parseBody(req);
         String queryStr = (String) queryBody.get("query");
@@ -1149,6 +1139,37 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         responseMap.put("tables", List.of(tableMap));
 
         return Response.ok(responseMap).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /**
+     * The customerId, under which its records are kept, of the live workspace the query path names by its customerId
+     * or by its name. A deleted workspace has none: "At deletion: The workspace becomes inaccessible."
+     */
+    private Optional<String> liveCustomerId(String requested) {
+        if (indexed(workspaceIndex(), requested).isPresent()) {
+            return Optional.of(requested);
+        }
+        Optional<String> byCustomerId;
+        synchronized (this) {
+            byCustomerId = workspaceIndex().keySet().stream().filter(requested::equalsIgnoreCase).findFirst();
+        }
+        if (byCustomerId.isPresent()) {
+            return byCustomerId;
+        }
+        return workspaces.all().stream().map(ArmResourceStore.Stored::value)
+            .filter(ws -> requested.equals(ws.name()))
+            .map(ws -> ws.property("customerId"))
+            .filter(id -> id != null)
+            .findFirst();
+    }
+
+    /** The query API's {@code 404 WorkspaceNotFoundError}, as Azure answers a workspace it does not have. */
+    private static Response workspaceNotFound() {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("message", "The workspace could not be found");
+        error.put("code", "WorkspaceNotFoundError");
+        error.put("correlationId", UUID.randomUUID().toString());
+        return Response.status(404).entity(Map.of("error", error)).type(MediaType.APPLICATION_JSON).build();
     }
 
     private String determineColType(String colName, List<List<Object>> rows, int colIdx) {
