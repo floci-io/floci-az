@@ -1,0 +1,18 @@
+{
+  "name": "floci-az-bot-compatibility",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test teams.test.ts",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --module nodenext --allowImportingTsExtensions teams.test.ts reopen.ts"
+  },
+  "dependencies": {
+    "@azure/msal-node": "7.2.5",
+    "botframework-connector": "4.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -81,6 +81,7 @@ nav:
     - Azure Functions: services/functions.md
     - Azure App Service: services/app-service.md
     - App Configuration: services/app-config.md
+    - Azure Bot Service: services/bot-service.md
     - Azure SignalR Service: services/signalr.md
     - Key Vault: services/key-vault.md
     - Microsoft Entra ID: services/entra.md

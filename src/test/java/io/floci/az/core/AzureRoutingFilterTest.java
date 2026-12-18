@@ -6,6 +6,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.containsString;
 
 /**
@@ -45,6 +47,17 @@ class AzureRoutingFilterTest {
     @Test
     void graphV1RoutesToGraphHandler() {
         given().when().get("/v1.0/servicePrincipals").then().statusCode(200);
+    }
+
+    @Test
+    void connectorDiscoveryIsDistinctFromEntraAndConnectorWritesRequireAuthentication() {
+        given().when().get("/v3/.well-known/openid-configuration").then().statusCode(200)
+                .body("issuer", equalTo("https://api.botframework.com"))
+                .body("jwks_uri", endsWith("/v3/keys"));
+        given().when().get("/v3/keys").then().statusCode(200)
+                .body("keys[0].endorsements[0]", equalTo("msteams"));
+        given().when().post("/v3/conversations").then().statusCode(401)
+                .header("WWW-Authenticate", "Bearer");
     }
 
     // ── Host-suffix routing ─────────────────────────────────────────────────────
