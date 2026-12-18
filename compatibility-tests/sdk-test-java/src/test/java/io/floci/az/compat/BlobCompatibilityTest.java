@@ -1115,9 +1115,7 @@ class BlobCompatibilityTest {
             client.setProperties(cleared);
             assertTrue(client.getProperties().getCors().isEmpty());
         } finally {
-            BlobServiceProperties reset = client.getProperties();
-            reset.setCors(List.of());
-            client.setProperties(reset);
+            client.setProperties(new BlobServiceProperties().setCors(List.of()));
         }
     }
 
