@@ -1,6 +1,7 @@
 package io.floci.az.services.keyvault;
 
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -9,8 +10,10 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
@@ -169,5 +172,35 @@ class KeyVaultServiceTest {
             given().header("Authorization", "Bearer test-token")
                     .when().delete(vault + "deletedkeys/example").then().statusCode(204);
         }
+    }
+
+    @Test
+    void secretOperationSegmentsMatchInAnyCase() {
+        String vault = "/kv" + UUID.randomUUID().toString().replace("-", "") + "-keyvault/";
+        String auth = "Bearer test-token";
+
+        given().header("Authorization", auth).contentType("application/json")
+                .body(Map.of("value", "mixed-case"))
+                .when().put(vault + "secrets/mixed?api-version=7.4")
+                .then().statusCode(200);
+
+        given().header("Authorization", auth)
+                .when().get(vault + "secrets/mixed/Versions?api-version=7.4")
+                .then().statusCode(200)
+                .body("value", hasSize(1));
+
+        given().header("Authorization", auth)
+                .when().post(vault + "secrets/mixed/BACKUP?api-version=7.4")
+                .then().statusCode(200)
+                .body("value", not(emptyOrNullString()));
+
+        given().header("Authorization", auth)
+                .when().delete(vault + "secrets/mixed?api-version=7.4")
+                .then().statusCode(200);
+
+        given().header("Authorization", auth)
+                .when().post(vault + "deletedsecrets/mixed/Recover?api-version=7.4")
+                .then().statusCode(200)
+                .body("id", containsString("/secrets/mixed"));
     }
 }

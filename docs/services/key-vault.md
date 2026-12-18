@@ -384,6 +384,10 @@ All endpoints sit under `/{accountName}-keyvault/` with an `api-version` query p
 | `POST` | `/keys/{name}[/{version}]/unwrapkey` | Unwrap a key |
 | `POST` | `/rng` | Random bytes (`{"count": 1..128}`) |
 
+Operation segments match in any case, as in Azure: the .NET SDK posts `wrapKey` and `unwrapKey`, and
+`/keys/{name}/Rotate` or `/deletedkeys/{name}/Recover` route the same as the lowercase forms. Key and
+version names keep the case they were sent in.
+
 ---
 
 ## Intentional deviations

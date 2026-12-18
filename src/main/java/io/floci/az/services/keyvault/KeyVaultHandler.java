@@ -210,14 +210,14 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
     private Response handleSecrets(AzureRequest req, String method, String account, String rest) {
         // /secrets/{name}/backup
-        int backupIdx = rest.indexOf("/backup");
+        int backupIdx = indexOfIgnoreCase(rest, "/backup");
         if (backupIdx != -1) {
             String name = rest.substring(0, backupIdx);
             return "POST".equals(method) ? backupSecret(account, name) : methodNotAllowed();
         }
 
         // /secrets/{name}/versions[/{version}]
-        int versionsIdx = rest.indexOf("/versions");
+        int versionsIdx = indexOfIgnoreCase(rest, "/versions");
         if (versionsIdx != -1) {
             String name = rest.substring(0, versionsIdx);
             String afterVersions = rest.substring(versionsIdx + "/versions".length());
@@ -267,7 +267,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response handleDeletedSecrets(AzureRequest req, String method, String account, String rest) {
-        int recoverIdx = rest.indexOf("/recover");
+        int recoverIdx = indexOfIgnoreCase(rest, "/recover");
         if (recoverIdx != -1) {
             String name = rest.substring(0, recoverIdx);
             return "POST".equals(method) ? recoverDeletedSecret(account, name) : methodNotAllowed();
@@ -285,26 +285,26 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
     private Response handleKeys(AzureRequest req, String method, String account, String rest, boolean hsm) {
         // /keys/{name}/backup
-        int backupIdx = rest.indexOf("/backup");
+        int backupIdx = indexOfIgnoreCase(rest, "/backup");
         if (backupIdx != -1) {
             String name = rest.substring(0, backupIdx);
             return "POST".equals(method) ? keys.backupKey(account, name, hsm) : methodNotAllowed();
         }
 
         // /keys/restore — POST restores; any other verb treats "restore" as a key name.
-        if ("restore".equals(rest) && "POST".equals(method)) {
+        if ("restore".equalsIgnoreCase(rest) && "POST".equals(method)) {
             return keys.restoreKey(req, account, hsm);
         }
 
         // /keys/{name}/create (POST; a PUT /keys/{name} is an import)
-        int createIdx = rest.indexOf("/create");
+        int createIdx = indexOfIgnoreCase(rest, "/create");
         if (createIdx != -1) {
             String name = rest.substring(0, createIdx);
             return "POST".equals(method) ? keys.createKey(req, account, name, hsm) : methodNotAllowed();
         }
 
         // /keys/{name}/versions[/{version}]
-        int versionsIdx = rest.indexOf("/versions");
+        int versionsIdx = indexOfIgnoreCase(rest, "/versions");
         if (versionsIdx != -1) {
             String name = rest.substring(0, versionsIdx);
             String afterVersions = rest.substring(versionsIdx + "/versions".length());
@@ -320,7 +320,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         }
 
         // /keys/{name}/rotationpolicy
-        int rotationIdx = rest.indexOf("/rotationpolicy");
+        int rotationIdx = indexOfIgnoreCase(rest, "/rotationpolicy");
         if (rotationIdx != -1) {
             String name = rest.substring(0, rotationIdx);
             return switch (method) {
@@ -331,7 +331,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         }
 
         // /keys/{name}/rotate
-        int rotateIdx = rest.indexOf("/rotate");
+        int rotateIdx = indexOfIgnoreCase(rest, "/rotate");
         if (rotateIdx != -1) {
             String name = rest.substring(0, rotateIdx);
             return "POST".equals(method) ? keys.rotateKey(account, name, hsm) : methodNotAllowed();
@@ -345,15 +345,18 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
             int slash2 = remainder.indexOf('/');
             if (slash2 != -1) {
                 String version = remainder.substring(0, slash2);
-                String op = remainder.substring(slash2 + 1);
+                // Azure matches operation names in any case: the .NET SDK sends wrapKey/unwrapKey,
+                // the REST spec spells them wrapkey/unwrapkey. Only the operation segment is folded.
+                String op = remainder.substring(slash2 + 1).toLowerCase(Locale.ROOT);
                 if (isCryptoOp(op)) {
                     return "POST".equals(method) ? keys.cryptoOp(req, account, name, version, op, hsm)
                             : methodNotAllowed();
                 }
                 return kvError(404, "KeyNotFound", "Resource not found: " + pathLabel(name, remainder));
             }
-            if (isCryptoOp(remainder)) {
-                return "POST".equals(method) ? keys.cryptoOp(req, account, name, "", remainder, hsm)
+            String versionlessOp = remainder.toLowerCase(Locale.ROOT);
+            if (isCryptoOp(versionlessOp)) {
+                return "POST".equals(method) ? keys.cryptoOp(req, account, name, "", versionlessOp, hsm)
                         : methodNotAllowed();
             }
             if (remainder.isEmpty()) {
@@ -386,7 +389,7 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response handleDeletedKeys(AzureRequest req, String method, String account, String rest, boolean hsm) {
-        int recoverIdx = rest.indexOf("/recover");
+        int recoverIdx = indexOfIgnoreCase(rest, "/recover");
         if (recoverIdx != -1) {
             String name = rest.substring(0, recoverIdx);
             return "POST".equals(method) ? keys.recoverDeletedKey(account, name, hsm) : methodNotAllowed();
@@ -417,6 +420,21 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private static boolean isCryptoOp(String op) {
         return op.equals("encrypt") || op.equals("decrypt") || op.equals("wrapkey")
                 || op.equals("unwrapkey") || op.equals("sign") || op.equals("verify");
+    }
+
+    /**
+     * {@code s.indexOf(needle)} ignoring case, for the fixed operation segments ({@code /backup},
+     * {@code /versions}, ...), which Azure matches in any case. Searching {@code s} itself rather than a
+     * lowercased copy keeps the returned index valid for slicing the original path.
+     */
+    private static int indexOfIgnoreCase(String s, String needle) {
+        int last = s.length() - needle.length();
+        for (int i = 0; i <= last; i++) {
+            if (s.regionMatches(true, i, needle, 0, needle.length())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static String pathLabel(String name, String remainder) {
