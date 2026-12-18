@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.jar.JarInputStream;
@@ -43,7 +44,7 @@ class ServiceBusConfigGeneratorTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.maxDeliveryCount()).thenReturn(10);
 
-        String brokerXml = new ServiceBusConfigGenerator(config).generate("default");
+        String brokerXml = new ServiceBusConfigGenerator(config).generate("default", Map.of());
 
         assertEquals(2, brokerXml.split("saslMechanisms=MSSBCBS,ANONYMOUS,PLAIN", -1).length - 1);
         assertEquals(2, brokerXml.split("anycastPrefix=/", -1).length - 1);
@@ -69,7 +70,7 @@ class ServiceBusConfigGeneratorTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.maxDeliveryCount()).thenReturn(10);
 
-        String brokerXml = new ServiceBusConfigGenerator(config).generate("default");
+        String brokerXml = new ServiceBusConfigGenerator(config).generate("default", Map.of());
 
         assertTrue(brokerXml.contains("<journal-type>NIO</journal-type>"), brokerXml);
     }
@@ -83,7 +84,7 @@ class ServiceBusConfigGeneratorTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.maxDeliveryCount()).thenReturn(10);
 
-        String brokerXml = new ServiceBusConfigGenerator(config).generate("default");
+        String brokerXml = new ServiceBusConfigGenerator(config).generate("default", Map.of());
 
         assertTrue(brokerXml.contains("<address>$cbs</address>"));
         assertTrue(brokerXml.contains("<forwarding-address>$cbs-intercept</forwarding-address>"));
@@ -106,17 +107,9 @@ class ServiceBusConfigGeneratorTest {
         when(config.services()).thenReturn(services);
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.maxDeliveryCount()).thenReturn(10);
-        String brokerXml = new ServiceBusConfigGenerator(config).generate("default");
+        String brokerXml = new ServiceBusConfigGenerator(config).generate("default", Map.of());
 
-        Element core = (Element) XMLUtil.streamToElement(
-                new ByteArrayInputStream(brokerXml.getBytes(StandardCharsets.UTF_8))).getElementsByTagName("core").item(0);
-        // The parser loads each broker plugin, whose classes are built into the broker's jar alone.
-        core.removeChild(core.getElementsByTagName("broker-plugins").item(0));
-        Configuration parsed = new ConfigurationImpl();
-        new FileConfigurationParser().parseMainConfig(core, parsed);
-        HierarchicalObjectRepository<AddressSettings> settings =
-                new HierarchicalObjectRepository<>(parsed.getWildcardConfiguration());
-        parsed.getAddressSettings().forEach(settings::addMatch);
+        HierarchicalObjectRepository<AddressSettings> settings = addressSettings(brokerXml);
 
         for (String address : List.of("orders", "orders.v1", "topic/Subscriptions/audit", "DLQ")) {
             assertTrue(settings.getMatch(address).isEnableIngressTimestamp(), address);
@@ -126,6 +119,48 @@ class ServiceBusConfigGeneratorTest {
             assertEquals(10, settings.getMatch(address).getMaxDeliveryAttempts(), address);
             assertFalse(settings.getMatch(address).isAutoCreateAddresses(), address);
         }
+    }
+
+    @Test
+    void declaresTheAddressSettingsOfKnownQueuesAndLeavesTheRestToTheDefaults() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ServiceBusConfig serviceBus = mock(EmulatorConfig.ServiceBusConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.serviceBus()).thenReturn(serviceBus);
+        when(serviceBus.maxDeliveryCount()).thenReturn(10);
+
+        HierarchicalObjectRepository<AddressSettings> settings = addressSettings(
+                new ServiceBusConfigGenerator(config).generate("default",
+                        Map.of("orders.v1", 3, "topic.v1/Subscriptions/audit", 5)));
+
+        for (Map.Entry<String, Integer> queue : Map.of(
+                "orders.v1", 3, "topic.v1/Subscriptions/audit", 5).entrySet()) {
+            AddressSettings match = settings.getMatch(queue.getKey());
+            assertEquals(queue.getValue(), match.getMaxDeliveryAttempts(), queue.getKey());
+            assertEquals(queue.getKey() + "/$DeadLetterQueue",
+                    match.getDeadLetterAddress().toString(), queue.getKey());
+            assertFalse(match.isAutoCreateQueues(), queue.getKey());
+            assertFalse(match.isAutoCreateAddresses(), queue.getKey());
+            assertTrue(match.isEnableIngressTimestamp(), queue.getKey());
+        }
+        assertEquals(10, settings.getMatch("orders").getMaxDeliveryAttempts());
+        assertEquals("DLQ", settings.getMatch("orders").getDeadLetterAddress().toString());
+    }
+
+    /** Reads the address settings with Artemis's own parser and lookup. */
+    private static HierarchicalObjectRepository<AddressSettings> addressSettings(String brokerXml)
+            throws Exception {
+        Element core = (Element) XMLUtil.streamToElement(
+                new ByteArrayInputStream(brokerXml.getBytes(StandardCharsets.UTF_8))).getElementsByTagName("core").item(0);
+        // The parser loads each broker plugin, whose classes are built into the broker's jar alone.
+        core.removeChild(core.getElementsByTagName("broker-plugins").item(0));
+        Configuration parsed = new ConfigurationImpl();
+        new FileConfigurationParser().parseMainConfig(core, parsed);
+        HierarchicalObjectRepository<AddressSettings> settings =
+                new HierarchicalObjectRepository<>(parsed.getWildcardConfiguration());
+        parsed.getAddressSettings().forEach(settings::addMatch);
+        return settings;
     }
 
     @Test

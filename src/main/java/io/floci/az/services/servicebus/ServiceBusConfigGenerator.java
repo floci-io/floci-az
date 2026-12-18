@@ -7,12 +7,15 @@ import io.floci.az.services.eventhub.ArtemisTlsGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.Map;
+
 /**
  * Generates Artemis broker.xml for a Service Bus namespace.
  *
  * Unlike Event Hubs, entity topology is NOT pre-configured — queues and topics are
  * provisioned dynamically via Jolokia when the management API creates them.
- * Only the AMQP acceptors and the pre-declared DLQ address are in the static config.
+ * Only the AMQP acceptors, the pre-declared DLQ address and the address settings of the queues
+ * already known from the topology file are in the static config.
  */
 @ApplicationScoped
 public class ServiceBusConfigGenerator {
@@ -33,7 +36,13 @@ public class ServiceBusConfigGenerator {
         this.config = config;
     }
 
-    public String generate(String namespaceName) {
+    /**
+     * @param maxDeliveryCounts max delivery count of each queue (or subscription queue, named
+     *                          {@code {topic}/Subscriptions/{sub}}) known before the broker starts.
+     *                          Artemis re-checks every existing queue each time an address setting
+     *                          is added to a running broker, so a large topology is declared here.
+     */
+    public String generate(String namespaceName, Map<String, Integer> maxDeliveryCounts) {
         int maxDelivery = config.services().serviceBus().maxDeliveryCount();
         XmlBuilder xml = new XmlBuilder()
             .start("configuration", "urn:activemq")
@@ -98,7 +107,14 @@ public class ServiceBusConfigGenerator {
                   .end("address-setting")
                   .startAttr("address-setting", "match", RULE_INTERCEPT_ADDRESS)
                     .elem("enable-ingress-timestamp", false)
-                  .end("address-setting")
+                  .end("address-setting");
+        maxDeliveryCounts.forEach((queueName, maxDeliveryCount) -> xml
+                  .startAttr("address-setting", "match", queueName)
+                    .elem("max-delivery-attempts", maxDeliveryCount)
+                    .elem("dead-letter-address",
+                            queueName + ServiceBusNamespaceManager.DEAD_LETTER_QUEUE_SUFFIX)
+                  .end("address-setting"));
+        xml
                 .end("address-settings")
                 .start("diverts")
                   .startAttr("divert", "name", "cbs-request-intercept")
