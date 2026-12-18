@@ -4,6 +4,7 @@ import requests
 import uuid
 from azure.core import MatchConditions
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError, ResourceExistsError
+from azure.storage.blob import BlobAnalyticsLogging, CorsRule, RetentionPolicy
 from azure.storage.blob._shared.authentication import StorageHttpChallenge
 
 ACCOUNT_NAME = "devstoreaccount1"
@@ -237,3 +238,35 @@ def test_refused_anonymous_request_carries_a_parsable_challenge(blob_service_cli
         assert challenge.resource_id == "https://storage.azure.com"
     finally:
         blob_service_client.delete_container(name)
+
+
+def test_service_cors_rules_round_trip(blob_service_client):
+    rule = CorsRule(
+        ["http://app.test"],
+        ["GET", "PUT"],
+        allowed_headers=["x-ms-*"],
+        exposed_headers=["x-ms-meta-*"],
+        max_age_in_seconds=500,
+    )
+    try:
+        blob_service_client.set_service_properties(cors=[rule])
+
+        rules = blob_service_client.get_service_properties()["cors"]
+        assert len(rules) == 1
+        assert rules[0].allowed_origins == "http://app.test"
+        assert rules[0].allowed_methods == "GET,PUT"
+        assert rules[0].max_age_in_seconds == 500
+
+        # Every argument left at None is left out of the request, so this Set has no <Cors>.
+        blob_service_client.set_service_properties(
+            analytics_logging=BlobAnalyticsLogging(
+                read=False, write=False, delete=False,
+                retention_policy=RetentionPolicy(enabled=False),
+            )
+        )
+        assert len(blob_service_client.get_service_properties()["cors"]) == 1
+
+        blob_service_client.set_service_properties(cors=[])
+        assert blob_service_client.get_service_properties()["cors"] == []
+    finally:
+        blob_service_client.set_service_properties(cors=[])
