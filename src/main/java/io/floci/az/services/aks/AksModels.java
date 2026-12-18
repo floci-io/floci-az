@@ -67,6 +67,8 @@ public class AksModels {
         private Boolean disableLocalAccounts;
         /** {@code properties.aadProfile} as sent, the request's tenant filled in; {@code null} when no PUT sent it. */
         private Map<String, Object> aadProfile;
+        private Map<String, Object> oidcIssuerProfile;
+        private Map<String, Object> securityProfile;
         /**
          * {@code properties.nodeProvisioningProfile} as sent, Azure's {@code mode} and {@code defaultNodePools}
          * defaults filled in; {@code null} on a cluster stored before it was kept.
@@ -151,6 +153,14 @@ public class AksModels {
             this.disableLocalAccounts = disableLocalAccounts;
         }
 
+        public Map<String, Object> getOidcIssuerProfile() { return oidcIssuerProfile; }
+        public void setOidcIssuerProfile(Map<String, Object> profile) { oidcIssuerProfile = profile; }
+        public Map<String, Object> getSecurityProfile() { return securityProfile; }
+        public void setSecurityProfile(Map<String, Object> profile) { securityProfile = profile; }
+        public String issuerUrl() {
+            return oidcIssuerProfile != null && Boolean.TRUE.equals(oidcIssuerProfile.get("enabled"))
+                    ? (String) oidcIssuerProfile.get("issuerURL") : null;
+        }
         public Map<String, Object> getAadProfile() { return aadProfile; }
         public void setAadProfile(Map<String, Object> aadProfile) { this.aadProfile = aadProfile; }
 

@@ -30,6 +30,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -90,6 +91,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
      * {@code sub/rg/name}; those entries are read as they are and move to their canonical key on their next write.
      */
     private final ArmResourceStore<ManagedCluster> store;
+    private static final String OIDC_HOST = ".oic.prod-aks.azure.com";
+    @Inject AksOidcKeyProvider oidcKeys;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "aks-readiness-poller");
         t.setDaemon(true);
@@ -165,12 +168,82 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
     @Override
     public ServiceRoutes routes() {
         return ServiceRoutes.builder()
+                .host(OIDC_HOST)
                 .provider("Microsoft.ContainerService")
                 .build();
     }
 
+    private Response oidcResponse(AzureRequest req) {
+        if (!"GET".equals(req.method())) {
+            return methodNotAllowed();
+        }
+        String path = "/" + req.resourcePath().replaceFirst("^/", "");
+        for (ManagedCluster cluster : scanAll()) {
+            String issuer = cluster.issuerUrl();
+            if (issuer == null) continue;
+            URI uri = URI.create(issuer);
+            if (!req.host().equalsIgnoreCase(uri.getHost())) continue;
+            if (path.equals(uri.getPath() + "openid/v1/jwks")) {
+                return Response.ok(oidcKeys.jwks(), "application/json").build();
+            }
+            if (path.equals(uri.getPath() + ".well-known/openid-configuration")) {
+                return Response.ok(Map.of(
+                        "issuer", issuer, "jwks_uri", issuer + "openid/v1/jwks",
+                        "response_types_supported", List.of("id_token"),
+                        "subject_types_supported", List.of("public"),
+                        "id_token_signing_alg_values_supported", List.of("RS256"),
+                        "claims_supported", List.of("iss", "sub", "aud", "exp", "iat", "nbf", "kubernetes.io")),
+                        "application/json").build();
+            }
+        }
+        return Response.status(404).build();
+    }
+
+    private static Optional<String> malformedOidcProfiles(JsonNode props) {
+        for (String name : List.of("oidcIssuerProfile", "securityProfile", "securityProfile.workloadIdentity")) {
+            JsonNode profile = props.at("/" + name.replace('.', '/'));
+            if (profile.isMissingNode()) continue;
+            if (!profile.isObject()) {
+                return Optional.of("The property 'properties." + name + "' must be an object.");
+            }
+            if (!name.equals("securityProfile") && profile.has("enabled") && !profile.path("enabled").isBoolean()) {
+                return Optional.of("The property 'properties." + name + ".enabled' must be a boolean.");
+            }
+        }
+        return Optional.empty();
+    }
+
+    private void updateOidcProfiles(ManagedCluster cluster, JsonNode props, AzureRequest req) {
+        Map<String, Object> profile = withSentMembers(cluster.getOidcIssuerProfile(), props.path("oidcIssuerProfile"));
+        profile.putIfAbsent("enabled", false);
+        profile.remove("issuerURL");
+        if (Boolean.TRUE.equals(profile.get("enabled"))) {
+            String issuer = cluster.issuerUrl();
+            if (issuer == null) {
+                URI base = URI.create(RequestUrls.resolveBaseUrl(req, config));
+                String port = base.getPort() < 0 ? "" : ":" + base.getPort();
+                String tenant = req.scope() != null && req.scope().tenantId() != null
+                        ? req.scope().tenantId() : config.services().entra().defaultTenantId();
+                UUID guid = UUID.nameUUIDFromBytes(cluster.armId().getBytes(StandardCharsets.UTF_8));
+                String host = cluster.getLocation() + OIDC_HOST;
+                issuer = base.getScheme() + "://" + host + port + "/" + tenant + "/" + guid + "/";
+                if (!host.equalsIgnoreCase(URI.create(issuer).getHost())) {
+                    throw new IllegalArgumentException("Invalid location for the OIDC issuer");
+                }
+            }
+            profile.put("issuerURL", issuer);
+        }
+        cluster.setOidcIssuerProfile(profile);
+        if (props.has("securityProfile")) {
+            cluster.setSecurityProfile(withSentMembers(cluster.getSecurityProfile(), props.path("securityProfile")));
+        }
+    }
+
     @Override
     public Response handle(AzureRequest req) {
+        if (req.host() != null && req.host().endsWith(OIDC_HOST)) {
+            return oidcResponse(req);
+        }
         String fullPath = req.resourcePath();
         String method = req.method();
 
@@ -261,6 +334,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 return badRequest(malformedIdentity.get());
             }
             Optional<String> malformedProperties = malformedSupportPlanOrUpgradeProfile(body.path("properties"))
+                    .or(() -> malformedOidcProfiles(body.path("properties")))
                     .or(() -> malformedLocalAccountsAadOrNodeProvisioning(body.path("properties")));
             if (malformedProperties.isPresent()) {
                 return badRequest(malformedProperties.get());
@@ -336,7 +410,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 cluster = existing.get();
             }
 
+            String previousIssuer = cluster.issuerUrl();
+            if (!isNew && !body.has("location")) {
+                location = cluster.getLocation();
+            }
             cluster.setLocation(location);
+            updateOidcProfiles(cluster, props, req);
             cluster.setKubernetesVersion(k8sVersion);
             cluster.setDnsPrefix(dnsPrefix);
             cluster.setFqdn(dnsPrefix + ".hcp." + location + ".azmk8s.io");
@@ -381,7 +460,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 cluster.setKubeconfig(mockKubeconfig(cluster));
             } else {
                 cluster.setProvisioningState("Creating");
-                if (isNew) {
+                if (isNew || !Objects.equals(previousIssuer, cluster.issuerUrl())) {
+                    cluster.setKubeconfig(null);
+                    cluster.setCaData(null);
                     try {
                         clusterManager.startCluster(cluster);
                     } catch (Exception e) {
@@ -633,7 +714,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                             // Only the fields readiness owns go onto the stored record: the rest of this snapshot
                             // predates isReady and finalizeCluster, and a PUT or PATCH made since then must stay.
                             store.update(clusterId(cluster), current -> {
-                                if (!cluster.getInstanceId().equals(current.getInstanceId())) {
+                                if (!cluster.getInstanceId().equals(current.getInstanceId())
+                                        || !Objects.equals(cluster.getContainerId(), current.getContainerId())) {
                                     return current;
                                 }
                                 current.setKubeconfig(cluster.getKubeconfig());
@@ -652,7 +734,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     // ── Storage helpers ────────────────────────────────────────────────────────
 
-    private Optional<ManagedCluster> getCluster(ArmResourceId id) {
+    Optional<ManagedCluster> getCluster(ArmResourceId id) {
         return store.get(id).map(ArmResourceStore.Stored::value);
     }
 
@@ -688,6 +770,11 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 : Map.of("nodeOSUpgradeChannel", ManagedCluster.DEFAULT_NODE_OS_UPGRADE_CHANNEL));
         if (cluster.getDisableLocalAccounts() != null) {
             props.put("disableLocalAccounts", cluster.getDisableLocalAccounts());
+        }
+        props.put("oidcIssuerProfile", cluster.getOidcIssuerProfile() == null
+                ? Map.of("enabled", false) : cluster.getOidcIssuerProfile());
+        if (cluster.getSecurityProfile() != null) {
+            props.put("securityProfile", cluster.getSecurityProfile());
         }
         if (cluster.getAadProfile() != null) {
             props.put("aadProfile", cluster.getAadProfile());

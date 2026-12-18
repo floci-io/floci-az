@@ -43,6 +43,9 @@ public class AksClusterManager {
     private static final Logger LOG = Logger.getLogger(AksClusterManager.class);
     private static final int K3S_API_SERVER_PORT = 6443;
 
+    private static final String SIGNING_KEY = "/etc/floci/aks-oidc.pem";
+    @Inject AksOidcKeyProvider oidcKeys;
+
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
@@ -97,7 +100,7 @@ public class AksClusterManager {
                     .withName(containerName)
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels("aks", cluster.getName(),
                             cluster.getSubscriptionId(), cluster.getResourceGroup(), cluster.getLocation()))
-                    .withCmd(k3sServerArgs(containerName))
+                    .withCmd(k3sServerArgs(containerName, cluster.issuerUrl()))
                     .withEnv("K3S_KUBECONFIG_MODE", "644")
                     .withPortBinding(K3S_API_SERVER_PORT, hostPort)
                     .withNamedVolume(volumeName, "/var/lib/rancher/k3s")
@@ -105,7 +108,13 @@ public class AksClusterManager {
                     .withPrivileged(true)
                     .withLogRotation()
                     .build();
-            info = lifecycleManager.createAndStart(spec);
+            if (cluster.issuerUrl() == null) {
+                info = lifecycleManager.createAndStart(spec);
+            } else {
+                String id = lifecycleManager.create(spec);
+                lifecycleManager.copyFileToContainer(id, oidcKeys.pem(), SIGNING_KEY);
+                info = lifecycleManager.startCreated(id, spec);
+            }
         } catch (RuntimeException e) {
             // Dispose whatever this start managed to create. The container is removed first:
             // a container that started but failed post-start inspection would otherwise keep
@@ -320,12 +329,21 @@ public class AksClusterManager {
      * floci-az runs in a container, for clients on the same Docker network), plus the Docker
      * daemon's host in published mode.
      */
-    List<String> k3sServerArgs(String containerName) {
+    List<String> k3sServerArgs(String containerName, String issuer) {
         List<String> args = new ArrayList<>(List.of("server", "--disable=traefik", "--tls-san=localhost",
                 "--tls-san=" + containerName));
         if (lifecycleManager.publishedEndpoints() && !"localhost".equals(lifecycleManager.daemonAddress())) {
             // a SAN takes the bare address, not the bracketed URL form of an IPv6 literal
             args.add("--tls-san=" + lifecycleManager.daemonAddress());
+        }
+        if (issuer != null) {
+            String prefix = "--kube-apiserver-arg=";
+            args.add(prefix + "service-account-issuer=" + issuer);
+            args.add(prefix + "service-account-signing-key-file=" + SIGNING_KEY);
+            args.add(prefix + "service-account-key-file=" + SIGNING_KEY);
+            // Keep the in-cluster API and k3s audiences when overriding the issuer.
+            args.add(prefix + "api-audiences=https://kubernetes.default.svc.cluster.local,k3s," + issuer
+                    + ",api://AzureADTokenExchange");
         }
         return args;
     }

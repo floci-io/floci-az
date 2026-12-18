@@ -26,9 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>a grant that needs a confidential client (client_credentials) with neither a secret nor
  *       an assertion: AADSTS7000218</li>
  * </ul>
- * A {@code client_assertion} is accepted without verification: certificate and federated
- * credentials are not modelled yet. Public-client grants without a secret only need a known
- * {@code client_id}.
+ * Assertions for user-assigned identities must match a federated credential (AADSTS70021).
+ * Directory application assertions remain unverified.
  */
 @ApplicationScoped
 public class ClientAuthenticator {
@@ -45,10 +44,13 @@ public class ClientAuthenticator {
 
     private final EmulatorConfig config;
     private final DirectoryReader directory;
+    private final FederatedCredentialAuthenticator federation;
     private final AtomicBoolean warnedUnregistered = new AtomicBoolean();
 
     @Inject
-    public ClientAuthenticator(EmulatorConfig config, DirectoryReader directory) {
+    public ClientAuthenticator(EmulatorConfig config, DirectoryReader directory,
+                               FederatedCredentialAuthenticator federation) {
+        this.federation = federation;
         this.config = config;
         this.directory = directory;
     }
@@ -77,6 +79,13 @@ public class ClientAuthenticator {
         String clientId = credentials.clientId();
         if (clientId == null) {
             return reject(AadstsError.MISSING_REQUIRED_PARAMETER, "client_id");
+        }
+        if (credentials.assertionValue() != null) {
+            var identity = federation.identity(clientId);
+            if (identity.isPresent()) {
+                return federation.matches(identity.get(), credentials)
+                        ? Optional.empty() : reject(AadstsError.NO_MATCHING_FEDERATED_CREDENTIAL);
+            }
         }
         Optional<DirectoryApplication> app = directory.applicationByAppId(tenant.directoryTenantId(), clientId);
         if (app.isEmpty()) {

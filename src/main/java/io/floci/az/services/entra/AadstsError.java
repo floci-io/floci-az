@@ -43,6 +43,8 @@ public enum AadstsError {
             "Application with identifier '%s' was not found in the directory '%s'. This can happen if the "
                     + "application has not been installed by the administrator of the tenant or consented to by "
                     + "any user in the tenant. You may have sent your authentication request to the wrong tenant."),
+    NO_MATCHING_FEDERATED_CREDENTIAL(70021, "invalid_client", 400,
+            "No matching federated identity record found for presented assertion."),
     INVALID_CLIENT_SECRET(7000215, "invalid_client", 401,
             "Invalid client secret provided. Ensure the secret being sent in the request is the client secret "
                     + "value, not the client secret ID, for a secret added to app '%s'."),

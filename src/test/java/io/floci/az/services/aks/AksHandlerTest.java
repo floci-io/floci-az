@@ -32,6 +32,48 @@ class AksHandlerTest {
             "/subscriptions/" + SUB + "/resourceGroups/" + RG
             + "/providers/Microsoft.ContainerService";
 
+    @Test
+    void workloadIdentityAndIssuerSurviveUpdatesAndDiscoveryTracksEnablement() {
+        String path = BASE + "/managedClusters/oidc?api-version=2024-04-01";
+        given().contentType("application/json").body("{}").put(path).then().statusCode(201)
+                .body("properties.oidcIssuerProfile.enabled", is(false))
+                .body("properties", not(hasKey("securityProfile")));
+        String issuer = given().contentType("application/json").body("""
+                {"location":"eastus","properties":{
+                  "oidcIssuerProfile":{"enabled":true,"issuerURL":"ignored"},
+                  "securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true))
+                .body("properties.oidcIssuerProfile.enabled", is(true))
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        URI uri = URI.create(issuer);
+        org.junit.jupiter.api.Assertions.assertEquals("eastus.oic.prod-aks.azure.com", uri.getHost());
+        given().contentType("application/json").body("{}").put(path).then().statusCode(200);
+        given().get(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(issuer))
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        String discovery = uri.getPath() + ".well-known/openid-configuration";
+        given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(200)
+                .body("issuer", is(issuer)).body("jwks_uri", is(issuer + "openid/v1/jwks"))
+                .body("id_token_signing_alg_values_supported", contains("RS256"));
+        given().header("Host", uri.getAuthority()).get(uri.getPath() + "openid/v1/jwks").then()
+                .statusCode(200).body("keys[0].kty", is("RSA")).body("keys[0].n", not(emptyOrNullString()));
+        given().contentType("application/json").body("""
+                {"properties":{"oidcIssuerProfile":{"enabled":false}}}
+                """).put(path).then().statusCode(200).body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
+        given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(404);
+    }
+
+    @Test
+    void malformedWorkloadIdentityProfilesAreRejected() {
+        for (String member : List.of("\"oidcIssuerProfile\":[]", "\"oidcIssuerProfile\":{\"enabled\":1}",
+                "\"securityProfile\":true", "\"securityProfile\":{\"workloadIdentity\":false}",
+                "\"securityProfile\":{\"workloadIdentity\":{\"enabled\":\"yes\"}}")) {
+            given().contentType("application/json").body("{\"properties\":{" + member + "}}")
+                    .put(BASE + "/managedClusters/invalid?api-version=2024-04-01").then().statusCode(400);
+        }
+    }
+
     @BeforeEach
     void reset() {
         given().post("/_floci/state/reset").then().statusCode(200);
