@@ -1,5 +1,6 @@
 package io.floci.az.artemis;
 
+import org.apache.activemq.artemis.api.core.ActiveMQExceptionType;
 import org.apache.activemq.artemis.api.core.Message;
 import org.apache.activemq.artemis.api.core.SimpleString;
 import org.apache.activemq.artemis.core.io.IOCallback;
@@ -9,8 +10,11 @@ import org.apache.activemq.artemis.core.server.ServerSession;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.core.transaction.Transaction;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPMessage;
+import org.apache.activemq.artemis.protocol.amqp.exceptions.ActiveMQAMQPException;
 import org.apache.activemq.artemis.utils.collections.TypedProperties;
+import org.apache.qpid.proton.amqp.Symbol;
 
+import java.time.Duration;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
@@ -48,6 +52,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * and a reader would see the sequence number go back. So a send to a partition waits for the
  * partition's turn before it takes a number, and gives the turn back only once its event is in the
  * partition queues. Sends to other partitions and other hubs do not wait.
+ *
+ * <p>The wait is bounded. A send that does not get its turn in time fails with
+ * {@code com.microsoft:server-busy}, the condition Azure sends when it cannot take a send now, and
+ * the client retries it. The failed send takes no sequence number, so the partition's sequence has
+ * no gap and its events stay in order.
  */
 public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
 
@@ -77,10 +86,11 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     /**
      * How long a send waits for its partition's turn. A turn is held for one routing, and for a
      * durable event one journal write, so a wait this long means the broker's threads are all
-     * busy. The send then takes its number out of turn: an event out of order is better than a
-     * broker that stops.
+     * busy. The send then fails, so that the broker does not stop and no event is out of order.
      */
-    private static final long TURN_TIMEOUT_SECONDS = 10;
+    private static final Duration TURN_TIMEOUT = Duration.ofSeconds(10);
+    /** Azure's condition for a request it cannot take now. Every Azure SDK retries it. */
+    private static final Symbol SERVER_BUSY = Symbol.valueOf("com.microsoft:server-busy");
 
     private static final System.Logger LOG =
             System.getLogger(EventHubPartitionPlugin.class.getName());
@@ -90,7 +100,17 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     private final ConcurrentHashMap<String, PartitionStream> streams = new ConcurrentHashMap<>();
     /** The turn the send on this thread holds, from {@code beforeSend} to {@code afterSend}. */
     private final ThreadLocal<Semaphore> turnHeld = new ThreadLocal<>();
+    private final Duration turnTimeout;
     private volatile ActiveMQServer server;
+
+    public EventHubPartitionPlugin() {
+        this(TURN_TIMEOUT);
+    }
+
+    /** A plugin whose sends wait {@code turnTimeout} for their partition's turn. */
+    EventHubPartitionPlugin(Duration turnTimeout) {
+        this.turnTimeout = turnTimeout;
+    }
 
     /**
      * One partition's stream: the sequence number of its next event, and the turn a send holds
@@ -139,7 +159,7 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
      */
     @Override
     public void beforeSend(ServerSession session, Transaction tx, Message message,
-                           boolean direct, boolean noAutoCreateQueue) {
+                           boolean direct, boolean noAutoCreateQueue) throws ActiveMQAMQPException {
         String address = message.getAddress();
         if (address == null || !namesAHub(address)) {
             return;
@@ -213,19 +233,30 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
         }
     }
 
-    private void takeTurn(Semaphore turn, String hub, int partition) {
+    /**
+     * Waits for the partition's turn, or fails the send.
+     *
+     * <p>The broker does not call {@code afterSend} or {@code onSendException} for a send whose
+     * {@code beforeSend} failed, so a failed send must hold no turn and must not have taken a number.
+     * The broker rejects the event with the exception's condition (see {@code AmqpSendRejection}).
+     */
+    private void takeTurn(Semaphore turn, String hub, int partition) throws ActiveMQAMQPException {
         try {
-            if (turn.tryAcquire(TURN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            if (turn.tryAcquire(turnTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 turnHeld.set(turn);
                 return;
             }
-            LOG.log(System.Logger.Level.WARNING, "Waited " + TURN_TIMEOUT_SECONDS + " s for partition "
-                    + partition + " of " + hub + "; numbering the event out of turn");
+            throw serverBusy("Partition " + partition + " of " + hub + " is busy: the send waited "
+                    + turnTimeout.toMillis() + " ms for its turn. Retry the send.");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            LOG.log(System.Logger.Level.WARNING, "Interrupted while waiting for partition "
-                    + partition + " of " + hub + "; numbering the event out of turn");
+            throw serverBusy("Partition " + partition + " of " + hub + " is busy: the send was interrupted"
+                    + " while it waited for its turn. Retry the send.");
         }
+    }
+
+    private static ActiveMQAMQPException serverBusy(String message) {
+        return new ActiveMQAMQPException(SERVER_BUSY, message, ActiveMQExceptionType.GENERIC_EXCEPTION);
     }
 
     /**

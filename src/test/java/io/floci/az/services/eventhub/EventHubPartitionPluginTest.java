@@ -10,6 +10,7 @@ import org.apache.activemq.artemis.core.server.ServerSession;
 import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPMessage;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPStandardMessage;
+import org.apache.activemq.artemis.protocol.amqp.exceptions.ActiveMQAMQPException;
 import org.apache.activemq.artemis.utils.collections.TypedProperties;
 import org.apache.qpid.proton.Proton;
 import org.apache.qpid.proton.amqp.Symbol;
@@ -24,8 +25,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Constructor;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
@@ -33,11 +36,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -45,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -64,7 +71,8 @@ import static org.mockito.Mockito.when;
  * <p>A partition's events enter it in the order of their sequence numbers. The broker can add an
  * event to the partition queues after its send has returned, once the journal has stored it, so the
  * plugin holds the partition's turn until then. The tests call the plugin as the broker does:
- * {@code beforeSend}, then {@code afterSend} on the same thread.
+ * {@code beforeSend}, then {@code afterSend} on the same thread. A send that does not get its turn
+ * in time fails with {@code com.microsoft:server-busy}, which the client retries.
  */
 class EventHubPartitionPluginTest {
 
@@ -74,6 +82,9 @@ class EventHubPartitionPluginTest {
     private static final long WAITING_MS = 500;
     /** How long a send that does not have to wait may take, on a slow machine. */
     private static final long DONE_MS = 10_000;
+    /** The wait for a turn of a plugin whose sends give up early. */
+    private static final Duration SHORT_TURN_TIMEOUT = Duration.ofMillis(200);
+    private static final String SERVER_BUSY = "com.microsoft:server-busy";
 
     private static URLClassLoader loader;
     private static ActiveMQServerPlugin plugin;
@@ -93,9 +104,22 @@ class EventHubPartitionPluginTest {
      * it is a session still waiting for the journal.
      */
     private static ActiveMQServerPlugin newPlugin(Consumer<IOCallback> afterCompleteOperations) throws Exception {
-        ActiveMQServerPlugin created = (ActiveMQServerPlugin)
+        return newPlugin(afterCompleteOperations, (ActiveMQServerPlugin)
                 Class.forName("io.floci.az.artemis.EventHubPartitionPlugin", true, loader)
-                        .getDeclaredConstructor().newInstance();
+                        .getDeclaredConstructor().newInstance());
+    }
+
+    /** As {@link #newPlugin(Consumer)}, with sends that wait at most {@code turnTimeout} for their turn. */
+    private static ActiveMQServerPlugin newPlugin(Consumer<IOCallback> afterCompleteOperations, Duration turnTimeout)
+            throws Exception {
+        Constructor<?> constructor = Class.forName("io.floci.az.artemis.EventHubPartitionPlugin", true, loader)
+                .getDeclaredConstructor(Duration.class);
+        constructor.setAccessible(true);
+        return newPlugin(afterCompleteOperations, (ActiveMQServerPlugin) constructor.newInstance(turnTimeout));
+    }
+
+    private static ActiveMQServerPlugin newPlugin(Consumer<IOCallback> afterCompleteOperations,
+                                                  ActiveMQServerPlugin created) {
         created.init(Map.of("entities", "eh1:4,eh2:1"));
         StorageManager storage = mock(StorageManager.class);
         doAnswer(invocation -> {
@@ -234,6 +258,83 @@ class EventHubPartitionPluginTest {
             assertEquals(sequenceNumber(failed) + 1, sequenceNumber(next.get(DONE_MS, TimeUnit.MILLISECONDS)));
         } finally {
             otherConnection.shutdownNow();
+        }
+    }
+
+    /**
+     * The event before is still not in the partition when the next send's wait ends. That send fails
+     * as busy, so the client retries it, and takes no number: the retry gets the next number in
+     * order.
+     */
+    @Test
+    @DisplayName("a send that does not get the partition's turn in time fails as busy and takes no number")
+    void aSendThatDoesNotGetItsTurnFails() throws Exception {
+        List<IOCallback> pending = new CopyOnWriteArrayList<>();
+        ActiveMQServerPlugin ordered = newPlugin(pending::add, SHORT_TURN_TIMEOUT);
+        ExecutorService otherConnection = Executors.newSingleThreadExecutor();
+        try {
+            AMQPMessage first = send(ordered, "eh1/Partitions/0");
+            AMQPStandardMessage busy = message("eh1/Partitions/0", Map.of());
+
+            Future<?> refused = otherConnection.submit(() -> {
+                ordered.beforeSend(mock(ServerSession.class), null, busy, false, false);
+                return null;
+            });
+
+            assertServerBusy(assertThrows(ExecutionException.class, () -> refused.get(DONE_MS, TimeUnit.MILLISECONDS))
+                    .getCause());
+            assertNull(annotations(busy).get("x-opt-sequence-number"), "the refused send took a number");
+            pending.forEach(IOCallback::done);
+            Future<AMQPMessage> retry = otherConnection.submit(() -> send(ordered, "eh1/Partitions/0"));
+            assertEquals(sequenceNumber(first) + 1, sequenceNumber(retry.get(DONE_MS, TimeUnit.MILLISECONDS)));
+        } finally {
+            otherConnection.shutdownNow();
+        }
+    }
+
+    /** A send whose thread is interrupted while it waits fails as well, and keeps the interrupt. */
+    @Test
+    @DisplayName("a send interrupted while it waits for the partition's turn fails as busy and takes no number")
+    void anInterruptedSendFails() throws Exception {
+        List<IOCallback> pending = new CopyOnWriteArrayList<>();
+        ActiveMQServerPlugin ordered = newPlugin(pending::add);
+        AMQPMessage first = send(ordered, "eh1/Partitions/0");
+        AMQPStandardMessage interrupted = message("eh1/Partitions/0", Map.of());
+        ServerSession session = mock(ServerSession.class);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicBoolean stillInterrupted = new AtomicBoolean();
+        Thread waiting = new Thread(() -> {
+            try {
+                ordered.beforeSend(session, null, interrupted, false, false);
+            } catch (Throwable e) {
+                failure.set(e);
+                stillInterrupted.set(Thread.currentThread().isInterrupted());
+            }
+        });
+        waiting.start();
+        awaitWaiting(waiting);
+
+        waiting.interrupt();
+        waiting.join(DONE_MS);
+
+        assertServerBusy(failure.get());
+        assertTrue(stillInterrupted.get(), "the send cleared the thread's interrupt");
+        assertNull(annotations(interrupted).get("x-opt-sequence-number"), "the interrupted send took a number");
+        pending.forEach(IOCallback::done);
+        assertEquals(sequenceNumber(first) + 1, sequenceNumber(send(ordered, "eh1/Partitions/0")));
+    }
+
+    private static void assertServerBusy(Throwable failure) {
+        ActiveMQAMQPException busy = assertInstanceOf(ActiveMQAMQPException.class, failure);
+        assertEquals(SERVER_BUSY, busy.getAmqpError().toString());
+    }
+
+    /** Waits until {@code thread} blocks, which here is the wait for a partition's turn. */
+    private static void awaitWaiting(Thread thread) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + DONE_MS;
+        while (thread.getState() != Thread.State.WAITING && thread.getState() != Thread.State.TIMED_WAITING) {
+            assertTrue(System.currentTimeMillis() < deadline, "the send never waited for the partition's turn");
+            Thread.sleep(10);
         }
     }
 
