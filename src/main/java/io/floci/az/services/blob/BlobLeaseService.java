@@ -42,7 +42,8 @@ public class BlobLeaseService {
      * Dispatch one Lease Blob call for an existing blob. The caller has already
      * resolved the blob and 404s when it is absent; a lease operation never
      * modifies the blob, so its ETag/Last-Modified are echoed unchanged.
-     * {@code hierarchicalNamespace} is whether the account has a hierarchical namespace, which changes one answer.
+     * {@code hierarchicalNamespace} is whether the account has a hierarchical namespace, which changes a few
+     * blob answers; a container lease ignores it.
      */
     public synchronized Response handleLeaseOp(AzureRequest request, String blobKey, boolean hierarchicalNamespace,
                                                String etag, String lastModifiedRfc1123) {
@@ -80,9 +81,12 @@ public class BlobLeaseService {
     private Response dispatchLeaseOperation(AzureRequest request, String blobKey, BlobLease lease,
                                             Instant now, boolean dataLake, boolean hierarchicalNamespace) {
         String action = header(request, "x-ms-lease-action");
+        // A blob of an account with a hierarchical namespace answers a few lease cases differently; a blob of an
+        // account without one answers them as a container does (live probes 2026-12-13 and 2026-12-17).
+        boolean hierarchicalBlob = hierarchicalNamespace && !isContainerLease(blobKey);
         return switch (action == null ? "" : action.toLowerCase()) {
-            case "acquire" -> acquire(request, blobKey, lease, now, dataLake);
-            case "renew" -> renew(request, blobKey, lease, now, dataLake, hierarchicalNamespace);
+            case "acquire" -> acquire(request, blobKey, lease, now, dataLake, hierarchicalBlob);
+            case "renew" -> renew(request, blobKey, lease, now, dataLake, hierarchicalBlob);
             case "change" -> change(request, blobKey, lease, now, dataLake);
             case "release" -> release(request, blobKey, lease, now, dataLake);
             case "break" -> breakLease(request, blobKey, lease, now, dataLake);
@@ -91,7 +95,8 @@ public class BlobLeaseService {
         };
     }
 
-    private Response acquire(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake) {
+    private Response acquire(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake,
+                             boolean hierarchicalBlob) {
         String durationHeader = header(request, "x-ms-lease-duration");
         if (durationHeader == null) {
             // Acquire takes no default: Learn lists x-ms-lease-duration as required for it.
@@ -111,9 +116,9 @@ public class BlobLeaseService {
 
         BlobLease.State state = lease == null ? null : lease.stateAt(now);
         boolean reacquireSameId = proposed != null && lease != null && proposed.equalsIgnoreCase(lease.leaseId());
-        // A breaking lease is still present. On a container only an acquire that names its ID learns that it is
-        // breaking; on a blob that one gets LeaseAlreadyPresent too, as does any other ID (live probe 2026-12-13).
-        if (state == BlobLease.State.BREAKING && !isContainerLease(blobKey)) {
+        // A breaking lease is still present. Only an acquire that names its ID learns that it is breaking, except on
+        // a hierarchical blob, where that one gets LeaseAlreadyPresent too, as does any other ID.
+        if (state == BlobLease.State.BREAKING && hierarchicalBlob) {
             return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
         }
         if (state == BlobLease.State.BREAKING && !reacquireSameId) {
@@ -136,18 +141,15 @@ public class BlobLeaseService {
     }
 
     private Response renew(AzureRequest request, String blobKey, BlobLease lease, Instant now, boolean dataLake,
-                           boolean hierarchicalNamespace) {
+                           boolean hierarchicalBlob) {
         String leaseId = header(request, "x-ms-lease-id");
         if (leaseId == null || leaseId.isBlank()) {
             return error("MissingRequiredHeader",
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
-        boolean container = isContainerLease(blobKey);
-        // Renewing where no lease is held (never leased, or released) is a mismatch on a container and on a blob of
-        // an account without a hierarchical namespace; a blob of an account with one answers the blob operation's
-        // missing lease (live probes 2026-12-13 and 2026-12-17).
-        boolean missingLeaseIsMismatch = container || !hierarchicalNamespace;
-        if (lease == null && missingLeaseIsMismatch) {
+        // Renewing where no lease is held (never leased, or released) is a mismatch, except on a hierarchical blob,
+        // which answers the blob operation's missing lease.
+        if (lease == null && !hierarchicalBlob) {
             return leaseIdMismatch(blobKey, dataLake);
         }
         if (lease == null) {
@@ -155,8 +157,9 @@ public class BlobLeaseService {
         }
         BlobLease.State state = lease.stateAt(now);
         boolean broken = state == BlobLease.State.BREAKING || state == BlobLease.State.BROKEN;
-        // A blob tells any renew of a broken or breaking lease that it is broken; a container only one with its ID.
-        if (broken && !container) {
+        // A hierarchical blob tells any renew of a broken or breaking lease that it is broken; otherwise only a renew
+        // with the lease's ID learns that.
+        if (broken && hierarchicalBlob) {
             return leaseIsBroken(dataLake);
         }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
