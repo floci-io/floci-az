@@ -1,7 +1,7 @@
 package io.floci.az.services.iothub.mqtt;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
+import io.floci.az.services.iothub.IotHubText;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -45,10 +45,6 @@ public record IotHubPropertyBag(Map<String, String> system, Map<String, String> 
     }
 
     private static String decode(String text) {
-        try {
-            return URLDecoder.decode(text.replace("+", "%2B"), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException malformed) {
-            return text;
-        }
+        return IotHubText.percentDecode(text).orElse(text);
     }
 }

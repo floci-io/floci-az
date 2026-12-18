@@ -389,7 +389,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
     }
 
-    /** Azure IoT Hub: Microsoft.Devices/IotHubs on ARM. */
+    /**
+     * Azure IoT Hub: Microsoft.Devices/IotHubs on ARM, and on each hub's host name its device identity registry,
+     * device telemetry over HTTPS and message routing.
+     */
     interface IotHubServiceConfig {
         @WithDefault("true")
         boolean enabled();

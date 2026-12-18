@@ -1,5 +1,6 @@
 package io.floci.az.services.iothub.mqtt;
 
+import io.floci.az.services.iothub.IotHubDeviceMessages;
 import io.floci.az.services.servicebus.ServiceBusNamespaceManager;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.HashMap;
@@ -152,6 +154,25 @@ class IotHubTelemetryPluginTest {
         message.setAddress(address);
         plugin.beforeSend(session("MQTT", user), null, message, false, false);
         return message;
+    }
+
+    @Test
+    void theEmulatorReadsTheNamesAndLimitThePluginUses() throws Exception {
+        Class<?> type = plugin.getClass();
+        assertEquals(constant(type, "DEVICE_ID_PROPERTY"), IotHubTelemetryConsumer.DEVICE_ID_PROPERTY);
+        assertEquals(constant(type, "PROPERTIES_PROPERTY"), IotHubTelemetryConsumer.PROPERTIES_PROPERTY);
+        assertEquals(constant(type, "GENERATION_ID_PROPERTY"), IotHubTelemetryConsumer.GENERATION_ID_PROPERTY);
+        assertEquals(constant(type, "MESSAGE_ID_PROPERTY"), IotHubTelemetryConsumer.MESSAGE_ID_PROPERTY);
+        assertEquals(constant(type, "TELEMETRY_QUEUE"), IotHubBrokerConfigGenerator.TELEMETRY_QUEUE);
+        assertEquals(constant(type, "MAX_MESSAGE_BYTES"), IotHubDeviceMessages.MAX_MESSAGE_BYTES,
+                "a message is limited alike over MQTT and HTTPS");
+    }
+
+    /** A static field of the plugin, which is built apart from floci-az and so cannot share its constants. */
+    private static Object constant(Class<?> type, String name) throws Exception {
+        Field field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
     }
 
     @Test

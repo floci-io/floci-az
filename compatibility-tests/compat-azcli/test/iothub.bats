@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# Azure IoT Hub: the management plane (hub lifecycle and shared access policies) via az/ARM, and the device
-# identity registry via the azure-iot extension.
+# Azure IoT Hub: the management plane (hubs, shared access policies, consumer groups and hub views) via az/ARM,
+# and via the azure-iot extension the device identity registry and a device message routed to Cosmos DB.
 
 setup_file() {
     load 'test_helper/common-setup'
