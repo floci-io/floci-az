@@ -4,6 +4,7 @@ import io.floci.az.services.blob.BlobServiceHandler;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +34,12 @@ public class BlobLeaseTest {
             .then().statusCode(201);
         given().body("lock").put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
             .then().statusCode(201);
+    }
+
+    /** Later test classes share this app and expect devstoreaccount1 to keep its hierarchical namespace. */
+    @AfterEach
+    void restoreHierarchicalNamespace() {
+        blobs.removeHierarchicalNamespaceOverride(ACCOUNT);
     }
 
     private Response leaseOp(String action, String... headers) {
