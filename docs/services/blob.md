@@ -211,7 +211,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   Get Blob Service Properties returns them after `<MinuteMetrics>`, as sent; with no rules it returns an empty
   `<Cors/>`. A Set without `<Cors>` keeps the rules already stored, an empty `<Cors/>` clears them, a Set with
   an empty body is accepted (`202`) and changes nothing, and a malformed body is `400 InvalidXmlDocument` and
-  stores nothing. These rules are separate from the ARM `blobServices/default` `properties.cors`: setting one
+  stores nothing. Set checks only that `MaxAgeInSeconds` is a whole number from 0 up; the other rule fields are
+  kept as sent, with no check on origins, methods or headers, or on the number of rules. Deleting the storage
+  account removes its rules. These rules are separate from the ARM `blobServices/default` `properties.cors`: setting one
   does not change the other. The rules are stored, not enforced: every
   origin is still allowed, because the Quarkus CORS filter (`quarkus.http.cors` in `application.yml`) answers
   browser preflights before the blob handler runs. The other sections (logging, metrics, static website and the
