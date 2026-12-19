@@ -2,6 +2,7 @@ package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.FormBody;
+import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -80,7 +81,7 @@ public class TokenEndpoint implements EntraEndpoint {
 
     @Override
     public void advertise(EntraRequest request, Map<String, Object> document) {
-        document.put("token_endpoint", request.tenantBase() + "/" + V2_PATH);
+        document.put("token_endpoint", request.tenantBase() + "/" + (request.v1() ? V1_PATH : V2_PATH));
         document.put("token_endpoint_auth_methods_supported", AUTH_METHODS);
         document.put("grant_types_supported", grantTypes());
     }
@@ -125,6 +126,14 @@ public class TokenEndpoint implements EntraEndpoint {
         return new TokenRequest(form, request.tenantId(), directoryTenantId, request.baseUrl(), v2, clientId, appId,
                 clientObjectId, issuers.issuer(request.baseUrl(), request.tenantId(), v2), scope,
                 config.services().entra().tokenLifetimeSeconds(),
-                credentials.clientSecret() != null || credentials.assertion());
+                credentials.clientSecret() != null || credentials.assertion(), graphUrl(request));
+    }
+
+    /** The Microsoft Graph URL of the cloud the request addressed, the public one when it named none. */
+    private static String graphUrl(EntraRequest request) {
+        if (request.request().scope() == null) {
+            return CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD).endpoints().microsoftGraph();
+        }
+        return request.request().scope().cloud().endpoints().microsoftGraph();
     }
 }

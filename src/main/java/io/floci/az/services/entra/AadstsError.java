@@ -6,9 +6,9 @@ import java.util.Locale;
  * The catalogue of token-service errors this emulator returns. Each entry fixes the {@code AADSTS}
  * number, the OAuth 2.0 {@code error} code, the HTTP status and the message template, so the same
  * failure always produces the same envelope. The body shape (error, error_description with the
- * {@code AADSTSnnn:} prefix, error_codes, timestamp, trace_id, correlation_id, error_uri) follows
- * {@code entra-docs/docs/identity-platform/reference-error-codes.md}; {@link EntraResponses#error}
- * renders it.
+ * {@code AADSTSnnn:} prefix, error_codes, timestamp, trace_id, correlation_id, error_uri, and suberror for
+ * an entry that has one) follows {@code entra-docs/docs/identity-platform/reference-error-codes.md};
+ * {@link EntraResponses#error} renders it.
  */
 public enum AadstsError {
 
@@ -32,6 +32,9 @@ public enum AadstsError {
     REFRESH_TOKEN_EXPIRED(700082, "invalid_grant", 400, "refresh token has expired due to inactivity"),
     SPA_REFRESH_TOKEN_EXPIRED(700084, "invalid_grant", 400,
             "refresh token was issued to a single-page app and has reached its fixed lifetime"),
+    CONSENT_REQUIRED(65001, "invalid_grant", 400,
+            "The user or administrator has not consented to use the application with ID '%s' named '%s'. Send an "
+                    + "interactive authorization request for this user and resource.", "consent_required"),
     INVALID_SCOPE(70011, "invalid_scope", 400, "The provided value for the input parameter 'scope' is not valid."),
     INVALID_USER_CREDENTIALS(50126, "invalid_grant", 400,
             "Error validating credentials due to invalid username or password."),
@@ -57,12 +60,18 @@ public enum AadstsError {
     private final String oauthError;
     private final int httpStatus;
     private final String messageTemplate;
+    private final String suberror;
 
     AadstsError(int code, String oauthError, int httpStatus, String messageTemplate) {
+        this(code, oauthError, httpStatus, messageTemplate, null);
+    }
+
+    AadstsError(int code, String oauthError, int httpStatus, String messageTemplate, String suberror) {
         this.code = code;
         this.oauthError = oauthError;
         this.httpStatus = httpStatus;
         this.messageTemplate = messageTemplate;
+        this.suberror = suberror;
     }
 
     public int code() {
@@ -79,6 +88,11 @@ public enum AadstsError {
 
     public String messageTemplate() {
         return messageTemplate;
+    }
+
+    /** The {@code suberror} MSAL reads to choose an interactive retry, or null when live Entra sends none. */
+    public String suberror() {
+        return suberror;
     }
 
     /** The human-readable description, without the {@code AADSTSnnn:} prefix and diagnostics. */
