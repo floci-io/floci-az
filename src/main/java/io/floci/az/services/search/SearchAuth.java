@@ -12,6 +12,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -98,11 +99,31 @@ public class SearchAuth {
      * The challenge of a request with no credential: Azure names {@code {login}/{tenant}/oauth2/authorize} and the
      * search audience. The authority here is the emulator's own login endpoint, as the ARM challenges are.
      */
-    private String challenge(AzureRequest req) {
+    String challenge(AzureRequest req) {
         String tenant = req.scope() != null && req.scope().tenantId() != null
                 ? req.scope().tenantId() : config.services().entra().defaultTenantId();
-        return "Bearer authorization=\"" + RequestUrls.resolveBaseUrl(req, config) + "/" + tenant
+        return "Bearer authorization=\"" + authority(req) + "/" + tenant
                 + "/oauth2/authorize\" resource=\"" + audience(SearchArmService.cloud(req)) + "\"";
+    }
+
+    /**
+     * The base URL the request reached, unless it addressed the service by host ({@code {service}.search...}): that
+     * host routes to search before Entra, so the sign-in link takes the emulator's own base URL instead. A caller
+     * that reached search over HTTPS, directly or through a proxy that sends {@code X-Forwarded-Proto}, gets its
+     * HTTPS form, so it is not sent to sign in over HTTP; an HTTPS base URL is never downgraded.
+     */
+    private String authority(AzureRequest req) {
+        String authority = RequestUrls.resolveAuthority(req);
+        if (authority == null || req.accountName() == null) {
+            return RequestUrls.resolveBaseUrl(req, config);
+        }
+        if (!authority.toLowerCase(Locale.ROOT).startsWith(req.accountName().toLowerCase(Locale.ROOT) + ".")) {
+            return RequestUrls.resolveBaseUrl(req, config);
+        }
+        if ("https".equals(RequestUrls.resolveScheme(req))) {
+            return config.baseUrlHttps();
+        }
+        return config.effectiveBaseUrl();
     }
 
     private static String audience(CloudProfile cloud) {
