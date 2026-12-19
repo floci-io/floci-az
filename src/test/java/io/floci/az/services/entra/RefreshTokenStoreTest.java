@@ -1,9 +1,9 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.Test;
@@ -41,7 +41,7 @@ class RefreshTokenStoreTest {
                 + "\"userObjectId\":\"user\",\"scope\":\"openid offline_access\",\"confidentialClient\":false,"
                 + "\"spa\":false,\"expiresAt\":\"2099-01-01T00:00:00Z\"}";
 
-        RefreshToken grant = JacksonConfig.jsonMapper().readValue(json, RefreshToken.class);
+        RefreshToken grant = CoreJackson.jsonMapper().readValue(json, RefreshToken.class);
 
         assertEquals("client", grant.clientId());
         assertNull(grant.resource());

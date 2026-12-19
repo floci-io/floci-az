@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
@@ -486,6 +486,6 @@ class EntraV1TokenResponseTest {
 
     private static Map<?, ?> decodeJwtClaims(String jwt) throws Exception {
         String[] parts = jwt.split("\\.");
-        return JacksonConfig.jsonMapper().readValue(Base64.getUrlDecoder().decode(parts[1]), Map.class);
+        return CoreJackson.jsonMapper().readValue(Base64.getUrlDecoder().decode(parts[1]), Map.class);
     }
 }
