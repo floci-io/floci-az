@@ -368,6 +368,24 @@ class EntraV1TokenResponseTest {
     }
 
     @Test
+    void aV2RefreshOfAV1ResourceSessionIsNotRefusedForANamedPermission() throws Exception {
+        String refresh = redeem(codeOf(v1Authorize("api://res")), V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = scopedRefresh(refresh, "api://res/read");
+
+        token.then().statusCode(200);
+        assertEquals("api://res", claims(token).get("aud"));
+    }
+
+    @Test
+    void aV2RefreshMatchesHeldPermissionsWithoutCase() {
+        String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
+        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        scopedRefresh(refresh, "api://res/READ").then().statusCode(200);
+    }
+
+    @Test
     void theOidcScopesAV2RefreshSendsAlongsideAreNotUnheldPermissions() throws Exception {
         String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
         String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");

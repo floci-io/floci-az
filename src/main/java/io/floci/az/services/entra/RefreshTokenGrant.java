@@ -10,7 +10,9 @@ import jakarta.ws.rs.core.Response;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Redeems an opaque, directory-backed user session at the v1 and v2 token endpoints. */
 @ApplicationScoped
@@ -116,8 +118,10 @@ public class RefreshTokenGrant implements GrantHandler {
      * Whether a v2 refresh for the grant's resource names a permission of it that the grant never held. Learn's v2
      * code flow says a refresh's scopes must be within those of the original authorization request, so such a
      * refresh is refused rather than narrowed or widened. The OIDC scopes a client sends alongside, such as
-     * {@code openid offline_access}, are not permissions of the resource and never count. Which AADSTS code live
-     * Entra returns here is not probed; {@code invalid_scope} is the closest documented one.
+     * {@code openid offline_access}, are not permissions of the resource and never count, and permissions compare
+     * without case, as Entra's scopes do. A grant from a v1 {@code resource} request holds {@code user_impersonation}
+     * only as the emulator's stand-in for the permissions Entra would have consented, so it is never refused. The
+     * error is the {@code invalid_scope} (AADSTS70011) response that page shows for its refresh leg. Not probed live.
      */
     private static boolean asksForUnheldPermission(RefreshToken grant, TokenRequest request) {
         if (!namesScopes(request)) {
@@ -130,10 +134,17 @@ public class RefreshTokenGrant implements GrantHandler {
         if (namesDefault(resource, request.scope())) {
             return false;
         }
-        Set<String> held = Scopes.values(permissions(grant, resource));
-        return Scopes.values(Scopes.v1Permissions(resource, request.scope(), true)).stream()
+        Set<String> held = lowerCased(Scopes.values(permissions(grant, resource)));
+        if (held.equals(Set.of(Scopes.USER_IMPERSONATION.toLowerCase(Locale.ROOT)))) {
+            return false;
+        }
+        return lowerCased(Scopes.values(Scopes.v1Permissions(resource, request.scope(), true))).stream()
                 .filter(permission -> !Scopes.OIDC_RESERVED.contains(permission))
                 .anyMatch(permission -> !held.contains(permission));
+    }
+
+    private static Set<String> lowerCased(Set<String> values) {
+        return values.stream().map(value -> value.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
     }
 
     private static boolean namesDefault(String resource, String scope) {

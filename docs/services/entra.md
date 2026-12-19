@@ -225,7 +225,8 @@ The response contains a fresh access token and replacement refresh token. `openi
 fresh ID token for the same user, without repeating the authorization request's nonce. MSAL's
 `client_info=1` is supported for account caching. An optional `scope` selects the access token's
 scopes, including another resource such as Graph after an ARM sign-in. The emulator does not
-model consent, so additional scopes are accepted for the same client and user session.
+model consent, so additional scopes are accepted for the same client and user session, except a
+permission of a session's own resource that the session never held (see below).
 Omitting `scope` uses the original authorization scopes, even after a replacement was issued
 for a different resource. A narrowed access token does not remove those default scopes.
 
@@ -243,17 +244,21 @@ Learn's v1.0 code flow page sends it, for a token for another resource. These ma
 - A v1.0 refresh returns no `id_token`, even for a session that consented to `openid`.
 - A sign-in session refreshes as a sign-in, with no `resource`, `scope` or `not_before`.
 
-Two more rules were not probed. A v2.0 refresh whose `scope` names the session's resource, such as
-the `https://storage.azure.com/user_impersonation` its last response reported, stays on that
-resource, with only the held permissions that `scope` asks for: `api://res/read` on a session for
-`read write` gives `scp=read`, and an `id_token` only when `scope` includes `openid`. A
-refresh whose `scope` names a permission of the resource the session never held, alone or next to
-held ones, is refused with `invalid_scope` (AADSTS70011), since a refresh's scopes must be within
-those of the original authorization request; the OIDC scopes sent alongside never count. Which
-AADSTS code live Entra returns there is not probed. The resource's `/.default` keeps every
-permission of the session. Other scopes still give a token for the
-client. A v2.0 refresh does not change the
-resource a later v1.0 refresh without `resource` falls back to.
+These rules were not probed:
+- A v2.0 refresh whose `scope` names the session's resource, such as the
+  `https://storage.azure.com/user_impersonation` its last response reported, stays on that
+  resource, with only the held permissions that `scope` asks for: `api://res/read` on a session
+  for `read write` gives `scp=read`, and an `id_token` only when `scope` includes `openid`. The
+  resource's `/.default` keeps every permission of the session.
+- A v2.0 refresh whose `scope` names a permission of that resource the session never held, alone
+  or next to held ones, is refused with `invalid_scope` (AADSTS70011). Learn's v2.0 code flow page
+  says a refresh's scopes must be within those of the original authorization request, and shows
+  that error for its refresh leg. The OIDC scopes sent alongside never count, and permissions
+  compare without case. A session from a v1.0 `resource` request is never refused, since it holds
+  `user_impersonation` only in place of the permissions Entra would have consented.
+- Other scopes still give a token for the client.
+- A v2.0 refresh does not change the resource a later v1.0 refresh without `resource` falls back
+  to.
 
 Refresh tokens last 90 days by default, and a replacement starts a new 90-day lifetime. A redirect
 URI registered under the application's `spa.redirectUris` instead creates a 24-hour session;
