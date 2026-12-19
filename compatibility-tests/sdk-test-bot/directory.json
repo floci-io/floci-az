@@ -1,0 +1,44 @@
+{
+  "applications": [
+    {
+      "id": "a0000000-0000-4000-8000-000000000001",
+      "appId": "a1000000-0000-4000-8000-000000000001",
+      "displayName": "Local notification bot",
+      "clientSecret": "synthetic-notification-bot-secret"
+    },
+    {
+      "id": "a0000000-0000-4000-8000-000000000002",
+      "appId": "a1000000-0000-4000-8000-000000000002",
+      "displayName": "Local second bot",
+      "clientSecret": "synthetic-second-bot-secret"
+    }
+  ],
+  "users": [
+    {
+      "id": "b0000000-0000-4000-8000-000000000001",
+      "userPrincipalName": "one@example.test",
+      "displayName": "Recipient One"
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "userPrincipalName": "two@example.test",
+      "displayName": "Recipient Two"
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000003",
+      "userPrincipalName": "three@example.test",
+      "displayName": "Recipient Three"
+    }
+  ],
+  "groups": [
+    {
+      "id": "c0000000-0000-4000-8000-000000000001",
+      "displayName": "Notification recipients",
+      "members": [
+        "b0000000-0000-4000-8000-000000000001",
+        "b0000000-0000-4000-8000-000000000002",
+        "b0000000-0000-4000-8000-000000000003"
+      ]
+    }
+  ]
+}

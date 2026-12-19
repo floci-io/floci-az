@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'src/**'
+      - 'compatibility-tests/sdk-test-bot/**'
       - 'pom.xml'
       - '.mvn/**'
       - 'mvnw'
@@ -19,6 +20,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'src/**'
+      - 'compatibility-tests/sdk-test-bot/**'
       - 'pom.xml'
       - '.mvn/**'
       - 'mvnw'
@@ -132,6 +134,22 @@ jobs:
 
       - name: Compile
         run: ./mvnw test-compile -B
+
+      - uses: actions/setup-node@v7.1.0
+        if: matrix.shard == '1'
+        with:
+          node-version: '24'
+
+      - name: Run the Bot Connector SDK with loopback networking only
+        if: matrix.shard == '1'
+        run: |
+          ./mvnw package -B -DskipTests
+          npm ci --prefix compatibility-tests/sdk-test-bot
+          npm run typecheck --prefix compatibility-tests/sdk-test-bot
+          sudo env "PATH=$PATH" unshare --net bash -c '
+            ip link set lo up
+            exec runuser --preserve-environment -u "$SUDO_USER" -- bash compatibility-tests/sdk-test-bot/run.sh
+          '
 
       # all-classes.txt is derived from file names, so a test class whose name differs from
       # its file would drop out of both it and the shard union without the completeness check

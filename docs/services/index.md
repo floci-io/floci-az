@@ -7,6 +7,7 @@ Floci-AZ provides emulation for several core Azure services.
 | **Azure Resource Manager** | `/subscriptions/...` + `/providers/...` | ✅ Subscriptions, resource groups, resource/provider listing; management-plane fallthrough for the `Microsoft.*` providers |
 | **Blob Storage** | `/{account}/` | ✅ Full CRUD; container metadata, public access levels, ACL with stored access policies and leases; ARM blob containers; ADLS Gen2 DFS filesystem/path operations with Hadoop ABFS 3.3.4 compatibility; user delegation key/SAS |
 | **Queue Storage** | `/{account}-queue/` | ✅ Full CRUD |
+| **Azure Bot Service** | ARM path (`Microsoft.BotService`) and `/v3/conversations` | Provision bots and the Teams channel, test signed personal installation callbacks, and send proactive messages locally. See [Azure Bot Service](bot-service.md). |
 | **Azure SignalR Service** | `/server/`, `/client/`, `*.service.signalr.net` | ✅ Default mode over WebSockets; ASP.NET Core hubs, JSON/MessagePack, groups, users, and broadcasts. Per-account isolation through `{account}.service.signalr.net` hostnames |
 | **Table Storage** | `/{account}-table/` | ✅ Full CRUD |
 | **Azure Functions** | `/{account}-functions/` | ✅ HTTP Triggers, Docker runtimes |

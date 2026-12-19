@@ -2,6 +2,7 @@ package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.FormBody;
+import io.floci.az.services.botservice.BotServiceHandler;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -94,12 +95,22 @@ public class TokenEndpoint implements EntraEndpoint {
             return responses.error(AadstsError.UNSUPPORTED_GRANT_TYPE, grantType);
         }
         ClientCredentials credentials = ClientCredentials.from(form, authorizationHeader(request));
-        Optional<ClientAuthenticator.Rejection> rejection =
-                authenticator.authenticate(credentials, request.tenant(), grant.requiresClientCredential());
+        TokenRequest tokenRequest = tokenRequest(request, form, credentials);
+        Optional<ClientAuthenticator.Rejection> rejection;
+        if (config.services().botService().enabled() && "client_credentials".equals(grantType)
+                && BotServiceHandler.AUDIENCE.equals(Scopes.clientCredentialsAudience(
+                    tokenRequest.scope(), tokenRequest.baseUrl()))) {
+            if (credentials.clientSecret() == null) {
+                return responses.error(AadstsError.MISSING_CLIENT_CREDENTIAL);
+            }
+            rejection = authenticator.check(credentials, request.tenant(), true);
+        } else {
+            rejection = authenticator.authenticate(credentials, request.tenant(), grant.requiresClientCredential());
+        }
         if (rejection.isPresent()) {
             return responses.error(rejection.get().error(), rejection.get().argArray());
         }
-        return grant.handle(tokenRequest(request, form, credentials));
+        return grant.handle(tokenRequest);
     }
 
     private static String authorizationHeader(EntraRequest request) {

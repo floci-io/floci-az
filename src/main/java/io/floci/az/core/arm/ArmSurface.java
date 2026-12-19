@@ -8,9 +8,14 @@ import java.util.List;
  *
  * @param namespace the provider namespace, such as {@code Microsoft.Cache}
  * @param lane      how a request reaches the handler
- * @param types     the resource types served, each in {@code namespace}
+ * @param types      the resource types served, each in {@code namespace}
+ * @param advertised whether the Providers API advertises the surface
  */
-public record ArmSurface(String namespace, ArmLane lane, List<ArmResourceType> types) {
+public record ArmSurface(String namespace, ArmLane lane, List<ArmResourceType> types, boolean advertised) {
+
+    public ArmSurface(String namespace, ArmLane lane, List<ArmResourceType> types) {
+        this(namespace, lane, types, true);
+    }
 
     public ArmSurface {
         types = List.copyOf(types);

@@ -47,6 +47,16 @@ class AzureRoutingFilterTest {
         given().when().get("/v1.0/servicePrincipals").then().statusCode(200);
     }
 
+    @Test
+    void botConnectorRoutesAreDisabledByDefault() {
+        given().when().get("/v3/.well-known/openid-configuration").then().statusCode(503)
+                .body(containsString("ServiceDisabled"));
+        given().when().get("/v3/keys").then().statusCode(503)
+                .body(containsString("ServiceDisabled"));
+        given().when().post("/v3/conversations").then().statusCode(503)
+                .body(containsString("ServiceDisabled"));
+    }
+
     // ── Host-suffix routing ─────────────────────────────────────────────────────
 
     @Test
