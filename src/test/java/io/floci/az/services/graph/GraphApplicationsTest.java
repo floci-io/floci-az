@@ -220,4 +220,24 @@ class GraphApplicationsTest {
         given().when().put("/v1.0/applications/" + EntraStore.DEV_APP_OBJECT_ID).then().statusCode(405);
         given().when().post("/v1.0/applications/" + EntraStore.DEV_APP_OBJECT_ID + "/frobnicate").then().statusCode(400);
     }
+
+    @Test
+    void anAppIdInPlaceOfTheObjectIdIsNotFound() {
+        String appId = EntraStore.DEV_CLIENT_ID;
+        String message = "Resource '" + appId
+                + "' does not exist or one of its queried reference-property objects are not present.";
+        given().when().get("/v1.0/applications/" + appId).then().statusCode(404)
+                .body("error.code", equalTo("Request_ResourceNotFound"))
+                .body("error.message", equalTo(message));
+        given().contentType("application/json").body("{\"displayName\": \"renamed\"}")
+                .when().patch("/v1.0/applications/" + appId).then().statusCode(404)
+                .body("error.code", equalTo("Request_ResourceNotFound"));
+        given().contentType("application/json").body("{}")
+                .when().post("/v1.0/applications/" + appId + "/addPassword").then().statusCode(404);
+        given().when().get("/v1.0/applications/" + appId + "/owners").then().statusCode(404);
+        given().when().delete("/v1.0/applications/" + appId).then().statusCode(404);
+        given().when().get("/v1.0/applications/" + EntraStore.DEV_APP_OBJECT_ID).then().statusCode(200)
+                .body("displayName", equalTo("floci-az dev app"))
+                .body("passwordCredentials", hasSize(1));
+    }
 }

@@ -506,6 +506,207 @@ public class TableServiceTest {
     }
 
     @Test
+    void anUpdateKeepsThePathKeysAndIgnoresTheBodyKeys() {
+        createTable("PathKeys");
+        insertEntity("PathKeys", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .header("If-Match", "*")
+            .body("{\"PartitionKey\":\"other\",\"RowKey\":\"other\",\"v\":2}")
+            .when().put("/{account}/PathKeys(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/PathKeys()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("p"))
+            .body("value[0].RowKey", equalTo("r"))
+            .body("value[0].v", equalTo(2));
+    }
+
+    @Test
+    void aDoubledQuoteInAPathKeyNamesTheEntityWithOneQuote() {
+        createTable("Quotes");
+        insertEntity("Quotes", "{\"PartitionKey\":\"O'Brien\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .header("If-Match", "*")
+            .body("{\"PartitionKey\":\"O'Brien\",\"RowKey\":\"r\",\"v\":2}")
+            .when().put("/{account}/Quotes(PartitionKey='O''Brien',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/Quotes()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("O'Brien"))
+            .body("value[0].v", equalTo(2));
+    }
+
+    @Test
+    void anUpdateWhosePartitionKeyHoldsRowKeyTextKeepsBothPathKeys() {
+        createTable("QuotedKeys");
+        insertEntity("QuotedKeys", "{\"PartitionKey\":\"a,RowKey='x'\",\"RowKey\":\"r\",\"v\":1}")
+            .then().statusCode(201);
+
+        given()
+            .contentType("application/json")
+            .header("If-Match", "*")
+            .body("{\"PartitionKey\":\"other\",\"RowKey\":\"other\",\"v\":2}")
+            .when().put("/{account}/QuotedKeys(PartitionKey='a,RowKey=''x''',RowKey='r')", ACCOUNT)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/QuotedKeys()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("a,RowKey='x'"))
+            .body("value[0].RowKey", equalTo("r"))
+            .body("value[0].v", equalTo(2));
+    }
+
+    @Test
+    void anEmptyPathKeyDoesNotFallBackToTheBodyKeys() {
+        createTable("EmptyKeys");
+
+        given()
+            .contentType("application/json")
+            .body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}")
+            .when().put("/{account}/EmptyKeys(PartitionKey='',RowKey='')", ACCOUNT);
+
+        given()
+            .when().get("/{account}/EmptyKeys(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(404);
+    }
+
+    @Test
+    void aBatchMergeWhosePartitionKeyHoldsRowKeyTextKeepsBothPathKeys() {
+        createTable("BatchQuoted");
+        insertEntity("BatchQuoted", "{\"PartitionKey\":\"a,RowKey='x'\",\"RowKey\":\"r\",\"v\":1,\"Kept\":\"yes\"}")
+            .then().statusCode(201);
+
+        submitBatch(batchOperation("MERGE", "BatchQuoted(PartitionKey='a,RowKey=''x''',RowKey='r')",
+                "{\"PartitionKey\":\"other\",\"RowKey\":\"other\",\"v\":2}"))
+            .then()
+            .statusCode(202)
+            .body(containsString("HTTP/1.1 204 No Content"))
+            .body(not(containsString("PropertiesNeedValue")));
+
+        given()
+            .when().get("/{account}/BatchQuoted()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("a,RowKey='x'"))
+            .body("value[0].v", equalTo(2))
+            .body("value[0].Kept", equalTo("yes"));
+    }
+
+    @Test
+    void aBatchReadsPercentEncodedPathKeysAsTheEntitysKeys() {
+        createTable("BatchEncoded");
+        insertEntity("BatchEncoded", "{\"PartitionKey\":\"a b\",\"RowKey\":\"100%\",\"v\":1}").then().statusCode(201);
+        insertEntity("BatchEncoded", "{\"PartitionKey\":\"a b\",\"RowKey\":\"gone\"}").then().statusCode(201);
+
+        submitBatch(
+                batchOperation("MERGE", "BatchEncoded(PartitionKey='a%20b',RowKey='100%25')", "{\"v\":2}"),
+                batchOperation("DELETE", "BatchEncoded(PartitionKey='a%20b',RowKey='gone')", ""))
+            .then()
+            .statusCode(202)
+            .body(not(containsString("HTTP/1.1 404")));
+
+        given()
+            .when().get("/{account}/BatchEncoded()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].PartitionKey", equalTo("a b"))
+            .body("value[0].RowKey", equalTo("100%"))
+            .body("value[0].v", equalTo(2));
+    }
+
+    @Test
+    void aBatchWriteWithNoKeyTupleIsMethodNotAllowedAndAppliesNothing() {
+        createTable("BatchNoKeys");
+        insertEntity("BatchNoKeys", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        for (String method : List.of("PUT", "MERGE", "PATCH", "DELETE")) {
+            for (String target : List.of("BatchNoKeys", "BatchNoKeys()")) {
+                submitBatch(
+                        batchOperation("POST", "BatchNoKeys", "{\"PartitionKey\":\"p\",\"RowKey\":\"new\"}"),
+                        batchOperation(method, target, "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":2}"))
+                    .then()
+                    .statusCode(202)
+                    .body(containsString("HTTP/1.1 405 Method Not Allowed"))
+                    .body(containsString("MethodNotAllowed"))
+                    .body(containsString("\"value\":\"1:The requested method is not allowed on the specified resource."));
+            }
+        }
+
+        given()
+            .when().get("/{account}/BatchNoKeys()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].RowKey", equalTo("r"))
+            .body("value[0].v", equalTo(1));
+    }
+
+    @Test
+    void aBatchMergeWhoseTupleNamesOneKeyIsInvalidInput() {
+        createTable("BatchOneKey");
+        insertEntity("BatchOneKey", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}").then().statusCode(201);
+
+        submitBatch(batchOperation("MERGE", "BatchOneKey(PartitionKey='p')",
+                "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":2}"))
+            .then()
+            .statusCode(202)
+            .body(containsString("HTTP/1.1 400 Bad Request"))
+            .body(containsString("InvalidInput"))
+            .body(containsString("0:The number of keys specified in the URI does not match number of key "
+                    + "properties for the resource 'devstoreaccount1.BatchOneKey'."));
+
+        given()
+            .when().get("/{account}/BatchOneKey(PartitionKey='p',RowKey='r')", ACCOUNT)
+            .then().statusCode(200).body("v", equalTo(1));
+    }
+
+    @Test
+    void aBatchDeleteOfAMissingEntityIsResourceNotFound() {
+        createTable("BatchGone");
+
+        submitBatch(batchOperation("DELETE", "BatchGone(PartitionKey='zz',RowKey='zz')", ""))
+            .then()
+            .statusCode(202)
+            .body(containsString("HTTP/1.1 404 Not Found"))
+            .body(containsString("ResourceNotFound"));
+    }
+
+    @Test
+    void deletingAnAccountsTablesLeavesAnAccountWithALongerNameAlone() {
+        for (String account : List.of("tabwipe", "tabwipe2")) {
+            for (String table : List.of("rows", "more")) {
+                given().contentType("application/json").body("{\"TableName\":\"" + table + "\"}")
+                    .when().post("/" + account + "-table/Tables").then().statusCode(201);
+                given().contentType("application/json").body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
+                    .when().post("/" + account + "-table/" + table).then().statusCode(201);
+            }
+        }
+
+        tables.deleteTables("tabwipe");
+
+        given().when().get("/tabwipe-table/Tables").then().statusCode(200).body("value.size()", equalTo(0));
+        for (String table : List.of("rows", "more")) {
+            given().contentType("application/json").body("{\"TableName\":\"" + table + "\"}")
+                .when().post("/tabwipe-table/Tables").then().statusCode(201);
+            given().when().get("/tabwipe-table/" + table + "()").then().statusCode(200)
+                .body("value.size()", equalTo(0));
+            given().when().get("/tabwipe2-table/" + table + "(PartitionKey='p',RowKey='r')").then().statusCode(200);
+        }
+        given().when().get("/tabwipe2-table/Tables").then().statusCode(200).body("value.size()", equalTo(2));
+    }
+
+    @Test
     void entitiesWhoseKeysConcatenateIdenticallyStayDistinct() {
         createTable("Collide");
 

@@ -84,11 +84,18 @@ jobs:
       # `hashFiles('pom.xml')`, not '**/pom.xml': the glob would also hash
       # compatibility-tests/sdk-test-java/pom.xml, a project this workflow never builds,
       # and an unrelated change there would bust the key.
+      #
+      # ~/.m2/wrapper holds the Maven distribution the wrapper downloads on a cold runner, so a
+      # cache hit no longer fetches it from Maven Central; the wrapper's properties are in the key
+      # so a Maven version bump starts a fresh entry. Every workflow that restores this cache
+      # must use the same paths, or it misses.
       - id: maven-cache
         uses: actions/cache/restore@v6.1.0
         with:
-          path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             maven-${{ runner.os }}-
 
@@ -109,6 +116,19 @@ jobs:
           # and run the entire suite into this shard's timeout.
           test -s shard.txt
           echo "shard ${{ matrix.shard }}/$SHARD_TOTAL: $(wc -l < shard.txt) classes"
+
+      # On a cache miss the wrapper downloads Maven with a single wget and no retry, so one
+      # network blip used to fail the shard before anything compiled. `--version` only fetches
+      # and checks the distribution (against distributionSha256Sum), so retrying it is cheap.
+      - name: Fetch the Maven distribution
+        id: maven-distribution
+        run: |
+          for attempt in 1 2 3; do
+            ./mvnw --version -B && exit 0
+            echo "::warning::Maven download failed (attempt $attempt of 3)"
+            sleep 15
+          done
+          exit 1
 
       - name: Compile
         run: ./mvnw test-compile -B
@@ -141,13 +161,17 @@ jobs:
       # `on.push.branches` is [main] only in this workflow, so `push` means main.
       # `always()` so a failed test run still saves the dependencies it resolved.
       # Skipped on an exact hit: the key is immutable, so saving it again only fails to reserve it.
+      # Skipped without the Maven distribution for the same reason: later runs could not add it.
       - uses: actions/cache/save@v6.1.0
         if: >-
           always() && matrix.shard == '1' && github.event_name == 'push'
           && steps.maven-cache.outputs.cache-hit != 'true'
+          && steps.maven-distribution.outcome == 'success'
         with:
-          path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
 
       - name: Upload shard manifest and results
         if: always()

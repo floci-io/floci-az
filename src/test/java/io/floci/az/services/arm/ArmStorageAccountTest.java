@@ -242,6 +242,8 @@ class ArmStorageAccountTest {
             .then()
             .statusCode(200);
 
+        // The delete took the account's containers with it, so the filesystem is made again to read the namespace.
+        given().put("/devstoreaccount1/configured-filesystem?restype=container").then().statusCode(201);
         given()
             .header("Host", "devstoreaccount1.dfs.core.windows.net")
             .queryParam("action", "getAccessControl")

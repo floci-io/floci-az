@@ -63,6 +63,7 @@ class CosmosDocumentWriteTest {
         assertTrue(created.created());
         assertFalse(replaced.created());
         assertThat(replaced.document(), hasKey("_etag"));
+        assertEquals(created.document().get("_rid"), replaced.document().get("_rid"), "the item keeps its _rid");
         assertThat("the caller's map is left as it was", first, not(hasKey("_rid")));
 
         given().header("x-ms-documentdb-partitionkey", "[\"p\"]").get(DOCS + "/one")
@@ -120,9 +121,30 @@ class CosmosDocumentWriteTest {
                 .header("x-ms-documentdb-partitionkey", "[\"p\"]")
                 .header("x-ms-documentdb-is-upsert", "True")
                 .body("{\"id\":\"one\",\"pk\":\"p\",\"value\":2}")
-                .post(DOCS).then().statusCode(201);
+                .post(DOCS).then().statusCode(200);
 
         given().get(DOCS).then().statusCode(200).body("Documents.value", contains(2));
+    }
+
+    @Test
+    void anHttpUpsertAnswers201ForANewItemAnd200ForOneItReplacesWhichKeepsItsRid() {
+        String rid = httpUpsert("{\"id\":\"one\",\"pk\":\"p\",\"value\":1}")
+                .statusCode(201).extract().path("_rid");
+
+        httpUpsert("{\"id\":\"one\",\"pk\":\"p\",\"value\":2}")
+                .statusCode(200)
+                .body("value", is(2))
+                .body("_rid", equalTo(rid));
+        given().header("x-ms-documentdb-partitionkey", "[\"p\"]").get(DOCS + "/one")
+                .then().statusCode(200).body("_rid", equalTo(rid));
+    }
+
+    private static ValidatableResponse httpUpsert(String body) {
+        return given().contentType("application/json")
+                .header("x-ms-documentdb-partitionkey", "[\"p\"]")
+                .header("x-ms-documentdb-is-upsert", "True")
+                .body(body)
+                .post(DOCS).then();
     }
 
     @Test

@@ -1,9 +1,9 @@
 package io.floci.az.services.arm;
 
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -38,7 +38,7 @@ import java.util.UUID;
 public class SubscriptionTagStore implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(SubscriptionTagStore.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String PREFIX = "subscriptiontags/";
 
     /** Null when memory-only (tests). */

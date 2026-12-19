@@ -1,5 +1,6 @@
 package io.floci.az.services;
 
+import io.floci.az.testing.StorageSigning;
 import io.floci.az.testing.StrictStorageAccessProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -26,7 +27,7 @@ import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
-import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * {@code parity-overrides.strict-storage-access} on its own: every Queue request needs a credential the account's
@@ -50,16 +51,19 @@ class QueueStrictAuthTest {
         given().post("/_admin/reset").then().statusCode(204);
     }
 
+    /** Live probe 2026-12-13: Azure answers an anonymous queue request 401 with its Bearer challenge. */
     @Test
     void anonymousRequestsAreRefused() {
-        given().put("/" + ENDPOINT + "/anon-q").then().statusCode(403)
-                .header("WWW-Authenticate", nullValue())
-                .body(containsString("AuthenticationFailed"));
+        given().put("/" + ENDPOINT + "/anon-q").then().statusCode(401)
+                .header("WWW-Authenticate", startsWith("Bearer authorization_uri="))
+                .body(containsString("NoAuthenticationInformation"));
         createQueue("anon-q");
         given().contentType("application/xml").body(MESSAGE).post("/" + ENDPOINT + "/anon-q/messages")
-                .then().statusCode(403).body(containsString("AuthenticationFailed"));
-        given().get("/" + ENDPOINT + "/anon-q/messages").then().statusCode(403)
-                .body(containsString("AuthenticationFailed"));
+                .then().statusCode(401).body(containsString("NoAuthenticationInformation"));
+        given().get("/" + ENDPOINT + "/anon-q/messages").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
+        given().get("/" + ENDPOINT + "?comp=list").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
     }
 
     @Test
@@ -193,16 +197,21 @@ class QueueStrictAuthTest {
                 + "</Expiry><Permission>rp</Permission></AccessPolicy></SignedIdentifier></SignedIdentifiers>";
         given().queryParams(accountSas("q", "c", "rwdlacup")).contentType("application/xml").body(acl)
                 .put(queue + "?comp=acl")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("q", "c", "rwdlacup")).get(queue + "?comp=acl")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(accountSas("q", "s", "rwdlacup")).get(queue + "?comp=acl")
+                .then().statusCode(403).body(containsString("AuthorizationResourceTypeMismatch"));
     }
 
     @Test
     void aServiceSasDoesNotReachTheAccountOrQueueAdministration() {
         createQueue("admin-q");
+        // Live probe 2026-12-13: at the service a queue SAS cannot have been signed for the resource.
         given().queryParams(queueSas("admin-q", "raup")).get("/" + ENDPOINT + "?comp=list")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("admin-q", "raup")).get("/" + ENDPOINT + "?restype=service&comp=properties")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
         given().queryParams(queueSas("admin-q", "raup")).delete("/" + ENDPOINT + "/admin-q")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(queueSas("admin-q", "raup")).delete("/" + ENDPOINT + "/admin-q/messages")
@@ -213,8 +222,8 @@ class QueueStrictAuthTest {
 
     @Test
     void accessIsCheckedBeforeTheQueueIsLookedUp() {
-        given().get("/" + ENDPOINT + "/ghost-q/messages").then().statusCode(403)
-                .body(containsString("AuthenticationFailed"));
+        given().get("/" + ENDPOINT + "/ghost-q/messages").then().statusCode(401)
+                .body(containsString("NoAuthenticationInformation"));
         given().queryParams(queueSas("queue-a", "rp")).get("/" + ENDPOINT + "/ghost-q/messages")
                 .then().statusCode(403).body(containsString("AuthenticationFailed"));
         given().queryParams(queueSas("ghost-q", "a")).get("/" + ENDPOINT + "/ghost-q/messages")
@@ -308,7 +317,7 @@ class QueueStrictAuthTest {
         given().queryParams(accountSas("q", "c", "r")).put(base + "/create-q?comp=metadata")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("q", "c", "r")).get(base + "/create-q?comp=acl")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+                .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("q", "c", "rwc")).delete(base + "/create-q")
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("q", "c", "d")).delete(base + "/create-q").then().statusCode(204);
@@ -320,6 +329,134 @@ class QueueStrictAuthTest {
                 .then().statusCode(403).body(containsString("AuthorizationPermissionMismatch"));
         given().queryParams(accountSas("q", "s", "r")).get(base + "?restype=service&comp=properties")
                 .then().statusCode(200);
+    }
+
+    /** A shape the service does not route has no account SAS permission mapped, so no account SAS reaches it. */
+    @Test
+    void anAccountSasWithEveryPermissionDoesNotReachAnUnroutedOperation() {
+        String base = "/" + ENDPOINT;
+        createQueue("unrouted-q");
+
+        given().queryParams(accountSas("q", "s")).delete(base + "?restype=service&comp=properties")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "c")).post(base + "/unrouted-q")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "o")).get(base + "/unrouted-q/elsewhere")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+        given().queryParams(accountSas("q", "o")).put(base + "/unrouted-q/messages")
+                .then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    /**
+     * Get Queue Service Stats exists only on the secondary endpoint. floci-az acts as the primary, which Azure answers
+     * with {@code 400 InvalidQueryParameterValue} naming {@code comp} for any credential (live probe, 2026-12-13).
+     */
+    @Test
+    void getQueueServiceStatsIsAnInvalidQueryParameterOnThePrimaryForAnyCredential() {
+        String stats = "/" + ENDPOINT + "?restype=service&comp=stats";
+
+        expectStatsOnPrimary(signed("GET", "", Map.of("restype", "service", "comp", "stats"), null, DEV_KEY)
+                .get(stats));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "s", "r")).get(stats));
+        expectStatsOnPrimary(given().auth().oauth2(tokenFor("https://storage.azure.com")).get(stats));
+    }
+
+    /**
+     * A {@code comp} the Queue service does not know is a malformed request for any credential: {@code 400
+     * InvalidQueryParameterValue} at the service and {@code 400 InvalidUri} on a queue, which must not be created
+     * (live probe 2026-12-13).
+     */
+    @Test
+    void anUnknownCompIsABadRequestForAnyCredentialAndCreatesNothing() {
+        given().queryParams(accountSas("q", "sco", "rwdlacup")).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidQueryParameterValue")
+                .body(containsString("<QueryParameterName>comp</QueryParameterName>"))
+                .body(containsString("<QueryParameterValue>foo</QueryParameterValue>"));
+        signed("GET", "", Map.of("comp", "foo"), null, DEV_KEY).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidQueryParameterValue");
+
+        given().queryParams(accountSas("q", "sco", "rwdlacup")).put("/" + ENDPOINT + "/never-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        signed("PUT", "/never-q", Map.of("comp", "foo"), null, DEV_KEY).put("/" + ENDPOINT + "/never-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        signed("GET", "/never-q", Map.of("comp", "metadata"), null, DEV_KEY)
+                .get("/" + ENDPOINT + "/never-q?comp=metadata").then().statusCode(404);
+
+        given().queryParams(accountSas("b", "sco", "rwdlacup")).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
+    }
+
+    /**
+     * On an unknown {@code comp} an account SAS needs only the Queue service, not the level's resource type or any
+     * permission, and a queue service SAS for that queue goes on to the 400 whatever it grants; for another queue its
+     * signature fails (live probe 2026-12-13).
+     */
+    @Test
+    void anUnknownCompNeedsOnlyTheServiceOrTheQueuesOwnServiceSas() {
+        createQueue("comp-q");
+        given().queryParams(accountSas("q", "s", "l")).get("/" + ENDPOINT + "/comp-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().queryParams(accountSas("q", "c", "w")).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidQueryParameterValue");
+        given().queryParams(queueSas("comp-q", "r")).put("/" + ENDPOINT + "/comp-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().queryParams(queueSas("comp-q", "raup")).delete("/" + ENDPOINT + "/comp-q?comp=foo")
+                .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().queryParams(queueSas("comp-q", "raup")).get("/" + ENDPOINT + "/other-q?comp=foo")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("comp-q", "raup")).get("/" + ENDPOINT + "?comp=foo")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        signed("GET", "/comp-q", Map.of("comp", "metadata"), null, DEV_KEY)
+                .get("/" + ENDPOINT + "/comp-q?comp=metadata").then().statusCode(200);
+    }
+
+    /**
+     * A queue service SAS takes only {@code r}, {@code a}, {@code u} and {@code p}; any other letter, and an
+     * {@code spr} other than {@code https} or {@code https,http}, fail authentication (live probe 2026-12-13).
+     */
+    @Test
+    void aQueueSasWithALetterItDoesNotTakeOrAnUnpermittedProtocolFailsAuthentication() {
+        createQueue("letters-q");
+        String metadata = "/" + ENDPOINT + "/letters-q?comp=metadata";
+        given().queryParams(queueSas("letters-q", "rd")).get(metadata)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("letters-q", "rx")).get(metadata)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("letters-q", "raupd")).delete("/" + ENDPOINT + "/letters-q/messages")
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(queueSas("letters-q", "r")).get(metadata).then().statusCode(200);
+
+        given().queryParams(StorageSigning.accountSas("q", "c", "r").protocol("http").query()).get(metadata)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+        given().queryParams(StorageSigning.accountSas("q", "c", "r").protocol("https").query()).get(metadata)
+                .then().statusCode(403).body(containsString("AuthorizationProtocolMismatch"));
+    }
+
+    /**
+     * Azure answers Get Queue Service Stats on the primary {@code 400} for an account SAS whatever resource types and
+     * permissions it grants, once it grants the Queue service; a queue service SAS fails authentication there
+     * (live probe 2026-12-13).
+     */
+    @Test
+    void getQueueServiceStatsNeedsOnlyTheQueueServiceFromAnAccountSas() {
+        String stats = "/" + ENDPOINT + "?restype=service&comp=stats";
+
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "s", "l")).get(stats));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "c", "r")).get(stats));
+        expectStatsOnPrimary(given().queryParams(accountSas("q", "o", "a")).get(stats));
+        given().queryParams(accountSas("b", "s", "r")).get(stats)
+                .then().statusCode(403).body(containsString("AuthorizationServiceMismatch"));
+        createQueue("stats-q");
+        given().queryParams(queueSas("stats-q", "raup")).get(stats)
+                .then().statusCode(403).body(containsString("AuthenticationFailed"));
+    }
+
+    private static void expectStatsOnPrimary(io.restassured.response.Response response) {
+        response.then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .body(containsString("<Code>InvalidQueryParameterValue</Code>"))
+                .body(containsString("<QueryParameterName>comp</QueryParameterName>"))
+                .body(containsString("<QueryParameterValue>stats</QueryParameterValue>"));
     }
 
     @Test

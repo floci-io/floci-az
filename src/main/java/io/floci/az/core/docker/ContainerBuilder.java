@@ -8,6 +8,8 @@ import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Volume;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.dns.EmbeddedDnsServer;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -261,12 +263,12 @@ public class ContainerBuilder {
         }
 
         /**
-         * Sets the Docker network, falling back to the global services.dockerNetwork() config,
+         * Sets the Docker network, falling back to the global docker.network config,
          * then to the detected current-container network when running inside Docker.
          */
         public Builder withDockerNetwork(Optional<String> serviceNetwork) {
             Optional<String> configuredNetwork = serviceNetwork
-                    .or(() -> config.services().dockerNetwork())
+                    .or(() -> config.docker().network())
                     .filter(n -> !n.isBlank())
                     .or(() -> currentContainerNetworkResolver != null
                             ? currentContainerNetworkResolver.resolveNetworkName()

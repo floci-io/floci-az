@@ -1,6 +1,6 @@
 package io.floci.az.services.cosmos;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -18,7 +18,7 @@ import java.util.zip.CRC32;
 /** Codec for the RecordIO/HybridRow transactional-batch format used by Microsoft.Azure.Cosmos. */
 final class CosmosHybridRowBatchCodec {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static final byte[] SEGMENT_HEADER = {
         (byte) 0x81, (byte) 0xf0, (byte) 0xd8, (byte) 0xff, 0x7f, 0x01, 0x0a, 0x00, 0x00, 0x00
@@ -36,6 +36,7 @@ final class CosmosHybridRowBatchCodec {
     private static final int RECORD_HEADER_LENGTH = 13;
     private static final int RECORD_LENGTH_OFFSET = 5;
     private static final int RECORD_CRC_OFFSET = 9;
+    private static final int PARTITION_KEY_VARIABLE_INDEX = 0;
     private static final int ID_VARIABLE_INDEX = 2;
     private static final int RESOURCE_BODY_VARIABLE_INDEX = 4;
     private static final int TYPE_INT32 = 7;
@@ -143,6 +144,11 @@ final class CosmosHybridRowBatchCodec {
 
         Map<String, Object> operation = new LinkedHashMap<>();
         operation.put("operationType", operationType);
+        if (variableColumns[PARTITION_KEY_VARIABLE_INDEX] != null) {
+            // A bulk operation's partition key, as JSON text.
+            operation.put("partitionKey",
+                    new String(variableColumns[PARTITION_KEY_VARIABLE_INDEX], StandardCharsets.UTF_8));
+        }
         if (variableColumns[ID_VARIABLE_INDEX] != null) {
             operation.put("id", new String(variableColumns[ID_VARIABLE_INDEX], StandardCharsets.UTF_8));
         }

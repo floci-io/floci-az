@@ -3,7 +3,8 @@ package io.floci.az.services.iothub.routing;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.cosmos.CosmosHandler;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubText;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -200,7 +201,7 @@ public class CosmosRouteDestination implements IotHubRouteDestination {
      * or when it is not one JSON document, a base64 string, as a message whose content type says nothing is written.
      */
     private static Object body(IotHubTelemetry telemetry, RoutingMessage message) {
-        if (isJson(telemetry.contentType()) && telemetry.contentEncoding() != null
+        if (IotHubText.hasMediaType(telemetry.contentType(), JSON_CONTENT_TYPE) && telemetry.contentEncoding() != null
                 && UTF_8.equalsIgnoreCase(telemetry.contentEncoding().trim())) {
             Optional<JsonNode> parsed = message.body();
             if (parsed.isPresent()) {
@@ -208,15 +209,6 @@ public class CosmosRouteDestination implements IotHubRouteDestination {
             }
         }
         return Base64.getEncoder().encodeToString(telemetry.body());
-    }
-
-    private static boolean isJson(String contentType) {
-        if (contentType == null) {
-            return false;
-        }
-        int parameters = contentType.indexOf(';');
-        return JSON_CONTENT_TYPE.equalsIgnoreCase(
-                (parameters < 0 ? contentType : contentType.substring(0, parameters)).trim());
     }
 
     private static String text(Map<String, Object> endpoint, String field) {

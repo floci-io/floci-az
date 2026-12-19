@@ -106,12 +106,20 @@ public class BlobLeaseService {
         }
 
         BlobLease.State state = lease == null ? null : lease.stateAt(now);
+        boolean reacquireSameId = proposed != null && lease != null && proposed.equalsIgnoreCase(lease.leaseId());
+        // A breaking lease is still present. On a container only an acquire that names its ID learns that it is
+        // breaking; on a blob that one gets LeaseAlreadyPresent too, as does any other ID (live probe 2026-12-13).
+        if (state == BlobLease.State.BREAKING && !isContainerLease(blobKey)) {
+            return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
+        }
+        if (state == BlobLease.State.BREAKING && !reacquireSameId) {
+            return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
+        }
         if (state == BlobLease.State.BREAKING) {
             return error("LeaseIsBreakingAndCannotBeAcquired",
                     "The lease ID matched, but the lease is currently in breaking state and cannot be acquired until "
                             + "it is broken.", 409, dataLake);
         }
-        boolean reacquireSameId = proposed != null && lease != null && proposed.equalsIgnoreCase(lease.leaseId());
         if (state == BlobLease.State.LEASED && !reacquireSameId) {
             return error("LeaseAlreadyPresent", "There is already a lease present.", 409, dataLake);
         }
@@ -129,16 +137,26 @@ public class BlobLeaseService {
             return error("MissingRequiredHeader",
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
+        boolean container = isContainerLease(blobKey);
+        if (lease == null && container) {
+            // Renewing where no lease is held (never leased, or released) is a mismatch on a container, and on a blob
+            // the blob operation's missing lease (live probe 2026-12-13).
+            return leaseIdMismatch(blobKey, dataLake);
+        }
         if (lease == null) {
-            return noLease(blobKey, dataLake);
+            return error("LeaseNotPresentWithBlobOperation", "There is currently no lease on the blob.", 412, dataLake);
+        }
+        BlobLease.State state = lease.stateAt(now);
+        boolean broken = state == BlobLease.State.BREAKING || state == BlobLease.State.BROKEN;
+        // A blob tells any renew of a broken or breaking lease that it is broken; a container only one with its ID.
+        if (broken && !container) {
+            return leaseIsBroken(dataLake);
         }
         if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
             return leaseIdMismatch(blobKey, dataLake);
         }
-        BlobLease.State state = lease.stateAt(now);
-        if (state == BlobLease.State.BREAKING || state == BlobLease.State.BROKEN) {
-            return error("LeaseIsBrokenAndCannotBeRenewed",
-                    "The lease ID matched, but the lease has been broken explicitly and cannot be renewed.", 409, dataLake);
+        if (broken) {
+            return leaseIsBroken(dataLake);
         }
         leases.put(blobKey, lease.renewed(now));
         return Response.ok().header("x-ms-lease-id", lease.leaseId()).build();
@@ -183,10 +201,8 @@ public class BlobLeaseService {
             return error("MissingRequiredHeader",
                     "An HTTP header that's mandatory for this request is not specified.", 400, dataLake);
         }
-        if (lease == null) {
-            return noLease(blobKey, dataLake);
-        }
-        if (!lease.leaseId().equalsIgnoreCase(leaseId)) {
+        // With no lease held a release is a mismatch, on a container and a blob alike (live probe 2026-12-13).
+        if (lease == null || !lease.leaseId().equalsIgnoreCase(leaseId)) {
             return leaseIdMismatch(blobKey, dataLake);
         }
         leases.remove(blobKey);
@@ -271,9 +287,18 @@ public class BlobLeaseService {
                 409, dataLake);
     }
 
+    private static Response leaseIsBroken(boolean dataLake) {
+        return error("LeaseIsBrokenAndCannotBeRenewed",
+                "The lease ID matched, but the lease has been broken explicitly and cannot be renewed.", 409, dataLake);
+    }
+
+    private static boolean isContainerLease(String key) {
+        return key.startsWith(CONTAINER_LEASE_PREFIX);
+    }
+
     /** What Azure's lease messages call the resource: a Lease Container key is a container, any other a blob. */
     private static String leasedResource(String key) {
-        if (key.startsWith(CONTAINER_LEASE_PREFIX)) {
+        if (isContainerLease(key)) {
             return "container";
         }
         return "blob";

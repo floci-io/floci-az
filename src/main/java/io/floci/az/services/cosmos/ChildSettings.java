@@ -1,7 +1,7 @@
 package io.floci.az.services.cosmos;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -28,7 +28,7 @@ import java.util.Objects;
  */
 final class ChildSettings {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() { };
     private static final String DATABASE = "db|";
     private static final String CONTAINER = "coll|";

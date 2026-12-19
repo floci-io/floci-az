@@ -1,6 +1,6 @@
 package io.floci.az.services.arm;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -62,7 +62,7 @@ class ArmSubscriptionOverrideTest {
                 .then().statusCode(200)
                 .extract().as(new TypeRef<Map<String, Object>>() {});
 
-        Map<?, ?> claims = JacksonConfig.jsonMapper().readValue(
+        Map<?, ?> claims = CoreJackson.jsonMapper().readValue(
                 Base64.getUrlDecoder().decode(((String) token.get("access_token")).split("\\.")[1]), Map.class);
         assertEquals(armProps.get("principalId"), claims.get("oid"));
         assertEquals(TENANT, claims.get("tid"));

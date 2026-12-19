@@ -1,9 +1,9 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchFilter.Intervals;
 import io.floci.az.services.search.SearchOData.Params;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @DisplayName("Azure AI Search: a $filter and $orderby as Solr reads them")
 class SearchFilterTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final Map<String, Object> INVENTORY = json("""
             {"name": "inventory", "fields": [
               {"name": "id", "type": "Edm.String", "key": true, "filterable": true},

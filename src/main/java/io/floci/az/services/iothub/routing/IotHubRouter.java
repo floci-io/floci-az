@@ -2,9 +2,10 @@ package io.floci.az.services.iothub.routing;
 
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.iothub.IotHubArmService;
-import io.floci.az.services.iothub.mqtt.IotHubIngress;
-import io.floci.az.services.iothub.mqtt.IotHubRef;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubIngress;
+import io.floci.az.services.iothub.IotHubModels;
+import io.floci.az.services.iothub.IotHubRef;
+import io.floci.az.services.iothub.IotHubTelemetry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.Instance;
@@ -42,7 +43,6 @@ public class IotHubRouter implements IotHubIngress {
 
     private static final Logger LOG = Logger.getLogger(IotHubRouter.class);
 
-    private static final String DEVICE_MESSAGES = "DeviceMessages";
 
     private final Function<IotHubRef, Optional<StoredRouting>> lookup;
     private final Map<String, IotHubRouteDestination> destinations = new HashMap<>();
@@ -100,7 +100,7 @@ public class IotHubRouter implements IotHubIngress {
             routes = had;
         } else {
             // Compiled outside the map's lock: two senders may both compile one version, which is harmless, and the
-            // newer of two versions stays, whichever is put last.
+            // newer of two versions of one incarnation stays, whichever is put last.
             routes = compile(hub, stored.get());
             compiled.merge(hub.name(), routes, IotHubRouter::newer);
             if (had != null) {
@@ -134,9 +134,14 @@ public class IotHubRouter implements IotHubIngress {
         }
     }
 
+    /**
+     * Which of two compiled routes of one hub name to keep. Of two incarnations, the one just compiled: the lookup
+     * has just found it live, and incarnation numbers are random, so their order says nothing. A message of a deleted
+     * incarnation that compiles after the new one costs the new one a recompile at its next message, no more.
+     */
     private static Compiled newer(Compiled had, Compiled fresh) {
         if (had.hub().incarnation() != fresh.hub().incarnation()) {
-            return had.hub().incarnation() > fresh.hub().incarnation() ? had : fresh;
+            return fresh;
         }
         return had.version() > fresh.version() ? had : fresh;
     }
@@ -211,8 +216,8 @@ public class IotHubRouter implements IotHubIngress {
         Route fallback = routing.get("fallbackRoute") instanceof Map<?, ?> route
                 ? compileRoute(hub, ArmJson.cast(route)).orElse(null) : null;
         Map<String, Endpoint> endpoints = new HashMap<>();
-        endpoints.put(RoutingRules.EVENTS_ENDPOINT, new Endpoint(RoutingRules.EVENTS_ENDPOINT,
-                Map.of("name", RoutingRules.EVENTS_ENDPOINT)));
+        endpoints.put(IotHubModels.EVENTS_ENDPOINT, new Endpoint(IotHubModels.EVENTS_ENDPOINT,
+                Map.of("name", IotHubModels.EVENTS_ENDPOINT)));
         Map<String, Object> custom = ArmJson.cast(routing.get("endpoints"));
         for (String type : RoutingRules.ENDPOINT_TYPES) {
             if (custom.get(type) instanceof List<?> list) {
@@ -231,7 +236,7 @@ public class IotHubRouter implements IotHubIngress {
     private static Optional<Route> compileRoute(IotHubRef hub, Map<String, Object> route) {
         String name = ArmJson.string(route, "name", "$fallback");
         if (!Boolean.TRUE.equals(route.get("isEnabled"))
-                || !(route.get("source") instanceof String source) || !DEVICE_MESSAGES.equalsIgnoreCase(source)
+                || !(route.get("source") instanceof String source) || !RoutingRules.DEVICE_MESSAGES.equalsIgnoreCase(source)
                 || !(route.get("endpointNames") instanceof List<?> names) || names.isEmpty()
                 || !(names.getFirst() instanceof String endpoint)) {
             return Optional.empty();

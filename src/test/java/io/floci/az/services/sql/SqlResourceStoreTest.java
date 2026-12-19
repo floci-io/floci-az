@@ -1,9 +1,9 @@
 package io.floci.az.services.sql;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.testing.NoDockerProfile;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -69,7 +69,7 @@ class SqlResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create(SqlState.STORE);
         String oldKey = "legacysrv";
-        byte[] data = JacksonConfig.isoDateMapper().writeValueAsBytes(legacy);
+        byte[] data = CoreJackson.isoDateMapper().writeValueAsBytes(legacy);
         backend.put(oldKey, new StoredObject(oldKey, data, Map.of("serverName", "legacysrv"), Instant.now(), "etag"));
         names.clear();
 

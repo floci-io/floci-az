@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -51,6 +51,6 @@ class ConfiguredIssuerDiscoveryTest {
                 .when().post("/" + TENANT + "/oauth2/v2.0/token")
                 .then().statusCode(200).extract().path("access_token");
         byte[] claims = Base64.getUrlDecoder().decode(token.split("\\.")[1]);
-        assertEquals(ISSUER, JacksonConfig.jsonMapper().readTree(claims).path("iss").asString());
+        assertEquals(ISSUER, CoreJackson.jsonMapper().readTree(claims).path("iss").asString());
     }
 }

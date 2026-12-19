@@ -1,8 +1,8 @@
 package io.floci.az.services.iothub.routing;
 
 import io.floci.az.services.cosmos.CosmosHandler;
-import io.floci.az.services.iothub.mqtt.IotHubRef;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubRef;
+import io.floci.az.services.iothub.IotHubTelemetry;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;

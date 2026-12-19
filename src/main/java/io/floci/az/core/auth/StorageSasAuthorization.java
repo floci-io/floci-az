@@ -44,6 +44,18 @@ public class StorageSasAuthorization {
         return "Signature did not match. String to sign used was " + stringToSign;
     }
 
+    /**
+     * Whether every letter of a SAS's {@code sp} is one that kind of SAS takes. Azure refuses a queue or table service
+     * SAS with any other letter as {@code 403 AuthenticationFailed} (live probe 2026-12-13). An absent {@code sp}, left
+     * to a stored access policy, passes.
+     */
+    public static boolean permissionsWithin(String permissions, String allowed) {
+        if (permissions == null) {
+            return true;
+        }
+        return permissions.chars().allMatch(letter -> allowed.indexOf(letter) >= 0);
+    }
+
     public Optional<Response> authorizeRead(AzureRequest request, String container, String path, StorageSasToken token) {
         return authorize(request, container, path, token, Operation.READ);
     }
@@ -83,29 +95,36 @@ public class StorageSasAuthorization {
     }
 
     /**
-     * Whether Delete ({@code d}) breaks a lease with a SAS of {@code version}: from 2017-07-29 on, for a service,
-     * user delegation and account SAS alike (Create a service SAS and Create an account SAS, footnote 1).
+     * Whether Delete ({@code d}) breaks a lease on a request with this SAS: from version 2017-07-29 on, for a service,
+     * user delegation and account SAS alike (Create a service SAS and Create an account SAS, footnote 1). The version
+     * is the request's {@code x-ms-version}, or the SAS's {@code sv} when it sends none
+     * ({@link StorageServiceVersion#forSas}).
      */
-    public static boolean deleteBreaksLease(String version) {
+    public static boolean deleteBreaksLease(AzureRequest request, StorageSasToken token) {
+        String version = StorageServiceVersion.forSas(request, token);
         return version != null && version.compareTo("2017-07-29") >= 0;
     }
 
     /**
      * Lease Blob with a SAS: Write ({@code w}) leases a blob, and since version 2017-07-29 Delete ({@code d}) also
-     * breaks one (Create a service SAS, permissions for a blob). Data Lake Lease Path sends an account SAS here too.
+     * breaks one (Create a service SAS, permissions for a blob; {@link #deleteBreaksLease} for which version counts).
+     * Data Lake Lease Path sends an account SAS here too.
      */
     public Optional<Response> authorizeLease(
             AzureRequest request, String container, String path, StorageSasToken token, boolean breakLease) {
-        if (breakLease) {
-            return authorize(request, container, path, token, Operation.LEASE_BREAK);
+        if (!breakLease) {
+            return authorize(request, container, path, token, Operation.LEASE);
         }
-        return authorize(request, container, path, token, Operation.LEASE);
+        if (!deleteBreaksLease(request, token)) {
+            return authorize(request, container, path, token, Operation.LEASE);
+        }
+        return authorize(request, container, path, token, Operation.LEASE_BREAK);
     }
 
     /**
      * The destination of a Data Lake rename with a service or user delegation SAS: Move ({@code m}, version 2020-02-10
-     * and later) or Write ({@code w}). Learn's Move-AzDataLakeGen2Item renames with a container SAS of {@code rdw}, and
-     * Hadoop ABFS with {@code racwdl}, so the permissions from before Move still rename.
+     * and later) or Write ({@code w}). Learn's Move-AzDataLakeGen2Item renames with a container SAS of read, write and
+     * delete, and Hadoop ABFS with {@code racwdl}, so the permissions from before Move still rename.
      */
     public Optional<Response> authorizeRenameDestination(
             AzureRequest request, String container, String path, StorageSasToken token) {
@@ -583,10 +602,11 @@ public class StorageSasAuthorization {
                 return token.hasPermission('w');
             }
         },
+        /** A break where Delete breaks a lease ({@link StorageSasAuthorization#deleteBreaksLease}); else LEASE. */
         LEASE_BREAK {
             @Override
             boolean allowedBy(StorageSasToken token) {
-                return token.hasPermission('w') || (token.hasPermission('d') && deleteBreaksLease(token.version()));
+                return token.hasAnyPermission('w', 'd');
             }
         },
         RENAME_DESTINATION {

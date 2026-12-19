@@ -1,8 +1,8 @@
 package io.floci.az.services.policyinsights;
 
-import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.services.policy.evaluation.PolicyEngine;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.time.Instant;

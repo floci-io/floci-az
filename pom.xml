@@ -4,7 +4,7 @@
 
     <groupId>io.floci</groupId>
     <artifactId>floci-az</artifactId>
-    <version>0.19.0</version>
+    <version>0.20.0</version>
 
     <properties>
         <compiler-plugin.version>3.16.0</compiler-plugin.version>
@@ -24,7 +24,7 @@
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <!-- What checkstyle:check reads; tools/checkstyle/test-rules.sh points it at the rule fixtures. -->
         <checkstyle.sourceDirectory>${project.basedir}/src/main/java</checkstyle.sourceDirectory>
-        <floci-core.version>0.1.0</floci-core.version>
+        <floci-core.version>0.3.0</floci-core.version>
     </properties>
 
     <dependencyManagement>

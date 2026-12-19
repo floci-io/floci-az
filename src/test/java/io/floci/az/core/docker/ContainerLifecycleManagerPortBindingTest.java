@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.az.config.EmulatorConfig;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -24,6 +25,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.lenient;
@@ -73,6 +75,57 @@ class ContainerLifecycleManagerPortBindingTest {
         Ports.Binding binding = bindingFor(Map.of(6379, 6380), 6379);
 
         assertEquals("6380", binding.getHostPortSpec());
+    }
+
+    @Test
+    void withoutPublishLoopbackPortsArePublishedOnEveryInterface() {
+        Ports.Binding fixed = bindingFor(Map.of(6379, 6380), 6379);
+
+        assertNull(fixed.getHostIp(), "publish-loopback off must leave the host IP to Docker");
+    }
+
+    @Test
+    void publishLoopbackBindsAFixedPortToLoopback() {
+        when(dockerConfig.publishLoopback()).thenReturn(true);
+
+        Ports.Binding binding = bindingFor(Map.of(5672, 5673), 5672);
+
+        assertEquals("127.0.0.1", binding.getHostIp());
+        assertEquals("5673", binding.getHostPortSpec());
+    }
+
+    @Test
+    void publishLoopbackBindsADynamicPortToLoopbackAndLeavesThePortToDocker() {
+        when(dockerConfig.publishLoopback()).thenReturn(true);
+
+        Ports.Binding binding = bindingFor(Map.of(1433, 0), 1433);
+
+        assertEquals("127.0.0.1", binding.getHostIp());
+        assertTrue(binding.getHostPortSpec() == null || binding.getHostPortSpec().isEmpty(),
+                "a dynamic port must be sent without a host port, got " + binding.getHostPortSpec());
+    }
+
+    @Test
+    void publishLoopbackLeavesARemoteDaemonsPortsOnEveryInterface() {
+        when(dockerConfig.publishLoopback()).thenReturn(true);
+        when(dockerConfig.dockerHost()).thenReturn("tcp://docker:2375");
+
+        Ports.Binding binding = bindingFor(Map.of(5672, 5673), 5672);
+
+        assertNull(binding.getHostIp(), "a remote daemon's loopback is unreachable from floci-az");
+        assertEquals("5673", binding.getHostPortSpec());
+    }
+
+    @Test
+    void publishedBindingCoversEveryCase() {
+        assertEquals(Ports.Binding.bindIpAndPort("127.0.0.1", 5673),
+                ContainerLifecycleManager.publishedBinding(true, 5673));
+        assertEquals(Ports.Binding.bindIp("127.0.0.1"),
+                ContainerLifecycleManager.publishedBinding(true, 0));
+        assertEquals(Ports.Binding.bindPort(5673),
+                ContainerLifecycleManager.publishedBinding(false, 5673));
+        assertEquals(Ports.Binding.empty(),
+                ContainerLifecycleManager.publishedBinding(false, 0));
     }
 
     @Test

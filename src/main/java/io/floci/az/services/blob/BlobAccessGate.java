@@ -63,11 +63,14 @@ public class BlobAccessGate {
      * The refusal for a request that carries no credential the Blob service accepts, or empty when it may go on.
      *
      * @param path        the resource path after the account ({@code container/blob}, or empty at the service)
-     * @param publicLevel the public access level of a container in this account, empty when private or missing
-     * @param publicAccessAllowed whether the account's {@code allowBlobPublicAccess} lets any container be public
+     * @param publicLevel the public access level of a container in this account, empty when private or missing, and
+     *                    empty for every container when the account's {@code allowBlobPublicAccess} is false. It
+     *                    alone decides: a live probe against Azure on 2026-12-13 refused an anonymous read on an
+     *                    account that disallows public access with the same {@code 401 NoAuthenticationInformation}
+     *                    and challenge as a private container
      */
-    public Optional<Response> refusal(AzureRequest request, String path, Function<String, Optional<String>> publicLevel,
-                                      boolean publicAccessAllowed) {
+    public Optional<Response> refusal(AzureRequest request, String path,
+                                      Function<String, Optional<String>> publicLevel) {
         if (!config.strictStorageAccess()) {
             return Optional.empty();
         }
@@ -88,9 +91,7 @@ public class BlobAccessGate {
         if (auth.type() == AuthType.BEARER) {
             return bearerRefusal(request);
         }
-        Supplier<Response> refused = publicAccessAllowed
-                ? () -> noAuthenticationInformation(request) : BlobAccessGate::authorizationFailure;
-        return anonymousRefusal(request, container, blob, publicLevel, refused);
+        return anonymousRefusal(request, container, blob, publicLevel, () -> noAuthenticationInformation(request));
     }
 
     private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob) {
@@ -118,7 +119,7 @@ public class BlobAccessGate {
         if (!token.get().isAccountSas()) {
             return serviceSasRefusal(request, container, blob, token.get());
         }
-        String[] permissions = uncheckedOperationPermissions(request, container, blob, token.get().version());
+        String[] permissions = uncheckedOperationPermissions(request, container, blob, token.get());
         if (permissions.length == 0) {
             return Optional.empty();
         }
@@ -127,7 +128,7 @@ public class BlobAccessGate {
         if (refused.isPresent() || blob == null || !isDataLakeRename(request)) {
             return refused;
         }
-        return renameSourceRefusal(request, token.get(), request.headers().getHeaderString("x-ms-rename-source"));
+        return renameSourceRefusal(request, request.headers().getHeaderString("x-ms-rename-source"));
     }
 
     /**
@@ -193,7 +194,7 @@ public class BlobAccessGate {
      * every other operation, which checks its permission where it runs.
      */
     static String[] uncheckedOperationPermissions(
-            AzureRequest request, String container, String blob, String version) {
+            AzureRequest request, String container, String blob, StorageSasToken token) {
         String method = request.method();
         Map<String, String> query = request.queryParams();
         boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
@@ -205,7 +206,7 @@ public class BlobAccessGate {
             return new String[0];
         }
         if (blob == null) {
-            return isContainerLease(request) ? leasePermissions(request, version) : new String[0];
+            return isContainerLease(request) ? leasePermissions(request, token) : new String[0];
         }
         if (isDataLakeRename(request)) {
             return new String[] {"cd", "wd"};
@@ -213,18 +214,21 @@ public class BlobAccessGate {
         if (!"lease".equals(query.get("comp"))) {
             return new String[0];
         }
-        return leasePermissions(request, version);
+        return leasePermissions(request, token);
     }
 
     /**
      * Lease Container or Lease Blob with an account SAS: Write ({@code w}), or for a break Write or, from version
-     * 2017-07-29, Delete ({@code d}) (Create an account SAS, footnote 1).
+     * 2017-07-29, Delete ({@code d}) (Create an account SAS, footnote 1). The version is the request's
+     * {@code x-ms-version}, or the SAS's {@code sv} when it sends none
+     * ({@link StorageSasAuthorization#deleteBreaksLease}). The handler applies the same rule to Lease Container
+     * without the switch.
      */
-    private static String[] leasePermissions(AzureRequest request, String version) {
+    static String[] leasePermissions(AzureRequest request, StorageSasToken token) {
         if (!isBreakLease(request)) {
             return new String[] {"w"};
         }
-        if (!StorageSasAuthorization.deleteBreaksLease(version)) {
+        if (!StorageSasAuthorization.deleteBreaksLease(request, token)) {
             return new String[] {"w"};
         }
         return new String[] {"w", "d"};
@@ -246,7 +250,8 @@ public class BlobAccessGate {
      * never created, deleted, leased, or has its properties or metadata read or written with one, so those answer
      * AuthorizationFailure whatever the SAS's permissions. Lease Blob needs Write ({@code w}), or for a break Write or
      * Delete ({@code d}). A Data Lake rename needs Move ({@code m}) or Write ({@code w}) on the destination, and
-     * Move or Read and Delete on the source ({@link #renameSourceRefusal}). Every other operation checks its permission where it runs.
+     * Move or Read and Delete on the source, which must carry its own SAS ({@link #renameSourceRefusal}). Every other
+     * operation checks its permission where it runs.
      */
     private Optional<Response> serviceSasRefusal(AzureRequest request, String container, String blob,
                                                  StorageSasToken token) {
@@ -290,18 +295,26 @@ public class BlobAccessGate {
         if (destination.isPresent()) {
             return destination;
         }
-        return renameSourceRefusal(request, token, request.headers().getHeaderString("x-ms-rename-source"));
+        return renameSourceRefusal(request, request.headers().getHeaderString("x-ms-rename-source"));
     }
 
     /**
      * The source side of a Data Lake rename, whatever SAS the destination request carries. The source is checked with
-     * the SAS its {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), or with the request's
-     * own SAS when it carries none. Learn's Path - Create gives only that format; checking the source's own SAS for an
-     * account SAS destination as well follows the clients. Hadoop ABFS ({@code AbfsDfsClient.renamePath}) appends the
+     * the SAS its {@code x-ms-rename-source} value carries ({@code /{filesystem}/{path}?{sas}}), as Learn's Path -
+     * Create gives the format and as the clients send it: Hadoop ABFS ({@code AbfsDfsClient.renamePath}) appends the
      * source's SAS under auth type SAS, which includes a fixed account SAS token, and the JavaScript SDK's
      * {@code move()} sends the source client's URL query, whatever SAS that client holds.
+     *
+     * <p>A source without a SAS is refused with {@code 403 AuthorizationPermissionMismatch} before anything moves,
+     * whatever the destination's SAS grants: a live probe against Azure on 2026-12-13 got that answer for a bare source
+     * path under a container SAS ({@code sp=m}, {@code cwd}, {@code rw}, {@code racwdlm}), a directory SAS, a blob
+     * SAS ({@code sp=m}) and an account SAS ({@code srt=o}, {@code sp=wd} and {@code sp=cd}), and renamed (201) once
+     * the source carried its own SAS, a source SAS of Move alone with a destination SAS of Move alone being enough. A
+     * second probe that day got the same 403 for a user delegation SAS, with a bare source and with a source whose
+     * query holds no SAS ({@code ?timeout=30}), and a rename once the source carried a user delegation SAS of its own.
+     * A rename authorized by Shared Key or Bearer never gets here and takes a bare source.</p>
      */
-    private Optional<Response> renameSourceRefusal(AzureRequest request, StorageSasToken token, String renameSource) {
+    private Optional<Response> renameSourceRefusal(AzureRequest request, String renameSource) {
         BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
         if (source == null) {
             // A malformed source is the handler's 400 (InvalidSourceUri), not an authorization failure.
@@ -309,7 +322,7 @@ public class BlobAccessGate {
         }
         int queryStart = renameSource.indexOf('?');
         if (queryStart < 0) {
-            return sourceRefusalWith(request, source, token);
+            return Optional.of(StorageAccessRefusal.permissionMismatch().toXml());
         }
         String rawQuery = renameSource.substring(queryStart + 1);
         Map<String, List<String>> multi = CopySource.queryParameters(rawQuery);
@@ -317,7 +330,7 @@ public class BlobAccessGate {
         multi.forEach((name, values) -> single.put(name, values.getFirst()));
         Optional<StorageSasToken> sourceToken = StorageSasToken.from(single);
         if (sourceToken.isEmpty()) {
-            return sourceRefusalWith(request, source, token);
+            return Optional.of(StorageAccessRefusal.permissionMismatch().toXml());
         }
         // The source's SAS travels in the rename request itself, so the rename's own scheme is the one it came over.
         Optional<StorageAccessRefusal> wrongProtocol = StorageAccessRefusal.protocolRefusal(request, sourceToken.get());
@@ -497,18 +510,16 @@ public class BlobAccessGate {
         return Optional.of(refused.get());
     }
 
-    /**
-     * What Azure and Azurite answer a request no credential authorizes, and what Azure answers an anonymous request on
-     * an account whose {@code allowBlobPublicAccess} is false.
-     */
+    /** What Azure and Azurite answer a request no credential authorizes. */
     static Response authorizationFailure() {
         return StorageAccessRefusal.authorizationFailure().toXml();
     }
 
     /**
-     * What Azure answers an anonymous request it refuses on an account that allows public access: {@code 401}, from
-     * service version 2019-12-12, the first that supports the bearer challenge. Learn's "Prevent anonymous read access"
-     * page gives the status; the Java SDK's recorded tests give the code and message.
+     * What Azure answers an anonymous request it refuses: {@code 401}, from service version 2019-12-12, the first that
+     * supports the bearer challenge. Learn's "Prevent anonymous read access" page gives the status; the Java SDK's
+     * recorded tests give the code and message. An account whose {@code allowBlobPublicAccess} is false gets the same
+     * answer, even for a container that kept a stored public level: a live probe against Azure on 2026-12-13.
      */
     Response noAuthenticationInformation(AzureRequest request) {
         return StorageAccessRefusal.noAuthenticationInformation(StorageChallenge.header(request, config)).toXml();

@@ -1,28 +1,40 @@
 package io.floci.az.config;
 
+import io.floci.core.config.CoreDnsConfig;
+import io.floci.core.config.CoreDockerConfig;
+import io.floci.core.config.CoreStorageConfig;
+import io.floci.core.config.CoreTlsConfig;
+import io.floci.core.config.FlociCoreConfig;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithConverter;
 import io.smallrye.config.WithDefault;
 import io.smallrye.config.WithName;
 import io.smallrye.config.WithParentName;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 @ConfigMapping(prefix = "floci-az")
-public interface EmulatorConfig {
+public interface EmulatorConfig extends FlociCoreConfig {
 
+    @Override
     @WithDefault("4577")
     int port();
 
+    @Override
     @WithDefault("http://localhost:4577")
     String baseUrl();
 
     /**
      * When set, overrides the hostname in base-url for URLs returned in API responses.
      */
+    @Override
     Optional<String> hostname();
 
+    @Override
     DnsConfig dns();
 
     /**
@@ -42,14 +54,17 @@ public interface EmulatorConfig {
         return effectiveBaseUrl().replaceFirst("^http://", "https://");
     }
 
+    @Override
     TlsConfig tls();
 
+    @Override
     StorageConfig storage();
 
     ServicesConfig services();
 
     AuthConfig auth();
 
+    @Override
     DockerConfig docker();
 
     UiConfig ui();
@@ -325,29 +340,12 @@ public interface EmulatorConfig {
         Optional<String> state();
     }
 
-    interface StorageConfig {
-        /** Supported modes: memory, persistent, hybrid, wal */
-        @WithDefault("memory")
-        String mode();
-
-        @WithDefault("./data")
-        String persistentPath();
-
+    /** Core's storage keys plus floci-az's per-service overrides. */
+    interface StorageConfig extends CoreStorageConfig {
         /** The path on the host machine where data is stored. Useful for Docker-in-Docker. */
+        @Override
         @WithDefault("${floci-az.storage.persistent-path}")
         String hostPersistentPath();
-
-        /**
-         * When {@code true}, named volumes are removed immediately after a child container stops
-         * on resource delete. In {@code memory} storage mode volumes are always removed regardless
-         * of this flag. Defaults to {@code false} to match real Azure behaviour (data survives delete).
-         */
-        @WithDefault("false")
-        boolean pruneVolumesOnDelete();
-
-        WalConfig wal();
-
-        HybridConfig hybrid();
 
         ServicesStorageConfig services();
     }
@@ -374,18 +372,10 @@ public interface EmulatorConfig {
         /** When present, overrides the global storage mode for this service. */
         Optional<String> mode();
 
-        @WithDefault("5000")
-        long flushIntervalMs();
-    }
-
-    interface WalConfig {
-        @WithDefault("30000")
-        long compactionIntervalMs();
-    }
-
-    interface HybridConfig {
-        @WithDefault("5000")
-        long flushIntervalMs();
+        /** How often a hybrid store of the service writes its file. Accepts {@code flush-interval-ms}. */
+        @WithConverter(DurationConverter.class)
+        @WithDefault("PT5S")
+        Duration flushInterval();
     }
 
     interface EmailServiceConfig {
@@ -399,7 +389,10 @@ public interface EmulatorConfig {
         boolean enabled();
     }
 
-    /** Azure IoT Hub: Microsoft.Devices/IotHubs on ARM. */
+    /**
+     * Azure IoT Hub: Microsoft.Devices/IotHubs on ARM, and on each hub's host name its device identity registry,
+     * device telemetry over HTTPS and message routing.
+     */
     interface IotHubServiceConfig {
         @WithDefault("true")
         boolean enabled();
@@ -541,9 +534,6 @@ public interface EmulatorConfig {
         AuthorizationConfig    authorization();
         ResourceGraphConfig    resourceGraph();
         ManagementGroupsConfig managementGroups();
-
-        /** Shared Docker network for sidecar containers (Artemis, Redpanda, etc.). */
-        Optional<String> dockerNetwork();
 
         // Added Email service configuration
         EmailServiceConfig email();
@@ -1056,41 +1046,8 @@ public interface EmulatorConfig {
         boolean enabled();
     }
 
-    interface DnsConfig {
-        /**
-         * Additional hostname suffixes resolved to floci-az's container IP by the
-         * embedded DNS server. Used when function containers need to reach floci-az
-         * via a custom domain name (e.g. "myhost.internal").
-         */
-        Optional<List<String>> extraSuffixes();
-
-        /**
-         * When {@code true} (default), the configured {@link #containerFallbackServers()} are
-         * appended to the upstream list of floci-az's embedded DNS forwarder (after the
-         * resolv.conf resolvers) and may be appended after floci-az's embedded DNS as secondary
-         * resolvers for spawned function containers. This keeps public hostnames resolving even
-         * when the resolv.conf resolver cannot answer — mirroring the
-         * {@code docker run --dns <floci-az IP> --dns 8.8.8.8} workaround.
-         *
-         * <p>Disable (via {@code FLOCI_AZ_DNS_CONTAINER_FALLBACK_ENABLED=false}) in offline or
-         * locked-down networks where the public resolvers are unreachable/blocked; no DNS query
-         * then ever leaves for an external resolver.
-         */
-        @WithDefault("true")
-        boolean containerFallbackEnabled();
-
-        /**
-         * Ordered list of public DNS resolvers used (when {@link #containerFallbackEnabled()})
-         * as the fallback upstream for floci-az's embedded DNS forwarder and as the secondary
-         * resolvers for spawned containers.
-         *
-         * <p>Via environment variable (comma-separated):
-         * <pre>
-         * FLOCI_AZ_DNS_CONTAINER_FALLBACK_SERVERS=1.1.1.1,1.0.0.1
-         * </pre>
-         */
-        @WithDefault("8.8.8.8,8.8.4.4")
-        List<String> containerFallbackServers();
+    /** Core's DNS keys; floci-az adds none. */
+    interface DnsConfig extends CoreDnsConfig {
     }
 
     interface AuthConfig {
@@ -1358,22 +1315,10 @@ public interface EmulatorConfig {
         /** Evict warm containers idle longer than this (seconds). 0 disables eviction. */
         @WithDefault("300")
         int containerIdleTimeoutSeconds();
-
-        /** Overrides the hostname that function containers use to reach floci-az. */
-        Optional<String> dockerHostOverride();
     }
 
-    interface TlsConfig {
-        /** Enable TLS/HTTPS. When true, both HTTP and HTTPS are served on the same public port. */
-        @WithDefault("false")
-        boolean enabled();
-
-        /** Path to PEM certificate file. */
-        Optional<String> certPath();
-
-        /** Path to PEM private key file. */
-        Optional<String> keyPath();
-
+    /** Core's TLS keys plus floci-az's own CA and public-host options. */
+    interface TlsConfig extends CoreTlsConfig {
         /**
          * Path to the PEM certificate of a CA of your own (mkcert's {@code rootCA.pem}, say). With
          * {@link #caKeyPath()}, floci-az issues its server certificates from that CA instead of
@@ -1388,10 +1333,6 @@ public interface EmulatorConfig {
          */
         Optional<String> caKeyPath();
 
-        /** Auto-generate a self-signed certificate when no cert-path/key-path or CA paths are provided. */
-        @WithDefault("true")
-        boolean selfSigned();
-
         /**
          * Answer for Azure's own public-cloud hosts ({@code management.azure.com} and the others in
          * {@code TlsConfigSource.PUBLIC_HOSTS}), in the self-signed certificate and the embedded DNS, for a client that
@@ -1401,42 +1342,12 @@ public interface EmulatorConfig {
          */
         @WithDefault("false")
         boolean publicHosts();
-
-        /**
-         * Additional port the TLS proxy binds for HTTPS traffic, alongside the public
-         * floci-az {@link EmulatorConfig#port()}.
-         *
-         * <p>Azure SDKs default to {@code https://} endpoints on the conventional 443 unless an
-         * explicit port is configured. Binding 443 here (with the same HTTP/HTTPS protocol
-         * detection used on the main port) lets clients that assume Azure lives on 443 reach
-         * floci-az.
-         *
-         * <p>Default {@code 443}. Set to {@code 0} to disable the extra binding (e.g. when
-         * floci-az runs unprivileged or another process owns 443). When equal to
-         * {@link EmulatorConfig#port()} only a single listener is started.
-         * Env: FLOCI_AZ_TLS_HTTPS_PORT
-         */
-        @WithDefault("443")
-        int httpsPort();
     }
 
     /**
      * Configuration for Docker container management shared across all services.
      */
-    interface DockerConfig {
-
-        /** Maximum size of each container log file before rotation. */
-        @WithDefault("10m")
-        String logMaxSize();
-
-        /** Maximum number of rotated log files to retain per container. */
-        @WithDefault("3")
-        String logMaxFile();
-
-        /** Unix socket or TCP URL for the Docker daemon. */
-        @WithDefault("unix:///var/run/docker.sock")
-        String dockerHost();
-
+    interface DockerConfig extends CoreDockerConfig {
         /**
          * How sidecar containers are addressed, both by floci-az's own connections to them and in
          * the host and port it reports to clients.
@@ -1450,14 +1361,15 @@ public interface EmulatorConfig {
         @WithDefault("auto")
         DockerEndpointMode endpointMode();
 
-        /** Path to a directory containing Docker's config.json. */
-        Optional<String> dockerConfigPath();
-
         /**
-         * Optional namespace inserted into emulator-managed child container and volume names.
-         * Useful when multiple emulator processes share one Docker daemon.
+         * Publishes every sidecar container port on {@code 127.0.0.1} instead of every interface, so a
+         * sidecar such as a Service Bus broker or SQL Server is reachable only from the Docker host.
+         * Applies only when the Docker daemon is local, like the IoT Hub broker's loopback ports; a
+         * remote daemon's loopback is not reachable from floci-az, so there ports are published as
+         * usual. Off by default, Docker's own behaviour.
          */
-        Optional<String> resourceNamespace();
+        @WithDefault("false")
+        boolean publishLoopback();
 
         /** Explicit credentials for private Docker registries. */
         @WithDefault("")
@@ -1482,7 +1394,7 @@ public interface EmulatorConfig {
         boolean enabled();
 
         /** The console image. A {@code floci/floci-ui} image gets the built-in profile for its pre-v2 releases. */
-        @WithDefault("floci/floci-ui:0.11.0")
+        @WithDefault("floci/floci-ui:0.12.0")
         String image();
 
         /** The host port the console is published on. floci-aws's console defaults to the same port. */

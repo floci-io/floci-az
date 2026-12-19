@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -33,7 +33,7 @@ class PasswordGrantIntegrationTest {
     private static final String TOKEN = "/" + TENANT + "/oauth2/v2.0/token";
     private static final String PASSWORD = "isolated-ROPC-test-password";
     private static final String SCOPE = "openid profile email api://resource/read";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @Inject GraphDirectoryStore directory;
 

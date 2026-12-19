@@ -10,8 +10,11 @@ import com.azure.cosmos.models.CompositePath;
 import com.azure.cosmos.models.CompositePathSortOrder;
 import com.azure.cosmos.models.CosmosBatch;
 import com.azure.cosmos.models.CosmosBatchResponse;
+import com.azure.cosmos.models.CosmosBulkOperationResponse;
+import com.azure.cosmos.models.CosmosBulkOperations;
 import com.azure.cosmos.models.CosmosContainerProperties;
 import com.azure.cosmos.models.CosmosDatabaseProperties;
+import com.azure.cosmos.models.CosmosItemOperation;
 import com.azure.cosmos.models.CosmosItemRequestOptions;
 import com.azure.cosmos.models.CosmosItemResponse;
 import com.azure.cosmos.models.CosmosPatchOperations;
@@ -25,6 +28,10 @@ import com.azure.cosmos.models.ExcludedPath;
 import com.azure.cosmos.models.IncludedPath;
 import com.azure.cosmos.models.IndexingPolicy;
 import com.azure.cosmos.models.PartitionKey;
+import com.azure.cosmos.models.PartitionKeyBuilder;
+import com.azure.cosmos.models.PartitionKeyDefinition;
+import com.azure.cosmos.models.PartitionKeyDefinitionVersion;
+import com.azure.cosmos.models.PartitionKind;
 import com.azure.cosmos.models.TriggerOperation;
 import com.azure.cosmos.models.TriggerType;
 import org.junit.jupiter.api.AfterAll;
@@ -33,6 +40,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -183,15 +191,16 @@ class CosmosCompatibilityTest {
         db.createContainerIfNotExists("items", "/category");
         CosmosContainer container = db.getContainer("items");
 
-        container.upsertItem(doc("item-1", "tools", "stock", 10));
+        assertEquals(201, container.upsertItem(doc("item-1", "tools", "stock", 10)).getStatusCode());
         Map<String, Object> v1 = container
             .readItem("item-1", new PartitionKey("tools"), Map.class).getItem();
         assertEquals(10, ((Number) v1.get("stock")).intValue());
 
-        container.upsertItem(doc("item-1", "tools", "stock", 5));
+        assertEquals(200, container.upsertItem(doc("item-1", "tools", "stock", 5)).getStatusCode());
         Map<String, Object> v2 = container
             .readItem("item-1", new PartitionKey("tools"), Map.class).getItem();
         assertEquals(5, ((Number) v2.get("stock")).intValue());
+        assertEquals(v1.get("_rid"), v2.get("_rid"), "an upsert that replaces the item keeps its _rid");
 
         db.delete();
     }
@@ -341,6 +350,120 @@ class CosmosCompatibilityTest {
         assertEquals(7, ((Number) container
                 .readItem("b1", new PartitionKey("test"), Map.class)
                 .getItem().get("v")).intValue());
+
+        db.delete();
+    }
+
+    @Test
+    @DisplayName("hierarchical partition key: one id in two partitions, and a batch in a third finds neither")
+    void hierarchicalPartitionKey() {
+        String id = dbId();
+        client.createDatabase(id);
+        CosmosDatabase db = client.getDatabase(id);
+        PartitionKeyDefinition definition = new PartitionKeyDefinition();
+        definition.setKind(PartitionKind.MULTI_HASH);
+        definition.setVersion(PartitionKeyDefinitionVersion.V2);
+        definition.setPaths(List.of("/tenant", "/device"));
+        db.createContainer(new CosmosContainerProperties("tree", definition));
+        CosmosContainer container = db.getContainer("tree");
+        PartitionKey d1 = new PartitionKeyBuilder().add("t").add("d1").build();
+        PartitionKey d2 = new PartitionKeyBuilder().add("t").add("d2").build();
+        PartitionKey d3 = new PartitionKeyBuilder().add("t").add("d3").build();
+
+        container.createItem(Map.of("id", "m", "tenant", "t", "device", "d1", "v", 1), d1,
+                new CosmosItemRequestOptions());
+        container.createItem(Map.of("id", "m", "tenant", "t", "device", "d2", "v", 2), d2,
+                new CosmosItemRequestOptions());
+
+        assertEquals(1, ((Number) container.readItem("m", d1, Map.class).getItem().get("v")).intValue());
+        assertEquals(2, ((Number) container.readItem("m", d2, Map.class).getItem().get("v")).intValue());
+        assertEquals(404, assertThrows(CosmosException.class,
+                () -> container.readItem("m", d3, Map.class)).getStatusCode());
+
+        CosmosBatch read = CosmosBatch.createCosmosBatch(d3);
+        read.readItemOperation("m");
+        assertEquals(404, container.executeCosmosBatch(read).getResults().get(0).getStatusCode());
+        CosmosBatch delete = CosmosBatch.createCosmosBatch(d3);
+        delete.deleteItemOperation("m");
+        assertEquals(404, container.executeCosmosBatch(delete).getResults().get(0).getStatusCode());
+
+        CosmosBatch replace = CosmosBatch.createCosmosBatch(d1);
+        replace.replaceItemOperation("m", Map.of("id", "m", "tenant", "t", "device", "d1", "v", 10));
+        assertEquals(200, container.executeCosmosBatch(replace).getResults().get(0).getStatusCode());
+        container.deleteItem("m", d1, new CosmosItemRequestOptions());
+        assertEquals(2, ((Number) container.readItem("m", d2, Map.class).getItem().get("v")).intValue());
+
+        db.delete();
+    }
+
+    @Test
+    @DisplayName("bulk: executeBulkOperations writes each item to its own partition, and a conflict fails alone")
+    void bulkOperations() {
+        String id = dbId();
+        client.createDatabase(id);
+        CosmosDatabase db = client.getDatabase(id);
+        PartitionKeyDefinition definition = new PartitionKeyDefinition();
+        definition.setKind(PartitionKind.MULTI_HASH);
+        definition.setVersion(PartitionKeyDefinitionVersion.V2);
+        definition.setPaths(List.of("/tenant", "/device"));
+        db.createContainer(new CosmosContainerProperties("tree", definition));
+        CosmosContainer container = db.getContainer("tree");
+        PartitionKey d1 = new PartitionKeyBuilder().add("t").add("d1").build();
+        PartitionKey d2 = new PartitionKeyBuilder().add("t").add("d2").build();
+
+        Map<String, Integer> first = bulkStatuses(container, List.of(
+                CosmosBulkOperations.getCreateItemOperation(
+                        Map.of("id", "m", "tenant", "t", "device", "d1", "v", 1), d1),
+                CosmosBulkOperations.getUpsertItemOperation(
+                        Map.of("id", "n", "tenant", "t", "device", "d2", "v", 2), d2)));
+        assertEquals(Map.of("m", 201, "n", 201), first);
+        assertEquals(1, ((Number) container.readItem("m", d1, Map.class).getItem().get("v")).intValue());
+        assertEquals(2, ((Number) container.readItem("n", d2, Map.class).getItem().get("v")).intValue());
+
+        Map<String, Integer> second = bulkStatuses(container, List.of(
+                CosmosBulkOperations.getCreateItemOperation(
+                        Map.of("id", "m", "tenant", "t", "device", "d1", "v", 9), d1),
+                CosmosBulkOperations.getCreateItemOperation(
+                        Map.of("id", "o", "tenant", "t", "device", "d2", "v", 3), d2)));
+        assertEquals(Map.of("m", 409, "o", 201), second);
+        assertEquals(1, ((Number) container.readItem("m", d1, Map.class).getItem().get("v")).intValue());
+        assertEquals(3, ((Number) container.readItem("o", d2, Map.class).getItem().get("v")).intValue());
+
+        db.delete();
+    }
+
+    /** The status of each operation of a bulk run, by the id of its item. */
+    private static Map<String, Integer> bulkStatuses(CosmosContainer container, List<CosmosItemOperation> operations) {
+        Map<String, Integer> statuses = new HashMap<>();
+        for (CosmosBulkOperationResponse<Object> response : container.executeBulkOperations(operations)) {
+            String itemId = String.valueOf(((Map<?, ?>) response.getOperation().getItem()).get("id"));
+            assertNull(response.getException(), "operation on " + itemId);
+            statuses.put(itemId, response.getResponse().getStatusCode());
+        }
+        return statuses;
+    }
+
+    @Test
+    @DisplayName("numeric partition key: 1 and 1.0 name one partition, \"1\" another")
+    void numericPartitionKey() {
+        String id = dbId();
+        client.createDatabase(id);
+        CosmosDatabase db = client.getDatabase(id);
+        db.createContainerIfNotExists("numbers", "/n");
+        CosmosContainer container = db.getContainer("numbers");
+
+        container.createItem(Map.of("id", "x", "n", 1), new PartitionKey(1), new CosmosItemRequestOptions());
+
+        assertEquals(200, container.readItem("x", new PartitionKey(1), Map.class).getStatusCode());
+        assertEquals(200, container.readItem("x", new PartitionKey(1.0), Map.class).getStatusCode());
+        assertEquals(404, assertThrows(CosmosException.class,
+                () -> container.readItem("x", new PartitionKey("1"), Map.class)).getStatusCode());
+        container.upsertItem(Map.of("id", "x", "n", 1.0, "v", 2), new PartitionKey(1.0),
+                new CosmosItemRequestOptions());
+        assertEquals(2, ((Number) container.readItem("x", new PartitionKey(1), Map.class).getItem().get("v"))
+                .intValue());
+        assertEquals(409, assertThrows(CosmosException.class, () -> container.createItem(Map.of("id", "x", "n", 1),
+                new PartitionKey(1), new CosmosItemRequestOptions())).getStatusCode());
 
         db.delete();
     }

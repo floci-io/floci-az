@@ -2,12 +2,12 @@ package io.floci.az.services.postgres;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.EphemeralPostgres;
 import io.floci.az.core.docker.PortAllocator;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -103,7 +103,7 @@ public class PostgresServerManager {
             .withLabels(ContainerStorageHelper.resourceIdentityLabels("postgres", entry.serverName(),
                 entry.subscriptionId(), entry.resourceGroupName(), entry.location()))
             .withPortBinding(PG_CONTAINER_PORT, requestedHostPort)   // 0 = OS picks (default-port unset or unavailable)
-            .withDockerNetwork(config.services().dockerNetwork())  // join the shared network when running in Docker
+            .withDockerNetwork(config.docker().network())  // join the shared network when running in Docker
             .withEnv("POSTGRES_USER", entry.administratorLogin())
             .withEnv("POSTGRES_PASSWORD", entry.administratorLoginPassword())
             .withEnv("POSTGRES_DB", "postgres")

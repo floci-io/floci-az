@@ -84,7 +84,14 @@ class BlobAccessTierTest {
         given().contentType("application/json").body("{\"properties\":{\"accessTier\":\"Cool\"}}").patch(accountPath)
                 .then().statusCode(200);
         given().delete(accountPath).then().statusCode(200);
-        given().head(BLOB_PATH, ACCOUNT, CONTAINER, BLOB).then().header("x-ms-access-tier", "Hot");
+        // Deleting the account takes its containers with it, so the default tier is read from a new blob.
+        given().head(BLOB_PATH, ACCOUNT, CONTAINER, BLOB).then().statusCode(404);
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        given().header("x-ms-blob-type", "BlockBlob").body("after delete")
+                .put(BLOB_PATH, ACCOUNT, CONTAINER, BLOB).then().statusCode(201);
+        given().head(BLOB_PATH, ACCOUNT, CONTAINER, BLOB).then().statusCode(200)
+                .header("x-ms-access-tier", "Hot")
+                .header("x-ms-access-tier-inferred", "true");
     }
 
     @Test

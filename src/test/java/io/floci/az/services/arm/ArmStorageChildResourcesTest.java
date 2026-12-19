@@ -360,6 +360,41 @@ class ArmStorageChildResourcesTest {
         given().when().delete(account + API).then().statusCode(200);
     }
 
+    /** Azure deletes all of an account's data with it (live probe 2026-12-13), and only that account's. */
+    @Test
+    void deletingAnAccountDeletesItsQueuesAndTablesButNotAnotherAccounts() {
+        String base = "/subscriptions/sub-children/resourceGroups/rg-children/providers/Microsoft.Storage/storageAccounts/";
+        for (String name : new String[] {"wipeacct", "wipeacct2"}) {
+            given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .when().put(base + name + API).then().statusCode(200);
+            given().when().put("/" + name + "-queue/jobs").then().statusCode(201);
+            given().contentType("application/xml").body("<QueueMessage><MessageText>m</MessageText></QueueMessage>")
+                .when().post("/" + name + "-queue/jobs/messages").then().statusCode(201);
+            given().contentType("application/json").body("{\"TableName\":\"rows\"}")
+                .when().post("/" + name + "-table/Tables").then().statusCode(201);
+            given().contentType("application/json").body("{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}")
+                .when().post("/" + name + "-table/rows").then().statusCode(201);
+        }
+
+        given().when().delete(base + "wipeacct" + API).then().statusCode(200);
+
+        given().when().get("/wipeacct-queue/jobs?comp=metadata").then().statusCode(404);
+        given().when().get("/wipeacct-table/rows(PartitionKey='p',RowKey='r')").then().statusCode(404);
+        given().when().get("/wipeacct-table/Tables").then().statusCode(200).body("value.size()", equalTo(0));
+        given().contentType("application/json").body("{\"TableName\":\"rows\"}")
+            .when().post("/wipeacct-table/Tables").then().statusCode(201);
+        given().when().get("/wipeacct-table/rows()").then().statusCode(200).body("value.size()", equalTo(0));
+        given().when().put("/wipeacct-queue/jobs").then().statusCode(201);
+        given().when().get("/wipeacct-queue/jobs/messages").then().statusCode(200)
+            .body(not(containsString("<MessageText>")));
+
+        given().when().get("/wipeacct2-queue/jobs/messages?peekonly=true").then().statusCode(200)
+            .body(containsString("<MessageText>m</MessageText>"));
+        given().when().get("/wipeacct2-table/rows(PartitionKey='p',RowKey='r')").then().statusCode(200);
+
+        given().when().delete(base + "wipeacct2" + API).then().statusCode(200);
+    }
+
     @Test
     void aQueueAnswersTheSpecsStatusesAndItsDeleteReachesTheDataPlane() {
         String queue = ACCOUNT + "/queueServices/default/queues/";
@@ -398,5 +433,42 @@ class ArmStorageChildResourcesTest {
         given().contentType("application/json").body("{}").when().put(queue + API).then().statusCode(200);
         given().when().get("/childacct-queue/withmessages/messages?peekonly=true").then().statusCode(200)
             .body(not(containsString("kept?")));
+    }
+
+    /**
+     * Azure deletes all of a deleted account's data, so an account delete takes every container and its blobs with
+     * it, a leased one too, with strict storage access off as well as on. A new account of the same name starts empty.
+     */
+    @Test
+    void deletingTheAccountDeletesItsContainersAndTheirBlobs() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/wipedacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().header("x-ms-blob-public-access", "blob")
+            .when().put("/wipedacct/public?restype=container").then().statusCode(201);
+        given().header("x-ms-blob-type", "BlockBlob").body("kept?")
+            .when().put("/wipedacct/public/old.txt").then().statusCode(201);
+        given().when().put("/wipedacct/leased?restype=container").then().statusCode(201);
+        given().header("x-ms-lease-action", "acquire").header("x-ms-lease-duration", "-1")
+            .when().put("/wipedacct/leased?restype=container&comp=lease").then().statusCode(201);
+
+        given().when().delete(account + API).then().statusCode(200);
+
+        given().when().get("/wipedacct/public?restype=container").then().statusCode(404)
+            .header("x-ms-error-code", "ContainerNotFound");
+        given().when().get("/wipedacct/leased?restype=container").then().statusCode(404)
+            .header("x-ms-error-code", "ContainerNotFound");
+
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().when().get(account + "/blobServices/default/containers" + API).then().statusCode(200)
+            .body("value.size()", equalTo(0));
+        given().when().put("/wipedacct/public?restype=container").then().statusCode(201);
+        given().when().get("/wipedacct/public/old.txt").then().statusCode(404);
+        given().when().get("/wipedacct/public?restype=container").then().statusCode(200)
+            .header("x-ms-blob-public-access", nullValue());
+
+        given().when().delete(account + API).then().statusCode(200);
     }
 }

@@ -2,11 +2,11 @@ package io.floci.az.services.mysql;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -81,7 +81,7 @@ public class MySqlServerManager {
             .withLabels(ContainerStorageHelper.resourceIdentityLabels("mysql", entry.serverName(),
                 entry.subscriptionId(), entry.resourceGroupName(), entry.location()))
             .withPortBinding(MYSQL_CONTAINER_PORT, requestedHostPort)   // 0 = OS picks (default-port unset or unavailable)
-            .withDockerNetwork(config.services().dockerNetwork())
+            .withDockerNetwork(config.docker().network())
             .withEnv("MYSQL_ROOT_PASSWORD", entry.administratorLoginPassword())
             .withEnv("MYSQL_USER", entry.administratorLogin())
             .withEnv("MYSQL_PASSWORD", entry.administratorLoginPassword())

@@ -19,8 +19,8 @@ Compatible with the `azure-cosmos` SDK (Java, Python, JavaScript, .NET).
   - `SELECT VALUE COUNT(1)` aggregation
   - Named parameters (`@param`), including array values in `ARRAY_CONTAINS(@values, c.field)`;
     both membership arguments may be expressions, and `NOT ARRAY_CONTAINS(...)` excludes matches
-- **System properties**: `_rid`, `_self`, `_etag`, `_ts`, `_attachments` auto-generated on every write
-- **Partition keys**: resolved from `x-ms-documentdb-partitionkey` header or extracted from document body using the container's configured path
+- **System properties**: `_rid`, `_self`, `_etag`, `_ts`, `_attachments` set on every write; a write that replaces an item (replace, upsert, patch) keeps its `_rid`
+- **Partition keys**: an item is identified by its id and its whole partition key (every path of a hierarchical key), read from the document at the container's configured paths; the `x-ms-documentdb-partitionkey` header must agree with it
 
 Queries with `x-ms-documentdb-partitionkey` (including .NET `QueryRequestOptions.PartitionKey`)
 are scoped to the configured logical partition before SQL filtering, aggregation, ordering and
@@ -215,6 +215,30 @@ so code that would break in production fails locally too.
 | `PUT` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Replace a document |
 | `DELETE` | `/dbs/{dbId}/colls/{collId}/docs/{docId}` | Delete a document |
 
+#### Items and partition keys
+
+An item is its id and its whole partition key, as in Azure
+([Hierarchical partition keys](https://learn.microsoft.com/en-us/azure/cosmos-db/hierarchical-partition-keys)):
+the same id under `["t","d1"]` and `["t","d2"]` is two items, and a read, replace, delete or patch sent with one
+partition key never reaches the item of the other. Partition key values keep their JSON type, with numbers compared
+by value: `"1"` and `1` are different partitions, `1` and `1.0` the same one, and the empty string, `null` and
+undefined (`{}`, or a document without the path) are three different partitions. A partition key value must be a
+string, number, boolean or `null`; an object or array at a partition key path is refused with `400`.
+
+A transactional batch works in the one logical partition its `x-ms-documentdb-partitionkey` header names, and is
+refused with `400` without that header (the SDKs always send it), unless the container's definition names no
+partition key path. A bulk request (`executeBulkOperations` in Java, `AllowBulkExecution` in .NET) is not atomic
+(`x-ms-cosmos-batch-atomic: false`) and sends no header: each operation runs on its own, in the partition its
+`partitionKey` names, and one that fails does not undo the others. An operation that names no partition answers
+`400`. Without `x-ms-cosmos-batch-continue-on-error: true`, the operations after a failed one answer `424`.
+
+Items that older floci-az versions stored under the `persistent`, `hybrid` or `wal` storage modes were kept under a
+key made of the first partition key value alone, or of an empty value when a transactional batch sent no partition
+key header. floci-az moves them to their keys once, when it loads the stored data at startup, one container at a
+time, with their change feed positions. Where the old keys held one item twice (stored with `1` and with `1.0`), the
+copy written last is kept. An item whose partition key path holds an object or array stays under its old key. Items
+the old keys had already overwritten cannot be brought back.
+
 #### Request bodies that do not parse
 
 Create, upsert, replace and patch refuse a body that is not one JSON value of the expected shape (malformed or empty,
@@ -406,7 +430,8 @@ Full [Azure Cosmos DB SQL grammar](https://learn.microsoft.com/en-us/azure/cosmo
 
 ## Upsert
 
-Set `x-ms-documentdb-is-upsert: True` on `POST /docs` to create or silently overwrite:
+Set `x-ms-documentdb-is-upsert: True` on `POST /docs` to create or silently overwrite. It answers `201` when it
+creates the item and `200` when it replaces one, which keeps its `_rid`, as a replace does:
 
 ```bash
 curl -X POST .../docs \

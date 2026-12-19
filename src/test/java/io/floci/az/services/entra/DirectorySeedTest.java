@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,7 +32,7 @@ class DirectorySeedTest {
         assertFalse(user.props().path("accountEnabled").asBoolean());
         assertTrue(user.props().path("passwordProfile").path("forceChangePasswordNextSignIn").asBoolean());
         assertFalse(user.props().path("passwordProfile").has("password"));
-        SecretHasher.SecretHash hash = JacksonConfig.jsonMapper().treeToValue(user.props().path("passwordProfile")
+        SecretHasher.SecretHash hash = CoreJackson.jsonMapper().treeToValue(user.props().path("passwordProfile")
                 .path("secretHash"), SecretHasher.SecretHash.class);
         assertTrue(SecretHasher.matches(hash, "local-user-test-password"));
         store.seed();

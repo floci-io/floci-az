@@ -1,7 +1,8 @@
 package io.floci.az.services.iothub.routing;
 
-import io.floci.az.services.iothub.mqtt.IotHubRef;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubModels;
+import io.floci.az.services.iothub.IotHubRef;
+import io.floci.az.services.iothub.IotHubTelemetry;
 import io.floci.az.services.iothub.routing.IotHubRouter.StoredRouting;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -70,7 +71,7 @@ class IotHubRouterTest {
     }
 
     private final List<String> delivered = new ArrayList<>();
-    private final Recording events = new Recording(RoutingRules.EVENTS_ENDPOINT, delivered);
+    private final Recording events = new Recording(IotHubModels.EVENTS_ENDPOINT, delivered);
     private final Recording cosmos = new Recording("cosmosDBSqlContainers", delivered);
     private final Map<IotHubRef, StoredRouting> hubs = new HashMap<>();
     private final IotHubRouter router = new IotHubRouter(ref -> Optional.ofNullable(hubs.get(ref)),
@@ -231,7 +232,7 @@ class IotHubRouterTest {
     void aResetWaitsForTheDeliveryUnderWay() throws Exception {
         CountDownLatch delivering = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        Recording slow = new Recording(RoutingRules.EVENTS_ENDPOINT, delivered) {
+        Recording slow = new Recording(IotHubModels.EVENTS_ENDPOINT, delivered) {
             @Override
             public void deliver(String endpointType, Map<String, Object> endpoint, IotHubTelemetry telemetry,
                                 RoutingMessage message) {
@@ -306,6 +307,23 @@ class IotHubRouterTest {
         router.accept(new IotHubTelemetry(again, "d3", null, new byte[0], Map.of(), Map.of(), Instant.now(), "m-d3"));
         assertEquals(1, router.compiledHubs(), "a hub created again under the name replaces the old entry");
         assertEquals(List.of("cosmosDBSqlContainers:store:d1", "events:events:d2", "events:events:d3"), delivered);
+    }
+
+    @Test
+    void aHubCreatedAgainKeepsItsRoutesWhateverItsIncarnationNumber() throws Exception {
+        // Incarnations are random: the old hub's may be the larger number. Its routes are compiled last, as by a
+        // message read just before the delete; the new hub's routes still stay after its first message.
+        IotHubRef older = new IotHubRef(HUB.cloud(), HUB.name(), 1000);
+        IotHubRef newer = new IotHubRef(HUB.cloud(), HUB.name(), 5);
+        hubs.put(older, new StoredRouting(1, Map.of("fallbackRoute", fallback(true))));
+        router.accept(new IotHubTelemetry(older, "d0", null, new byte[0], Map.of(), Map.of(), Instant.now(), "m-d0"));
+        hubs.put(newer, new StoredRouting(1, Map.of("fallbackRoute", fallback(true))));
+        for (int i = 1; i <= 3; i++) {
+            router.accept(new IotHubTelemetry(newer, "d" + i, null, new byte[0], Map.of(), Map.of(), Instant.now(),
+                    "m-d" + i));
+        }
+        assertEquals(List.of("forget:" + HUB.name()), cosmos.forgotten,
+                "the new hub's routes are compiled once, not for every message");
     }
 
     @Test

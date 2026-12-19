@@ -226,8 +226,7 @@ public class SharedKeyAuthVerifier implements AuthVerifier {
 
     /** The request's service version; a request without one is read as the current version. */
     private static String version(AzureRequest request) {
-        String version = request.headers().getHeaderString("x-ms-version");
-        return version == null ? "9999-12-31" : version;
+        return StorageServiceVersion.of(request);
     }
 
     private static String header(AzureRequest request, String name) {

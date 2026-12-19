@@ -1208,6 +1208,139 @@ class AksHandlerTest {
     }
 
     @Test
+    @DisplayName("An AKS Automatic cluster keeps disableLocalAccounts, aadProfile and nodeProvisioningProfile")
+    void localAccountsAadAndNodeProvisioningRoundTrips() {
+        putCluster("automatic", """
+                {"location": "eastus", "sku": {"name": "Automatic", "tier": "Standard"},
+                 "properties": {"dnsPrefix": "automatic", "nodeProvisioningProfile": {"mode": "Auto"},
+                  "disableLocalAccounts": true, "aadProfile": {"managed": true, "enableAzureRBAC": true}}}
+                """)
+            .then().statusCode(201)
+            .body("properties.disableLocalAccounts", equalTo(true))
+            .body("properties.aadProfile.managed", equalTo(true))
+            .body("properties.aadProfile.enableAzureRBAC", equalTo(true))
+            .body("properties.aadProfile.tenantID", matchesPattern(GUID))
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Auto"))
+            .body("properties.nodeProvisioningProfile.defaultNodePools", equalTo("Auto"));
+
+        // Left out, or sent as null, keeps the stored values.
+        for (String props : List.of("{\"dnsPrefix\": \"automatic\"}", "{\"dnsPrefix\": \"automatic\", "
+                + "\"disableLocalAccounts\": null, \"aadProfile\": null, \"nodeProvisioningProfile\": null}")) {
+            putCluster("automatic", "{\"location\": \"eastus\", \"properties\": " + props + "}")
+                .then().statusCode(200)
+                .body("properties.disableLocalAccounts", equalTo(true))
+                .body("properties.aadProfile.enableAzureRBAC", equalTo(true))
+                .body("properties.nodeProvisioningProfile.mode", equalTo("Auto"));
+        }
+
+        given().when().get(BASE + "/managedClusters/automatic?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.disableLocalAccounts", equalTo(true))
+            .body("properties.aadProfile.managed", equalTo(true))
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Auto"));
+    }
+
+    @Test
+    @DisplayName("A cluster created without a node provisioning profile reports Manual, and no aadProfile")
+    void nodeProvisioningDefaultsToManual() {
+        putCluster("manual", """
+                {"location": "eastus", "properties": {"dnsPrefix": "manual"}}
+                """)
+            .then().statusCode(201)
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Manual"))
+            .body("properties.nodeProvisioningProfile.defaultNodePools", equalTo("Auto"))
+            .body("properties", not(hasKey("disableLocalAccounts")))
+            .body("properties", not(hasKey("aadProfile")));
+
+        // A profile that names one member keeps the other.
+        putCluster("manual", """
+                {"location": "eastus", "properties": {"dnsPrefix": "manual",
+                 "nodeProvisioningProfile": {"defaultNodePools": "None"}}}
+                """)
+            .then().statusCode(200)
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Manual"))
+            .body("properties.nodeProvisioningProfile.defaultNodePools", equalTo("None"));
+    }
+
+    @Test
+    @DisplayName("The aadProfile keeps the tenant and admin groups it is sent, and never returns the legacy secret")
+    void aadProfileKeepsSentTenantAndGroups() {
+        String tenant = "00000000-0000-0000-0000-000000000003";
+        putCluster("aad", "{\"location\": \"eastus\", \"properties\": {\"dnsPrefix\": \"aad\", \"aadProfile\": "
+                + "{\"managed\": true, \"tenantID\": \"" + tenant + "\", \"serverAppSecret\": \"s3cret\", "
+                + "\"adminGroupObjectIDs\": [\"00000000-0000-0000-0000-000000000001\"]}}}")
+            .then().statusCode(201)
+            .body("properties.aadProfile.tenantID", equalTo(tenant))
+            .body("properties.aadProfile.adminGroupObjectIDs", contains("00000000-0000-0000-0000-000000000001"))
+            .body("properties.aadProfile", not(hasKey("serverAppSecret")));
+
+        putCluster("aad", """
+                {"location": "eastus", "properties": {"dnsPrefix": "aad", "aadProfile": {"enableAzureRBAC": true}}}
+                """)
+            .then().statusCode(200)
+            .body("properties.aadProfile.managed", equalTo(true))
+            .body("properties.aadProfile.enableAzureRBAC", equalTo(true))
+            .body("properties.aadProfile.tenantID", equalTo(tenant));
+    }
+
+    @Test
+    @DisplayName("A null member of aadProfile or nodeProvisioningProfile removes that member and keeps the others")
+    void nullProfileMemberRemovesIt() {
+        putCluster("null-members", """
+                {"location": "eastus", "properties": {"dnsPrefix": "null-members",
+                 "aadProfile": {"managed": true, "enableAzureRBAC": true,
+                  "adminGroupObjectIDs": ["00000000-0000-0000-0000-000000000001"]},
+                 "nodeProvisioningProfile": {"mode": "Auto", "defaultNodePools": "None"}}}
+                """)
+            .then().statusCode(201);
+
+        // A removed node provisioning member falls back to Azure's default.
+        putCluster("null-members", """
+                {"location": "eastus", "properties": {"dnsPrefix": "null-members",
+                 "aadProfile": {"enableAzureRBAC": null, "adminGroupObjectIDs": null},
+                 "nodeProvisioningProfile": {"mode": null, "defaultNodePools": null}}}
+                """)
+            .then().statusCode(200);
+
+        given().when().get(BASE + "/managedClusters/null-members?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.aadProfile.managed", equalTo(true))
+            .body("properties.aadProfile.tenantID", matchesPattern(GUID))
+            .body("properties.aadProfile", not(hasKey("enableAzureRBAC")))
+            .body("properties.aadProfile", not(hasKey("adminGroupObjectIDs")))
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Manual"))
+            .body("properties.nodeProvisioningProfile.defaultNodePools", equalTo("Auto"));
+    }
+
+    @Test
+    @DisplayName("A malformed local accounts flag or profile is refused and the stored values are kept")
+    void malformedLocalAccountsAadOrNodeProvisioningIsRejected() {
+        putCluster("bad-aad", """
+                {"location": "eastus", "properties": {"dnsPrefix": "bad", "disableLocalAccounts": true,
+                 "aadProfile": {"managed": true}, "nodeProvisioningProfile": {"mode": "Auto"}}}
+                """)
+            .then().statusCode(201);
+
+        for (String props : List.of("\"disableLocalAccounts\": \"true\"", "\"disableLocalAccounts\": 1",
+                "\"aadProfile\": true", "\"aadProfile\": {\"managed\": \"yes\"}",
+                "\"aadProfile\": {\"enableAzureRBAC\": 1}", "\"aadProfile\": {\"tenantID\": \"\"}",
+                "\"aadProfile\": {\"adminGroupObjectIDs\": \"group\"}",
+                "\"aadProfile\": {\"adminGroupObjectIDs\": [1]}",
+                "\"nodeProvisioningProfile\": \"Auto\"", "\"nodeProvisioningProfile\": {\"mode\": 1}",
+                "\"nodeProvisioningProfile\": {\"defaultNodePools\": \" \"}")) {
+            putCluster("bad-aad", "{\"location\": \"eastus\", \"properties\": {\"dnsPrefix\": \"bad\", " + props + "}}")
+                .then().statusCode(400)
+                .body("error.code", equalTo("InvalidRequest"));
+        }
+
+        given().when().get(BASE + "/managedClusters/bad-aad?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.disableLocalAccounts", equalTo(true))
+            .body("properties.aadProfile.managed", equalTo(true))
+            .body("properties.nodeProvisioningProfile.mode", equalTo("Auto"));
+    }
+
+    @Test
     @DisplayName("LIST agentPools returns value array")
     void listAgentPools() {
         given()

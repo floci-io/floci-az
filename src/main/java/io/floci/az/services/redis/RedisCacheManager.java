@@ -8,13 +8,13 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.core.tls.SidecarCertificates;
 import io.floci.az.services.redis.RedisModels.RedisCache;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -123,7 +123,7 @@ public class RedisCacheManager {
             specBuilder.withPortBinding(REDIS_TLS_PORT, tlsHostPort);
         }
         ContainerSpec spec = specBuilder
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .build();
 

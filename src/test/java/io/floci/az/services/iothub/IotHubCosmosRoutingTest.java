@@ -1,6 +1,5 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.floci.az.services.iothub.routing.IotHubRouter.StoredRouting;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -98,7 +97,8 @@ class IotHubCosmosRoutingTest {
     void theRouterReadsTheHubAgainAfterEveryWrite() {
         IotHubRef hub = arm.findByHost(host(HUB)).orElseThrow();
         StoredRouting read = arm.routing(hub).orElseThrow();
-        assertSame(read, arm.routing(hub).orElseThrow(), "read once until the hub is written");
+        // The hub is cached, so a read before the next write hands back the routing it decoded.
+        assertSame(read.routing(), arm.routing(hub).orElseThrow().routing(), "read once until the hub is written");
 
         given().contentType("application/json").body("{\"tags\": {\"env\": \"test\"}}")
                 .when().patch(hubPath(HUB) + API).then().statusCode(200);
@@ -119,7 +119,7 @@ class IotHubCosmosRoutingTest {
     /** The routing as read after {@code write}: a new read, not the one cached before it. */
     private StoredRouting readAgain(IotHubRef hub, StoredRouting before, String write) {
         StoredRouting after = arm.routing(hub).orElseThrow();
-        assertNotSame(before, after, "the hub is read again after " + write);
+        assertNotSame(before.routing(), after.routing(), "the hub is read again after " + write);
         return after;
     }
 

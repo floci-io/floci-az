@@ -1,8 +1,8 @@
 package io.floci.az.core.directory;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;

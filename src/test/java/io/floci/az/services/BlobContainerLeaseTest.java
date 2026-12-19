@@ -1,11 +1,14 @@
 package io.floci.az.services;
 
+import io.floci.az.testing.StorageSigning;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -113,8 +116,8 @@ class BlobContainerLeaseTest {
     @Test
     void leaseErrorsNameTheContainer() {
         lease(CONTAINER, "renew", "x-ms-lease-id", otherId()).then().statusCode(409)
-                .header("x-ms-error-code", "LeaseNotPresentWithLeaseOperation")
-                .body(containsString("There is currently no lease on the container."));
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation")
+                .body(containsString("did not match the lease ID for the container."));
         lease(CONTAINER, "break").then().statusCode(409)
                 .body(containsString("There is currently no lease on the container."));
 
@@ -209,12 +212,47 @@ class BlobContainerLeaseTest {
         acquire(CONTAINER, "-1");
     }
 
+    /**
+     * A container {@code comp} the Blob service does not have is {@code 400 InvalidQueryParameterValue}, for a key and
+     * an account SAS alike; one it has that floci-az does not implement stays {@code 501} (live probe 2026-12-13).
+     */
+    @Test
+    void anUnknownContainerCompIsAnInvalidQueryParameter() {
+        given().get(BASE + "?restype=container&comp=foo").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .body(containsString("<QueryParameterName>comp</QueryParameterName>"))
+                .body(containsString("<QueryParameterValue>foo</QueryParameterValue>"));
+        given().queryParams(StorageSigning.accountSas("b", "sco", "rwdl").query())
+                .get(BASE + "?restype=container&comp=foo").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue");
+        given().put(BASE + "?restype=container&comp=undelete").then().statusCode(501);
+    }
+
+    /**
+     * With no lease held, after a release or never taken, a renew and a release of a container are mismatches (live
+     * probe 2026-12-13).
+     */
+    @Test
+    void renewingAReleasedLeaseIsALeaseIdMismatch() {
+        lease(CONTAINER, "release", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999").then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        String id = acquire(CONTAINER, "-1");
+        lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(200);
+        lease(CONTAINER, "renew", "x-ms-lease-id", id).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+        lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(409)
+                .header("x-ms-error-code", "LeaseIdMismatchWithLeaseOperation");
+    }
+
+    /** Live probe 2026-12-13: another ID gets LeaseAlreadyPresent; only the breaking lease's own ID learns it breaks. */
     @Test
     void acquireDuringABreakIsAConflict() {
-        acquire(CONTAINER, "60");
+        String id = acquire(CONTAINER, "60");
         lease(CONTAINER, "break", "x-ms-lease-break-period", "30").then().statusCode(202);
 
         lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1").then().statusCode(409)
+                .header("x-ms-error-code", "LeaseAlreadyPresent");
+        lease(CONTAINER, "acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", id).then().statusCode(409)
                 .header("x-ms-error-code", "LeaseIsBreakingAndCannotBeAcquired");
         given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "breaking");
     }
@@ -415,6 +453,129 @@ class BlobContainerLeaseTest {
         given().delete(BASE + "/file").then().statusCode(202);
 
         lease(CONTAINER, "release", "x-ms-lease-id", id).then().statusCode(200);
+    }
+
+    /** Learn's Lease Container page: an account SAS for the Blob service at container level with Write leases one. */
+    @Test
+    void anAccountSasWithWriteAcquiresTheContainerLease() {
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "w").query();
+
+        sasLease(sas, "acquire", "x-ms-lease-duration", "-1").then().statusCode(201)
+                .header("x-ms-lease-id", not(emptyOrNullString()));
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "leased");
+    }
+
+    @Test
+    void anAccountSasWithoutWriteCannotAcquireTheContainerLease() {
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "rdl").query();
+
+        sasLease(sas, "acquire", "x-ms-lease-duration", "-1").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "available");
+    }
+
+    @Test
+    void anAccountSasWithoutTheContainerResourceTypeCannotLeaseTheContainer() {
+        Map<String, String> sas = StorageSigning.accountSas("b", "o", "w").query();
+
+        sasLease(sas, "acquire", "x-ms-lease-duration", "-1").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationResourceTypeMismatch");
+    }
+
+    /** Learn's Lease Container page takes no service or user delegation SAS, whatever it grants; Azurite agrees. */
+    @Test
+    void aServiceSasCannotLeaseTheContainer() {
+        Map<String, String> sas = containerSas("racwdl");
+
+        sasLease(sas, "acquire", "x-ms-lease-duration", "-1").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationFailure");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "available");
+    }
+
+    /** From version 2017-07-29 an account SAS with Delete breaks a lease too (Create an account SAS, footnote 1). */
+    @Test
+    void anAccountSasWithDeleteBreaksTheContainerLease() {
+        acquire(CONTAINER, "-1");
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").version("2017-07-29").query();
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0").then().statusCode(202);
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "broken");
+    }
+
+    @Test
+    void anAccountSasWithDeleteBeforeVersion20170729CannotBreakTheContainerLease() {
+        acquire(CONTAINER, "-1");
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").version("2016-05-31").query();
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "leased");
+    }
+
+    /**
+     * The request's {@code x-ms-version}, not the SAS's {@code sv}, decides whether Delete breaks a lease: a live probe
+     * against Azure on 2026-12-13 broke the lease with an {@code sv=2017-04-17} SAS at {@code x-ms-version 2025-11-05}.
+     */
+    @Test
+    void anOldAccountSasWithDeleteBreaksTheContainerLeaseOnARequestOfANewerVersion() {
+        acquire(CONTAINER, "-1");
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").version("2017-04-17").query();
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0", "x-ms-version", "2025-11-05").then().statusCode(202);
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "broken");
+    }
+
+    /** Probed on 2026-12-13: an {@code sv=2022-11-02} SAS with Delete was refused at x-ms-version 2017-04-17. */
+    @Test
+    void aNewAccountSasWithDeleteCannotBreakTheContainerLeaseOnARequestOfAnOlderVersion() {
+        acquire(CONTAINER, "-1");
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").version("2022-11-02").query();
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0", "x-ms-version", "2017-04-17").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        given().get(PROPS).then().statusCode(200).header("x-ms-lease-state", "leased");
+
+        sasLease(sas, "break", "x-ms-lease-break-period", "0", "x-ms-version", "2017-07-29").then().statusCode(202);
+    }
+
+    @Test
+    void anAccountSasWithDeleteCannotAcquireTheContainerLease() {
+        Map<String, String> sas = StorageSigning.accountSas("b", "c", "d").query();
+
+        sasLease(sas, "acquire", "x-ms-lease-duration", "-1").then().statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+    }
+
+    private static Response sasLease(Map<String, String> sas, String action, String... headers) {
+        RequestSpecification spec = given().queryParams(sas).header("x-ms-lease-action", action);
+        for (int i = 0; i < headers.length; i += 2) {
+            spec = spec.header(headers[i], headers[i + 1]);
+        }
+        return spec.put(BASE + "?restype=container&comp=lease");
+    }
+
+    /** A container service SAS for {@link #CONTAINER}, signed the way the SDKs sign one. */
+    private static Map<String, String> containerSas(String permissions) {
+        String version = "2020-12-06";
+        String expiry = StorageSigning.inSeconds(3600);
+        String fields = String.join("\n",
+                permissions,
+                "",                                  // signed start time
+                expiry,
+                "/blob/" + StorageSigning.ACCOUNT + "/" + CONTAINER,
+                "", "", "",                          // identifier, IP range, protocol
+                version,
+                "c",                                 // signed resource: the container
+                "",                                  // snapshot time
+                "",                                  // encryption scope
+                "", "", "", "", "");                 // cache-control, disposition, encoding, language, content type
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("sv", version);
+        query.put("sr", "c");
+        query.put("sp", permissions);
+        query.put("se", expiry);
+        query.put("sig", StorageSigning.hmac(StorageSigning.DEV_KEY, fields));
+        return query;
     }
 
     /** A List Containers pattern in which {@code name}'s properties contain {@code fragment}. */

@@ -3,13 +3,13 @@ package io.floci.az.services.cosmos;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmPaths;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -72,7 +72,7 @@ import java.util.stream.Collectors;
 public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOG = Logger.getLogger(CosmosHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** The storage backend of the data plane. */
     private static final String STORE = "cosmos";
@@ -81,6 +81,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private static final String K_DB   = "|db|";
     private static final String K_COLL = "|coll|";
     private static final String K_DOC  = "|doc|";
+    /** The partition segment of every item in a container with no partition key path. */
+    private static final String NO_PARTITION_SEGMENT = "_";
     private static final String K_SCRIPT = "|script|";
     /** A container's change feed position: the LSN of its last item write. */
     private static final String K_LSN = "|lsn|";
@@ -123,6 +125,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         this.config = config;
         this.store = factory.create(STORE);
         this.arm = arm;
+        factory.afterLoad(this::rekeyLegacyDocuments);
     }
 
     CosmosHandler(StorageFactory factory, EmulatorConfig config) {
@@ -846,10 +849,10 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         } catch (IllegalArgumentException e) {
             throw new Refusal(400, "BadRequest", e.getMessage());
         }
-        String key = documentKey(account, dbId, collId, container, body, partitionKeyHeader);
-        boolean created = liveDoc(store.get(key), container.get("defaultTtl")).isEmpty();
-        writeDocument(account, dbId, collId, key, body, created);
-        return new DocumentWrite(body, created);
+        String key = documentKey(account, dbId, collId, container, body);
+        Optional<StoredObject> existing = liveDoc(store.get(key), container.get("defaultTtl"));
+        writeDocument(account, dbId, collId, key, body, existing);
+        return new DocumentWrite(body, existing.isEmpty());
     }
 
     /**
@@ -974,29 +977,167 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The storage key of {@code document} in its container: its partition, from {@code partitionKeyHeader} when the
-     * request sent one and from the container's first partition key path otherwise, and its {@code id}.
+     * The storage key of {@code document} in its container: its whole partition key, read from the document at each
+     * of the container's paths ({@link #documentPartition}), and its {@code id}. A request's partition key header
+     * must already match the document ({@link #partitionKeyFailure}), so it names the same key.
+     *
+     * @throws Refusal 400 when a partition key path holds an object or an array
      */
     private String documentKey(String account, String dbId, String collId, Map<String, Object> container,
-                               Map<String, Object> document, String partitionKeyHeader) {
-        String partition = resolvePartitionKey(document, container, partitionKeyHeader);
-        return docKey(account, dbId, collId, encodeKey(partition), String.valueOf(document.get("id")));
+                               Map<String, Object> document) {
+        return docKey(account, dbId, collId, partitionSegment(documentPartition(document, container), container),
+                String.valueOf(document.get("id")));
     }
 
     /**
-     * Writes {@code document} as a new item at {@code key}, or over the live item there, with fresh system
-     * properties. {@code created} says which, for the change feed.
+     * The partition key header that names {@code document}'s partition, or {@code null} when the container declares
+     * no partition key path.
+     *
+     * @throws Refusal 400 when a partition key path holds an object or an array
+     */
+    private static String documentPartition(Map<String, Object> document, Map<String, Object> container) {
+        try {
+            return CosmosQueryPartition.headerFor(document, container);
+        } catch (IllegalArgumentException e) {
+            throw new Refusal(400, "BadRequest", e.getMessage());
+        }
+    }
+
+    /**
+     * The partition segment of the storage keys of the partition {@code header} names
+     * ({@link CosmosQueryPartition#storageSegment}). A container with no partition key path keeps all its items under
+     * {@code "_"}, as it always has.
+     *
+     * @throws Refusal 400 when {@code header} is not a valid partition key for the container
+     */
+    private static String partitionSegment(String header, Map<String, Object> container) {
+        if (!hasPartitionKeyPaths(container)) {
+            return NO_PARTITION_SEGMENT;
+        }
+        try {
+            return CosmosQueryPartition.storageSegment(header, container);
+        } catch (IllegalArgumentException e) {
+            throw new Refusal(400, "BadRequest", e.getMessage());
+        }
+    }
+
+    private static boolean hasPartitionKeyPaths(Map<String, Object> container) {
+        return container.get("partitionKey") instanceof Map<?, ?> definition
+                && definition.get("paths") instanceof List<?> paths && !paths.isEmpty();
+    }
+
+    /**
+     * Moves each item stored before floci-az kept the whole partition key to its key ({@link #documentKey}), once, as
+     * the store loads ({@link StorageFactory#afterLoad}). Old keys held the partition key's first value alone, as a
+     * string, and every item of a transactional batch sent without a partition key header under {@code "_"}; new
+     * partition segments start with {@code '~'}, which base64url never holds, so an item still to move is one of a
+     * container with partition key paths whose segment does not. Each container's items move in one batch, with
+     * their change feed positions; where two old items are one item now (an id stored as both {@code 1} and
+     * {@code 1.0}), the later write is kept. An item whose partition key path holds an object or an array, which no
+     * key can hold, stays where it is. Running again finds nothing to move.
+     */
+    synchronized void rekeyLegacyDocuments() {
+        Map<String, StoredObject> containers = new LinkedHashMap<>();
+        for (StoredObject container : store.scan(CosmosHandler::isContainerKey)) {
+            String account = container.key().substring(0, container.key().indexOf(K_COLL));
+            String names = container.key().substring(account.length() + K_COLL.length());
+            int bar = names.indexOf('|');
+            if (bar > 0) {
+                containers.put(account + K_DOC + names.substring(0, bar) + "|" + names.substring(bar + 1) + "|",
+                        container);
+            }
+        }
+        containers.forEach((prefix, container) -> {
+            // A container whose id extends this one's past a '|' (c and c|child) shares its key prefix: its items
+            // are not this container's.
+            List<String> nested = containers.keySet().stream()
+                    .filter(other -> !other.equals(prefix) && other.startsWith(prefix)).toList();
+            rekeyLegacyDocuments(prefix, nested, parseData(container));
+        });
+    }
+
+    private static boolean isContainerKey(String key) {
+        int bar = key.indexOf('|');
+        return bar > 0 && key.startsWith(K_COLL, bar);
+    }
+
+    /**
+     * Moves the items of the container whose item keys start with {@code prefix}, leaving those under the
+     * {@code nested} prefixes of other containers alone.
+     */
+    private void rekeyLegacyDocuments(String prefix, List<String> nested, Map<String, Object> container) {
+        if (!hasPartitionKeyPaths(container)) {
+            return;
+        }
+        Map<String, StoredObject> puts = new LinkedHashMap<>();
+        Set<String> deletes = new LinkedHashSet<>();
+        for (StoredObject object : store.scan(key -> key.startsWith(prefix)
+                && !key.startsWith(CosmosQueryPartition.SEGMENT_MARKER, prefix.length())
+                && nested.stream().noneMatch(key::startsWith))) {
+            String id = object.key().substring(object.key().indexOf('|', prefix.length()) + 1);
+            String segment;
+            try {
+                segment = CosmosQueryPartition.storageSegment(
+                        CosmosQueryPartition.headerFor(parseData(object), container), container);
+            } catch (IllegalArgumentException e) {
+                LOG.warnv("Left Cosmos DB item {0} under its old storage key: {1}", object.key(), e.getMessage());
+                continue;
+            }
+            String key = prefix + segment + "|" + id;
+            StoredObject moved = new StoredObject(key, object.data(), object.metadata(), object.lastModified(),
+                    object.etag());
+            StoredObject held = puts.containsKey(key) ? puts.get(key) : store.get(key).orElse(null);
+            if (held == null || isLaterWrite(moved, held)) {
+                puts.put(key, moved);
+            }
+            deletes.add(object.key());
+        }
+        if (!deletes.isEmpty()) {
+            store.apply(StorageBatch.of(puts, deletes));
+            LOG.infov("Moved {0} Cosmos DB items under {1} to storage keys that hold their whole partition key",
+                    deletes.size(), prefix);
+        }
+    }
+
+    /**
+     * Whether {@code copy} of an item was written after {@code held}: it has the later change feed position, or, for
+     * items stored before positions existed (which have none), the same position and the later {@code _ts}, then
+     * the later stored time ({@code _ts} counts whole seconds).
+     */
+    private boolean isLaterWrite(StoredObject copy, StoredObject held) {
+        return Comparator.comparingLong(CosmosHandler::storedLsn)
+                .thenComparingLong(object -> parseData(object).get("_ts") instanceof Number ts ? ts.longValue() : 0L)
+                .thenComparing(StoredObject::lastModified, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .compare(copy, held) > 0;
+    }
+
+    /** The change feed position in an item's metadata, or -1 for an item stored before positions existed. */
+    private static long storedLsn(StoredObject object) {
+        String lsn = object.metadata() == null ? null : object.metadata().get(CosmosChangeFeed.META_LSN);
+        return lsn == null ? -1L : parseLong(lsn);
+    }
+
+    /**
+     * Writes {@code document} as a new item at {@code key}, or over {@code existing}, the live item there, with
+     * fresh system properties; an item written over keeps its {@code _rid}, as a replace does.
      *
      * @return the item's new ETag
      * @throws Refusal 413 when the item is over {@link #MAX_ITEM_BYTES}
      */
     private String writeDocument(String account, String dbId, String collId, String key,
-                                 Map<String, Object> document, boolean created) {
+                                 Map<String, Object> document, Optional<StoredObject> existing) {
         Instant now = Instant.now();
         String etag = newEtag();
-        stampSystemProperties(document, dbId, collId, newRid(12), now, etag);
-        putDocument(account, dbId, collId, storedDocument(key, document, now, etag), created);
+        stampSystemProperties(document, dbId, collId, itemRid(existing), now, etag);
+        putDocument(account, dbId, collId, storedDocument(key, document, now, etag), existing.isEmpty());
         return etag;
+    }
+
+    /** The {@code _rid} of a write over {@code existing}: the item's own, or a new one for a new item. */
+    private String itemRid(Optional<StoredObject> existing) {
+        return existing.map(stored -> parseData(stored).get("_rid"))
+                .map(String::valueOf)
+                .orElseGet(() -> newRid(12));
     }
 
     /** Sets the system properties a create or replace gives an item. */
@@ -1111,7 +1252,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (partitionFailure != null) {
             return partitionFailure;
         }
-        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body, partitionKeyHeader(req));
+        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
         Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
 
         Response conditionFailure = itemPreconditionFailure(req, existing.orElse(null));
@@ -1120,9 +1261,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (!upsert && existing.isPresent())
             return errorResponse(409, "Conflict", "Document with id '" + id + "' already exists.");
 
-        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing.isEmpty());
+        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing);
+        // An upsert that replaced an item answers 200, as a replace does.
+        Response.Status status = existing.isPresent() ? Response.Status.OK : Response.Status.CREATED;
         // x-ms-alt-content-path = parent container path (required by the Java SDK's SessionContainer)
-        return cosmosResponse(body, Response.Status.CREATED, etag, "dbs/" + dbId + "/colls/" + collId);
+        return cosmosResponse(body, status, etag, "dbs/" + dbId + "/colls/" + collId);
     }
 
     private Response getDocument(AzureRequest req, String dbId, String collId, String docId) {
@@ -1143,7 +1286,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (partitionFailure != null) {
             return partitionFailure;
         }
-        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body, partitionKeyHeader(req));
+        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
 
         Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
         if (existing.isEmpty()) return notFound(docId);
@@ -1153,9 +1296,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         Instant now  = Instant.now();
         String  etag = newEtag();
-        Map<String, Object> old = parseData(existing.get());
 
-        stampSystemProperties(body, dbId, collId, String.valueOf(old.getOrDefault("_rid", newRid(12))), now, etag);
+        stampSystemProperties(body, dbId, collId, itemRid(existing), now, etag);
         putDocument(req.accountName(), dbId, collId, storedDocument(docKey, body, now, etag), false);
         return cosmosResponse(body, Response.Status.OK, etag, "dbs/" + dbId + "/colls/" + collId);
     }
@@ -1597,9 +1739,14 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
         if (collFound.isEmpty()) return notFound(collId);
 
-        String pkEnc = encodeKey(extractPartitionKeyValue(req));
         Object defaultTtl = containerDefaultTtl(collFound);
         Map<String, Object> collMeta = parseData(collFound.get());
+        String partition = partitionKeyHeader(req);
+        // A transactional batch works in the one logical partition the header names: without it, a container with
+        // partition key paths refuses the batch. A bulk request (the SDKs' executeBulkOperations and
+        // AllowBulkExecution) is not atomic: it sends no header, and each operation names its own partition.
+        boolean atomic = !"false".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-batch-atomic"));
+        String pkEnc = atomic ? partitionSegment(partition, collMeta) : null;
 
         List<Map<String, Object>> operations;
         boolean hybridRow;
@@ -1613,7 +1760,40 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return errorResponse(400, "BadRequest", "Invalid batch request body.");
         }
 
-        String partitionPrefix = docKey(req.accountName(), dbId, collId, pkEnc, "");
+        List<Map<String, Object>> results = atomic
+                ? runBatchOperations(req.accountName(), dbId, collId, collMeta, defaultTtl, partition, pkEnc,
+                        operations)
+                : runBulkOperations(req, dbId, collId, collMeta, defaultTtl, partition, operations);
+        boolean failed = results.stream().anyMatch(result -> ((Number) result.get("statusCode")).intValue() >= 400);
+
+        try {
+            Object responseBody = hybridRow
+                    ? CosmosHybridRowBatchCodec.encodeResults(results)
+                    : MAPPER.writeValueAsString(results);
+            String contentType = hybridRow ? "application/octet-stream" : "application/json";
+            int status = failed ? 207 : 200;
+            return Response.status(status).entity(responseBody).type(contentType)
+                    .header("x-ms-request-charge",  String.valueOf(results.size()))
+                    .header("x-ms-session-token",   "0:0#1")
+                    .header("x-ms-activity-id",     UUID.randomUUID().toString())
+                    .header("x-ms-version",         "2018-12-31")
+                    .build();
+        } catch (JacksonException | IOException e) {
+            return Response.serverError().build();
+        }
+    }
+
+    /**
+     * Runs {@code operations} as one transactional batch in the partition whose segment is {@code pkEnc}
+     * ({@code partition} names it): when one fails, the others answer 424 and nothing is written.
+     *
+     * @return one result for each operation
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> runBatchOperations(String account, String dbId, String collId,
+            Map<String, Object> collMeta, Object defaultTtl, String partition, String pkEnc,
+            List<Map<String, Object>> operations) {
+        String partitionPrefix = docKey(account, dbId, collId, pkEnc, "");
         Map<String, StoredObject> original = store.scan(k -> k.startsWith(partitionPrefix)).stream()
                 .collect(Collectors.toMap(StoredObject::key, object -> object,
                         (left, right) -> left, LinkedHashMap::new));
@@ -1627,33 +1807,33 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         for (Map<String, Object> op : operations) {
             String opType = op.get("operationType") instanceof String t ? t : "";
             String docId  = op.get("id") instanceof String s ? s : null;
-            Map<String, Object> body = op.get("resourceBody") instanceof Map<?, ?> m
-                    ? (Map<String, Object>) m : null;
+            Map<String, Object> body = storedBatchBody(opType, docId, op.get("resourceBody") instanceof Map<?, ?> m
+                    ? (Map<String, Object>) m : null);
             String ifMatch = op.get("ifMatch") instanceof String value ? value : null;
             String ifNoneMatch = op.get("ifNoneMatch") instanceof String value ? value : null;
             String targetId = docId != null ? docId
                     : body != null && body.get("id") != null ? String.valueOf(body.get("id")) : null;
-            String targetKey = targetId == null ? null : docKey(req.accountName(), dbId, collId, pkEnc, targetId);
+            String targetKey = targetId == null ? null : docKey(account, dbId, collId, pkEnc, targetId);
             // An expired item counts as absent, as it does for the write itself: upserting it creates a new item.
             boolean targetExisted = targetKey != null && liveBatchDocument(staged, targetKey, defaultTtl).isPresent();
 
-            StoredObject beforeWrite = staged.get(docKey(req.accountName(), dbId, collId, pkEnc, docId));
+            StoredObject beforeWrite = staged.get(docKey(account, dbId, collId, pkEnc, docId));
             boolean partitionMismatch = body != null && Set.of("Create", "Upsert", "Replace").contains(opType)
-                    && partitionKeyFailure(req, collMeta, body) != null;
+                    && partitionKeyFailure(partition, collMeta, body) != null;
             // An item over the size limit throws a Refusal that refuses the whole request (routeDocs answers it):
             // Azure answers such a batch with 413 RequestEntityTooLarge, not a 207 with a failed operation. Nothing
             // staged so far is written.
             Map<String, Object> result = partitionMismatch ? batchResultError(400) : switch (opType) {
-                case "Create"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, false,
+                case "Create"  -> batchCreate(staged, account, dbId, collId, pkEnc, body, false,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Upsert"  -> batchCreate(staged, req.accountName(), dbId, collId, pkEnc, body, true,
+                case "Upsert"  -> batchCreate(staged, account, dbId, collId, pkEnc, body, true,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Read"    -> batchRead(staged, req.accountName(), dbId, collId, pkEnc, docId, defaultTtl);
-                case "Replace" -> batchReplace(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
+                case "Read"    -> batchRead(staged, account, dbId, collId, pkEnc, docId, defaultTtl);
+                case "Replace" -> batchReplace(staged, account, dbId, collId, pkEnc, docId, body,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Patch"   -> batchPatch(staged, req.accountName(), dbId, collId, pkEnc, docId, body,
+                case "Patch"   -> batchPatch(staged, account, dbId, collId, pkEnc, docId, body,
                         defaultTtl, ifMatch, ifNoneMatch);
-                case "Delete"  -> batchDelete(staged, req.accountName(), dbId, collId, pkEnc, docId,
+                case "Delete"  -> batchDelete(staged, account, dbId, collId, pkEnc, docId,
                         defaultTtl, ifMatch, ifNoneMatch);
                 default        -> batchResultError(400);
             };
@@ -1661,7 +1841,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             if (((Number) result.get("statusCode")).intValue() < 400
                     && "Patch".equals(opType)) {
                 Map<String, Object> written = (Map<String, Object>) result.get("resourceBody");
-                if (partitionKeyFailure(req, collMeta, written) != null
+                if (partitionKeyFailure(partition, collMeta, written) != null
                         || (beforeWrite != null && !CosmosQueryPartition.samePartition(
                                 parseData(beforeWrite), written, collMeta))) {
                     result = batchResultError(400);
@@ -1699,27 +1879,77 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .filter(entry -> !entry.getValue().equals(original.get(entry.getKey())))
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                             (left, right) -> left, LinkedHashMap::new));
-            store.apply(StorageBatch.of(withLsns(req.accountName(), dbId, collId, puts,
+            store.apply(StorageBatch.of(withLsns(account, dbId, collId, puts,
                     key -> lastWriteOperation.getOrDefault(key, original.containsKey(key)
                             ? CosmosChangeFeed.OPERATION_REPLACE : CosmosChangeFeed.OPERATION_CREATE)),
                     deletes));
         }
+        return results;
+    }
 
-        try {
-            Object responseBody = hybridRow
-                    ? CosmosHybridRowBatchCodec.encodeResults(results)
-                    : MAPPER.writeValueAsString(results);
-            String contentType = hybridRow ? "application/octet-stream" : "application/json";
-            int status = failed ? 207 : 200;
-            return Response.status(status).entity(responseBody).type(contentType)
-                    .header("x-ms-request-charge",  String.valueOf(results.size()))
-                    .header("x-ms-session-token",   "0:0#1")
-                    .header("x-ms-activity-id",     UUID.randomUUID().toString())
-                    .header("x-ms-version",         "2018-12-31")
-                    .build();
-        } catch (JacksonException | IOException e) {
-            return Response.serverError().build();
+    /**
+     * Runs the operations of a bulk request, each on its own, in its own partition: the header's, or else the one
+     * its {@code partitionKey} names. One that fails does not undo the others; unless the request asks to continue
+     * on an error ({@code x-ms-cosmos-batch-continue-on-error}, as the SDKs' bulk requests do), the operations after
+     * it answer 424.
+     *
+     * @return one result for each operation
+     */
+    private List<Map<String, Object>> runBulkOperations(AzureRequest req, String dbId, String collId,
+            Map<String, Object> collMeta, Object defaultTtl, String partition, List<Map<String, Object>> operations) {
+        boolean continueOnError = "true".equalsIgnoreCase(
+                req.headers().getHeaderString("x-ms-cosmos-batch-continue-on-error"));
+        List<Map<String, Object>> results = new ArrayList<>();
+        boolean stopped = false;
+        for (Map<String, Object> operation : operations) {
+            if (stopped) {
+                results.add(batchResultError(424));
+                continue;
+            }
+            String operationPartition = partition != null ? partition : operationPartition(operation);
+            Map<String, Object> result;
+            try {
+                result = runBatchOperations(req.accountName(), dbId, collId, collMeta, defaultTtl, operationPartition,
+                        partitionSegment(operationPartition, collMeta), List.of(operation)).getFirst();
+            } catch (Refusal refusal) {
+                result = batchResultError(refusal.status());
+            }
+            results.add(result);
+            stopped = !continueOnError && ((Number) result.get("statusCode")).intValue() >= 400;
         }
+        return results;
+    }
+
+    /** The partition key a bulk operation names, as a partition key header: the SDKs send it as JSON text. */
+    private static String operationPartition(Map<String, Object> operation) {
+        return operation.get("partitionKey") instanceof String partitionKey ? partitionKey : null;
+    }
+
+    /**
+     * The document a batch write stores, with the id it is stored under: a create or upsert keeps its id as a string,
+     * or gets a new one; a replace takes the operation's id. The partition is checked against this document, not the
+     * body as sent, so a container partitioned on {@code /id} files the item under the partition it is stored with.
+     * Any other operation's body is returned as it is.
+     */
+    private static Map<String, Object> storedBatchBody(String opType, String docId, Map<String, Object> body) {
+        if (body == null) {
+            return null;
+        }
+        Map<String, Object> stored = new LinkedHashMap<>(body);
+        switch (opType) {
+            case "Create", "Upsert" -> stored.put("id", body.containsKey("id")
+                    ? String.valueOf(body.get("id")) : UUID.randomUUID().toString());
+            case "Replace" -> {
+                if (docId == null) {
+                    return body;
+                }
+                stored.put("id", docId);
+            }
+            default -> {
+                return body;
+            }
+        }
+        return stored;
     }
 
     @SuppressWarnings("unchecked")
@@ -1744,7 +1974,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         Instant now  = Instant.now();
         String  etag = newEtag();
 
-        stampSystemProperties(body, dbId, collId, newRid(12), now, etag);
+        stampSystemProperties(body, dbId, collId, itemRid(existing), now, etag);
         documents.put(key, storedDocument(key, body, now, etag));
         return batchResultOk(upsert && existed ? 200 : 201, etag, body);
     }
@@ -1756,7 +1986,6 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         String key = docKey(account, dbId, collId, pkEnc, docId);
         Optional<StoredObject> found = liveBatchDocument(documents, key, defaultTtl);
-        if (found.isEmpty()) found = liveDoc(findBatchDocument(documents, docId), defaultTtl);
         if (found.isEmpty()) return batchResultError(404);
 
         Map<String, Object> doc = parseData(found.get());
@@ -1777,12 +2006,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         body = new LinkedHashMap<>(body);
         body.put("id", docId);
-        Map<String, Object> old = parseData(found.get());
 
         Instant now  = Instant.now();
         String  etag = newEtag();
 
-        stampSystemProperties(body, dbId, collId, String.valueOf(old.getOrDefault("_rid", newRid(12))), now, etag);
+        stampSystemProperties(body, dbId, collId, itemRid(found), now, etag);
         documents.put(key, storedDocument(key, body, now, etag));
         return batchResultOk(200, etag, body);
     }
@@ -1831,18 +2059,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         String key = docKey(account, dbId, collId, pkEnc, docId);
         Optional<StoredObject> found = liveBatchDocument(documents, key, defaultTtl);
-        if (found.isEmpty()) found = liveDoc(findBatchDocument(documents, docId), defaultTtl);
         if (found.isEmpty()) return batchResultError(404);
         if (itemPreconditionFailed(ifMatch, ifNoneMatch, found.get())) return batchResultError(412);
 
-        documents.remove(found.get().key());
+        documents.remove(key);
         return batchResultOk(204, null, null);
-    }
-
-    private Optional<StoredObject> findBatchDocument(Map<String, StoredObject> documents, String docId) {
-        return documents.values().stream()
-                .filter(object -> object.key().endsWith("|" + docId))
-                .findFirst();
     }
 
     private Optional<StoredObject> liveBatchDocument(Map<String, StoredObject> documents,
@@ -2093,33 +2314,19 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 return null;
             }
             try {
-                Predicate<Map<String, Object>> partition = CosmosQueryPartition.parse(partitionHeader, parseData(collFound.get()));
-                String exact = docKey(req.accountName(), dbId, collId,
-                        encodeKey(extractPartitionKeyValue(req)), docId);
-                Optional<StoredObject> found = liveDoc(store.get(exact), defaultTtl)
-                        .filter(object -> partition.test(parseData(object)));
-                if (found.isPresent()) {
-                    return found.get();
-                }
-                // Legacy storage keys stringify partition values. Compare logical values too:
-                // numbers may have equivalent encodings, while null and strings remain distinct.
-                String prefix = req.accountName() + K_DOC + dbId + "|" + collId + "|";
-                return store.scan(key -> key.startsWith(prefix) && key.endsWith("|" + docId)).stream()
-                        .filter(object -> {
-                            Map<String, Object> document = parseData(object);
-                            return docId.equals(document.get("id")) && partition.test(document);
-                        })
-                        .map(object -> liveDoc(Optional.of(object), defaultTtl))
-                        .flatMap(Optional::stream).findFirst().orElse(null);
+                Map<String, Object> container = parseData(collFound.get());
+                // Refuses a header that does not name one value for each of the container's paths.
+                CosmosQueryPartition.parse(partitionHeader, container);
+                String exact = docKey(req.accountName(), dbId, collId, partitionSegment(partitionHeader, container),
+                        docId);
+                return liveDoc(store.get(exact), defaultTtl).orElse(null);
             } catch (IllegalArgumentException e) {
                 throw new WebApplicationException(errorResponse(400, "BadRequest", e.getMessage()));
             }
         }
-        // Fast path: construct exact key using partition key from header
+        // Fast path: a container with no partition key path keeps every item under one segment.
         if (collFound.isPresent()) {
-            String pk    = extractPartitionKeyValue(req);
-            String pkEnc = encodeKey(pk);
-            String exact = docKey(req.accountName(), dbId, collId, pkEnc, docId);
+            String exact = docKey(req.accountName(), dbId, collId, NO_PARTITION_SEGMENT, docId);
             Optional<StoredObject> found = liveDoc(store.get(exact), defaultTtl);
             if (found.isPresent()) return found.get();
         }
@@ -2230,8 +2437,14 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     private Response partitionKeyFailure(AzureRequest req, Map<String, Object> container,
             Map<String, Object> document) {
+        return partitionKeyFailure(partitionKeyHeader(req), container, document);
+    }
+
+    /** As {@link #partitionKeyFailure(AzureRequest, Map, Map)}, for the partition key header {@code partition}. */
+    private Response partitionKeyFailure(String partition, Map<String, Object> container,
+            Map<String, Object> document) {
         try {
-            if (!CosmosQueryPartition.parse(partitionKeyHeader(req), container).test(document)) {
+            if (!CosmosQueryPartition.parse(partition, container).test(document)) {
                 return Response.fromResponse(errorResponse(400, "BadRequest",
                         "PartitionKey extracted from document doesn't match the one specified in the header"))
                         .header("x-ms-substatus", "1001").build();
@@ -2244,38 +2457,6 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     private static String partitionKeyHeader(AzureRequest req) {
         return req.headers().getHeaderString("x-ms-documentdb-partitionkey");
-    }
-
-    private String extractPartitionKeyValue(AzureRequest req) {
-        return extractPartitionKeyValue(partitionKeyHeader(req));
-    }
-
-    /** The stored partition of an {@code x-ms-documentdb-partitionkey} value: its first component. */
-    private String extractPartitionKeyValue(String header) {
-        if (header == null || header.isBlank() || "[]".equals(header.trim())) return "";
-        try {
-            Object[] arr = MAPPER.readValue(header, Object[].class);
-            return (arr.length > 0 && arr[0] != null) ? String.valueOf(arr[0]) : "";
-        } catch (Exception e) {
-            return header;
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private String resolvePartitionKey(Map<String, Object> doc, Map<String, Object> collMeta, String header) {
-        String fromHeader = extractPartitionKeyValue(header);
-        if (!fromHeader.isEmpty()) return fromHeader;
-
-        if (collMeta.get("partitionKey") instanceof Map<?, ?> pkConf) {
-            Object paths = ((Map<String, Object>) pkConf).get("paths");
-            if (paths instanceof List<?> list && !list.isEmpty()) {
-                String path = String.valueOf(list.get(0));
-                if (path.startsWith("/")) path = path.substring(1);
-                Object val = doc.get(path);
-                return val != null ? String.valueOf(val) : "";
-            }
-        }
-        return "";
     }
 
     // -----------------------------------------------------------------------

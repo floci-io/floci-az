@@ -34,20 +34,15 @@ final class IotHubKeys {
     }
 
     /**
-     * An {@code If-Match} header's ETag without its quotes or weak marker, {@code *} for the wildcard, or null when
-     * the header is absent or blank. The ARM and service APIs read it alike.
+     * Whether a key a client sent counts as left out, so a new one is issued: absent, or text that is empty or blank.
+     * Shared access policies and devices read their keys alike.
      */
-    static String ifMatch(String header) {
-        if (header == null || header.isBlank()) {
-            return null;
-        }
-        String etag = header.trim();
-        if (etag.startsWith("W/")) {
-            etag = etag.substring(2);
-        }
-        if (etag.length() >= 2 && etag.startsWith("\"") && etag.endsWith("\"")) {
-            etag = etag.substring(1, etag.length() - 1);
-        }
-        return etag;
+    static boolean leftOut(Object sent) {
+        return sent == null || (sent instanceof String text && text.isBlank());
+    }
+
+    /** Why a key {@code what} names was refused: it is not {@link #valid}. */
+    static String invalidKey(String what) {
+        return "The " + what + " must be base64 of " + MIN_KEY_BYTES + " to " + MAX_KEY_BYTES + " bytes.";
     }
 }
