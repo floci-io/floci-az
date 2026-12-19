@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.FormBody;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
+import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -112,15 +113,26 @@ public class TokenEndpoint implements EntraEndpoint {
         String clientId = credentials.clientId();
         String scope = form.getOrDefault("scope", form.get("resource"));
         String directoryTenantId = request.directoryTenantId();
-        DirectoryApplication app = clientId == null
-                ? null
-                : directory.applicationByAppId(directoryTenantId, clientId).orElse(null);
-
-        String appId = app != null ? app.appId() : (clientId != null ? clientId : EntraStore.DEV_CLIENT_ID);
-        String clientObjectId = app != null
-                ? directory.servicePrincipalByAppId(directoryTenantId, appId).map(DirectoryServicePrincipal::id)
-                        .orElse(app.id())
-                : TokenIssuer.deterministicGuid(appId);
+        // A federated user-assigned identity is not a directory application. Its token carries the
+        // stored principal, as an IMDS token does, rather than a guid derived from the client id.
+        Optional<UserAssignedIdentity> managed = credentials.assertionValue() == null
+                ? Optional.empty()
+                : authenticator.managedIdentity(clientId);
+        String appId;
+        String clientObjectId;
+        if (managed.isPresent()) {
+            appId = managed.get().clientId();
+            clientObjectId = managed.get().principalId();
+        } else {
+            DirectoryApplication app = clientId == null
+                    ? null
+                    : directory.applicationByAppId(directoryTenantId, clientId).orElse(null);
+            appId = app != null ? app.appId() : (clientId != null ? clientId : EntraStore.DEV_CLIENT_ID);
+            clientObjectId = app != null
+                    ? directory.servicePrincipalByAppId(directoryTenantId, appId).map(DirectoryServicePrincipal::id)
+                            .orElse(app.id())
+                    : TokenIssuer.deterministicGuid(appId);
+        }
 
         return new TokenRequest(form, request.tenantId(), directoryTenantId, request.baseUrl(), v2, clientId, appId,
                 clientObjectId, issuers.issuer(request.baseUrl(), request.tenantId(), v2), scope,

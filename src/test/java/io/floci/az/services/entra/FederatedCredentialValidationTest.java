@@ -11,6 +11,7 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
@@ -22,6 +23,7 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -53,8 +55,10 @@ class FederatedCredentialValidationTest {
         String issuer = given().contentType("application/json").body("""
                 {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":true}}}
                 """).put(CLUSTER).then().statusCode(201).extract().path("properties.oidcIssuerProfile.issuerURL");
-        client = given().contentType("application/json").body("{}").put(IDENTITY + VERSION)
-                .then().statusCode(201).extract().path("properties.clientId");
+        Response identity = given().contentType("application/json").body("{}").put(IDENTITY + VERSION)
+                .then().statusCode(201).extract().response();
+        client = identity.path("properties.clientId");
+        String principal = identity.path("properties.principalId");
         long now = Instant.now().getEpochSecond();
         String valid = sign(keys.privateKey(), issuer, SUBJECT, AUDIENCE, now);
         rejected(exchange(valid, TYPE));
@@ -62,7 +66,10 @@ class FederatedCredentialValidationTest {
                 {"properties":{"issuer":"%s","subject":"%s","audiences":["%s"]}}
                 """.formatted(issuer, SUBJECT, AUDIENCE))
                 .put(IDENTITY + "/federatedIdentityCredentials/default" + VERSION).then().statusCode(201);
-        exchange(valid, TYPE).then().statusCode(200).body("access_token", not(emptyOrNullString()));
+        String access = exchange(valid, TYPE).then().statusCode(200)
+                .body("access_token", not(emptyOrNullString())).extract().path("access_token");
+        assertEquals(principal, claims(access).path("oid").asString());
+        assertEquals(principal, claims(access).path("sub").asString());
         exchange(sign(keys.privateKey(), issuer, SUBJECT, List.of("other", AUDIENCE), now), null)
                 .then().statusCode(200);
         rejected(exchange(valid, "wrong-type"));
@@ -74,6 +81,19 @@ class FederatedCredentialValidationTest {
         rejected(exchange(sign(keys.privateKey(), issuer, SUBJECT, AUDIENCE, now - 900), TYPE));
         rejected(exchange(sign(keys.privateKey(), issuer, SUBJECT, AUDIENCE, now + 900), TYPE));
         rejected(exchange(sign(entraKeys.privateKey(), issuer, SUBJECT, AUDIENCE, now), TYPE));
+    }
+
+    @Test
+    void anAssertionSignedByTheLocalKeyWithAForeignIssuerIsRejected() throws Exception {
+        client = given().contentType("application/json").body("{}").put(IDENTITY + VERSION)
+                .then().statusCode(201).extract().path("properties.clientId");
+        String foreign = "https://issuer.example/external/";
+        given().contentType("application/json").body("""
+                {"properties":{"issuer":"%s","subject":"%s","audiences":["%s"]}}
+                """.formatted(foreign, SUBJECT, AUDIENCE))
+                .put(IDENTITY + "/federatedIdentityCredentials/default" + VERSION).then().statusCode(201);
+        long now = Instant.now().getEpochSecond();
+        rejected(exchange(sign(keys.privateKey(), foreign, SUBJECT, AUDIENCE, now), TYPE));
     }
 
     @Test
@@ -93,6 +113,10 @@ class FederatedCredentialValidationTest {
                 .formParam("scope", "https://management.azure.com/.default").formParam("client_assertion", assertion);
         if (type != null) request.formParam("client_assertion_type", type);
         return request.post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token");
+    }
+
+    private static JsonNode claims(String token) throws Exception {
+        return CoreJackson.isoDateMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
     }
 
     private static void rejected(Response response) {

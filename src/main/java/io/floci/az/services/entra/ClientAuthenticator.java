@@ -3,6 +3,7 @@ package io.floci.az.services.entra;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.PasswordCredential;
+import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       an assertion: AADSTS7000218</li>
  * </ul>
  * Assertions for user-assigned identities must match a federated credential (AADSTS70021).
+ * An identity whose tenant is not the request tenant is not found there (AADSTS700016).
  * Directory application assertions remain unverified.
  */
 @ApplicationScoped
@@ -81,8 +83,11 @@ public class ClientAuthenticator {
             return reject(AadstsError.MISSING_REQUIRED_PARAMETER, "client_id");
         }
         if (credentials.assertionValue() != null) {
-            var identity = federation.identity(clientId);
+            Optional<UserAssignedIdentity> identity = federation.identity(clientId);
             if (identity.isPresent()) {
+                if (!sameTenant(identity.get(), tenant)) {
+                    return reject(AadstsError.APPLICATION_NOT_FOUND, clientId, tenant.tenantId());
+                }
                 return federation.matches(identity.get(), credentials)
                         ? Optional.empty() : reject(AadstsError.NO_MATCHING_FEDERATED_CREDENTIAL);
             }
@@ -114,6 +119,24 @@ public class ClientAuthenticator {
             return reject(AadstsError.MISSING_CLIENT_CREDENTIAL);
         }
         return Optional.empty();
+    }
+
+    /**
+     * The user-assigned identity {@code clientId} names. Token issuance uses its {@code principalId}
+     * for {@code oid} and {@code sub}, the same principal an IMDS token carries.
+     */
+    Optional<UserAssignedIdentity> managedIdentity(String clientId) {
+        if (clientId == null) {
+            return Optional.empty();
+        }
+        return federation.identity(clientId);
+    }
+
+    /** An identity belongs to the tenant the request resolved, compared ignoring case. */
+    private static boolean sameTenant(UserAssignedIdentity identity, TenantRef tenant) {
+        String identityTenant = identity.tenantId();
+        String requestTenant = tenant.tenantId();
+        return identityTenant != null && requestTenant != null && identityTenant.equalsIgnoreCase(requestTenant);
     }
 
     private void warnIfUnregistered(ClientCredentials credentials, TenantRef tenant) {

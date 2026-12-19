@@ -93,6 +93,24 @@ class ClientAuthenticatorTest {
     }
 
     @Test
+    void aManagedIdentityInAnotherTenantIsNotFound() {
+        String path = "/subscriptions/test-sub/resourceGroups/rg/providers/Microsoft.ManagedIdentity/"
+                + "userAssignedIdentities/tenant-mismatch?api-version=2023-01-31";
+        String client = given().contentType("application/json").body("{}").put(path)
+                .then().statusCode(anyOf(is(200), is(201))).extract().path("properties.clientId");
+        String other = "11111111-2222-3333-4444-555555555555";
+        try {
+            ClientAuthenticator.Rejection rejection = authenticator.check(new ClientCredentials(
+                    client, null, true, "not-a-jwt", null),
+                    new TenantRef(other, tenant().directoryTenantId(), false), true).orElseThrow();
+            assertEquals(AadstsError.APPLICATION_NOT_FOUND, rejection.error());
+            assertEquals(List.of(client, other), rejection.args());
+        } finally {
+            given().delete(path);
+        }
+    }
+
+    @Test
     void anUnknownClientIsAadsts700016() {
         ClientAuthenticator.Rejection rejection = authenticator.check(
             new ClientCredentials(UNKNOWN_CLIENT, "fake-secret", false), tenant(), true).orElseThrow();

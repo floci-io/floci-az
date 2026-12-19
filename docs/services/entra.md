@@ -224,6 +224,7 @@ both get a token, and the first unregistered `client_id` is logged once at `WARN
 | Request | Response |
 |---|---|
 | a `client_id` not registered in the tenant | `400` `unauthorized_client`, `AADSTS700016` |
+| a user-assigned identity whose `tenantId` is not the request tenant | `400` `unauthorized_client`, `AADSTS700016` |
 | a secret that matches none of the app's secrets, or one before its `startDateTime` | `401` `invalid_client`, `AADSTS7000215` |
 | a secret that matches but is past its `endDateTime` | `401` `invalid_client`, `AADSTS7000222` |
 | `client_credentials` with neither a secret nor a `client_assertion` | `401` `invalid_client`, `AADSTS7000218` |
@@ -241,11 +242,14 @@ Tenants: `common`, `organizations` and `consumers` act in the default tenant. An
 is accepted as it is and served from the default tenant's directory, so the dev app authenticates
 under it too.
 
-For a user-assigned identity, validation checks the `client_assertion` against the local AKS
-RS256 key, its expiration and optional `nbf` with 60 seconds of clock skew. One federated
-credential must match `iss` and `sub` exactly and include at least one `aud` value. The audience
-can be a string or an array. If supplied, `client_assertion_type` must be
+For a user-assigned identity, validation accepts the `client_assertion` only when its `iss` is the
+`issuerURL` of an OIDC-enabled AKS cluster this emulator serves. It then checks the assertion
+against the emulator's AKS RS256 key, its expiration and optional `nbf` with 60 seconds of clock
+skew. Any other `iss` is refused, including one the local key signed and a federated credential
+names. One federated credential must match `iss` and `sub` exactly and include at least one `aud`
+value. The audience can be a string or an array. If supplied, `client_assertion_type` must be
 `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`. External issuer keys are never fetched.
+The access token's `oid` and `sub` are the identity's `principalId`.
 See [federated token exchange](managed-identity.md#federated-token-exchange) for an example.
 The setting defaults to `false` even with `parity: strict`.
 

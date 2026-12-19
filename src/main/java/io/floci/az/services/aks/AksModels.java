@@ -68,6 +68,11 @@ public class AksModels {
         /** {@code properties.aadProfile} as sent, the request's tenant filled in; {@code null} when no PUT sent it. */
         private Map<String, Object> aadProfile;
         private Map<String, Object> oidcIssuerProfile;
+        /**
+         * Issuer id assigned the first time OIDC is enabled. Kept for the life of this cluster so later
+         * updates rebuild the same URL. Absent from the ARM document. A new cluster gets a new id.
+         */
+        private String oidcIssuerId;
         private Map<String, Object> securityProfile;
         /**
          * {@code properties.nodeProvisioningProfile} as sent, Azure's {@code mode} and {@code defaultNodePools}
@@ -155,6 +160,8 @@ public class AksModels {
 
         public Map<String, Object> getOidcIssuerProfile() { return oidcIssuerProfile; }
         public void setOidcIssuerProfile(Map<String, Object> profile) { oidcIssuerProfile = profile; }
+        public String getOidcIssuerId() { return oidcIssuerId; }
+        public void setOidcIssuerId(String oidcIssuerId) { this.oidcIssuerId = oidcIssuerId; }
         public Map<String, Object> getSecurityProfile() { return securityProfile; }
         public void setSecurityProfile(Map<String, Object> profile) { securityProfile = profile; }
         public String issuerUrl() {

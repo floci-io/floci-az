@@ -174,8 +174,17 @@ class AksDockerTest {
         String issuer = given().get(CLUSTER_PATH + "?api-version=2024-04-01").then().statusCode(200)
                 .extract().path("properties.oidcIssuerProfile.issuerURL");
         var cluster = handler.getCluster(ArmResourceId.parse(CLUSTER_PATH).orElseThrow()).orElseThrow();
-        var result = containers.execInContainer(cluster.getContainerId(), "k3s", "kubectl", "create", "token",
-                "default", "--audience", "api://AzureADTokenExchange");
+        // The k3s image is a multicall binary: argv0 "kubectl" runs kubectl, while "k3s kubectl" makes
+        // that kubectl see "kubectl" as its own subcommand. The symlink path does not set KUBECONFIG,
+        // so point it at the kubeconfig k3s writes. livez is ready before the default service account
+        // exists, so create it when the controller has not yet.
+        var kubeconfig = "/etc/rancher/k3s/k3s.yaml";
+        var created = containers.execInContainer(cluster.getContainerId(),
+                "kubectl", "--kubeconfig", kubeconfig, "create", "serviceaccount", "default");
+        assertTrue(created.exitCode() == 0 || created.output().contains("already exists"), created.output());
+        var result = containers.execInContainer(cluster.getContainerId(),
+                "kubectl", "--kubeconfig", kubeconfig,
+                "create", "token", "default", "--audience", "api://AzureADTokenExchange");
         assertEquals(0, result.exitCode(), result.output());
         String[] jwt = result.output().strip().split("\\.");
         assertEquals(3, jwt.length);

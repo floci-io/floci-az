@@ -1,6 +1,7 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.core.arm.ArmResourceId;
+import io.floci.az.services.aks.AksHandler;
 import io.floci.az.services.aks.AksOidcKeyProvider;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import io.floci.az.services.managedidentity.ManagedIdentityStore;
@@ -20,7 +21,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-/** Verifies projected service-account tokens against the emulator's single AKS signing key. */
+/**
+ * Verifies projected service-account tokens with the emulator's AKS signing key. The key is used
+ * only when {@code iss} is the issuer URL of an OIDC-enabled cluster this emulator serves; any
+ * other issuer is refused, and external keys are never fetched.
+ */
 @ApplicationScoped
 public class FederatedCredentialAuthenticator {
     private static final String JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -29,8 +34,17 @@ public class FederatedCredentialAuthenticator {
     private static final Pattern COMPACT_JWT = Pattern.compile("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
     private static final long SKEW_SECONDS = 60;
 
-    @Inject ManagedIdentityStore identities;
-    @Inject AksOidcKeyProvider keys;
+    private final ManagedIdentityStore identities;
+    private final AksOidcKeyProvider keys;
+    private final AksHandler clusters;
+
+    @Inject
+    public FederatedCredentialAuthenticator(ManagedIdentityStore identities, AksOidcKeyProvider keys,
+                                             AksHandler clusters) {
+        this.identities = identities;
+        this.keys = keys;
+        this.clusters = clusters;
+    }
 
     Optional<UserAssignedIdentity> identity(String clientId) {
         return identities.findByClientId(clientId);
@@ -75,10 +89,16 @@ public class FederatedCredentialAuthenticator {
         try {
             JsonNode header = JSON.readTree(URL.decode(parts[0]));
             if (!"RS256".equals(header.path("alg").asString())) return null;
+            JsonNode claims = JSON.readTree(URL.decode(parts[1]));
+            // The shared AKS key signs every local issuer. A token whose iss is not one of those
+            // issuers is refused before that key is consulted, even when a credential names the iss.
+            if (!claims.path("iss").isString() || !clusters.servesOidcIssuer(claims.path("iss").asString())) {
+                return null;
+            }
             Signature signature = Signature.getInstance("SHA256withRSA");
             signature.initVerify(keys.publicKey());
             signature.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
-            return signature.verify(URL.decode(parts[2])) ? JSON.readTree(URL.decode(parts[1])) : null;
+            return signature.verify(URL.decode(parts[2])) ? claims : null;
         } catch (GeneralSecurityException | IllegalArgumentException | JacksonException invalid) {
             return null;
         }

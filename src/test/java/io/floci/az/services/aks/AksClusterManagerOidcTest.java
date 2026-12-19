@@ -33,8 +33,9 @@ class AksClusterManagerOidcTest {
         assertTrue(args.contains(prefix + "service-account-issuer=" + issuer));
         assertTrue(args.contains(prefix + "service-account-signing-key-file=/etc/floci/aks-oidc.pem"));
         assertTrue(args.contains(prefix + "service-account-key-file=/etc/floci/aks-oidc.pem"));
-        assertTrue(args.stream().anyMatch(arg -> arg.startsWith(prefix + "api-audiences=")
-                && arg.endsWith(",api://AzureADTokenExchange")));
+        assertTrue(args.contains(prefix + "api-audiences=https://kubernetes.default.svc.cluster.local,k3s,"
+                + issuer));
+        assertTrue(args.stream().noneMatch(arg -> arg.contains("api://AzureADTokenExchange")));
         assertTrue(manager.k3sServerArgs("cluster", null).stream().noneMatch(arg -> arg.startsWith(prefix)));
     }
 }

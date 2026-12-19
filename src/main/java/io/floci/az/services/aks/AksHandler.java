@@ -91,7 +91,12 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
      * {@code sub/rg/name}; those entries are read as they are and move to their canonical key on their next write.
      */
     private final ArmResourceStore<ManagedCluster> store;
-    private static final String OIDC_HOST = ".oic.prod-aks.azure.com";
+    /**
+     * Regional OIDC issuer host. The AKS cloud suffix is the API host ({@code azmk8s.io}); the catalog
+     * has no per-cloud issuer suffix, so every cluster publishes this one host and clients follow the
+     * returned {@code issuerURL}.
+     */
+    private static final String OIDC_HOST = ".oic.prod-aks.azure.com"; // cloud-literal: no per-cloud OIDC issuer suffix; clients follow issuerURL
     @Inject AksOidcKeyProvider oidcKeys;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "aks-readiness-poller");
@@ -220,23 +225,73 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         if (Boolean.TRUE.equals(profile.get("enabled"))) {
             String issuer = cluster.issuerUrl();
             if (issuer == null) {
-                URI base = URI.create(RequestUrls.resolveBaseUrl(req, config));
-                String port = base.getPort() < 0 ? "" : ":" + base.getPort();
-                String tenant = req.scope() != null && req.scope().tenantId() != null
-                        ? req.scope().tenantId() : config.services().entra().defaultTenantId();
-                UUID guid = UUID.nameUUIDFromBytes(cluster.armId().getBytes(StandardCharsets.UTF_8));
-                String host = cluster.getLocation() + OIDC_HOST;
-                issuer = base.getScheme() + "://" + host + port + "/" + tenant + "/" + guid + "/";
-                if (!host.equalsIgnoreCase(URI.create(issuer).getHost())) {
-                    throw new IllegalArgumentException("Invalid location for the OIDC issuer");
-                }
+                issuer = oidcIssuerUrl(cluster, req);
             }
             profile.put("issuerURL", issuer);
         }
         cluster.setOidcIssuerProfile(profile);
         if (props.has("securityProfile")) {
-            cluster.setSecurityProfile(withSentMembers(cluster.getSecurityProfile(), props.path("securityProfile")));
+            cluster.setSecurityProfile(mergedSecurityProfile(cluster.getSecurityProfile(), props.path("securityProfile")));
         }
+    }
+
+    /**
+     * The issuer URL for a cluster whose OIDC issuer is on but has no URL yet. The id is chosen once,
+     * the first time the issuer is enabled, and kept on the cluster so a later update (including one
+     * that turns the issuer off and on again) rebuilds the same URL. A deleted cluster is a new record
+     * and gets a new id.
+     */
+    private String oidcIssuerUrl(ManagedCluster cluster, AzureRequest req) {
+        String issuerId = cluster.getOidcIssuerId();
+        if (issuerId == null) {
+            issuerId = UUID.randomUUID().toString();
+            cluster.setOidcIssuerId(issuerId);
+        }
+        URI base = URI.create(RequestUrls.resolveBaseUrl(req, config));
+        String port = base.getPort() < 0 ? "" : ":" + base.getPort();
+        String tenant = req.scope() != null && req.scope().tenantId() != null
+                ? req.scope().tenantId() : config.services().entra().defaultTenantId();
+        String host = cluster.getLocation() + OIDC_HOST;
+        String issuer = base.getScheme() + "://" + host + port + "/" + tenant + "/" + issuerId + "/";
+        if (!host.equalsIgnoreCase(URI.create(issuer).getHost())) {
+            throw new IllegalArgumentException("Invalid location for the OIDC issuer");
+        }
+        return issuer;
+    }
+
+    /** Whether {@code issuer} is the {@code issuerURL} of an OIDC-enabled cluster this emulator serves. */
+    public boolean servesOidcIssuer(String issuer) {
+        if (issuer == null || issuer.isBlank()) {
+            return false;
+        }
+        for (ManagedCluster cluster : scanAll()) {
+            if (issuer.equals(cluster.issuerUrl())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code securityProfile} with the sent members applied. {@code workloadIdentity} is merged member
+     * by member, so a PUT that sends {@code workloadIdentity: {}} keeps the stored {@code enabled}.
+     */
+    private static Map<String, Object> mergedSecurityProfile(Map<String, Object> stored, JsonNode sent) {
+        Map<String, Object> profile = withSentMembers(stored, sent);
+        JsonNode sentIdentity = sent.path("workloadIdentity");
+        if (sentIdentity.isObject()) {
+            profile.put("workloadIdentity", withSentMembers(workloadIdentity(stored), sentIdentity));
+        }
+        return profile;
+    }
+
+    private static Map<String, Object> workloadIdentity(Map<String, Object> securityProfile) {
+        if (securityProfile == null || !(securityProfile.get("workloadIdentity") instanceof Map<?, ?> stored)) {
+            return null;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        stored.forEach((key, value) -> copy.put(String.valueOf(key), value));
+        return copy;
     }
 
     @Override

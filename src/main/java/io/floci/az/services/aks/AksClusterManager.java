@@ -341,9 +341,10 @@ public class AksClusterManager {
             args.add(prefix + "service-account-issuer=" + issuer);
             args.add(prefix + "service-account-signing-key-file=" + SIGNING_KEY);
             args.add(prefix + "service-account-key-file=" + SIGNING_KEY);
-            // Keep the in-cluster API and k3s audiences when overriding the issuer.
-            args.add(prefix + "api-audiences=https://kubernetes.default.svc.cluster.local,k3s," + issuer
-                    + ",api://AzureADTokenExchange");
+            // Keep the in-cluster API and k3s audiences when overriding the issuer. The workload-identity
+            // exchange audience is not one of them: kubectl can still mint a token for it, and the
+            // apiserver must not accept that token as a caller.
+            args.add(prefix + "api-audiences=https://kubernetes.default.svc.cluster.local,k3s," + issuer);
         }
         return args;
     }

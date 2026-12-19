@@ -13,6 +13,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Quarkus-level tests for {@link AksHandler}.
@@ -62,6 +63,45 @@ class AksHandlerTest {
                 {"properties":{"oidcIssuerProfile":{"enabled":false}}}
                 """).put(path).then().statusCode(200).body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
         given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(404);
+    }
+
+    @Test
+    void emptyWorkloadIdentityObjectKeepsStoredMembers() {
+        String path = BASE + "/managedClusters/wi-merge?api-version=2024-04-01";
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(201)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{"enabled":false}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(false));
+    }
+
+    @Test
+    void recreatedClusterGetsANewOidcIssuer() {
+        String path = BASE + "/managedClusters/issuer-id?api-version=2024-04-01";
+        String body = """
+                {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":true}}}
+                """;
+        String first = given().contentType("application/json").body(body).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        given().contentType("application/json").body(body).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(first));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":false}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
+        given().contentType("application/json").body(body).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(first));
+        given().delete(path).then().statusCode(202);
+        String second = given().contentType("application/json").body(body).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        assertNotEquals(first, second);
     }
 
     @Test
