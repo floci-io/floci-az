@@ -94,9 +94,9 @@ public class RefreshTokenGrant implements GrantHandler {
 
     /**
      * The {@code scp} of a v2 refresh whose scopes name the grant's resource: the held permissions those scopes ask
-     * for, so a narrower request gets a narrower token and a wider one gains nothing. The resource's
-     * {@code .default}, or scopes naming none of the held permissions, keep every permission the grant holds. Not
-     * probed live.
+     * for, so a narrower request gets a narrower token. The resource's {@code .default}, or scopes naming only OIDC
+     * scopes, keep every permission the grant holds. A request for a permission the grant never held is refused
+     * first, by {@link #asksForUnheldPermission}. Not probed live.
      */
     private static String requestedPermissions(RefreshToken grant, String resource, String scope) {
         String held = permissions(grant, resource);
@@ -110,6 +110,30 @@ public class RefreshTokenGrant implements GrantHandler {
             return held;
         }
         return String.join(" ", kept);
+    }
+
+    /**
+     * Whether a v2 refresh for the grant's resource names a permission of it that the grant never held. Learn's v2
+     * code flow says a refresh's scopes must be within those of the original authorization request, so such a
+     * refresh is refused rather than narrowed or widened. The OIDC scopes a client sends alongside, such as
+     * {@code openid offline_access}, are not permissions of the resource and never count. Which AADSTS code live
+     * Entra returns here is not probed; {@code invalid_scope} is the closest documented one.
+     */
+    private static boolean asksForUnheldPermission(RefreshToken grant, TokenRequest request) {
+        if (!namesScopes(request)) {
+            return false;
+        }
+        String resource = resource(grant, request);
+        if (resource == null) {
+            return false;
+        }
+        if (namesDefault(resource, request.scope())) {
+            return false;
+        }
+        Set<String> held = Scopes.values(permissions(grant, resource));
+        return Scopes.values(Scopes.v1Permissions(resource, request.scope(), true)).stream()
+                .filter(permission -> !Scopes.OIDC_RESERVED.contains(permission))
+                .anyMatch(permission -> !held.contains(permission));
     }
 
     private static boolean namesDefault(String resource, String scope) {
@@ -201,6 +225,9 @@ public class RefreshTokenGrant implements GrantHandler {
         if (user == null || (config.services().entra().validateUserCredentials()
                 && (!user.accountEnabled() || user.passwordChangeRequired()))) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);
+        }
+        if (asksForUnheldPermission(grant, request)) {
+            return responses.error(AadstsError.INVALID_SCOPE);
         }
 
         Access access = access(grant, request);

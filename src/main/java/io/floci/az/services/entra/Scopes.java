@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 final class Scopes {
 
     /** OIDC scopes that ask for an id token or a refresh token, never for resource access. */
-    private static final Set<String> OIDC_RESERVED = Set.of("openid", "profile", "email", "offline_access");
+    static final Set<String> OIDC_RESERVED = Set.of("openid", "profile", "email", "offline_access");
 
     /** The permission a token for a v1 {@code resource} carries; Learn's v1 code flow page gives it as the default. */
     static final String USER_IMPERSONATION = "user_impersonation";

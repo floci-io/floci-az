@@ -247,8 +247,11 @@ Two more rules were not probed. A v2.0 refresh whose `scope` names the session's
 the `https://storage.azure.com/user_impersonation` its last response reported, stays on that
 resource, with only the held permissions that `scope` asks for: `api://res/read` on a session for
 `read write` gives `scp=read`, and an `id_token` only when `scope` includes `openid`. A
-permission the session never held is dropped, and the resource's `/.default`, or a `scope` naming
-no held permission, keeps every permission of the session. Other scopes still give a token for the
+refresh whose `scope` names a permission of the resource the session never held, alone or next to
+held ones, is refused with `invalid_scope` (AADSTS70011), since a refresh's scopes must be within
+those of the original authorization request; the OIDC scopes sent alongside never count. Which
+AADSTS code live Entra returns there is not probed. The resource's `/.default` keeps every
+permission of the session. Other scopes still give a token for the
 client. A v2.0 refresh does not change the
 resource a later v1.0 refresh without `resource` falls back to.
 

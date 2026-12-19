@@ -357,14 +357,25 @@ class EntraV1TokenResponseTest {
         String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
         String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
 
-        Response mixed = scopedRefresh(refresh, "api://res/read api://res/admin");
-        mixed.then().statusCode(200).body("scope", is("api://res/read"));
-        assertEquals("read", claims(mixed).get("scp"));
+        scopedRefresh(refresh, "api://res/admin").then().statusCode(400)
+            .body("error", is("invalid_scope")).body("error_codes", is(List.of(70011)));
+        scopedRefresh(refresh, "api://res/read api://res/admin").then().statusCode(400)
+            .body("error", is("invalid_scope")).body("error_codes", is(List.of(70011)));
 
-        String next = mixed.jsonPath().getString("refresh_token");
-        Response unheld = scopedRefresh(next, "api://res/admin");
-        unheld.then().statusCode(200).body("scope", is("api://res/read api://res/write"));
-        assertEquals("read write", claims(unheld).get("scp"));
+        Response token = scopedRefresh(refresh, "api://res/read");
+        token.then().statusCode(200).body("scope", is("api://res/read"));
+        assertEquals("read", claims(token).get("scp"));
+    }
+
+    @Test
+    void theOidcScopesAV2RefreshSendsAlongsideAreNotUnheldPermissions() throws Exception {
+        String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
+        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        Response token = scopedRefresh(refresh, "openid profile offline_access api://res/read");
+
+        token.then().statusCode(200).body("scope", is("api://res/read"));
+        assertEquals("read", claims(token).get("scp"));
     }
 
     @Test
