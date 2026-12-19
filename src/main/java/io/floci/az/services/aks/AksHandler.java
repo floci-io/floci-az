@@ -466,6 +466,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             }
 
             String previousIssuer = cluster.issuerUrl();
+            boolean previouslyFailed = "Failed".equals(cluster.getProvisioningState());
             if (!isNew && !body.has("location")) {
                 location = cluster.getLocation();
             }
@@ -515,7 +516,9 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
                 cluster.setKubeconfig(mockKubeconfig(cluster));
             } else {
                 cluster.setProvisioningState("Creating");
-                if (isNew || !Objects.equals(previousIssuer, cluster.issuerUrl())) {
+                // A cluster whose last start failed has no API server left, so a retried PUT starts it again even
+                // when the issuer is unchanged; otherwise it would stay Creating with nothing to become ready.
+                if (isNew || previouslyFailed || !Objects.equals(previousIssuer, cluster.issuerUrl())) {
                     cluster.setKubeconfig(null);
                     cluster.setCaData(null);
                     try {
