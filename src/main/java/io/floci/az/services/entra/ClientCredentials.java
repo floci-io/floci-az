@@ -12,9 +12,16 @@ import java.util.Map;
  *
  * @param clientId     the {@code client_id}, from the form or else from HTTP Basic; null when neither sent one
  * @param clientSecret the secret, from the form or else from HTTP Basic; null when none was sent
- * @param assertion    whether the request carries a {@code client_assertion}
+ * @param assertion    whether the request carries a nonblank {@code client_assertion}
+ * @param assertionValue the original assertion, or null when absent
+ * @param assertionType the optional {@code client_assertion_type}
  */
-public record ClientCredentials(String clientId, String clientSecret, boolean assertion) {
+public record ClientCredentials(String clientId, String clientSecret, boolean assertion,
+                                String assertionValue, String assertionType) {
+
+    public ClientCredentials(String clientId, String clientSecret, boolean assertion) {
+        this(clientId, clientSecret, assertion, null, null);
+    }
 
     private static final String BASIC = "basic ";
 
@@ -33,7 +40,8 @@ public record ClientCredentials(String clientId, String clientSecret, boolean as
         String clientId = firstNonBlank(form.get("client_id"), basicId);
         String clientSecret = firstNonBlank(form.get("client_secret"), basicSecret);
         String assertion = form.get("client_assertion");
-        return new ClientCredentials(clientId, clientSecret, assertion != null && !assertion.isBlank());
+        return new ClientCredentials(clientId, clientSecret, assertion != null && !assertion.isBlank(),
+                assertion, form.get("client_assertion_type"));
     }
 
     private static String decodeBasic(String encoded) {

@@ -51,7 +51,7 @@ class AksClusterManagerTlsSanTest {
     void autoMode() {
         lenient().when(lifecycleManager.publishedEndpoints()).thenReturn(false);
         assertEquals(List.of("server", "--disable=traefik", "--tls-san=localhost", "--tls-san=" + NAME),
-                manager().k3sServerArgs(NAME));
+                manager().k3sServerArgs(NAME, null));
     }
 
     @Test
@@ -61,7 +61,7 @@ class AksClusterManagerTlsSanTest {
         lenient().when(lifecycleManager.daemonAddress()).thenReturn("docker");
         assertEquals(List.of("server", "--disable=traefik", "--tls-san=localhost", "--tls-san=" + NAME,
                         "--tls-san=docker"),
-                manager().k3sServerArgs(NAME));
+                manager().k3sServerArgs(NAME, null));
     }
 
     @Test
@@ -70,7 +70,7 @@ class AksClusterManagerTlsSanTest {
         lenient().when(lifecycleManager.publishedEndpoints()).thenReturn(true);
         lenient().when(lifecycleManager.daemonAddress()).thenReturn("localhost");
         assertEquals(List.of("server", "--disable=traefik", "--tls-san=localhost", "--tls-san=" + NAME),
-                manager().k3sServerArgs(NAME));
+                manager().k3sServerArgs(NAME, null));
     }
 
     @Test
@@ -80,6 +80,6 @@ class AksClusterManagerTlsSanTest {
         lenient().when(lifecycleManager.daemonAddress()).thenReturn("::1");
         assertEquals(List.of("server", "--disable=traefik", "--tls-san=localhost", "--tls-san=" + NAME,
                         "--tls-san=::1"),
-                manager().k3sServerArgs(NAME));
+                manager().k3sServerArgs(NAME, null));
     }
 }

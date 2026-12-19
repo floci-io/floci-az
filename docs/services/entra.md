@@ -224,14 +224,16 @@ both get a token, and the first unregistered `client_id` is logged once at `WARN
 | Request | Response |
 |---|---|
 | a `client_id` not registered in the tenant | `400` `unauthorized_client`, `AADSTS700016` |
+| a user-assigned identity whose `tenantId` is not the request tenant | `400` `unauthorized_client`, `AADSTS700016` |
 | a secret that matches none of the app's secrets, or one before its `startDateTime` | `401` `invalid_client`, `AADSTS7000215` |
 | a secret that matches but is past its `endDateTime` | `401` `invalid_client`, `AADSTS7000222` |
 | `client_credentials` with neither a secret nor a `client_assertion` | `401` `invalid_client`, `AADSTS7000218` |
+| user-assigned identity with an invalid assertion or no matching federated credential | `400` `invalid_client`, `AADSTS70021` |
 | no `client_id` at all | `400` `invalid_request`, `AADSTS900144` |
 
 The secret may be sent in the form (`client_secret_post`) or in an HTTP Basic header
 (`client_secret_basic`). The `password` and `authorization_code` grants need no secret, only a
-registered `client_id`. A `client_assertion` is accepted without verification. User passwords
+registered `client_id`. Directory application assertions remain unverified because application federated credentials are not stored. User passwords
 are checked separately only when `validate-user-credentials` is enabled. The seeded dev app
 (`11111111-...` with `floci-az-dev-secret`) is registered, so it keeps working. Secrets are stored as salted
 PBKDF2-HMAC-SHA256 hashes, never in plaintext.
@@ -239,6 +241,17 @@ PBKDF2-HMAC-SHA256 hashes, never in plaintext.
 Tenants: `common`, `organizations` and `consumers` act in the default tenant. Any other tenant id
 is accepted as it is and served from the default tenant's directory, so the dev app authenticates
 under it too.
+
+For a user-assigned identity, validation accepts the `client_assertion` only when its `iss` is the
+`issuerURL` of an OIDC-enabled AKS cluster this emulator serves. It then checks the assertion
+against the emulator's AKS RS256 key, its expiration and optional `nbf` with 60 seconds of clock
+skew. Any other `iss` is refused, including one the local key signed and a federated credential
+names. One federated credential must match `iss` and `sub` exactly and include at least one `aud`
+value. The audience can be a string or an array. If supplied, `client_assertion_type` must be
+`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`. External issuer keys are never fetched.
+The access token's `oid` and `sub` are the identity's `principalId`.
+See [federated token exchange](managed-identity.md#federated-token-exchange) for an example.
+The setting defaults to `false` even with `parity: strict`.
 
 ## User credential validation
 
@@ -286,7 +299,7 @@ floci-az:
       # issuer:                     # optional override; default {baseUrl}/{tenant}/v2.0
       token-lifetime-seconds: 3599
       validate-tokens: false        # true: ARM requests must carry a valid token (same as parity-overrides.strict-tokens)
-      validate-client-credentials: false   # true: reject unregistered clients and wrong secrets
+      validate-client-credentials: false   # true: check clients, secrets and managed identity assertions
       validate-user-credentials: false     # true: check directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
 ```
