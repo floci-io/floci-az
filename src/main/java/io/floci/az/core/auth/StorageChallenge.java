@@ -28,7 +28,9 @@ public final class StorageChallenge {
 
     /**
      * The base URL the request reached, unless it addressed the account by host ({@code {account}.blob...}): that host
-     * routes to storage before Entra, so the sign-in link takes the emulator's own base URL instead.
+     * routes to storage before Entra, so the sign-in link takes the emulator's own base URL instead. A caller that
+     * reached storage over HTTPS, directly or through a proxy that sends {@code X-Forwarded-Proto}, gets its HTTPS
+     * form, so it is not sent to sign in over HTTP; an HTTPS base URL is never downgraded.
      */
     private static String authority(AzureRequest request, EmulatorConfig config) {
         String authority = RequestUrls.resolveAuthority(request);
@@ -36,9 +38,16 @@ public final class StorageChallenge {
             return RequestUrls.resolveBaseUrl(request, config);
         }
         if (authority.toLowerCase(Locale.ROOT).startsWith(request.accountName().toLowerCase(Locale.ROOT) + ".")) {
-            return config.effectiveBaseUrl();
+            return ownBaseUrl(request, config);
         }
         return RequestUrls.resolveBaseUrl(request, config);
+    }
+
+    private static String ownBaseUrl(AzureRequest request, EmulatorConfig config) {
+        if ("https".equals(RequestUrls.resolveScheme(request))) {
+            return config.baseUrlHttps();
+        }
+        return config.effectiveBaseUrl();
     }
 
     /** The challenge for an authority {@code baseUrl} and {@code tenant}. */
