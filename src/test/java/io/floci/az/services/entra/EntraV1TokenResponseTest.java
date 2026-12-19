@@ -16,10 +16,11 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -340,16 +341,19 @@ class EntraV1TokenResponseTest {
     }
 
     @Test
-    void aNarrowerV2RefreshForTheGrantsResourceGetsOnlyTheRequestedPermissions() throws Exception {
+    void aV2RefreshNamingOneHeldPermissionGetsEveryHeldPermission() throws Exception {
+        // Live Entra answered a session holding User.Read Mail.Read with both, and an id_token, for a refresh asking
+        // User.Read alone and no openid.
         String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
         String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
 
         Response token = scopedRefresh(refresh, "api://res/read");
 
-        token.then().statusCode(200).body("scope", is("api://res/read")).body("id_token", nullValue());
+        token.then().statusCode(200).body("scope", is("api://res/read api://res/write"))
+            .body("id_token", not(emptyOrNullString()));
         Map<?, ?> claims = claims(token);
         assertEquals("api://res", claims.get("aud"));
-        assertEquals("read", claims.get("scp"));
+        assertEquals("read write", claims.get("scp"));
     }
 
     @Test
@@ -357,14 +361,20 @@ class EntraV1TokenResponseTest {
         String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
         String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
 
+        // Live Entra refused a never-consented permission, alone or next to consented ones, this way, and the refresh
+        // token stayed usable.
         scopedRefresh(refresh, "api://res/admin").then().statusCode(400)
-            .body("error", is("invalid_scope")).body("error_codes", is(List.of(70011)));
+            .body("error", is("invalid_grant")).body("error_codes", is(List.of(65001)))
+            .body("suberror", is("consent_required"))
+            .body("error_description", startsWith("AADSTS65001: The user or administrator has not consented to use "
+                    + "the application with ID '" + EntraStore.DEV_CLIENT_ID + "'"));
         scopedRefresh(refresh, "api://res/read api://res/admin").then().statusCode(400)
-            .body("error", is("invalid_scope")).body("error_codes", is(List.of(70011)));
+            .body("error", is("invalid_grant")).body("error_codes", is(List.of(65001)))
+            .body("suberror", is("consent_required"));
 
         Response token = scopedRefresh(refresh, "api://res/read");
-        token.then().statusCode(200).body("scope", is("api://res/read"));
-        assertEquals("read", claims(token).get("scp"));
+        token.then().statusCode(200).body("scope", is("api://res/read api://res/write"));
+        assertEquals("read write", claims(token).get("scp"));
     }
 
     @Test
@@ -373,16 +383,34 @@ class EntraV1TokenResponseTest {
 
         Response token = scopedRefresh(refresh, "api://res/read");
 
-        token.then().statusCode(200);
-        assertEquals("api://res", claims(token).get("aud"));
+        token.then().statusCode(200).body("scope", is("api://res/user_impersonation"));
+        Map<?, ?> claims = claims(token);
+        assertEquals("api://res", claims.get("aud"));
+        assertEquals("user_impersonation", claims.get("scp"));
     }
 
     @Test
-    void aV2RefreshMatchesHeldPermissionsWithoutCase() {
+    void aV2RefreshMatchesHeldPermissionsWithoutCase() throws Exception {
         String code = codeOf(v2Authorize("openid api://res/read api://res/write"));
         String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
 
-        scopedRefresh(refresh, "api://res/READ").then().statusCode(200);
+        Response token = scopedRefresh(refresh, "api://res/READ");
+
+        token.then().statusCode(200);
+        assertEquals("read write", claims(token).get("scp"));
+    }
+
+    @Test
+    void aV2RefreshOfAGraphSessionIsRefusedOnlyForAnUnheldPermission() {
+        // The live probe was a Graph session: user.read in any case refreshed, Calendars.Read was refused.
+        String code = codeOf(v2Authorize("openid User.Read Mail.Read"));
+        String refresh = redeem(code, V1_TOKEN).jsonPath().getString("refresh_token");
+
+        scopedRefresh(refresh, "https://graph.microsoft.com/user.read").then().statusCode(200);
+        scopedRefresh(refresh, "https://graph.microsoft.com/Calendars.Read").then().statusCode(400)
+            .body("error", is("invalid_grant")).body("error_codes", is(List.of(65001)))
+            .body("suberror", is("consent_required"))
+            .body("error_description", containsString("named 'floci-az dev app'"));
     }
 
     @Test
@@ -392,8 +420,8 @@ class EntraV1TokenResponseTest {
 
         Response token = scopedRefresh(refresh, "openid profile offline_access api://res/read");
 
-        token.then().statusCode(200).body("scope", is("api://res/read"));
-        assertEquals("read", claims(token).get("scp"));
+        token.then().statusCode(200).body("scope", is("api://res/read api://res/write"));
+        assertEquals("read write", claims(token).get("scp"));
     }
 
     @Test

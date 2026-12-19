@@ -23,7 +23,8 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 - **Grants**: `client_credentials`, `password` (ROPC), and `authorization_code` (auth code + PKCE),
   v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints
 - **Azure-shaped errors**: token errors return `error`, `error_description` (with the `AADSTS`
-  code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`
+  code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`, plus
+  `suberror` (`consent_required`) on a refresh refused for a permission the session never held
 - **Dev seed**: a default tenant, a well-known dev app registration, a dev user and a dev group
 - **Permissive client authentication by default**: client secrets are not checked, so any
   `client_id` and `client_secret` get a token and `ClientSecretCredential` works with zero setup.
@@ -244,18 +245,22 @@ Learn's v1.0 code flow page sends it, for a token for another resource. These ma
 - A v1.0 refresh returns no `id_token`, even for a session that consented to `openid`.
 - A sign-in session refreshes as a sign-in, with no `resource`, `scope` or `not_before`.
 
-These rules were not probed:
+These match a live probe of a Graph session with the Microsoft Graph Command Line Tools client:
 - A v2.0 refresh whose `scope` names the session's resource, such as the
   `https://storage.azure.com/user_impersonation` its last response reported, stays on that
-  resource, with only the held permissions that `scope` asks for: `api://res/read` on a session
-  for `read write` gives `scp=read`, and an `id_token` only when `scope` includes `openid`. The
-  resource's `/.default` keeps every permission of the session.
+  resource with every permission the session holds, whichever of them `scope` names, and an
+  `id_token` when the session consented to `openid`. Live Entra answered a session holding
+  `User.Read Mail.Read` with both, and an `id_token`, for a refresh asking `User.Read` alone and
+  no `openid`. The resource's `/.default` keeps every permission too.
 - A v2.0 refresh whose `scope` names a permission of that resource the session never held, alone
-  or next to held ones, is refused with `invalid_scope` (AADSTS70011). Learn's v2.0 code flow page
-  says a refresh's scopes must be within those of the original authorization request, and shows
-  that error for its refresh leg. The OIDC scopes sent alongside never count, and permissions
-  compare without case. A session from a v1.0 `resource` request is never refused, since it holds
+  or next to held ones, gets 400 `invalid_grant` with AADSTS65001 and `suberror` set to
+  `consent_required`, as live Entra answered a permission the user never consented to. The
+  refresh token stays usable. The OIDC scopes sent alongside never count, and permissions compare
+  without case. A session from a v1.0 `resource` request is never refused, since it holds
   `user_impersonation` only in place of the permissions Entra would have consented.
+- Live Entra decides both by the user's consent to the client, not by the session: a session that
+  signed in with `User.Read` alone got `Mail.Read` too once the user had consented to it in another
+  sign-in. The emulator keeps no consent apart from the session, so it uses what the session holds.
 - Other scopes still give a token for the client.
 - A v2.0 refresh does not change the resource a later v1.0 refresh without `resource` falls back
   to.

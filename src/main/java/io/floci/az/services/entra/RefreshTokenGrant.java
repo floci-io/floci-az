@@ -9,7 +9,6 @@ import jakarta.ws.rs.core.Response;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -51,17 +50,14 @@ public class RefreshTokenGrant implements GrantHandler {
      * Learn's v1 code flow page sends it and says a refresh token is valid for every resource the client has
      * consent for. Without one, live Entra kept the resource the last refresh asked for. At v2 a request that names
      * scopes is for those scopes, as before, unless they name the grant's resource; one that names none keeps the
-     * grant's resource. Any other grant mints a
-     * token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra answered with no
-     * {@code resource} or {@code scope}.
+     * grant's resource. A v2 request that names the grant's resource gets every permission the grant holds and the ID
+     * token its consent allows, whichever of them it names: live Entra answered a Graph session holding
+     * {@code User.Read Mail.Read} with both, and an {@code id_token}, for a refresh asking {@code User.Read} alone.
+     * Any other grant mints a token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra
+     * answered with no {@code resource} or {@code scope}.
      */
     private static Access access(RefreshToken grant, TokenRequest request) {
         String resource = resource(grant, request);
-        if (resource != null && namesScopes(request)) {
-            String scp = requestedPermissions(grant, resource, request.scope());
-            return new Access(resource, scp, Scopes.resourceScope(resource, scp, request.graphUrl()), request.scope(),
-                    resource);
-        }
         if (resource != null) {
             String scp = permissions(grant, resource);
             String responseScope = request.v2() ? Scopes.resourceScope(resource, scp, request.graphUrl()) : scp;
@@ -95,33 +91,14 @@ public class RefreshTokenGrant implements GrantHandler {
     }
 
     /**
-     * The {@code scp} of a v2 refresh whose scopes name the grant's resource: the held permissions those scopes ask
-     * for, so a narrower request gets a narrower token. The resource's {@code .default}, or scopes naming only OIDC
-     * scopes, keep every permission the grant holds. A request for a permission the grant never held is refused
-     * first, by {@link #asksForUnheldPermission}. Not probed live.
-     */
-    private static String requestedPermissions(RefreshToken grant, String resource, String scope) {
-        String held = permissions(grant, resource);
-        if (namesDefault(resource, scope)) {
-            return held;
-        }
-        Set<String> heldSet = Scopes.values(held);
-        List<String> kept = Scopes.values(Scopes.v1Permissions(resource, scope, true)).stream()
-                .filter(heldSet::contains).toList();
-        if (kept.isEmpty()) {
-            return held;
-        }
-        return String.join(" ", kept);
-    }
-
-    /**
-     * Whether a v2 refresh for the grant's resource names a permission of it that the grant never held. Learn's v2
-     * code flow says a refresh's scopes must be within those of the original authorization request, so such a
-     * refresh is refused rather than narrowed or widened. The OIDC scopes a client sends alongside, such as
-     * {@code openid offline_access}, are not permissions of the resource and never count, and permissions compare
-     * without case, as Entra's scopes do. A grant from a v1 {@code resource} request holds {@code user_impersonation}
-     * only as the emulator's stand-in for the permissions Entra would have consented, so it is never refused. The
-     * error is the {@code invalid_scope} (AADSTS70011) response that page shows for its refresh leg. Not probed live.
+     * Whether a v2 refresh for the grant's resource names a permission of it that the grant never held. Live Entra
+     * refused a refresh naming a permission the user never consented to, alone or next to consented ones, with
+     * {@code invalid_grant}, AADSTS65001 and {@code suberror=consent_required}, and the refresh token stayed usable.
+     * The emulator models no consent apart from the grant, so what the grant holds stands for what was consented. The
+     * OIDC scopes a client sends alongside, such as {@code openid offline_access}, are not permissions of the
+     * resource and never count, and permissions compare without case, as live Entra's did. A grant from a v1
+     * {@code resource} request holds {@code user_impersonation} only as the emulator's stand-in for the permissions
+     * Entra would have consented, so it is never refused.
      */
     private static boolean asksForUnheldPermission(RefreshToken grant, TokenRequest request) {
         if (!namesScopes(request)) {
@@ -238,7 +215,9 @@ public class RefreshTokenGrant implements GrantHandler {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);
         }
         if (asksForUnheldPermission(grant, request)) {
-            return responses.error(AadstsError.INVALID_SCOPE);
+            String appName = directory.applicationByAppId(grant.directoryTenantId(), grant.clientId())
+                    .map(DirectoryReader.DirectoryApplication::displayName).orElse(grant.clientId());
+            return responses.error(AadstsError.CONSENT_REQUIRED, grant.clientId(), appName);
         }
 
         Access access = access(grant, request);

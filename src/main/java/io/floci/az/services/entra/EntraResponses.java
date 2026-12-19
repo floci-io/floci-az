@@ -170,6 +170,9 @@ public class EntraResponses {
         body.put("trace_id", traceId);
         body.put("correlation_id", correlationId);
         body.put("error_uri", issuers.errorUri(error.code()));
+        if (error.suberror() != null) {
+            body.put("suberror", error.suberror());
+        }
         try {
             return Response.status(error.httpStatus()).entity(mapper.writeValueAsString(body))
                     .type(MediaType.APPLICATION_JSON).build();
