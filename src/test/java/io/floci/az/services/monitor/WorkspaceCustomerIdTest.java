@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -66,6 +67,21 @@ class WorkspaceCustomerIdTest {
         assertEquals(customerId, createWorkspace("ws-redeploy", SENT));
         given().when().get(WORKSPACES + "ws-redeploy" + API)
             .then().statusCode(200).body("properties.customerId", equalTo(customerId));
+    }
+
+    @Test
+    void aWorkspaceNamedAfterAnotherWorkspacesUppercaseCustomerIdAnswersWithItsOwnRows() {
+        String other = createWorkspace("ws-other", null);
+        String name = other.toUpperCase(Locale.ROOT);
+        assertNotEquals(other, name);
+        createWorkspace(name, null);
+
+        ingest(name, "dcr-named", "only in the named workspace");
+
+        query(name).statusCode(200)
+            .body("tables[0].rows", hasSize(1))
+            .body("tables[0].rows[0][0]", equalTo("only in the named workspace"));
+        query(other).statusCode(200).body("tables[0].rows", hasSize(0));
     }
 
     @Test

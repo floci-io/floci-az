@@ -1143,24 +1143,25 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
 
     /**
      * The customerId, under which its records are kept, of the live workspace the query path names by its customerId
-     * or by its name. A deleted workspace has none: "At deletion: The workspace becomes inaccessible."
+     * or by its name. A deleted workspace has none: "At deletion: The workspace becomes inaccessible." An exact
+     * name is matched before a customerId in another case, so that a workspace named after another workspace's
+     * customerId in capitals answers with its own records.
      */
     private Optional<String> liveCustomerId(String requested) {
         if (indexed(workspaceIndex(), requested).isPresent()) {
             return Optional.of(requested);
         }
-        Optional<String> byCustomerId;
-        synchronized (this) {
-            byCustomerId = workspaceIndex().keySet().stream().filter(requested::equalsIgnoreCase).findFirst();
-        }
-        if (byCustomerId.isPresent()) {
-            return byCustomerId;
-        }
-        return workspaces.all().stream().map(ArmResourceStore.Stored::value)
+        Optional<String> byName = workspaces.all().stream().map(ArmResourceStore.Stored::value)
             .filter(ws -> requested.equals(ws.name()))
             .map(ws -> ws.property("customerId"))
             .filter(id -> id != null)
             .findFirst();
+        if (byName.isPresent()) {
+            return byName;
+        }
+        synchronized (this) {
+            return workspaceIndex().keySet().stream().filter(requested::equalsIgnoreCase).findFirst();
+        }
     }
 
     /** The query API's {@code 404 WorkspaceNotFoundError}, as Azure answers a workspace it does not have. */
