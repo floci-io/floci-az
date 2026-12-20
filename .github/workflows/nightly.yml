@@ -73,8 +73,10 @@ jobs:
       # `versions:set` is load-bearing: after it, the pom hash no longer matches.
       - uses: actions/cache/restore@v6.1.0
         with:
-          path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: maven-${{ runner.os }}-
 
       - name: Set nightly version
@@ -121,8 +123,10 @@ jobs:
       # `versions:set` is load-bearing: after it, the pom hash no longer matches.
       - uses: actions/cache/restore@v6.1.0
         with:
-          path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: maven-${{ runner.os }}-
 
       - name: Set nightly version

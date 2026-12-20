@@ -57,6 +57,7 @@ public class QueueAccessGate {
         GET_SERVICE_STATS('s', NO_SERVICE_SAS, "r"),
         SERVICE_OTHER('s', NO_SERVICE_SAS),
         SERVICE_UNKNOWN_COMP('s', NO_SERVICE_SAS),
+        SERVICE_NO_OPERATION('s', NO_SERVICE_SAS),
         CREATE_QUEUE('c', NO_SERVICE_SAS, "c", "w"),
         DELETE_QUEUE('c', NO_SERVICE_SAS, "d"),
         SET_QUEUE_METADATA('c', NO_SERVICE_SAS, "w"),
@@ -65,12 +66,15 @@ public class QueueAccessGate {
         QUEUE_READ('c', 'r', "r"),
         QUEUE_OTHER('c', NO_SERVICE_SAS),
         QUEUE_UNKNOWN_COMP('c', NO_SERVICE_SAS),
+        QUEUE_UNSUPPORTED_VERB('c', NO_SERVICE_SAS),
         PEEK_MESSAGES('o', 'r', "r"),
         PUT_MESSAGE('o', 'a', "a"),
         UPDATE_MESSAGE('o', 'u', "u"),
         GET_MESSAGES('o', 'p', "p"),
         DELETE_MESSAGE('o', 'p', "p"),
         CLEAR_MESSAGES('o', NO_SERVICE_SAS, "d"),
+        MESSAGES_UNSUPPORTED_VERB('o', NO_SERVICE_SAS),
+        INVALID_PATH('o', NO_SERVICE_SAS),
         MESSAGES_OTHER('o', NO_SERVICE_SAS);
 
         private final char resourceType;
@@ -106,18 +110,28 @@ public class QueueAccessGate {
             return this == GET_QUEUE_ACL || this == SET_QUEUE_ACL;
         }
 
-        /** A {@code comp} the service does not know, which the handler answers {@code 400}. */
-        boolean isUnknownComp() {
-            return this == SERVICE_UNKNOWN_COMP || this == QUEUE_UNKNOWN_COMP;
+        /**
+         * A request that matches no Queue operation, which the handler answers {@code 400} or {@code 405}: an unknown
+         * {@code comp}, no {@code comp} at the service, a verb a queue or its messages do not take, or a path under a
+         * queue other than {@code /messages}.
+         */
+        boolean matchesNoOperation() {
+            return switch (this) {
+                case SERVICE_UNKNOWN_COMP, SERVICE_NO_OPERATION, QUEUE_UNKNOWN_COMP, QUEUE_UNSUPPORTED_VERB,
+                        MESSAGES_UNSUPPORTED_VERB, INVALID_PATH -> true;
+                default -> false;
+            };
         }
 
         /**
-         * An unknown {@code comp}, or Get Queue Service Stats, which the primary refuses: Azure answers both
-         * {@code 400} whatever resource types and permissions an account SAS grants, once it grants the Queue service
-         * (live probe 2026-12-13).
+         * A request that matches no operation, or Get Queue Service Stats, which the primary refuses: Azure answers an
+         * unknown {@code comp} and the stats request {@code 400} whatever resource types and permissions an account
+         * SAS grants, once it grants the Queue service (live probe 2026-12-13). The other requests that match no
+         * operation were probed only with an account SAS granting every resource type and permission (2026-12-15);
+         * floci-az answers them like an unknown {@code comp}.
          */
         boolean answeredWhateverTheAccountSasGrants() {
-            return isUnknownComp() || this == GET_SERVICE_STATS;
+            return matchesNoOperation() || this == GET_SERVICE_STATS;
         }
 
         boolean reachableByServiceSas() {
@@ -204,9 +218,9 @@ public class QueueAccessGate {
      * level the request addresses ({@code srt}), then the operation's permission ({@code sp}) as Azure's account SAS
      * table lists it. The ACL operations are not in that table: Learn's Get and Set Queue ACL pages authorize them with
      * Microsoft Entra ID or Shared Key only, and Azure answers an account SAS there, whatever it grants, with
-     * {@code AuthorizationPermissionMismatch} (live probe 2026-12-13). An unknown {@code comp} and Get Queue Service
-     * Stats need only the Queue service and go on to the handler's {@code 400}. Any other shape the service does not
-     * route gets {@code AuthorizationFailure}.
+     * {@code AuthorizationPermissionMismatch} (live probe 2026-12-13). A request that matches no operation and Get
+     * Queue Service Stats need only the Queue service and go on to the handler's {@code 400} or {@code 405}. Any other
+     * shape the service does not route gets {@code AuthorizationFailure}.
      */
     private static Optional<StorageAccessRefusal> accountSasRefusal(
             AuthContext auth, StorageSasToken token, Operation operation) {
@@ -247,8 +261,9 @@ public class QueueAccessGate {
             return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
         }
         // An unknown comp on the SAS's own queue goes on to the handler's 400, whatever the SAS grants; on another
-        // queue the signature does not match (live probe 2026-12-13).
-        if (!operation.reachableByServiceSas() && !operation.isUnknownComp()) {
+        // queue the signature does not match (live probe 2026-12-13). Not probed with a service SAS, the other
+        // requests that match no operation are treated the same way.
+        if (!operation.reachableByServiceSas() && !operation.matchesNoOperation()) {
             return Optional.of(StorageAccessRefusal.authorizationFailure());
         }
         Optional<StorageSasToken> effective =
@@ -275,7 +290,7 @@ public class QueueAccessGate {
             return Optional.of(StorageAccessRefusal.authenticationFailed(
                     Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))));
         }
-        if (operation.isUnknownComp()) {
+        if (operation.matchesNoOperation()) {
             return Optional.empty();
         }
         if (!effective.get().hasPermission(operation.permission())) {
@@ -298,12 +313,11 @@ public class QueueAccessGate {
         if (parts[0].isEmpty()) {
             return serviceOperation(method, query);
         }
-        String subPath = parts.length > 1 ? parts[1] : "";
-        if (subPath.isEmpty()) {
+        if (parts.length == 1) {
             return queueOperation(method, query);
         }
-        if (!"messages".equals(subPath)) {
-            return Operation.MESSAGES_OTHER;
+        if (!"messages".equals(parts[1])) {
+            return Operation.INVALID_PATH;
         }
         return messageOperation(method, parts.length > 2, query);
     }
@@ -319,7 +333,10 @@ public class QueueAccessGate {
         if (QueueServiceHandler.hasUnknownServiceComp(query)) {
             return Operation.SERVICE_UNKNOWN_COMP;
         }
-        if (!"service".equals(query.get("restype")) || !"properties".equals(query.get("comp"))) {
+        if (QueueServiceHandler.namesNoServiceOperation(query)) {
+            return Operation.SERVICE_NO_OPERATION;
+        }
+        if (!"properties".equals(query.get("comp"))) {
             return Operation.SERVICE_OTHER;
         }
         if (read) {
@@ -335,6 +352,9 @@ public class QueueAccessGate {
         boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
         if (QueueServiceHandler.hasUnknownQueueComp(query)) {
             return Operation.QUEUE_UNKNOWN_COMP;
+        }
+        if (QueueServiceHandler.isUnsupportedQueueVerb(method, query)) {
+            return Operation.QUEUE_UNSUPPORTED_VERB;
         }
         if ("acl".equals(query.get("comp")) && read) {
             return Operation.GET_QUEUE_ACL;
@@ -358,6 +378,9 @@ public class QueueAccessGate {
     }
 
     private static Operation messageOperation(String method, boolean hasMessageId, Map<String, String> query) {
+        if (QueueServiceHandler.isUnsupportedMessagesVerb(method, hasMessageId)) {
+            return Operation.MESSAGES_UNSUPPORTED_VERB;
+        }
         if ("POST".equalsIgnoreCase(method)) {
             return Operation.PUT_MESSAGE;
         }

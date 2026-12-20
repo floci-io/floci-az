@@ -226,7 +226,7 @@ floci-az:
   # container on demand and redirects to it once it is ready.
   ui:
     enabled: true                     # FLOCI_AZ_UI_ENABLED
-    image: floci/floci-ui:0.11.0       # FLOCI_AZ_UI_IMAGE
+    image: floci/floci-ui:0.12.0       # FLOCI_AZ_UI_IMAGE
     port: 4500                        # FLOCI_AZ_UI_PORT: host port; floci-aws's console uses 4500 too, move one to run both
     internal-port: 4500               # FLOCI_AZ_UI_INTERNAL_PORT: the console's PORT inside its container
     # endpoint: http://floci-az:4577  # FLOCI_AZ_UI_ENDPOINT: how the console reaches floci-az (derived when unset)
@@ -389,7 +389,7 @@ floci-az:
       # issuer:                     # optional override; default derived from request base URL as {baseUrl}/{tenant}/v2.0
       token-lifetime-seconds: 3599
       validate-tokens: false        # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_TOKENS: true = turn on parity-overrides.strict-tokens (ARM requests only)
-      validate-client-credentials: false   # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_CLIENT_CREDENTIALS: true = unknown client_id and wrong secrets are rejected (AADSTS700016, AADSTS7000215)
+      validate-client-credentials: false   # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_CLIENT_CREDENTIALS: true = validate clients, secrets and managed identity assertions (AADSTS700016, AADSTS7000215, AADSTS70021)
       validate-user-credentials: false     # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_USER_CREDENTIALS: true = validate directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
       # seed-file:                  # FLOCI_AZ_SERVICES_ENTRA_SEED_FILE: optional startup directory JSON
@@ -412,7 +412,7 @@ floci-az:
         timeout-seconds: 30   # for an embedding call or an image URL
         allow-private-image-urls: false   # true: imageUrl queries may fetch from loopback and private addresses
     iothub:
-      enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
+      enabled: true       # Microsoft.Devices: Azure IoT Hub hubs, device registry, HTTPS telemetry and routing
       mqtt:
         enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
         port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)

@@ -3,6 +3,7 @@ package io.floci.az.services.entra;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,33 @@ class RefreshTokenStoreTest {
     private static RefreshToken grant() {
         return new RefreshToken("tenant", "tenant", "client", "user", "openid offline_access",
                 false, false, Instant.now().plusSeconds(3600));
+    }
+
+    @Test
+    void aGrantPersistedBeforeItCarriedAResourceStillLoads() {
+        String json = "{\"tenantId\":\"tenant\",\"directoryTenantId\":\"tenant\",\"clientId\":\"client\","
+                + "\"userObjectId\":\"user\",\"scope\":\"openid offline_access\",\"confidentialClient\":false,"
+                + "\"spa\":false,\"expiresAt\":\"2099-01-01T00:00:00Z\"}";
+
+        RefreshToken grant = CoreJackson.jsonMapper().readValue(json, RefreshToken.class);
+
+        assertEquals("client", grant.clientId());
+        assertNull(grant.resource());
+        assertNull(grant.resourceScp());
+        assertNull(grant.lastResource());
+    }
+
+    @Test
+    void aGrantsResourceSurvivesAnotherStore() {
+        RefreshToken grant = new RefreshToken("tenant", "tenant", "client", "user", null, false, false,
+                Instant.now().plusSeconds(3600), "https://storage.azure.com", "user_impersonation", "https://vault.azure.net");
+        String token = store().issueRefreshToken(grant);
+
+        RefreshToken loaded = store().getRefreshToken(token).orElseThrow();
+
+        assertEquals("https://storage.azure.com", loaded.resource());
+        assertEquals("user_impersonation", loaded.resourceScp());
+        assertEquals("https://vault.azure.net", loaded.lastResource());
     }
 
     @Test

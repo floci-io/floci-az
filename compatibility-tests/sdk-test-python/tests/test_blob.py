@@ -270,3 +270,29 @@ def test_service_cors_rules_round_trip(blob_service_client):
         assert blob_service_client.get_service_properties()["cors"] == []
     finally:
         blob_service_client.set_service_properties(cors=[])
+
+
+def test_list_blobs_with_snapshots(blob_service_client):
+    container_name = make_container_name()
+    blob_service_client.create_container(container_name)
+    container = blob_service_client.get_container_client(container_name)
+    blob = container.get_blob_client("doc.txt")
+
+    blob.upload_blob(b"v1", metadata={"version": "1"}, overwrite=True)
+    snap1 = blob.create_snapshot()["snapshot"]
+
+    blob.upload_blob(b"v2-longer", metadata={"version": "2"}, overwrite=True)
+    snap2 = blob.create_snapshot()["snapshot"]
+
+    blob.upload_blob(b"v3", metadata={"version": "3"}, overwrite=True)
+
+    listed = list(container.list_blobs(include=["snapshots", "metadata"]))
+    assert len(listed) == 3
+    assert listed[0].snapshot == snap1
+    assert listed[0].metadata == {"version": "1"}
+    assert listed[1].snapshot == snap2
+    assert listed[1].metadata == {"version": "2"}
+    assert listed[2].snapshot is None
+    assert listed[2].metadata == {"version": "3"}
+
+    blob_service_client.delete_container(container_name)

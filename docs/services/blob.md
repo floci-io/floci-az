@@ -365,7 +365,9 @@ runs:
 <a id="bearer-challenge"></a>The `WWW-Authenticate` challenge on these `401`s is
 `Bearer authorization_uri={base URL}/{tenant}/oauth2/authorize resource_id=https://storage.azure.com`.
 Azure names the cloud's login host in `authorization_uri`; floci-az names itself, so the base URL is the
-one the request addressed (on a sovereign cloud host, that storage host). The tenant is the request's, else
+one the request addressed. A host-style request (`{account}.blob...`, on any cloud's storage host) gets
+the emulator's own base URL instead, because that storage host would route the sign-in back to storage.
+The tenant is the request's, else
 `floci-az.services.entra.default-tenant-id`. The Queue and Table services send the same challenge.
 
 A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;
@@ -598,8 +600,9 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
   is read like any other request; with it, see [Access checks](#access-checks). Append Block From URL (`?comp=appendblock` with
   `x-ms-copy-source`) answers `501`, as does a copy source with any `x-ms-blob-type` other than `BlockBlob`.
 - **Blob snapshots are modeled.** They capture immutable blob state and support creation, reads,
-  and deletion. Listing snapshots with `include=snapshots` on List Blobs is not modeled. Deleting a
-  base blob with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
+  listing with `include=snapshots` on List Blobs (ordered oldest to newest before the base blob,
+  with snapshot metadata when `include=metadata` is also set), and deletion. Deleting a base blob
+  with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
   deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
   versioning is not modeled.
 - **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
