@@ -6,6 +6,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,6 +19,23 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;
 
 class AksClusterManagerOidcTest {
+    @Test
+    void concurrentStartsUseTheSamePersistedKey(@TempDir Path data) throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(data.toString());
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<AksOidcKeyProvider> first = executor.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return new AksOidcKeyProvider(config);
+            });
+            start.await(10, TimeUnit.SECONDS);
+            AksOidcKeyProvider second = new AksOidcKeyProvider(config);
+            assertEquals(second.jwks(), first.get(30, TimeUnit.SECONDS).jwks());
+            assertEquals(second.jwks(), new AksOidcKeyProvider(config).jwks());
+        }
+    }
+
     @Test
     void reloadingTheKeyPreservesThePublishedJwks(@TempDir Path data) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
