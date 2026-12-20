@@ -7,6 +7,7 @@ import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
@@ -50,8 +51,11 @@ class VmPollingUrlsTest {
         when(factory.<StoredObject>create("vm")).thenReturn(new InMemoryStorage<String, StoredObject>());
         when(factory.<StoredObject>create("vm-extensions")).thenReturn(new InMemoryStorage<String, StoredObject>());
         when(factory.<StoredObject>create("vm-disks")).thenReturn(new InMemoryStorage<String, StoredObject>());
+        when(factory.<StoredObject>create("vm-disk-encryption-sets")).thenReturn(new InMemoryStorage<String, StoredObject>());
+        VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class),
+            mock(AzureDirectory.class));
         handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
-                new VmDisks(config, factory, mock(AzureDirectory.class)));
+                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets);
     }
 
     @AfterEach

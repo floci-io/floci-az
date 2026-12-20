@@ -3,6 +3,7 @@ package io.floci.az.services.entra;
 import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -14,6 +15,7 @@ import java.util.Base64;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -151,6 +153,266 @@ class EntraServiceTest {
           .then()
             .statusCode(302)
             .header("Location", allOf(startsWith("https://app.local/callback?"), containsString("state=xyz")));
+    }
+
+    @Test
+    void v1AuthorizeIsServedByEntraNotReadAsAStorageAccount() {
+        given()
+          .when().get("/{tenant}/oauth2/authorize", TENANT)
+          .then()
+            .statusCode(400)
+            .contentType("application/json")
+            .body("error", is("invalid_request"));
+    }
+
+    @Test
+    void v1AuthorizeRedirectsWithCodeStateAndSessionState() {
+        String location = v1Authorize("https://storage.azure.com", null).header("Location");
+
+        assertThat(location, startsWith("https://app.local/callback?code="));
+        assertEquals("xyz", queryParam(location, "state"));
+        assertThat(queryParam(location, "session_state"),
+                matchesPattern("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
+    }
+
+    @Test
+    void v2AuthorizeRedirectCarriesSessionStateToo() {
+        String location = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("state", "xyz")
+          .when().get("/{tenant}/oauth2/v2.0/authorize", TENANT)
+          .then().statusCode(302).extract().header("Location");
+
+        assertThat(queryParam(location, "session_state"),
+                matchesPattern("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
+    }
+
+    @Test
+    void aV1CodeIsRedeemedForItsResourceAtTheV1TokenEndpoint() throws Exception {
+        String code = codeOf(v1Authorize("https://storage.azure.com", null));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("access_token", not(emptyOrNullString()))
+            .body("scope", is("user_impersonation"));
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals("1.0", claims.get("ver"));
+        assertEquals("user_impersonation", claims.get("scp"));
+    }
+
+    @Test
+    void aV1CodeIsRedeemedForItsResourceAtTheV2TokenEndpointToo() throws Exception {
+        String code = codeOf(v1Authorize("https://storage.azure.com", null));
+
+        Response token = redeem(code, "/{tenant}/oauth2/v2.0/token", null);
+
+        token.then().statusCode(200)
+            .body("scope", is("https://storage.azure.com/user_impersonation"))
+            .body("id_token", nullValue());
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals("user_impersonation", claims.get("scp"));
+    }
+
+    @Test
+    void aV1CodeWithoutAResourceTakesTheTokenRequestsResource() throws Exception {
+        String code = codeOf(v1Authorize(null, null));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
+
+        token.then().statusCode(200);
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://vault.azure.net", claims.get("aud"));
+    }
+
+    @Test
+    void theV1TokenRequestsResourceWinsOverADifferentOneOnTheCode() throws Exception {
+        String code = codeOf(v1Authorize("https://storage.azure.com", null));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
+
+        token.then().statusCode(200);
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://vault.azure.net", claims.get("aud"));
+    }
+
+    @Test
+    void theV1TokenEndpointReturnsAnIdTokenWithoutOpenid() throws Exception {
+        Response token = redeem(codeOf(v1Authorize("https://storage.azure.com", null)), "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("id_token", not(emptyOrNullString()));
+        assertEquals(EntraStore.DEV_CLIENT_ID, decodeJwtClaims(token.jsonPath().getString("id_token")).get("aud"));
+    }
+
+    @Test
+    void theV2TokenEndpointReturnsAnIdTokenForAV1CodeOnlyWithOpenid() {
+        redeem(codeOf(v1Authorize("https://storage.azure.com", "openid")), "/{tenant}/oauth2/v2.0/token", null)
+            .then().statusCode(200).body("id_token", not(emptyOrNullString()));
+    }
+
+    @Test
+    void aV2ScopeCodeKeepsTheClientIdAudience() throws Exception {
+        String code = codeOf(v2Authorize("https://storage.azure.com/user_impersonation"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/v2.0/token", null);
+
+        token.then().statusCode(200);
+        assertEquals(EntraStore.DEV_CLIENT_ID, decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV2AuthorizeIgnoresAResourceParameter() throws Exception {
+        String location = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("scope", "https://storage.azure.com/user_impersonation")
+          .queryParam("resource", "https://vault.azure.net")
+          .when().get("/{tenant}/oauth2/v2.0/authorize", TENANT)
+          .then().statusCode(302).extract().header("Location");
+
+        Response token = redeem(queryParam(location, "code"), "/{tenant}/oauth2/v2.0/token", null);
+
+        token.then().statusCode(200);
+        assertEquals(EntraStore.DEV_CLIENT_ID, decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aBlankV1ResourceCountsAsNone() throws Exception {
+        String code = codeOf(v1Authorize("", null));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
+
+        token.then().statusCode(200);
+        assertEquals("https://vault.azure.net", decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV1CodeWithNoResourceOnEitherLegIsASignIn() throws Exception {
+        // Live Entra answered a v1 code for openid User.Read, redeemed with no resource, with an opaque access token
+        // and no resource, scope or not_before in the response.
+        String code = codeOf(v1Authorize(null, "openid User.Read"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200)
+            .body("$", not(hasKey("resource")))
+            .body("$", not(hasKey("scope")))
+            .body("$", not(hasKey("not_before")))
+            .body("id_token", not(emptyOrNullString()));
+        assertEquals(EntraStore.DEV_CLIENT_ID,
+                decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV1FragmentRedirectCarriesSessionStateInTheFragment() {
+        String location = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("response_mode", "fragment")
+          .queryParam("resource", "https://storage.azure.com")
+          .queryParam("state", "xyz")
+          .when().get("/{tenant}/oauth2/authorize", TENANT)
+          .then().statusCode(302).extract().header("Location");
+
+        assertThat(location, matchesPattern("https://app\\.local/callback#code=[^&]+&state=xyz&session_state=[0-9a-f-]{36}"));
+    }
+
+    @Test
+    void aV2CodeRedeemedAtTheV1TokenEndpointIsForItsScopesResource() throws Exception {
+        String code = codeOf(v2Authorize("openid https://storage.azure.com/user_impersonation"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("scope", is("user_impersonation"))
+            .body("id_token", not(emptyOrNullString()));
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://storage.azure.com", claims.get("aud"));
+        assertEquals("user_impersonation", claims.get("scp"));
+    }
+
+    @Test
+    void aV2CodeRedeemedAtV1KeepsEveryPermissionOfThatResourceOnly() throws Exception {
+        String code = codeOf(v2Authorize("openid https://graph.microsoft.com/User.Read "
+                + "https://storage.azure.com/user_impersonation https://graph.microsoft.com/Mail.Read"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("scope", is("User.Read Mail.Read"));
+        Map<?, ?> claims = decodeJwtClaims(token.jsonPath().getString("access_token"));
+        assertEquals("https://graph.microsoft.com", claims.get("aud"));
+        assertEquals("User.Read Mail.Read", claims.get("scp"));
+    }
+
+    @Test
+    void aV2DefaultScopeCodeRedeemedAtV1GetsUserImpersonation() throws Exception {
+        String code = codeOf(v2Authorize("https://storage.azure.com/.default"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", null);
+
+        token.then().statusCode(200).body("scope", is("user_impersonation"));
+        assertEquals("https://storage.azure.com", decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    @Test
+    void aV1TokenRequestsResourceWinsOverAV2CodesScope() throws Exception {
+        String code = codeOf(v2Authorize("https://storage.azure.com/user_impersonation"));
+
+        Response token = redeem(code, "/{tenant}/oauth2/token", "https://vault.azure.net");
+
+        token.then().statusCode(200);
+        assertEquals("https://vault.azure.net", decodeJwtClaims(token.jsonPath().getString("access_token")).get("aud"));
+    }
+
+    private static Response v1Authorize(String resource, String scope) {
+        RequestSpecification request = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("response_type", "code")
+          .queryParam("state", "xyz");
+        if (resource != null) {
+            request.queryParam("resource", resource);
+        }
+        if (scope != null) {
+            request.queryParam("scope", scope);
+        }
+        Response response = request.when().get("/{tenant}/oauth2/authorize", TENANT);
+        response.then().statusCode(302);
+        return response;
+    }
+
+    private static Response v2Authorize(String scope) {
+        Response response = given()
+          .redirects().follow(false)
+          .queryParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .queryParam("redirect_uri", "https://app.local/callback")
+          .queryParam("response_type", "code")
+          .queryParam("scope", scope)
+          .when().get("/{tenant}/oauth2/v2.0/authorize", TENANT);
+        response.then().statusCode(302);
+        return response;
+    }
+
+    private static String codeOf(Response authorize) {
+        return queryParam(authorize.header("Location"), "code");
+    }
+
+    private static Response redeem(String code, String tokenPath, String resource) {
+        RequestSpecification request = given()
+          .contentType("application/x-www-form-urlencoded")
+          .formParam("grant_type", "authorization_code")
+          .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+          .formParam("redirect_uri", "https://app.local/callback")
+          .formParam("code", code);
+        if (resource != null) {
+            request.formParam("resource", resource);
+        }
+        return request.when().post(tokenPath, TENANT);
     }
 
     @Test

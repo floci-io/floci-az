@@ -1,5 +1,9 @@
 package io.floci.az.services.aks;
 
+import io.floci.az.core.arm.ArmResourceId;
+import io.floci.az.core.docker.ContainerLifecycleManager;
+import io.floci.core.json.CoreJackson;
+import jakarta.inject.Inject;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterAll;
@@ -11,7 +15,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.math.BigInteger;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.KeyFactory;
+import java.security.Signature;
+import java.security.spec.RSAPublicKeySpec;
 import java.nio.file.Paths;
 import java.util.Base64;
 
@@ -27,7 +37,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * k3s can take up to 120 s to reach /livez; the readiness poll re-reads the cluster every second
  * within a 150 s overall timeout.
  *
- * <p>Tests are ordered and share state (cluster created in test 1, verified in 2-4, deleted in 5).
+ * <p>Tests are ordered and share state (cluster created in test 1, verified in 2-5, deleted in 6).
  * {@code @BeforeAll} only does a filesystem check so it is safe to run before Quarkus is ready;
  * the HTTP reset is done inside the first {@code @Test} method.
  */
@@ -36,6 +46,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @DisplayName("AksHandler — real k3s mode (Docker required)")
 class AksDockerTest {
+
+    @Inject AksHandler handler;
+    @Inject ContainerLifecycleManager containers;
 
     private static final String SUB  = "test-sub-aks-docker";
     private static final String RG   = "test-rg-docker";
@@ -75,6 +88,7 @@ class AksDockerTest {
                 {
                   "location": "eastus",
                   "properties": {
+                    "oidcIssuerProfile": {"enabled": true},
                     "kubernetesVersion": "1.29",
                     "dnsPrefix": "k3s-test-dns",
                     "agentPoolProfiles": [
@@ -154,10 +168,45 @@ class AksDockerTest {
                 "kubeconfig must contain CA data or skip-tls flag");
     }
 
+    @Test
+    @Order(5)
+    void projectedTokenVerifiesWithThePublishedKey() throws Exception {
+        String issuer = given().get(CLUSTER_PATH + "?api-version=2024-04-01").then().statusCode(200)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        var cluster = handler.getCluster(ArmResourceId.parse(CLUSTER_PATH).orElseThrow()).orElseThrow();
+        // The k3s image is a multicall binary: argv0 "kubectl" runs kubectl, while "k3s kubectl" makes
+        // that kubectl see "kubectl" as its own subcommand. The symlink path does not set KUBECONFIG,
+        // so point it at the kubeconfig k3s writes. livez is ready before the default service account
+        // exists, so create it when the controller has not yet.
+        var kubeconfig = "/etc/rancher/k3s/k3s.yaml";
+        var created = containers.execInContainer(cluster.getContainerId(),
+                "kubectl", "--kubeconfig", kubeconfig, "create", "serviceaccount", "default");
+        assertTrue(created.exitCode() == 0 || created.output().contains("already exists"), created.output());
+        var result = containers.execInContainer(cluster.getContainerId(),
+                "kubectl", "--kubeconfig", kubeconfig,
+                "create", "token", "default", "--audience", "api://AzureADTokenExchange");
+        assertEquals(0, result.exitCode(), result.output());
+        String[] jwt = result.output().strip().split("\\.");
+        assertEquals(3, jwt.length);
+        var decoder = Base64.getUrlDecoder();
+        var json = CoreJackson.isoDateMapper();
+        assertEquals(issuer, json.readTree(decoder.decode(jwt[1])).path("iss").asString());
+        URI uri = URI.create(issuer);
+        var jwks = given().header("Host", uri.getAuthority()).get(uri.getPath() + "openid/v1/jwks")
+                .then().statusCode(200).extract().jsonPath();
+        assertEquals(json.readTree(decoder.decode(jwt[0])).path("kid").asString(), jwks.getString("keys[0].kid"));
+        var spec = new RSAPublicKeySpec(new BigInteger(1, decoder.decode(jwks.getString("keys[0].n"))),
+                new BigInteger(1, decoder.decode(jwks.getString("keys[0].e"))));
+        Signature signature = Signature.getInstance("SHA256withRSA");
+        signature.initVerify(KeyFactory.getInstance("RSA").generatePublic(spec));
+        signature.update((jwt[0] + "." + jwt[1]).getBytes(StandardCharsets.US_ASCII));
+        assertTrue(signature.verify(decoder.decode(jwt[2])));
+    }
+
     // ── Delete cluster ────────────────────────────────────────────────────────
 
     @Test
-    @Order(5)
+    @Order(6)
     @DisplayName("DELETE cluster returns 202 and subsequent GET returns 404")
     void deleteCluster() {
         given()
