@@ -1,10 +1,10 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -51,7 +51,7 @@ public class SearchAliases {
 
     private static final Logger LOG = Logger.getLogger(SearchAliases.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static final String STORE = "search";
     private static final char SEP = '\0';

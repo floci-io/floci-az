@@ -3,13 +3,13 @@ package io.floci.az.core.ui;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
-import io.floci.az.core.docker.DockerHostResolver;
 import io.floci.az.core.docker.HostLiterals;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -154,7 +154,7 @@ public class FlociUiManager {
                 builder.withEnv(variable.getKey(), variable.getValue());
             }
             builder.withPortBinding(config.ui().internalPort(), config.ui().port())
-                    .withDockerNetwork(config.services().dockerNetwork())
+                    .withDockerNetwork(config.docker().network())
                     .withLogRotation();
             if (!containerDetector.isRunningInContainer()) {
                 builder.withHostDockerInternalOnLinux();

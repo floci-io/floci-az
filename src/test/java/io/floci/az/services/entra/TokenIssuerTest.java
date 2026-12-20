@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class TokenIssuerTest {
 
     private static final Base64.Decoder URL = Base64.getUrlDecoder();
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject TokenIssuer tokenIssuer;
     @Inject SigningKeyProvider keys;

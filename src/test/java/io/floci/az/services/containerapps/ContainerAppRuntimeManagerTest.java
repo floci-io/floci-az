@@ -1,13 +1,13 @@
 package io.floci.az.services.containerapps;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.services.containerapps.ContainerAppsModels.ContainerAppState;
 import io.floci.az.services.containerapps.ContainerAppsModels.RevisionState;
 import io.floci.az.services.keyvault.KeyVaultHandler;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 
 class ContainerAppRuntimeManagerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String ENVIRONMENT_ID = "/subscriptions/sub/resourcegroups/rg/providers/"
             + "microsoft.app/managedenvironments/env";
     private static final Map<String, String> ENVIRONMENT_LABELS = Map.of(
@@ -56,7 +56,7 @@ class ContainerAppRuntimeManagerTest {
     @BeforeEach
     void setUp() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("test-network"));
+        when(config.docker().network()).thenReturn(Optional.of("test-network"));
         when(config.services().containerApps().ingressTimeoutSeconds()).thenReturn(1);
         containerBuilder = mock(ContainerBuilder.class);
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);

@@ -1,9 +1,9 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -29,7 +29,7 @@ public class UserInfoEndpoint implements EntraEndpoint {
 
     private static final Logger LOG = Logger.getLogger(UserInfoEndpoint.class);
     private static final String PATH = "oidc/userinfo";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000";
 
     private final SigningKeyProvider keys;

@@ -1,8 +1,8 @@
 package io.floci.az.services.aci;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -66,7 +66,7 @@ class AciResourceStoreTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("aci");
         String oldKey = "Sub-Legacy/RG-Legacy/legacygroup";
         backend.put(oldKey, new StoredObject(oldKey,
-            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            CoreJackson.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
 
         given().when().get(group("sub-legacy", "rg-legacy", "legacygroup") + API).then().statusCode(200)

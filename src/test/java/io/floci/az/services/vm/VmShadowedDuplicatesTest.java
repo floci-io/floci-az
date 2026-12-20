@@ -1,12 +1,12 @@
 package io.floci.az.services.vm;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
@@ -28,7 +28,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("VM: duplicates the old casing bug left behind are dropped with their containers")
 class VmShadowedDuplicatesTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private static VirtualMachine vm(String name, String vmId) {
         VirtualMachine vm = new VirtualMachine();

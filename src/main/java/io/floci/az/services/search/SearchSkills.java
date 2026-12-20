@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class SearchSkills {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String TYPE = "@odata.type";
     private static final String SPLIT = "#Microsoft.Skills.Text.SplitSkill";
     private static final String MERGE = "#Microsoft.Skills.Text.MergeSkill";

@@ -1,9 +1,9 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.mqtt.IotHubMqttSessions;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class IotHubDevices {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static final String STORE = "iothub";
     /** A null byte cannot appear in a hub name or a device ID, so it separates the parts of a key safely. */

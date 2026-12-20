@@ -2,8 +2,8 @@ package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
 @Timeout(15)
 class ServiceBusHandlerUpdateOrderingTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final ServiceBusEntityXml.DuplicateDetectionSettings NO_DUPLICATES =
             new ServiceBusEntityXml.DuplicateDetectionSettings(false, 0);
     private static final ServiceBusEntityXml.MessageLifetimeSettings LIFETIME =

@@ -3,8 +3,6 @@ package io.floci.az.services.email;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmErrors;
@@ -24,6 +22,8 @@ import io.floci.az.services.email.EmailModels.CapturedEmail;
 import io.floci.az.services.email.EmailModels.CommunicationResource;
 import io.floci.az.services.email.EmailModels.EmailSendRequest;
 import io.floci.az.services.email.EmailModels.EmailSendResult;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -71,7 +71,7 @@ public class EmailHandler implements AzureServiceHandler, Resettable, StoreIndex
 
     private static final Logger LOG = Logger.getLogger(EmailHandler.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private static final String NAMESPACE = "Microsoft.Communication";
 

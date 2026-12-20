@@ -1,8 +1,8 @@
 package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 
 class ServiceBusHandlerBrokerRestoreTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final ServiceBusEntityXml.DuplicateDetectionSettings NO_DUPLICATE_DETECTION =
             new ServiceBusEntityXml.DuplicateDetectionSettings(false, 0);
     private static final ServiceBusEntityXml.MessageLifetimeSettings DEFAULT_LIFETIME =

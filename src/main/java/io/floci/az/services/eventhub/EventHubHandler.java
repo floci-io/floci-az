@@ -3,11 +3,11 @@ package io.floci.az.services.eventhub;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmPaths;
 import io.floci.az.core.docker.HostLiterals;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -67,7 +67,7 @@ public class EventHubHandler implements AzureServiceHandler, Resettable {
         this.config = config;
         this.namespaceManager = namespaceManager;
         this.kafkaManager = kafkaManager;
-        this.objectMapper = JacksonConfig.jsonMapper();
+        this.objectMapper = CoreJackson.jsonMapper();
         this.arm = arm;
     }
 

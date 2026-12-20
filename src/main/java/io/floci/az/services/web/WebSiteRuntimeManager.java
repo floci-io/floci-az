@@ -149,7 +149,7 @@ public class WebSiteRuntimeManager {
             .withEnv(container.environment())
             .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE_TOKEN, site.id().id(),
                 site.id().subscriptionId(), site.id().resourceGroup(), site.location()))
-            .withDockerNetwork(config.services().dockerNetwork())
+            .withDockerNetwork(config.docker().network())
             .withDynamicPort(container.port())
             .withEmbeddedDns()
             .withLogRotation();
