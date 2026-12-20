@@ -1,6 +1,6 @@
 package io.floci.az.services.authorization;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -61,7 +61,7 @@ final class RoleDefinitionCatalog {
     }
 
     static List<RoleDefinition> parse(InputStream in) throws IOException {
-        JsonNode roles = JacksonConfig.jsonMapper().readTree(in).path("roleDefinitions");
+        JsonNode roles = CoreJackson.jsonMapper().readTree(in).path("roleDefinitions");
         if (!roles.isArray() || roles.isEmpty()) {
             throw new IllegalStateException(RESOURCE + ": 'roleDefinitions' must be a non-empty list");
         }

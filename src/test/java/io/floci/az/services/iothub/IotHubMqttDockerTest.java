@@ -1,9 +1,7 @@
 package io.floci.az.services.iothub;
 
 import io.floci.az.services.iothub.mqtt.IotHubBrokerManager;
-import io.floci.az.services.iothub.mqtt.IotHubIngress;
 import io.floci.az.services.iothub.mqtt.IotHubMqttFrontDoor;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
 import io.floci.az.services.iothub.mqtt.MqttTestPackets;
 import io.floci.az.services.iothub.routing.CosmosRouteDestination;
 import io.floci.az.services.iothub.routing.IotHubRouter;
@@ -49,6 +47,8 @@ import java.util.concurrent.TimeUnit;
 import static io.floci.az.services.iothub.IotHubTestClient.SERVICE_API;
 import static io.floci.az.services.iothub.IotHubTestClient.createHub;
 import static io.floci.az.services.iothub.IotHubTestClient.deleteHub;
+import static io.floci.az.services.iothub.IotHubTestClient.deviceKey;
+import static io.floci.az.services.iothub.IotHubTestClient.deviceToken;
 import static io.floci.az.services.iothub.IotHubTestClient.host;
 import static io.floci.az.services.iothub.IotHubTestClient.owner;
 import static io.floci.az.services.iothub.IotHubTestClient.token;
@@ -167,18 +167,9 @@ class IotHubMqttDockerTest {
                 .put("/devices/" + deviceId + SERVICE_API).then().statusCode(200);
     }
 
-    private static String key(String hub, String deviceId, String which) {
-        return owner(hub).when().get("/devices/" + deviceId + SERVICE_API).then().statusCode(200)
-                .extract().path("authentication.symmetricKey." + which);
-    }
-
-    /** A device token as the Azure IoT SDKs sign it: for {host}/devices/{id}, with the device's key, no skn. */
-    private static String deviceToken(String hub, String deviceId, String base64Key, long expiry) {
-        return token(host(hub) + "/devices/" + deviceId, null, base64Key, expiry);
-    }
-
-    private static String deviceToken(String hub, String deviceId) {
-        return deviceToken(hub, deviceId, key(hub, deviceId, "primaryKey"), Instant.now().getEpochSecond() + 3600);
+    /** A token signed with the device's primary key, valid for an hour. */
+    private static String primaryToken(String hub, String deviceId) {
+        return IotHubTestClient.deviceToken(hub, deviceId, deviceKey(hub, deviceId, "primaryKey"), Instant.now().getEpochSecond() + 3600);
     }
 
     private static SSLContext trusting(String caPem) throws Exception {
@@ -213,7 +204,7 @@ class IotHubMqttDockerTest {
     }
 
     private MqttClient connect(String hub, String deviceId) throws MqttException {
-        return connect(hub, deviceId, deviceId, deviceToken(hub, deviceId));
+        return connect(hub, deviceId, deviceId, primaryToken(hub, deviceId));
     }
 
     private MqttClient connect(String hub, String deviceId, String clientId, String password) throws MqttException {
@@ -292,7 +283,7 @@ class IotHubMqttDockerTest {
         MqttClient exactlyOnce = connect(HUB1, "d1");
         assertThrows(MqttException.class, () -> exactlyOnce.publish(events("d1"), bytes("qos 2"), 2, false));
         awaitDisconnect(exactlyOnce, Duration.ofSeconds(5));
-        MqttConnectOptions qos2Will = options(HUB1, "d1", deviceToken(HUB1, "d1"));
+        MqttConnectOptions qos2Will = options(HUB1, "d1", primaryToken(HUB1, "d1"));
         qos2Will.setWill(events("d1"), bytes("will"), 2, false);
         assertThrows(MqttException.class, () -> client("d1").connect(qos2Will));
 
@@ -456,10 +447,10 @@ class IotHubMqttDockerTest {
     void deviceTokens() throws Exception {
         // Which tokens a device's keys sign is IotHubDeviceSasTest's; this checks the front door applies it.
         long later = Instant.now().getEpochSecond() + 600;
-        String d1Key = key(HUB1, "d1", "primaryKey");
-        assertTrue(connect(HUB1, "d1", "d1", deviceToken(HUB1, "d1", key(HUB1, "d1", "secondaryKey"), later))
+        String d1Key = deviceKey(HUB1, "d1", "primaryKey");
+        assertTrue(connect(HUB1, "d1", "d1", deviceToken(HUB1, "d1", deviceKey(HUB1, "d1", "secondaryKey"), later))
                 .isConnected(), "the secondary key");
-        assertEquals(5, refusal(HUB1, "d1", "d1", deviceToken(HUB1, "d1", key(HUB1, "d2", "primaryKey"), later)),
+        assertEquals(5, refusal(HUB1, "d1", "d1", deviceToken(HUB1, "d1", deviceKey(HUB1, "d2", "primaryKey"), later)),
                 "another device's key");
         assertEquals(5, refusal(HUB1, "nobody", "nobody", deviceToken(HUB1, "nobody", d1Key, later)),
                 "no such device");
@@ -470,8 +461,8 @@ class IotHubMqttDockerTest {
     @DisplayName("SNI picks the hub, and a user name for another hub is refused")
     void sniPicksTheHub() throws Exception {
         String user = host(HUB1) + "/d1/?api-version=2021-04-12";
-        assertEquals(0, rawConnack(host(HUB1), "d1", user, deviceToken(HUB1, "d1")));
-        assertEquals(5, rawConnack(host(HUB2), "d1", user, deviceToken(HUB1, "d1")));
+        assertEquals(0, rawConnack(host(HUB1), "d1", user, primaryToken(HUB1, "d1")));
+        assertEquals(5, rawConnack(host(HUB2), "d1", user, primaryToken(HUB1, "d1")));
     }
 
     /**
@@ -500,7 +491,7 @@ class IotHubMqttDockerTest {
     @Order(12)
     @DisplayName("a session ends when its token expires")
     void tokenExpiry() throws Exception {
-        MqttClient device = connect(HUB1, "d1", "d1", deviceToken(HUB1, "d1", key(HUB1, "d1", "primaryKey"),
+        MqttClient device = connect(HUB1, "d1", "d1", deviceToken(HUB1, "d1", deviceKey(HUB1, "d1", "primaryKey"),
                 Instant.now().getEpochSecond() + 3));
         assertTrue(device.isConnected());
         awaitDisconnect(device, Duration.ofSeconds(10));
@@ -515,7 +506,7 @@ class IotHubMqttDockerTest {
         MqttClient device = connect(HUB1, "victim");
         setStatus("victim", "disabled");
         awaitDisconnect(device, Duration.ofSeconds(5));
-        assertEquals(5, refusal(HUB1, "victim", "victim", deviceToken(HUB1, "victim")));
+        assertEquals(5, refusal(HUB1, "victim", "victim", primaryToken(HUB1, "victim")));
         setStatus("victim", "enabled");
         assertTrue(connect(HUB1, "victim").isConnected());
     }
@@ -525,18 +516,18 @@ class IotHubMqttDockerTest {
     @DisplayName("renewing the key that signed a session ends it, and renewing the other key does not")
     // IotHubDevicesTest checks which key renewals end a session; this checks a live socket through the front door.
     void regeneratingTheSigningKey() throws Exception {
-        String oldToken = deviceToken(HUB1, "rotated");
+        String oldToken = primaryToken(HUB1, "rotated");
         MqttClient device = connect(HUB1, "rotated", "rotated", oldToken);
 
-        String secondary = key(HUB1, "rotated", "secondaryKey");
+        String secondary = deviceKey(HUB1, "rotated", "secondaryKey");
         regenerate("secondaryKey");
-        assertNotEquals(secondary, key(HUB1, "rotated", "secondaryKey"), "the secondary key was not renewed");
+        assertNotEquals(secondary, deviceKey(HUB1, "rotated", "secondaryKey"), "the secondary key was not renewed");
         device.publish(events("rotated"), bytes("still connected"), 1, false);
         assertArrayEquals(bytes("still connected"), ingress.next().body());
 
-        String primary = key(HUB1, "rotated", "primaryKey");
+        String primary = deviceKey(HUB1, "rotated", "primaryKey");
         regenerate("primaryKey");
-        assertNotEquals(primary, key(HUB1, "rotated", "primaryKey"), "the primary key was not renewed");
+        assertNotEquals(primary, deviceKey(HUB1, "rotated", "primaryKey"), "the primary key was not renewed");
         awaitDisconnect(device, Duration.ofSeconds(5));
         assertEquals(5, refusal(HUB1, "rotated", "rotated", oldToken), "a token signed with the old key");
         assertTrue(connect(HUB1, "rotated").isConnected(), "a token signed with the new key");
@@ -548,8 +539,8 @@ class IotHubMqttDockerTest {
     }
 
     private static void setStatus(String deviceId, String status) {
-        String primary = key(HUB1, deviceId, "primaryKey");
-        String secondary = key(HUB1, deviceId, "secondaryKey");
+        String primary = deviceKey(HUB1, deviceId, "primaryKey");
+        String secondary = deviceKey(HUB1, deviceId, "secondaryKey");
         owner(HUB1).header("If-Match", "\"*\"").body("{\"deviceId\": \"" + deviceId + "\", \"status\": \"" + status
                 + "\", \"authentication\": {\"type\": \"sas\", \"symmetricKey\": {\"primaryKey\": \"" + primary
                 + "\", \"secondaryKey\": \"" + secondary + "\"}}}")
@@ -577,7 +568,7 @@ class IotHubMqttDockerTest {
     @DisplayName("deleting a hub ends its sessions and stops its broker; a hub created again gets a new one")
     void deleteAndRecreate() throws Exception {
         IotHubBrokerManager.Broker before = brokers.broker(HUB2).orElseThrow();
-        String oldToken = deviceToken(HUB2, "d1");
+        String oldToken = primaryToken(HUB2, "d1");
         MqttClient device = connect(HUB2, "d1", "d1", oldToken);
 
         deleteHub(HUB2);

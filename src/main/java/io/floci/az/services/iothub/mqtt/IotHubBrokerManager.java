@@ -7,9 +7,11 @@ import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
-import io.floci.az.core.docker.CurrentContainerNetworkResolver;
+import io.floci.az.services.iothub.IotHubIngress;
+import io.floci.az.services.iothub.IotHubRef;
 import io.floci.az.services.servicebus.ArtemisReadinessProbe;
 import io.floci.az.services.servicebus.ServiceBusNamespaceManager;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -197,7 +199,7 @@ public class IotHubBrokerManager implements ServiceHealth {
         return lifecycle.submit(() -> stop(hubName));
     }
 
-    /** Stops every broker, as {@code POST /_admin/reset} forgets every hub. */
+    /** Stops every broker, as {@code POST /_floci/state/reset} forgets every hub. */
     public Future<?> allHubsDeleted() {
         if (!enabled()) {
             return CompletableFuture.completedFuture(null);
@@ -261,7 +263,7 @@ public class IotHubBrokerManager implements ServiceHealth {
                     // the AMQP port serves every device's telemetry.
                     .withLoopbackDynamicPort(IotHubBrokerConfigGenerator.MQTT_PORT)
                     .withLoopbackDynamicPort(IotHubBrokerConfigGenerator.AMQP_PORT)
-                    .withDockerNetwork(config.services().dockerNetwork())
+                    .withDockerNetwork(config.docker().network())
                     .withLogRotation()
                     .build();
             containerId = lifecycleManager.create(spec);

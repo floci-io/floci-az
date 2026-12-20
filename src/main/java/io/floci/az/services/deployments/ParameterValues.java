@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -20,7 +20,7 @@ final class ParameterValues {
 
     private static final Logger LOG = Logger.getLogger(ParameterValues.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** Azure's spelling of each declared type in the deployment's echoed {@code parameters}. */
     private static final Map<String, String> TYPE_NAMES = Map.of("string", "String", "securestring", "SecureString",

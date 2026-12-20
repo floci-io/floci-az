@@ -2,7 +2,6 @@ package io.floci.az.services.search;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.search.SearchDataPlane.ApiVersion;
 import io.floci.az.services.search.SearchDataSources.DataSource;
@@ -15,6 +14,7 @@ import io.floci.az.services.search.SearchResourceCrud.Scope;
 import io.floci.az.services.search.SearchSkills.Node;
 import io.floci.az.services.search.SearchSkills.Projected;
 import io.floci.az.services.search.SearchSkills.SkillFailed;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -81,7 +81,7 @@ import java.util.stream.Collectors;
 public class SearchIndexers {
 
     private static final Logger LOG = Logger.getLogger(SearchIndexers.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final char SEP = '\0';
     private static final String STATUS_PREFIX = "ixs" + SEP;
     private static final int MAX_HISTORY = 50;

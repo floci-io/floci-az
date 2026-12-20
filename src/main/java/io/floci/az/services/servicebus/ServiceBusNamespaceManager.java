@@ -1,15 +1,15 @@
 package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.ServiceHealth;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
-import io.floci.az.core.docker.CurrentContainerNetworkResolver;
 import io.floci.az.services.eventhub.ArtemisTlsGenerator;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
@@ -52,7 +52,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
     public static final String DEFAULT_NAMESPACE = "default";
 
     private static final Logger LOG = Logger.getLogger(ServiceBusNamespaceManager.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     public static final String ARTEMIS_EXTENSION_RESOURCE = "/artemis/servicebus-artemis-extension.jar";
     static final String PROTON_PATCH_RESOURCE = ArtemisPatchVersions.PROTON_PATCH_RESOURCE;
@@ -242,7 +242,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     .withPortBinding(AMQP_PORT, amqpHostPort)
                     .withPortBinding(AMQPS_PORT, amqpsHostPort)
                     .withDynamicPort(JOLOKIA_PORT)
-                    .withDockerNetwork(config.services().dockerNetwork())
+                    .withDockerNetwork(config.docker().network())
                     .withLogRotation()
                     .build();
 

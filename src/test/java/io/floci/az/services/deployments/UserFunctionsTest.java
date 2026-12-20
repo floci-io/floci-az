@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("UserFunctions: a template's own namespace.member() functions")
 class UserFunctionsTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** The documented contoso.uniqueName, plus members that break each documented restriction. */
     private static final String TEMPLATE = """

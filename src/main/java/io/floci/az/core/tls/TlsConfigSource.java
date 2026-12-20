@@ -1,12 +1,14 @@
 package io.floci.az.core.tls;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.dns.EmbeddedDnsServer;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.DockerClientProducer;
+import io.floci.core.config.PreCdiConfig;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.tls.CertificateMetadata;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -151,7 +153,7 @@ public class TlsConfigSource implements ConfigSource {
     static final List<String> PERMITTED_IP_RANGES = List.of("127.0.0.0/8", "::1/128", "0.0.0.0/32",
             "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16");
 
-    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = CoreJackson.jsonMapper();
 
     // Internal ports used when TLS proxy is active
     static final int HTTP_INTERNAL_PORT  = 4570;
@@ -310,21 +312,12 @@ public class TlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Resolves a property from system properties or environment variables.
-     * Environment variable names follow the MicroProfile convention:
-     * {@code floci-az.tls.enabled} → {@code FLOCI_AZ_TLS_ENABLED}.
+     * Resolves a {@code floci-az.*} key before CDI starts: system property, then environment variable, then a legacy
+     * key floci-az still accepts for it ({@link PreCdiConfig}). A blank value counts as unset.
      */
     static String resolveProperty(String key, String defaultValue) {
-        String value = System.getProperty(key);
-        if (value != null && !value.isBlank()) {
-            return value;
-        }
-        String envKey = key.replace('.', '_').replace('-', '_').toUpperCase();
-        value = System.getenv(envKey);
-        if (value != null && !value.isBlank()) {
-            return value;
-        }
-        return defaultValue;
+        PreCdiConfig config = PreCdiConfig.current();
+        return config.get(key.substring(config.name("").length()), defaultValue);
     }
 
     /** Every cloud's IoT Hub suffix the catalog settles, public first. */
@@ -612,7 +605,7 @@ public class TlsConfigSource implements ConfigSource {
             if (version == null || version.isBlank()) {
                 version = "dev";
             }
-            CertificateMetadata metadata = new CertificateMetadata(hostnames, version);
+            CertificateMetadata metadata = CertificateMetadata.create(hostnames, version);
             String json = OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);

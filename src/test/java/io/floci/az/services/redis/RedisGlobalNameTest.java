@@ -1,10 +1,10 @@
 package io.floci.az.services.redis;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.services.redis.RedisModels.RedisCache;
 import io.floci.az.testing.NoDockerProfile;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -90,7 +90,7 @@ class RedisGlobalNameTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("redis");
         String oldKey = "Sub-Legacy/RG-Legacy/legacycache";
         backend.put(oldKey, new StoredObject(oldKey,
-            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            CoreJackson.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
         names.clear();
 

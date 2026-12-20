@@ -2,11 +2,11 @@ package io.floci.az.services.sql;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -130,7 +130,7 @@ public class SqlServerManager {
             .withLabels(ContainerStorageHelper.resourceIdentityLabels("sql", entry.serverName(),
                 entry.subscriptionId(), entry.resourceGroupName(), entry.location()))
             .withPortBinding(SQL_CONTAINER_PORT, requestedHostPort)   // 0 = OS picks (default-port unset or unavailable)
-            .withDockerNetwork(config.services().dockerNetwork())  // join the shared network when running in Docker
+            .withDockerNetwork(config.docker().network())  // join the shared network when running in Docker
             .withEnv("ACCEPT_EULA", "Y")
             .withEnv("MSSQL_SA_PASSWORD", password)
             .withLogRotation()

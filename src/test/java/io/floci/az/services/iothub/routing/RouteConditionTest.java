@@ -1,7 +1,7 @@
 package io.floci.az.services.iothub.routing;
 
-import io.floci.az.services.iothub.mqtt.IotHubRef;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubRef;
+import io.floci.az.services.iothub.IotHubTelemetry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

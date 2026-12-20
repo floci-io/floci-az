@@ -1,7 +1,7 @@
 package io.floci.az.core.arm;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
@@ -16,7 +16,7 @@ import java.util.Map;
 /** JSON request-body helpers shared by ARM-style handlers. */
 public final class ArmJson {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     /** A reader that also refuses anything after the body's JSON value: {@code {"a": 1} x}. */
     private static final ObjectReader STRICT_READER = MAPPER.readerFor(Map.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);

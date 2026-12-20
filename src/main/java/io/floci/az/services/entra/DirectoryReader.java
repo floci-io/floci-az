@@ -1,7 +1,7 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.entra.SecretHasher.SecretHash;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -26,7 +26,7 @@ public class DirectoryReader {
     private static final Logger LOG = Logger.getLogger(DirectoryReader.class);
 
     private final GraphDirectoryStore store;
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject
     public DirectoryReader(GraphDirectoryStore store) {

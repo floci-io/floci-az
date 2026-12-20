@@ -1,8 +1,8 @@
 package io.floci.az.services.vm;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -67,7 +67,7 @@ class VmResourceStoreTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("vm");
         String oldKey = "Sub-Legacy/RG-Legacy/legacyvm";
         backend.put(oldKey, new StoredObject(oldKey,
-            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            CoreJackson.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
 
         given().when().get(vm("sub-legacy", "rg-legacy", "legacyvm") + API).then().statusCode(200)

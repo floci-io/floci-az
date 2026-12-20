@@ -1,8 +1,8 @@
 package io.floci.az.core.cloud;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudProfile.Location;
 import io.floci.az.core.cloud.CloudProfile.Sourced;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CloudCatalogTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** The host suffixes {@code RoutingTableAssemblyTest} pins for today's routes, all public-cloud. */
     private static final Set<String> ROUTED_PUBLIC_HOST_SUFFIXES = Set.of(

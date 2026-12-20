@@ -2,13 +2,13 @@ package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ServiceHealth;
-import io.floci.az.core.cloud.CloudCatalog;
-import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.az.core.tls.SidecarCertificates;
 import io.floci.az.services.iothub.IotHubArmService;
 import io.floci.az.services.iothub.IotHubDevices;
+import io.floci.az.services.iothub.IotHubHosts;
 import io.floci.az.services.iothub.IotHubModels.Device;
+import io.floci.az.services.iothub.IotHubRef;
 import io.floci.az.services.iothub.IotHubSas;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -64,12 +64,6 @@ public class IotHubMqttFrontDoor implements ServiceHealth {
     /** How much of a device-chosen value a log line holds. */
     private static final int MAX_LOGGED_CHARS = 256;
 
-    /** The host name suffixes of every cloud's hubs, with their leading dot: {@code .azure-devices.net}. */
-    private static final List<String> HUB_SUFFIXES = CloudCatalog.all().stream()
-            .flatMap(cloud -> cloud.suffix(CloudSuffix.IOTHUB).stream())
-            .map(suffix -> "." + suffix.toLowerCase(Locale.ROOT))
-            .distinct()
-            .toList();
 
     private final EmulatorConfig config;
     private final Vertx vertx;
@@ -118,7 +112,7 @@ public class IotHubMqttFrontDoor implements ServiceHealth {
             LOG.warn("IoT Hub MQTT: floci-az TLS is off, so devices get a certificate from an in-memory CA they cannot"
                     + " fetch. Set FLOCI_AZ_TLS_ENABLED=true and have devices trust the CA /_floci/tls-cert serves.");
         }
-        List<String> hosts = HUB_SUFFIXES.stream().map(suffix -> "*" + suffix).toList();
+        List<String> hosts = IotHubHosts.SUFFIXES.stream().map(suffix -> "*" + suffix).toList();
         SidecarCertificates.ServerCertificate certificate = certificates.issue(hosts);
         caPem = certificate.caPem();
         NetServerOptions options = new NetServerOptions()
@@ -246,11 +240,7 @@ public class IotHubMqttFrontDoor implements ServiceHealth {
      * {@code localhost}, to floci-az's own name or to an IP address names no hub, and its user name picks one.
      */
     static String hostName(String sni) {
-        if (sni == null) {
-            return null;
-        }
-        String lower = sni.toLowerCase(Locale.ROOT);
-        return HUB_SUFFIXES.stream().anyMatch(lower::endsWith) ? sni : null;
+        return IotHubHosts.isHubHost(sni) ? sni : null;
     }
 
     /**

@@ -1,15 +1,15 @@
 package io.floci.az.services.aks;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aks.AksModels.ManagedCluster;
 import io.floci.az.services.managedidentity.ArmIdentities;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("AKS: duplicates the old casing bug left behind are dropped with their containers")
 class AksShadowedDuplicatesTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private static ManagedCluster cache(String resourceGroup, String instanceId) {
         ManagedCluster cache = new ManagedCluster();

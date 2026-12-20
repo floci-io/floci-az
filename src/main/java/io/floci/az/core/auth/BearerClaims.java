@@ -1,7 +1,7 @@
 package io.floci.az.core.auth;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -30,7 +30,7 @@ import java.util.Map;
 public record BearerClaims(String oid, String appId, String upn, String idtyp, boolean managedIdentity,
                            Map<String, String> claims, Map<String, Object> values) {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     public static final BearerClaims NONE = new BearerClaims(null, null, null, null, false, Map.of(), Map.of());
 

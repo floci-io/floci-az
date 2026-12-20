@@ -3,7 +3,6 @@ package io.floci.az.services.iothub;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.mqtt.IotHubMqttSessions;
-import io.floci.az.services.iothub.mqtt.IotHubRef;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.Response;

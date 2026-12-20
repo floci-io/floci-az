@@ -2,7 +2,6 @@ package io.floci.az.services.arm;
 
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmPaths;
@@ -11,6 +10,7 @@ import io.floci.az.core.arm.ArmTypeRegistry;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.ResourceGroup;
 import io.floci.az.core.directory.ResourceGroups;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -48,7 +48,7 @@ import java.util.regex.Pattern;
 public class TagsService {
 
     private static final Logger LOG = Logger.getLogger(TagsService.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     static final String TYPE = "Microsoft.Resources/tags";
     private static final String SUFFIX = "/providers/microsoft.resources/tags/default";

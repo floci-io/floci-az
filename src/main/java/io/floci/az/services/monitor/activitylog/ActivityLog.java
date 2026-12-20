@@ -1,8 +1,8 @@
 package io.floci.az.services.monitor.activitylog;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
@@ -30,7 +30,7 @@ import java.util.function.Predicate;
 public class ActivityLog implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ActivityLog.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** An entry with the sequence number that orders it, which page cursors refer to. */
     public record Entry(long sequence, ActivityLogEvent event) {

@@ -1,7 +1,7 @@
 package io.floci.az.services.policy.evaluation;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.policy.evaluation.PolicyEngine.Match;
+import io.floci.core.json.CoreJackson;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -19,7 +19,7 @@ import java.util.Map;
  */
 final class PolicyDenial {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String DENY_ACTION = "denyaction";
 
     private PolicyDenial() {

@@ -1,6 +1,8 @@
 package io.floci.az.core.docker;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -50,7 +52,7 @@ public class DockerNetworkAdvisor {
                         + "for Redis, PostgreSQL, MySQL, MariaDB and SQL Server are container names that "
                         + "clients on this network cannot resolve. Run floci-az on a user-defined network "
                         + "(docker network create <name>, then --network <name>) and set "
-                        + "FLOCI_AZ_SERVICES_DOCKER_NETWORK=<name>.",
+                        + "FLOCI_AZ_DOCKER_NETWORK=<name>.",
                 name));
     }
 
@@ -63,7 +65,7 @@ public class DockerNetworkAdvisor {
                 || config.docker().endpointMode() == EmulatorConfig.DockerEndpointMode.PUBLISHED) {
             return Optional.empty();
         }
-        Optional<String> network = config.services().dockerNetwork()
+        Optional<String> network = config.docker().network()
                 .filter(name -> !name.isBlank())
                 .or(networkResolver::resolveNetworkName);
         return network.filter(name -> !ContainerLifecycleManager.resolvesContainerNames(name));
