@@ -1,6 +1,6 @@
 package io.floci.az.core.auth;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,7 +18,7 @@ import java.util.Optional;
  */
 public final class TokenTenantHint {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String BEARER = "Bearer ";
 
     private TokenTenantHint() {

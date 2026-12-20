@@ -3,7 +3,6 @@ package io.floci.az.services.arm;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
@@ -12,6 +11,7 @@ import io.floci.az.core.arm.ResourceGroupCleanup;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.ResourceGroup;
 import io.floci.az.core.directory.ResourceGroups;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -264,7 +264,7 @@ public class ResourceGroupService {
         inUse.forEach((id, refusal) -> {
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("target", id.id());
-            detail.put("message", JacksonConfig.jsonMapper().writeValueAsString(refusal.getEntity()));
+            detail.put("message", CoreJackson.jsonMapper().writeValueAsString(refusal.getEntity()));
             details.add(detail);
         });
         Map<String, Object> error = new LinkedHashMap<>();

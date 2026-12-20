@@ -1,9 +1,9 @@
 package io.floci.az.services.search;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchErrors.Refused;
 import io.floci.az.services.search.SearchSolrSchema.VectorField;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -60,7 +60,7 @@ import java.util.regex.Pattern;
 public class SearchVectorizer {
 
     private static final Logger LOG = Logger.getLogger(SearchVectorizer.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     static final String TEXT = "text";
     static final String IMAGE_URL = "imageUrl";

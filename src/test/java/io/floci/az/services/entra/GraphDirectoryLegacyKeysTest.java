@@ -1,10 +1,10 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
 import io.floci.az.services.entra.EntraModels.AuthorizationCode;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,7 +40,7 @@ class GraphDirectoryLegacyKeysTest {
     private static final String APP_SECRET = "legacy-app-secret";
 
     private static final String FIXTURE = "/entra/legacy-directory-store-jackson2.json";
-    private static final ObjectMapper FIXTURE_MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper FIXTURE_MAPPER = CoreJackson.jsonMapper();
     private StorageBackend<String, StoredObject> backend;
     private GraphDirectoryStore store;
     private DirectoryReader reader;

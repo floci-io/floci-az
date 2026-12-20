@@ -1,6 +1,6 @@
 package io.floci.az.services.servicebus;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.apache.activemq.artemis.api.core.QueueConfiguration;
 import org.apache.activemq.artemis.api.core.RoutingType;
 import org.junit.jupiter.api.Test;
@@ -48,7 +48,7 @@ class ServiceBusNamespaceManagerTest {
         String body = ServiceBusNamespaceManager.jolokiaMessageCountRequest(
                 "default", List.of("orders", "topic/Subscriptions/processor"));
 
-        var requests = JacksonConfig.jsonMapper().readTree(body);
+        var requests = CoreJackson.jsonMapper().readTree(body);
         assertEquals(4, requests.size());
         assertTrue(requests.get(0).path("mbean").asString().contains("queue=\"orders\""));
         assertTrue(requests.get(1).path("mbean").asString()

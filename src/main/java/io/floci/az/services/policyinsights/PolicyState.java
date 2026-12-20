@@ -1,6 +1,6 @@
 package io.floci.az.services.policyinsights;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,7 +24,7 @@ public record PolicyState(Instant timestamp, String resourceId, String resourceT
                           String policySetDefinitionId, String policySetDefinitionName, String policyDefinitionReferenceId,
                           Map<String, Object> effectiveParameters, String complianceState) {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** The key one record replaces: the same resource under the same definition of the same assignment. */
     public String key() {

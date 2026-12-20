@@ -1,9 +1,9 @@
 package io.floci.az.services.keyvault;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
 final class KeyVaultKeys {
 
     private static final Logger LOG = Logger.getLogger(KeyVaultKeys.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final Base64.Encoder URL = Base64.getUrlEncoder().withoutPadding();
     private static final String RECOVERY_LEVEL = "Purgeable";
     private static final long PURGE_RETENTION_SECONDS = 7L * 24 * 3600;

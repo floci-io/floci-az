@@ -3,9 +3,7 @@ package io.floci.az.services.aci;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmPaths;
@@ -16,6 +14,8 @@ import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerStateInfo;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -82,7 +82,7 @@ public class AciHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     private static final Logger LOG = Logger.getLogger(AciHandler.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private static final String NAMESPACE = "Microsoft.ContainerInstance";
     private static final String API_VERSION = "2023-05-01";

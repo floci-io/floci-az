@@ -3,9 +3,7 @@ package io.floci.az.services.postgres;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmPaths;
@@ -20,6 +18,8 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -99,7 +99,7 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
     private final PostgresServerManager serverManager;
     private final GlobalNameRegistry names;
 
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
     /** An instance field, not a static one: a SecureRandom seeded at native image build time is refused. */
     private final SecureRandom random = new SecureRandom();
 

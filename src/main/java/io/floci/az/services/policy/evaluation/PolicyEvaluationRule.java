@@ -3,7 +3,6 @@ package io.floci.az.services.policy.evaluation;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmCall;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmRequestRule;
@@ -14,6 +13,7 @@ import io.floci.az.services.monitor.activitylog.ActivityLogRule;
 import io.floci.az.services.policy.evaluation.PolicyEngine.Match;
 import io.floci.az.services.policy.evaluation.PolicyEngine.Outcome;
 import io.floci.az.services.policyinsights.ComplianceStore;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -48,7 +48,7 @@ public class PolicyEvaluationRule implements ArmRequestRule {
     public static final int ORDER = 40;
 
     private static final Logger LOG = Logger.getLogger(PolicyEvaluationRule.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final Set<String> KEPT_CLAIMS = Set.of("oid", "appid", "azp", "idtyp", "tid", "upn", "name",
         "preferred_username", "sub", "acrs", "groups");
 

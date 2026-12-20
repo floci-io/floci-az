@@ -68,7 +68,7 @@ public class EventHubsKafkaManager {
                         "--advertise-kafka-addr", advertisedAddress))
                 .withPortBinding(KAFKA_PORT, eh.kafkaPort())
                 .withPortBinding(ADMIN_PORT, 0)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .build();
 

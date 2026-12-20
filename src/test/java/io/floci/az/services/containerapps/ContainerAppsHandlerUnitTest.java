@@ -2,12 +2,12 @@ package io.floci.az.services.containerapps;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.services.containerapps.ContainerAppsModels.ContainerAppState;
 import io.floci.az.services.containerapps.ContainerAppsModels.RevisionState;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -46,7 +46,7 @@ import static org.mockito.Mockito.when;
 
 class ContainerAppsHandlerUnitTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String PROVIDER = "subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/";
     private static final String ENVIRONMENT_ID = "/subscriptions/sub/resourceGroups/rg/providers/"
             + "Microsoft.App/managedEnvironments/env";

@@ -1,8 +1,8 @@
 package io.floci.az.services.mysql;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.testing.NoDockerProfile;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -70,7 +70,7 @@ class MySqlResourceStoreTest {
             new ConcurrentHashMap<>(), Instant.now());
         StorageBackend<String, StoredObject> backend = storageFactory.create("mysql");
         String oldKey = "legacymy";
-        JsonMapper mapper = JacksonConfig.isoDateMapper();
+        JsonMapper mapper = CoreJackson.isoDateMapper();
         // A record of that age has no settings either.
         ObjectNode old = mapper.valueToTree(legacy);
         old.remove("settings");

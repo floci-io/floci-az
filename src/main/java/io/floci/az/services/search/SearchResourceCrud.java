@@ -1,10 +1,10 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import jakarta.ws.rs.core.Response;
@@ -37,7 +37,7 @@ import java.util.stream.Collectors;
 final class SearchResourceCrud {
 
     private static final Logger LOG = Logger.getLogger(SearchResourceCrud.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final char SEP = '\0';
     private static final String ETAG = "@odata.etag";
     private static final String CONTEXT = "@odata.context";
