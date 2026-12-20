@@ -83,6 +83,26 @@ class AksHandlerTest {
     }
 
     @Test
+    void nullOidcAndSecurityProfilesKeepStoredProfiles() {
+        String path = BASE + "/managedClusters/oidc-null?api-version=2024-04-01";
+        String issuer = given().contentType("application/json").body("""
+                {"location":"eastus","properties":{
+                  "oidcIssuerProfile":{"enabled":true},
+                  "securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        for (String props : List.of("\"oidcIssuerProfile\":null,\"securityProfile\":null",
+                "\"securityProfile\":{\"workloadIdentity\":null}")) {
+            given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{" + props + "}}")
+                    .put(path).then().statusCode(200);
+            given().get(path).then().statusCode(200)
+                    .body("properties.oidcIssuerProfile.enabled", is(true))
+                    .body("properties.oidcIssuerProfile.issuerURL", is(issuer))
+                    .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        }
+    }
+
+    @Test
     void recreatedClusterGetsANewOidcIssuer() {
         String path = BASE + "/managedClusters/issuer-id?api-version=2024-04-01";
         String body = """

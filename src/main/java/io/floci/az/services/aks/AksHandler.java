@@ -204,10 +204,15 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         return Response.status(404).build();
     }
 
+    /**
+     * Why the PUT's {@code oidcIssuerProfile}, {@code securityProfile} or {@code securityProfile.workloadIdentity} is
+     * not one a client could read back: a profile that is not an object, or an {@code enabled} flag that is not a
+     * boolean. A missing or null value counts as left out.
+     */
     private static Optional<String> malformedOidcProfiles(JsonNode props) {
         for (String name : List.of("oidcIssuerProfile", "securityProfile", "securityProfile.workloadIdentity")) {
             JsonNode profile = props.at("/" + name.replace('.', '/'));
-            if (profile.isMissingNode()) continue;
+            if (profile.isMissingNode() || profile.isNull()) continue;
             if (!profile.isObject()) {
                 return Optional.of("The property 'properties." + name + "' must be an object.");
             }
@@ -230,7 +235,7 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             profile.put("issuerURL", issuer);
         }
         cluster.setOidcIssuerProfile(profile);
-        if (props.has("securityProfile")) {
+        if (props.path("securityProfile").isObject()) {
             cluster.setSecurityProfile(mergedSecurityProfile(cluster.getSecurityProfile(), props.path("securityProfile")));
         }
     }
@@ -274,13 +279,16 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
 
     /**
      * {@code securityProfile} with the sent members applied. {@code workloadIdentity} is merged member
-     * by member, so a PUT that sends {@code workloadIdentity: {}} keeps the stored {@code enabled}.
+     * by member, so a PUT that sends {@code workloadIdentity: {}} keeps the stored {@code enabled}, and
+     * one that sends {@code workloadIdentity: null} keeps the stored profile.
      */
     private static Map<String, Object> mergedSecurityProfile(Map<String, Object> stored, JsonNode sent) {
         Map<String, Object> profile = withSentMembers(stored, sent);
         JsonNode sentIdentity = sent.path("workloadIdentity");
         if (sentIdentity.isObject()) {
             profile.put("workloadIdentity", withSentMembers(workloadIdentity(stored), sentIdentity));
+        } else if (sentIdentity.isNull() && workloadIdentity(stored) != null) {
+            profile.put("workloadIdentity", workloadIdentity(stored));
         }
         return profile;
     }
