@@ -110,6 +110,18 @@ class ActivityLogStorageExportTest {
         assertEquals(2, target.size(), "the start and the success, read across both hourly blobs");
         assertEquals(List.of(start, end), target.stream().map(r -> Instant.parse(r.path("time").asString())).sorted()
                 .toList());
+        // The paths are written out rather than built with blobName, so a path that loses the hour fails here.
+        String day = "resourceId=/SUBSCRIPTIONS/" + SUB_ID.toUpperCase(Locale.ROOT) + "/y=2026/m=12/d=17/";
+        assertEquals(List.of(start), times(day + "h=10/m=00/PT1H.json", "corr-hour"));
+        assertEquals(List.of(end), times(day + "h=11/m=00/PT1H.json", "corr-hour"));
+    }
+
+    /** The times of {@code correlationId}'s records in the blob {@code blobName}. */
+    private static List<Instant> times(String blobName, String correlationId) throws Exception {
+        Response blob = given().when().get("/" + ACCOUNT + "/" + ActivityLogStorageExport.CONTAINER + "/" + blobName);
+        assertEquals(200, blob.statusCode(), blobName);
+        return lines(blob.asString()).stream().filter(r -> correlationId.equals(r.path("correlationId").asString()))
+                .map(r -> Instant.parse(r.path("time").asString())).toList();
     }
 
     private static ActivityLogEvent entry(String eventName, String status, Instant time) {
