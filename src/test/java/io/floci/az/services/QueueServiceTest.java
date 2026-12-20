@@ -65,6 +65,112 @@ public class QueueServiceTest {
             .statusCode(501);
     }
 
+    // Live probe 2026-12-15: a request at the service that names no Queue operation is a 400 naming comp.
+    @Test
+    void aServiceRequestWithNoCompIsAnInvalidQueryParameter() {
+        for (String method : List.of("GET", "PUT", "DELETE", "PATCH")) {
+            expectInvalidComp(given().when().request(method, "/{account}", ACCOUNT), "");
+        }
+        expectInvalidComp(given().when().get("/{account}?restype=foo", ACCOUNT), "");
+        expectInvalidComp(given().when().get("/{account}?restype=service", ACCOUNT), "");
+        expectInvalidComp(given().when().get("/{account}?comp=properties", ACCOUNT), "properties");
+    }
+
+    // Live probe 2026-12-15: a queue takes only PUT and DELETE without a comp, and the Allow header still lists GET.
+    @Test
+    void aQueueWithNoCompRefusesEveryVerbButPutAndDelete() {
+        given().when().put("/{account}/{queue}", ACCOUNT, QUEUE).then().statusCode(201);
+
+        for (String method : List.of("GET", "PATCH", "POST")) {
+            given().when().request(method, "/{account}/{queue}", ACCOUNT, QUEUE)
+                .then()
+                .statusCode(405)
+                .header("x-ms-error-code", "UnsupportedHttpVerb")
+                .header("Allow", "GET,HEAD,PUT,DELETE")
+                .body(containsString("<Code>UnsupportedHttpVerb</Code>"));
+        }
+        given().when().get("/{account}/{queue}?restype=foo", ACCOUNT, QUEUE)
+            .then().statusCode(405).header("Allow", "GET,HEAD,PUT,DELETE");
+        given().when().head("/{account}/{queue}", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(405)
+            .header("x-ms-error-code", "UnsupportedHttpVerb")
+            .header("Allow", "GET,HEAD,PUT,DELETE")
+            .header("Content-Type", nullValue());
+    }
+
+    // Learn's Get Queue Metadata page lists HEAD as well as GET.
+    @Test
+    void headWithCompMetadataReturnsTheQueueMetadata() {
+        given().header("x-ms-meta-owner", "sdk").when().put("/{account}/{queue}", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+
+        given().when().head("/{account}/{queue}?comp=metadata", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .header("x-ms-meta-owner", "sdk")
+            .header("x-ms-approximate-messages-count", "0");
+    }
+
+    // Live probe 2026-12-15: GET on one message is a 405 that allows only DELETE, whatever follows the id.
+    @Test
+    void getOnOneMessageIsAnUnsupportedVerb() {
+        given().when().put("/{account}/{queue}", ACCOUNT, QUEUE).then().statusCode(201);
+        given().contentType("application/xml").body("<QueueMessage><MessageText>m</MessageText></QueueMessage>")
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE).then().statusCode(201);
+
+        for (String path : List.of("/{account}/{queue}/messages/abc", "/{account}/{queue}/messages/abc/extra")) {
+            given().when().get(path, ACCOUNT, QUEUE)
+                .then()
+                .statusCode(405)
+                .header("x-ms-error-code", "UnsupportedHttpVerb")
+                .header("Allow", "DELETE");
+        }
+        given().when().get("/{account}/{queue}/messages?peekonly=true", ACCOUNT, QUEUE)
+            .then().statusCode(200).body(containsString("<MessageText>m</MessageText>"));
+    }
+
+    @Test
+    void patchOnTheMessagesIsAnUnsupportedVerb() {
+        given().when().put("/{account}/{queue}", ACCOUNT, QUEUE).then().statusCode(201);
+
+        given().when().patch("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(405)
+            .header("x-ms-error-code", "UnsupportedHttpVerb")
+            .header("Allow", nullValue());
+    }
+
+    // An empty segment after the queue is a path under it, not the queue itself.
+    @Test
+    void anEmptySegmentUnderAQueueIsAnInvalidUriAndCreatesNothing() {
+        given().when().put("/{account}/{queue}//x", ACCOUNT, QUEUE)
+            .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        given().when().get("/{account}/{queue}?comp=metadata", ACCOUNT, QUEUE).then().statusCode(404);
+    }
+
+    // Live probe 2026-12-15: a path under a queue other than /messages does not exist.
+    @Test
+    void aPathUnderAQueueOtherThanMessagesIsAnInvalidUri() {
+        given().when().put("/{account}/{queue}", ACCOUNT, QUEUE).then().statusCode(201);
+
+        for (String method : List.of("GET", "POST")) {
+            given().when().request(method, "/{account}/{queue}/foo", ACCOUNT, QUEUE)
+                .then()
+                .statusCode(400)
+                .header("x-ms-error-code", "InvalidUri")
+                .body(containsString("<UriPath>/" + QUEUE + "/foo</UriPath>"));
+        }
+    }
+
+    private static void expectInvalidComp(Response response, String value) {
+        response.then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidQueryParameterValue")
+            .body(containsString("<QueryParameterName>comp</QueryParameterName>"))
+            .body(containsString("<QueryParameterValue>" + value + "</QueryParameterValue>"));
+    }
+
     @Test
     void messagesComeBackInSendOrder() {
         given().when().put("/{account}/fifo-queue", ACCOUNT).then().statusCode(201);
@@ -702,7 +808,7 @@ public class QueueServiceTest {
     @Test
     void headMissingQueueOmitsContentType() {
         given()
-            .when().head("/{account}/{queue}", ACCOUNT, "no-such-queue")
+            .when().head("/{account}/{queue}?comp=metadata", ACCOUNT, "no-such-queue")
             .then()
             .statusCode(404)
             .header("Content-Type", nullValue())
@@ -713,7 +819,7 @@ public class QueueServiceTest {
     @Test
     void getMissingQueueStillReturnsErrorBody() {
         given()
-            .when().get("/{account}/{queue}", ACCOUNT, "no-such-queue")
+            .when().get("/{account}/{queue}?comp=metadata", ACCOUNT, "no-such-queue")
             .then()
             .statusCode(404)
             .contentType(containsString("xml"))

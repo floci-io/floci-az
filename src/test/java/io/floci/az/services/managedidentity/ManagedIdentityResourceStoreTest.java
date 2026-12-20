@@ -1,8 +1,8 @@
 package io.floci.az.services.managedidentity;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -72,7 +72,7 @@ class ManagedIdentityResourceStoreTest {
             "bbbbbbbb-0000-0000-0000-000000000003");
         StorageBackend<String, StoredObject> backend = storageFactory.create("managedidentity");
         backend.put(id.toLowerCase(), new StoredObject(id.toLowerCase(),
-            JacksonConfig.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), "etag"));
+            CoreJackson.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), "etag"));
 
         given().when().get(identity("sub-stored", "rg-stored", "STORED-IDENTITY") + API).then().statusCode(200)
             .body("id", equalTo(id))

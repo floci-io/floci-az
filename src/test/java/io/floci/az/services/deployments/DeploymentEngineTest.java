@@ -2,12 +2,12 @@ package io.floci.az.services.deployments;
 
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmTypeRegistry;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.ResourceGroups;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,7 +38,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("DeploymentEngine: ordering, dispatch, outputs and failures through the internal dispatch seam")
 class DeploymentEngineTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String SUB = "00000000-0000-0000-0000-0000000000e1";
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
     private static final String RG_ID = "/subscriptions/" + SUB + "/resourceGroups/rg1";

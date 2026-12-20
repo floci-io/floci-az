@@ -1,10 +1,10 @@
 package io.floci.az.services.managementgroups;
 
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.directory.Subscription;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -122,7 +122,7 @@ public class ManagementGroupStore implements Resettable {
     private static final String GROUP_PREFIX = "managementgroup/";
     private static final String PLACEMENT_PREFIX = "managementgroupplacement/";
     private static final Logger LOG = Logger.getLogger(ManagementGroupStore.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapperBuilder()
         .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
         .build();
 

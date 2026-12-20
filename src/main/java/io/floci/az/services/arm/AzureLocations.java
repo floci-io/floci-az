@@ -1,7 +1,7 @@
 package io.floci.az.services.arm;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.cloud.CloudProfile;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
@@ -76,7 +76,7 @@ final class AzureLocations {
                 throw new IllegalStateException("Missing resource " + PHYSICAL_LOCATIONS_RESOURCE);
             }
             Map<String, String> locations = new HashMap<>();
-            JacksonConfig.jsonMapper().readTree(in).path("locations").properties()
+            CoreJackson.jsonMapper().readTree(in).path("locations").properties()
                 .forEach(field -> locations.put(field.getKey(), field.getValue().asString()));
             return Map.copyOf(locations);
         } catch (IOException e) {

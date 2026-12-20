@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -33,7 +33,7 @@ class PasswordGrantIntegrationTest {
     private static final String TOKEN = "/" + TENANT + "/oauth2/v2.0/token";
     private static final String PASSWORD = "isolated-ROPC-test-password";
     private static final String SCOPE = "openid profile email api://resource/read";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @Inject GraphDirectoryStore directory;
 
@@ -92,7 +92,7 @@ class PasswordGrantIntegrationTest {
                 .queryParam("redirect_uri", redirect).queryParam("response_type", "code")
                 .queryParam("scope", scope).queryParam("login_hint", user.text("userPrincipalName"))
                 .get("/" + TENANT + "/oauth2/v2.0/authorize").then().statusCode(302).extract().header("Location");
-        String code = URI.create(location).getQuery().substring("code=".length());
+        String code = URI.create(location).getQuery().split("&")[0].substring("code=".length());
         return client().formParam("grant_type", "authorization_code").formParam("code", code)
                 .formParam("redirect_uri", redirect).post(TOKEN);
     }

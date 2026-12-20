@@ -1,9 +1,9 @@
 package io.floci.az.core.directory;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,7 +39,7 @@ import java.util.function.UnaryOperator;
 public class ResourceGroups implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ResourceGroups.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String PREFIX = "resourcegroup/";
 
     /** Null when groups are memory-only. */

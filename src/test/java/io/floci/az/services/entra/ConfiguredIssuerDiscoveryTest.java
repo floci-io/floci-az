@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -31,13 +31,15 @@ class ConfiguredIssuerDiscoveryTest {
     @ParameterizedTest
     @ValueSource(strings = {"localhost:4577", "floci-az:4577"})
     void discoveryAndTokensShareTheConfiguredIssuerRegardlessOfHost(String host) throws Exception {
-        for (String path : new String[]{"/v2.0/.well-known/openid-configuration",
-                "/.well-known/openid-configuration"}) {
+        Map<String, String> tokenPaths = Map.of(
+                "/v2.0/.well-known/openid-configuration", "/oauth2/v2.0/token",
+                "/.well-known/openid-configuration", "/oauth2/token");
+        for (Map.Entry<String, String> path : tokenPaths.entrySet()) {
             given().header("Host", host)
-                    .when().get("/" + TENANT + path)
+                    .when().get("/" + TENANT + path.getKey())
                     .then().statusCode(200)
                     .body("issuer", is(ISSUER))
-                    .body("token_endpoint", is("http://" + host + "/" + TENANT + "/oauth2/v2.0/token"));
+                    .body("token_endpoint", is("http://" + host + "/" + TENANT + path.getValue()));
         }
 
         String token = given().header("Host", host)
@@ -49,6 +51,6 @@ class ConfiguredIssuerDiscoveryTest {
                 .when().post("/" + TENANT + "/oauth2/v2.0/token")
                 .then().statusCode(200).extract().path("access_token");
         byte[] claims = Base64.getUrlDecoder().decode(token.split("\\.")[1]);
-        assertEquals(ISSUER, JacksonConfig.jsonMapper().readTree(claims).path("iss").asString());
+        assertEquals(ISSUER, CoreJackson.jsonMapper().readTree(claims).path("iss").asString());
     }
 }

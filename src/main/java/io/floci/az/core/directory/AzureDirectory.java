@@ -1,11 +1,11 @@
 package io.floci.az.core.directory;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -53,7 +53,7 @@ public class AzureDirectory implements Resettable {
 
     private static final String TENANT_PREFIX = "tenant/";
     private static final String SUBSCRIPTION_PREFIX = "subscription/";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final DirectorySeed seed;
     private final StorageBackend<String, StoredObject> store;

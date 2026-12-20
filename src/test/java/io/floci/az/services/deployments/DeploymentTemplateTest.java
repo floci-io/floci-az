@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("DeploymentTemplate: what Phase 1 reads and what it refuses")
 class DeploymentTemplateTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static JsonNode json(String text) throws Exception {
         return MAPPER.readTree(text);

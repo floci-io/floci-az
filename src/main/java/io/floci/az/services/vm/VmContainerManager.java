@@ -82,7 +82,7 @@ public class VmContainerManager {
                 // tail as PID 1 ignores SIGTERM, so every power-off and restart sat out the whole
                 // stop timeout before Docker killed it; under init it exits on the signal.
                 .withInit(true)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 .build();
 

@@ -1,11 +1,11 @@
 package io.floci.az.services.redis;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.services.redis.RedisModels.RedisCache;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.DisplayName;
@@ -27,7 +27,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("Redis: duplicates the old casing bug left behind are dropped with their containers")
 class RedisShadowedDuplicatesTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private static RedisCache cache(String resourceGroup, String instanceId) {
         RedisCache cache = new RedisCache();

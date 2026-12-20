@@ -31,6 +31,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,6 +65,11 @@ class EventHubSdkCompatibilityTest {
     private static final int RECEIVE_LIMIT = EVENT_COUNT * 4;
     /** The pause between two sends whose events must not share an enqueued time. */
     private static final long SEND_PAUSE_MS = 5;
+    /** Producers that send to one partition at the same time, each over a connection of its own. */
+    private static final int CONCURRENT_PRODUCERS = 4;
+    /** The events each of them sends, one event per send, so that their sends overlap often. */
+    private static final int EVENTS_PER_PRODUCER = 25;
+    private static final long CONCURRENT_SENDS_TIMEOUT_SECONDS = 60;
     /** The annotations Azure sets on every event it delivers, which the SDK reads the position from. */
     private static final Set<String> POSITION_ANNOTATIONS =
             Set.of("x-opt-sequence-number", "x-opt-offset", "x-opt-enqueued-time");
@@ -323,6 +333,70 @@ class EventHubSdkCompatibilityTest {
                 : event.getEnqueuedTime().isAfter(middle));
     }
 
+    /**
+     * Event Hubs numbers the events of a partition in the order they enter it, so a reader receives
+     * them with increasing sequence numbers. Sends that overlap are where this can go wrong: an
+     * event can get its number before an event with a lower number has entered the partition. The
+     * reader then sees the sequence number go back, and a consumer that resumes from its last
+     * checkpoint reads events again.
+     *
+     * <p>Every second producer marks its events durable. The broker stores a durable event before
+     * it adds the event to the partition, so that path has to keep the order too.
+     */
+    @Test
+    @DisplayName("11. Events sent at the same time over several connections arrive in sequence order")
+    void overlappingSendsArriveInSequenceOrder() throws Exception {
+        String partitionId = partitionIds().get(0);
+        int eventCount = CONCURRENT_PRODUCERS * EVENTS_PER_PRODUCER;
+        List<EventHubProducerClient> producers = new ArrayList<>();
+        ExecutorService senders = Executors.newFixedThreadPool(CONCURRENT_PRODUCERS);
+        try {
+            for (int p = 0; p < CONCURRENT_PRODUCERS; p++) {
+                EventHubProducerClient sender = EmulatorConfig.eventHubClientBuilder().buildProducerClient();
+                producers.add(sender);
+                // Opens the connection, so that the sends below start at the same time.
+                sender.getPartitionIds();
+            }
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Void>> sends = new ArrayList<>();
+            for (int p = 0; p < CONCURRENT_PRODUCERS; p++) {
+                EventHubProducerClient sender = producers.get(p);
+                int first = p * EVENTS_PER_PRODUCER;
+                boolean durable = p % 2 == 1;
+                sends.add(senders.submit(() -> {
+                    start.await();
+                    for (int i = first; i < first + EVENTS_PER_PRODUCER; i++) {
+                        EventData event = event(i);
+                        event.getRawAmqpMessage().getHeader().setDurable(durable);
+                        EventDataBatch batch =
+                                sender.createBatch(new CreateBatchOptions().setPartitionId(partitionId));
+                        assertTrue(batch.tryAdd(event), "the batch would not take event " + i);
+                        sender.send(batch);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<Void> send : sends) {
+                send.get(CONCURRENT_SENDS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            }
+        } finally {
+            senders.shutdownNow();
+            producers.forEach(EventHubProducerClient::close);
+        }
+
+        List<EventData> events = receiveEvents(partitionId, testStart, eventCount * 2);
+
+        assertEquals(eventCount, events.size(), "not every event was received back");
+        long previous = -1;
+        for (EventData event : events) {
+            long sequence = event.getSequenceNumber();
+            assertTrue(sequence > previous,
+                    "event " + sequence + " arrived after event " + previous + " in partition " + partitionId);
+            previous = sequence;
+        }
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private List<String> partitionIds() {
@@ -368,13 +442,18 @@ class EventHubSdkCompatibilityTest {
 
     /** This test's own events on one partition, from {@code position} onwards, in order. */
     private List<EventData> receiveEvents(String partitionId, EventPosition position) {
+        return receiveEvents(partitionId, position, RECEIVE_LIMIT);
+    }
+
+    /** As above, for a test that sends more events than {@link #RECEIVE_LIMIT}. */
+    private List<EventData> receiveEvents(String partitionId, EventPosition position, int limit) {
         List<EventData> events = new ArrayList<>();
         try (EventHubConsumerClient consumer =
                      EmulatorConfig.eventHubClientBuilder()
                              .consumerGroup(CONSUMER_GROUP)
                              .buildConsumerClient()) {
             for (PartitionEvent event :
-                    consumer.receiveFromPartition(partitionId, RECEIVE_LIMIT, position, RECEIVE_TIMEOUT)) {
+                    consumer.receiveFromPartition(partitionId, limit, position, RECEIVE_TIMEOUT)) {
                 if (testId.equals(event.getData().getProperties().get("testId"))) {
                     events.add(event.getData());
                 }

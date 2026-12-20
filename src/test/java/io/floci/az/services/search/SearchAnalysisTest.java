@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
@@ -40,7 +40,7 @@ import static org.mockito.Mockito.verify;
 @DisplayName("Azure AI Search: analyzers, synonyms and normalizers")
 class SearchAnalysisTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> json(String text) {

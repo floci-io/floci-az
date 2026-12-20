@@ -14,8 +14,8 @@ protocol with Shared Key authentication and XML responses.
 - **Queues**: Create, Delete, Get/Set metadata; duplicate create is idempotent, missing queue
   returns the Azure `404 QueueNotFound` shape. A `comp` the service does not have is `400`
   (`InvalidQueryParameterValue` at the service, `InvalidUri` on a queue, which a `PUT` does not create), and Get
-  Queue Service Stats is `400 InvalidQueryParameterValue`, since floci-az acts as the primary endpoint; see
-  [Access checks](#access-checks)
+  Queue Service Stats is `400 InvalidQueryParameterValue`, since floci-az acts as the primary endpoint. Other
+  requests that match no operation get Azure's `400` or `405`; see [Access checks](#access-checks)
 - **Account delete**: deleting the ARM storage account deletes its queues and their messages, as on Azure; see
   [ARM](arm.md)
 - **Queue ACL**: Get and Set Queue ACL (`{queue}?comp=acl`) store up to five stored access
@@ -135,15 +135,23 @@ need not exist). An account SAS needs only `ss=q` to get that far, whatever reso
 grants, and a queue service SAS for that queue whatever permissions it grants; one for another queue fails its
 signature with `403 AuthenticationFailed`, and one at the service fails as it does for any operation there.
 
-Other request shapes the Queue service does not have differ from Azure. Azure answers them the same for a key and an
-account SAS (live probe, 2026-12-15): at the service, a request with no known `comp` (`PUT /`, `GET /?restype=foo`,
-`GET /?comp=properties`) gets `400 InvalidQueryParameterValue` naming `comp`; a method a queue or its messages do
-not take (`PATCH` or `POST` on a queue, `GET` or `HEAD` on a queue with no `comp`, `GET` on one message) gets
-`405 UnsupportedHttpVerb` with an `Allow` header; and an unknown path under a queue (`/{queue}/foo`) gets
-`400 InvalidUri`. floci-az has no permission mapped for the shapes it does not route, so an account SAS gets
-`403 AuthorizationFailure` there whatever it grants, and a key-signed request gets `501 NotImplemented`. A few
-shapes it routes to an existing operation instead: `GET` or `HEAD` on a queue with no `comp` reads the queue, and
-`GET` on one message answers `200`.
+Other requests that match no Queue operation get Azure's answer, which is the same for a key and an account SAS
+(live probe, 2026-12-15):
+
+| Request | Answer |
+|---|---|
+| At the service with no `comp` (`GET /`, `PUT /`, `DELETE /`, `PATCH /`, `GET /?restype=service`), or `comp=properties` without `restype=service` | `400 InvalidQueryParameterValue`, `QueryParameterName` `comp`, `QueryParameterValue` the request's `comp` or empty |
+| A queue with no `comp` and a method other than `PUT` or `DELETE` (`GET`, `HEAD`, `PATCH`, `POST`) | `405 UnsupportedHttpVerb`, `Allow: GET,HEAD,PUT,DELETE` (it lists `GET` although a `GET` gets this answer) |
+| `PATCH` on a queue's messages | `405 UnsupportedHttpVerb` |
+| `GET` on one message, whatever follows its id | `405 UnsupportedHttpVerb`, `Allow: DELETE` |
+| A path under a queue other than `/messages` (`/{queue}/foo`) | `400 InvalidUri`, `UriPath` `/{queue}/foo` |
+
+Get Queue Properties is `GET` or `HEAD` with `comp=metadata`, as the SDKs send it. The probe covered only an account
+SAS that grants every resource type and permission (`srt=sco`, `sp=rwdlacup`). floci-az treats the rest as it does an
+unknown `comp`: an account SAS needs only `ss=q`, and a queue service SAS for that queue goes on to the answer
+whatever it grants. Shapes that were not probed, such as `PUT` on a queue's messages with no message id or
+`DELETE` on the service properties, still get `501 NotImplemented` for a key and `403 AuthorizationFailure` for an
+account SAS.
 
 Get Queue Service Stats (`GET ?restype=service&comp=stats`) exists only on the secondary endpoint of a
 geo-redundant account. floci-az has no secondary endpoint and acts as the primary, which Azure answers with

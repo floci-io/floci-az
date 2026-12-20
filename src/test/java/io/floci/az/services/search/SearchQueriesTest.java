@@ -1,6 +1,6 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +23,7 @@ class SearchQueriesTest {
     @Test
     void aHighlightFieldWithADashAndANumberAnswersThatManyHighlights() throws IOException {
         @SuppressWarnings("unchecked")
-        Map<String, Object> hotels = JacksonConfig.jsonMapper().readValue("""
+        Map<String, Object> hotels = CoreJackson.jsonMapper().readValue("""
                 {"name": "hotels", "fields": [
                   {"name": "id", "type": "Edm.String", "key": true, "searchable": false},
                   {"name": "title", "type": "Edm.String", "searchable": true},
@@ -41,7 +41,7 @@ class SearchQueriesTest {
     @Test
     void theFullSyntaxWritesFieldPathsAsSolrNamesAndSpreadsALoneRegexOverTheFieldsButLeavesPhrasesAlone() throws IOException {
         @SuppressWarnings("unchecked")
-        Map<String, Object> hotels = JacksonConfig.jsonMapper().readValue("""
+        Map<String, Object> hotels = CoreJackson.jsonMapper().readValue("""
                 {"name": "hotels", "fields": [
                   {"name": "id", "type": "Edm.String", "key": true, "searchable": false},
                   {"name": "title", "type": "Edm.String", "searchable": true},

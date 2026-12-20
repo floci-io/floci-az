@@ -1,6 +1,6 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.ObjectMapper;
@@ -26,7 +26,7 @@ public class TokenIssuer {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final SigningKeyProvider keys;
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject
     public TokenIssuer(SigningKeyProvider keys) {

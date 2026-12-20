@@ -46,7 +46,9 @@ class EventHubNamespaceManagerUploadTest {
 
         when(config.services()).thenReturn(services);
         when(services.eventHub()).thenReturn(eventHub);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(eventHub.artemisImage()).thenReturn("artemis");
         when(configGenerator.generate(eq("upload"), anyMap(), any())).thenReturn("<configuration/>");
         when(tlsGenerator.generate(any(String[].class)))

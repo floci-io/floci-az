@@ -1,7 +1,7 @@
 package io.floci.az.services.network;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.Resettable;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
