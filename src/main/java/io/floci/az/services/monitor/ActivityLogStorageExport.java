@@ -3,11 +3,11 @@ package io.floci.az.services.monitor;
 import io.floci.az.core.AuthContext;
 import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.services.blob.BlobServiceHandler;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -37,7 +37,7 @@ public class ActivityLogStorageExport {
 
     static final String CONTAINER = "insights-activity-logs";
     private static final Logger LOG = Logger.getLogger(ActivityLogStorageExport.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final DateTimeFormatter HOUR =
         DateTimeFormatter.ofPattern("'y='yyyy'/m='MM'/d='dd'/h='HH'/m=00'").withZone(ZoneOffset.UTC);
     private static final String STORAGE_ACCOUNTS = "Microsoft.Storage/storageAccounts";

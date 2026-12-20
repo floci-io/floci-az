@@ -1,7 +1,7 @@
 package io.floci.az.parity;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.entra.EntraStore;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.Response;
@@ -87,7 +87,7 @@ class CompatModeGoldenTest {
         EntraStore.DEV_CLIENT_ID, EntraStore.DEV_APP_OBJECT_ID, EntraStore.DEV_SP_OBJECT_ID,
         EntraStore.DEV_USER_OBJECT_ID, EntraStore.DEV_GROUP_OBJECT_ID);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapperBuilder()
         .enable(SerializationFeature.INDENT_OUTPUT)
         .build();
 

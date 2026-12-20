@@ -1,7 +1,7 @@
 package io.floci.az.services.mysql;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -209,7 +209,7 @@ class MySqlStateTest {
         InMemoryStorage<String, StoredObject> backend = new InMemoryStorage<>();
         new MySqlState(over(backend)).putServer(server("Canonical1"));
         MySqlState.ServerEntry legacy = server("Legacy1", "sub-legacy", "rg-legacy");
-        byte[] data = JacksonConfig.isoDateMapper().writeValueAsBytes(legacy);
+        byte[] data = CoreJackson.isoDateMapper().writeValueAsBytes(legacy);
         backend.put("legacy1", new StoredObject("legacy1", data, Map.of(), Instant.now(), "legacy1"));
 
         MySqlState restarted = new MySqlState(over(backend));

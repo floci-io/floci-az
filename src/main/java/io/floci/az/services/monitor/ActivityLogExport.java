@@ -1,12 +1,12 @@
 package io.floci.az.services.monitor;
 
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.managementgroups.ManagementGroupStore;
 import io.floci.az.services.monitor.MonitorModels.MonitorResource;
 import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -30,7 +30,7 @@ import java.util.Map;
 public class ActivityLogExport implements Resettable {
 
     static final String TABLE = "AzureActivity";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     /** Operations begun and not yet ended, whose start the end's {@code durationMs} counts from. */
     static final int MAX_OPEN_OPERATIONS = 10_000;
     /** The {@code AzureActivity} columns the table reference types other than {@code string}. */

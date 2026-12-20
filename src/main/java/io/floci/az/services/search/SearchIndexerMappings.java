@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  */
 final class SearchIndexerMappings {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     static final String BASE64_ENCODE = "base64Encode";
     static final String BASE64_DECODE = "base64Decode";
     static final String URL_ENCODE = "urlEncode";

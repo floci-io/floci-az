@@ -1,4 +1,4 @@
-package io.floci.az.services.iothub.mqtt;
+package io.floci.az.services.iothub;
 
 /**
  * Where a hub's accepted telemetry goes: message routing ({@code IotHubRouter}). Messages come from the hub's broker,

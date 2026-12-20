@@ -92,7 +92,7 @@ floci-az:
 
   ui:                                 # The web console sidecar, started by GET /_floci/ui
     enabled: true
-    image: floci/floci-ui:0.11.0
+    image: floci/floci-ui:0.12.0
     port: 4500                        # Host port; floci-aws's console uses 4500 too
     internal-port: 4500               # The console's PORT inside its container
     # endpoint: http://floci-az:4577  # How the console reaches floci-az (derived when unset)

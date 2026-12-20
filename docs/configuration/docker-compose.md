@@ -158,7 +158,7 @@ Docker Compose puts its services on a user-defined network, where containers res
 docker network create floci-net
 docker run -d --name floci-az --network floci-net -p 4577:4577 \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -e FLOCI_AZ_SERVICES_DOCKER_NETWORK=floci-net \
+  -e FLOCI_AZ_DOCKER_NETWORK=floci-net \
   floci/floci-az:latest
 ```
 
@@ -295,7 +295,7 @@ All variables are optional; the default applies when unset.
 | `FLOCI_AZ_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket, unix socket or `tcp://host:port` |
 | `FLOCI_AZ_DOCKER_ENDPOINT_MODE` | `auto` | How sidecar containers are addressed, by floci-az and in the host/port reported to clients. `auto`: container name/IP and internal port when floci-az runs in a container, `localhost` and the published port otherwise. `published`: always the Docker daemon's host (from `docker-host`) and the published port. Use it for remote daemons such as docker-in-docker or kubedock, whose containers aren't directly reachable |
 | `FLOCI_AZ_DOCKER_PUBLISH_LOOPBACK` | `false` | Publish sidecar container ports (Service Bus and Event Hubs brokers, SQL Server and the other database servers, Redis, ACR, AKS and the rest) on `127.0.0.1` instead of every interface, Docker's default, so they're reachable only from the Docker host. Applies only when the Docker daemon is local; with a remote daemon, whose loopback floci-az can't reach, ports are published as usual and floci-az logs a warning. It applies to containers created after the setting changes: containers that already exist, such as container groups adopted from persisted state after an unclean shutdown, keep their bindings until they're recreated. On Docker Engine before 28.0, hosts on the same network segment can still reach ports published on loopback, so upgrade Docker or use a firewall where that matters. It sets only the host address of each port mapping, so it doesn't stop direct access to container IPs, for example on a bridge network in Docker's routed gateway mode, which ignores that address |
-| `FLOCI_AZ_SERVICES_DOCKER_NETWORK` | _(detected)_ | Docker network sidecar containers join. Defaults to the network floci-az itself runs on, preferring a user-defined one. On the default `bridge` network floci-az reaches sidecars by container IP |
+| `FLOCI_AZ_DOCKER_NETWORK` | _(detected)_ | Docker network sidecar containers join. Defaults to the network floci-az itself runs on, preferring a user-defined one. On the default `bridge` network floci-az reaches sidecars by container IP |
 | `FLOCI_AZ_DOCKER_LOG_MAX_SIZE` | `10m` | Max log file size per function container |
 | `FLOCI_AZ_DOCKER_LOG_MAX_FILE` | `3` | Max rotated log files per function container |
 | `FLOCI_AZ_DOCKER_DOCKER_CONFIG_PATH` | _(unset)_ | Path to Docker `config.json` for private registry auth |
@@ -306,7 +306,7 @@ All variables are optional; the default applies when unset.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_AZ_UI_ENABLED` | `true` | Allow `/_floci/ui` to start the [web console](../ui/index.md) |
-| `FLOCI_AZ_UI_IMAGE` | `floci/floci-ui:0.11.0` | Console image |
+| `FLOCI_AZ_UI_IMAGE` | `floci/floci-ui:0.12.0` | Console image |
 | `FLOCI_AZ_UI_PORT` | `4500` | Host port the console is published on. No `ports:` entry needed |
 | `FLOCI_AZ_UI_ENDPOINT` | _(derived)_ | URL the console uses to reach floci-az |
 
@@ -391,3 +391,5 @@ The script sends `GET /_floci/health` and passes on a `200`. The endpoint answer
 its startup work (for example Service Bus `start-on-boot` or eager Cosmos engines) and again once shutdown
 begins. In between it answers what `/health` (also served at `/_floci/health`) answers: `200` with
 `{"status":"UP"}`, or `503` when a service reports a problem. `/health` does not wait for startup to finish.
+
+Use `FLOCI_AZ_DOCKER_NETWORK` for the shared sidecar network. `FLOCI_AZ_SERVICES_DOCKER_NETWORK` remains a deprecated alias; an explicit canonical setting takes precedence at the same configuration priority.

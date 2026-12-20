@@ -2,7 +2,6 @@ package io.floci.az.services.policyinsights;
 
 import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmCall;
 import io.floci.az.core.arm.ArmRequestBody;
 import io.floci.az.core.arm.ArmResourceId;
@@ -15,6 +14,7 @@ import io.floci.az.core.directory.ResourceGroups;
 import io.floci.az.core.directory.Subscription;
 import io.floci.az.services.arm.ArmHandler;
 import io.floci.az.services.policy.evaluation.PolicyEngine;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -39,7 +39,7 @@ import java.util.Map;
 public class ComplianceScanner {
 
     private static final Logger LOG = Logger.getLogger(ComplianceScanner.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final ArmHandler armHandler;
     private final Instance<ArmRouter> router;

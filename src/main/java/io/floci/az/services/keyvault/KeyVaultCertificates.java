@@ -1,8 +1,8 @@
 package io.floci.az.services.keyvault;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import jakarta.ws.rs.core.Response;
@@ -50,7 +50,7 @@ import java.util.UUID;
 /** Self-signed certificate lifecycle, with addressable matching keys and secrets. */
 final class KeyVaultCertificates {
     private static final Logger LOG = Logger.getLogger(KeyVaultCertificates.class);
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private final StorageBackend<String, StoredObject> store;
 
     KeyVaultCertificates(StorageBackend<String, StoredObject> store) {

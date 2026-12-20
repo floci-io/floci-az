@@ -2,7 +2,6 @@ package io.floci.az.services.apim;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.arm.ArmPaths;
@@ -18,6 +17,7 @@ import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.apim.ApiManagementModels.ApimDeletedService;
 import io.floci.az.services.apim.ApiManagementModels.ApimService;
 import io.floci.az.services.managedidentity.ArmIdentities;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -43,7 +43,7 @@ import java.util.UUID;
 public class ApiManagementService implements GlobalNameSource {
 
     private static final Logger LOG = Logger.getLogger(ApiManagementService.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /**
      * Every service, keyed by its canonical id. Services were kept in memory before this store, so no entry was ever

@@ -53,7 +53,7 @@ class SearchSolrManagerTest {
         when(config.services().search().engine().image()).thenReturn("solr:10.1.0-slim");
         when(config.services().search().engine().heap()).thenReturn("256m");
         when(config.services().search().engine().startTimeoutSeconds()).thenReturn(5);
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
 
         builder = mock(ContainerBuilder.class);

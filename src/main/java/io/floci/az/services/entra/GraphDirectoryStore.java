@@ -1,8 +1,6 @@
 package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.entra.EntraModels.AppRegistration;
 import io.floci.az.services.entra.EntraModels.ClientSecret;
@@ -11,6 +9,8 @@ import io.floci.az.services.entra.EntraModels.GroupMembership;
 import io.floci.az.services.entra.EntraModels.ServicePrincipal;
 import io.floci.az.services.entra.EntraModels.User;
 import io.floci.az.services.entra.SecretHasher.SecretHash;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -103,7 +103,7 @@ public class GraphDirectoryStore implements Resettable {
     private final StorageBackend<String, StoredObject> store;
     private final String defaultTenantId;
     private final String seedFile;
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
 
     @Inject
     public GraphDirectoryStore(StorageFactory storageFactory, EmulatorConfig config) {

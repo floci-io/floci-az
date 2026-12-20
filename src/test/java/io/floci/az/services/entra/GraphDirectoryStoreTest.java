@@ -1,7 +1,7 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -43,7 +43,7 @@ class GraphDirectoryStoreTest {
         DirectoryObject stored = store.get(tenant(), DirectoryEntitySet.USERS, id).orElseThrow();
         ObjectNode profile = (ObjectNode) stored.props().path("passwordProfile");
         assertFalse(profile.has("password"));
-        SecretHasher.SecretHash hash = JacksonConfig.jsonMapper().treeToValue(profile.path("secretHash"),
+        SecretHasher.SecretHash hash = CoreJackson.jsonMapper().treeToValue(profile.path("secretHash"),
                 SecretHasher.SecretHash.class);
         assertTrue(SecretHasher.matches(hash, password));
         assertFalse(SecretHasher.matches(hash, "wrong-password"));
