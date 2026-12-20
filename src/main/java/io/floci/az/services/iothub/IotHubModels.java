@@ -7,6 +7,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,8 +25,15 @@ public final class IotHubModels {
     public static final String EVENTS_ENDPOINT = "events";
     /** The consumer group every endpoint has from the hub's creation, and which cannot be deleted. */
     public static final String DEFAULT_CONSUMER_GROUP = "$Default";
+    /** The {@code authentication.type} of a device that signs with its symmetric keys. */
+    public static final String SAS_AUTH = "sas";
 
     private IotHubModels() {
+    }
+
+    /** The time now, ISO-8601 to the millisecond, as the hub's timestamps are written. */
+    public static String now() {
+        return Instant.now().truncatedTo(ChronoUnit.MILLIS).toString();
     }
 
     /**
@@ -145,7 +154,7 @@ public final class IotHubModels {
 
     /**
      * A device identity in a hub's identity registry, as the service API's {@code Device} carries it. What a device
-     * reports at run time (its connection state, its last activity) is not stored: nothing connects yet.
+     * reports at run time (its connection state, its last activity) is not stored.
      *
      * @param deviceId            the device ID, case-sensitive, as the PUT that created it spelt it
      * @param generationId        fixed when the identity is created, so a device created again under the same ID
@@ -197,6 +206,11 @@ public final class IotHubModels {
         /** Whether the device may connect. */
         public boolean enabled() {
             return "enabled".equals(status);
+        }
+
+        /** Whether the device signs with its symmetric keys. */
+        public boolean usesSas() {
+            return SAS_AUTH.equals(authType);
         }
     }
 }

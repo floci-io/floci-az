@@ -80,7 +80,7 @@ final class IotHubCatalog {
 
     /**
      * {@code IotHubQuotaMetricInfo} entries for a hub: the devices its registry holds, and the maximums its SKU and
-     * units allow. No message is counted: the device endpoints are not served yet.
+     * units allow. No message is counted: floci-az keeps no daily message count.
      */
     static List<Map<String, Object>> quotaMetrics(String sku, int capacity, long deviceCount) {
         long devices = "F1".equals(sku) ? MAX_DEVICES_FREE : MAX_DEVICES;

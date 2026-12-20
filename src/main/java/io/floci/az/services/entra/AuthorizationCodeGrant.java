@@ -15,6 +15,8 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
 
+import static io.floci.az.services.entra.Scopes.USER_IMPERSONATION;
+
 /**
  * {@code grant_type=authorization_code}: redeems a single-use code from {@link AuthorizeEndpoint}.
  * Verifies that the tenant, {@code redirect_uri} and {@code client_id} match the {@code /authorize}
@@ -87,25 +89,121 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return responses.error(AadstsError.MISSING_CLIENT_CREDENTIAL);
         }
         String scp = Scopes.normalize(authCode.scope());
-        String accessAudience = request.v2() ? appId : Scopes.firstScope(authCode.scope(), request.baseUrl());
+        AccessGrant grant = accessGrant(authCode, request);
         String accessToken = tokenIssuer.issue(new TokenIssuer.TokenSpec(
-                request.tenantId(), request.issuer(), accessAudience, user.id(), user.id(), appId,
-                Scopes.delegatedScopes(authCode.scope()), request.tokenVersion(), null, request.lifetimeSeconds()),
+                request.tenantId(), request.issuer(), grant.audience(), user.id(), user.id(), appId,
+                grant.scp(), request.tokenVersion(), null, request.lifetimeSeconds()),
                 TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
         // The ID token audience is always the client id, whatever the API version: that is OIDC, not Azure.
-        String idToken = Scopes.values(authCode.scope()).contains("openid") ? tokenIssuer.issueIdToken(new TokenIssuer.TokenSpec(
-                request.tenantId(), request.issuer(), appId, user.id(), user.id(), appId, scp,
-                request.tokenVersion(), null, request.lifetimeSeconds()),
-                authCode.nonce(), user.displayName(), user.userPrincipalName(), user.mail()) : null;
+        String idToken = null;
+        if (wantsIdToken(authCode, request)) {
+            idToken = tokenIssuer.issueIdToken(new TokenIssuer.TokenSpec(
+                    request.tenantId(), request.issuer(), appId, user.id(), user.id(), appId, scp,
+                    request.tokenVersion(), null, request.lifetimeSeconds()),
+                    authCode.nonce(), user.displayName(), user.userPrincipalName(), user.mail());
+        }
         String refreshToken = null;
-        if (request.v2() && Scopes.values(authCode.scope()).contains("offline_access")) {
+        if (wantsRefreshToken(authCode, request)) {
             boolean spa = directory.hasRedirectUri(request.directoryTenantId(), appId, "spa", authCode.redirectUri());
+            // A refresh keeps the resource's permissions but not the OIDC ones: live Entra refreshed a Graph token
+            // for User.Read openid offline_access as scope=User.Read.
+            String resourceScp = grant.resource() == null ? null : Scopes.normalize(grant.scp());
             refreshToken = store.issueRefreshToken(new RefreshToken(request.tenantId(), request.directoryTenantId(),
-                    clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa)));
+                    clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa),
+                    grant.resource(), resourceScp, null));
         }
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), request.directoryTenantId()) : null;
-        return responses.token(accessToken, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
+        if (!request.v2()) {
+            return responses.v1Token(new EntraResponses.V1Token(accessToken, grant.resource(),
+                    grant.responseScope(), idToken, refreshToken, clientInfo));
+        }
+        return responses.token(accessToken, idToken, request.lifetimeSeconds(), grant.responseScope(), clientInfo,
+                refreshToken);
+    }
+
+    /**
+     * v2 issues a refresh token only for {@code offline_access}. v1 has no such scope, and live Entra returned a
+     * {@code refresh_token} from a v1 code redemption that asked for none; Learn's v1 code flow page shows one too.
+     */
+    private static boolean wantsRefreshToken(AuthorizationCode authCode, TokenRequest request) {
+        if (!request.v2()) {
+            return true;
+        }
+        return Scopes.values(authCode.scope()).contains("offline_access");
+    }
+
+    /**
+     * The access token's {@code aud} and {@code scp}, the {@code scope} the token response reports, and the
+     * resource the grant is for when it was resolved from a {@code resource} or, at v1, from the scopes (null
+     * otherwise). A refresh token carries that resource so its tokens keep the {@code aud}.
+     */
+    private record AccessGrant(String audience, String scp, String responseScope, String resource) {
+    }
+
+    /**
+     * A code redeemed for a {@code resource} (see {@link #tokenResource}) gets a token for it carrying the
+     * {@code user_impersonation} permission, which Learn's v1 code flow page gives as the default {@code scope}.
+     * Live Entra, redeeming a v1 code for {@code https://storage.azure.com}, answered {@code scope=user_impersonation}
+     * at the v1 token endpoint and {@code scope=https://storage.azure.com/user_impersonation} at the v2 one, with
+     * {@code scp=user_impersonation} in both tokens. Without a resource, a code redeemed at v1 is for the resource its
+     * scopes name (see {@link Scopes#v1Resource}); a v1 code's bare scopes name none, since live Entra ignored
+     * {@code User.Read} on the v1 authorize request. A v1 redemption for no resource at all is a sign-in: live Entra
+     * returned an opaque access token there with no {@code resource} or {@code scope}, so the emulator's token is for
+     * the client and the response leaves both out. A v2 redemption keeps the client id audience.
+     */
+    private static AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
+        String resource = tokenResource(authCode, request);
+        if (resource != null) {
+            return resourceGrant(resource, request);
+        }
+        if (request.v2()) {
+            return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()),
+                    Scopes.normalize(authCode.scope()), null);
+        }
+        String scopedResource = Scopes.v1Resource(authCode.scope(), !authCode.v1Authorize());
+        if (scopedResource == null) {
+            return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()), null, null);
+        }
+        String permissions = Scopes.v1Permissions(scopedResource, authCode.scope(), !authCode.v1Authorize());
+        return new AccessGrant(scopedResource, permissions, permissions, scopedResource);
+    }
+
+    private static AccessGrant resourceGrant(String resource, TokenRequest request) {
+        if (request.v2()) {
+            return new AccessGrant(resource, USER_IMPERSONATION,
+                    Scopes.resourceScope(resource, USER_IMPERSONATION, request.graphUrl()), resource);
+        }
+        return new AccessGrant(resource, USER_IMPERSONATION, USER_IMPERSONATION, resource);
+    }
+
+    /**
+     * The resource the token is for, or null. The v1 token endpoint takes the token request's {@code resource} first:
+     * Learn requires it on one of the two v1 legs and says they must match, but live Entra answered a mismatch with a
+     * token for the token request's resource, not an error. The code's own resource comes next, and is the only one
+     * the v2 token endpoint uses.
+     */
+    private static String tokenResource(AuthorizationCode authCode, TokenRequest request) {
+        if (request.v2()) {
+            return authCode.resource();
+        }
+        String formResource = request.form().get("resource");
+        if (formResource == null || formResource.isBlank()) {
+            return authCode.resource();
+        }
+        return formResource;
+    }
+
+    /**
+     * The v1 token endpoint returns an ID token for every code: live Entra sent one with no {@code openid} in the
+     * request, and Learn's v1 OpenID Connect page says the v1 endpoint ignores OIDC scopes. The v2 endpoint returns
+     * one only when {@code openid} was asked for, which held live for a v1 code redeemed there too.
+     */
+    private static boolean wantsIdToken(AuthorizationCode authCode, TokenRequest request) {
+        if (!request.v2()) {
+            return true;
+        }
+        return Scopes.values(authCode.scope()).contains("openid");
     }
 
     /**

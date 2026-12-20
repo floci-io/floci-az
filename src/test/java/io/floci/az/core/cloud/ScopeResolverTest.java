@@ -66,7 +66,7 @@ class ScopeResolverTest {
     @Test
     void everyEntraEndpointCarriesItsTenant() {
         for (String path : new String[] {
-            "t1/oauth2/token", "t1/oauth2/v2.0/authorize", "t1/discovery/v2.0/keys",
+            "t1/oauth2/token", "t1/oauth2/v2.0/authorize", "t1/oauth2/authorize", "t1/discovery/v2.0/keys",
             "t1/v2.0/.well-known/openid-configuration", "t1/.well-known/openid-configuration"}) {
             ScopeContext scope = resolver.resolve(path, null);
             assertEquals(ScopeSource.ENTRA_PATH, scope.source(), path);
@@ -189,8 +189,24 @@ class ScopeResolverTest {
     void entraPathPredicateMatchesTheRoutedEndpoints() {
         assertTrue(ScopeResolver.isEntraPath("t/oauth2/v2.0/token"));
         assertTrue(ScopeResolver.isEntraPath("t/oauth2/token"));
+        assertTrue(ScopeResolver.isEntraPath("t/oauth2/v2.0/authorize"));
+        assertTrue(ScopeResolver.isEntraPath("t/oauth2/authorize"));
         assertFalse(ScopeResolver.isEntraPath("subscriptions/s"));
         assertFalse(ScopeResolver.isEntraPath("t/oauth2/v2.0/logout"));
+    }
+
+    /**
+     * The v1 token path is matched by suffix, so a storage path that ends the same way routes to Entra. The v1
+     * authorize path is matched on its three segments, so the same storage path still reaches storage.
+     */
+    @Test
+    void onlyATenantRootedV1AuthorizePathRoutesToEntra() {
+        assertTrue(ScopeResolver.isEntraPath("account/container/oauth2/token"));
+        assertTrue(ScopeResolver.isEntraPath("t1/oauth2/authorize"));
+        assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/authorize"));
+        assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/authorize/blob.txt"));
+        assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/authorizer"));
+        assertFalse(ScopeResolver.isEntraPath("oauth2/authorize"));
     }
 
     private static String bearerWithTid(String tid) {

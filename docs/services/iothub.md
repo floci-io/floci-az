@@ -556,7 +556,7 @@ Learn's [endpoints page](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub
 is written as JSON when the message's `contentType` is `application/json` and its `contentEncoding` is `UTF-8`,
 and base64-encoded otherwise. No public source shows the document IoT Hub writes, so its shape is floci-az's. It
 holds the three parts Learn's [message format](https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-messages-construct)
-page names:
+page names, and the endpoint above adds its partition key, `deviceId`:
 
 ```json
 {
@@ -586,8 +586,8 @@ page names:
 - With a `partitionKeyName`, the document gets that property set to the `partitionKeyTemplate`, expanded with the
   hub's name (`{iothub}`), the device ID (`{deviceid}`) and the UTC day, month and year of the enqueued time
   (`{DD}`, `{MM}`, `{YYYY}`; two, two and four digits). The spec does not say which time the date reads. The
-  container's partition key must be `/{partitionKeyName}`. Without a `partitionKeyName` the document is written as
-  shown, and a container partitioned on another path stores it under an undefined partition key, as an SDK write
+  container's partition key must be `/{partitionKeyName}`. Without a `partitionKeyName` the document has only
+  `id`, `body`, `systemProperties` and `applicationProperties`, and a container partitioned on another path stores it under an undefined partition key, as an SDK write
   of that document would.
 
 A message that can never be written is dropped for that endpoint, as Azure drops a message to a dead endpoint, and

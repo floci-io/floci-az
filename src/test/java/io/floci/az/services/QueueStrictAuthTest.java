@@ -331,7 +331,10 @@ class QueueStrictAuthTest {
                 .then().statusCode(200);
     }
 
-    /** A shape the service does not route has no account SAS permission mapped, so no account SAS reaches it. */
+    /**
+     * A shape the service does not route, and that matches no Queue operation Azure was probed on, has no account SAS
+     * permission mapped, so no account SAS reaches it.
+     */
     @Test
     void anAccountSasWithEveryPermissionDoesNotReachAnUnroutedOperation() {
         String base = "/" + ENDPOINT;
@@ -339,12 +342,62 @@ class QueueStrictAuthTest {
 
         given().queryParams(accountSas("q", "s")).delete(base + "?restype=service&comp=properties")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
-        given().queryParams(accountSas("q", "c")).post(base + "/unrouted-q")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
-        given().queryParams(accountSas("q", "o")).get(base + "/unrouted-q/elsewhere")
-                .then().statusCode(403).body(containsString("AuthorizationFailure"));
         given().queryParams(accountSas("q", "o")).put(base + "/unrouted-q/messages")
                 .then().statusCode(403).body(containsString("AuthorizationFailure"));
+    }
+
+    /**
+     * A request that matches no Queue operation gets the same answer for an account SAS as for a key (live probe
+     * 2026-12-15, an account SAS granting {@code ss=q}, {@code srt=sco} and {@code sp=rwdlacup}).
+     */
+    @Test
+    void aRequestThatMatchesNoOperationGetsAzuresAnswerForAnAccountSas() {
+        String base = "/" + ENDPOINT;
+        Map<String, String> sas = accountSas("q", "sco", "rwdlacup");
+        createQueue("shape-q");
+
+        given().queryParams(sas).put(base).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue")
+                .body(containsString("<QueryParameterValue></QueryParameterValue>"));
+        given().queryParams(sas).get(base + "?comp=properties").then().statusCode(400)
+                .body(containsString("<QueryParameterValue>properties</QueryParameterValue>"));
+        given().queryParams(sas).get(base + "/shape-q").then().statusCode(405)
+                .header("x-ms-error-code", "UnsupportedHttpVerb").header("Allow", "GET,HEAD,PUT,DELETE");
+        given().queryParams(sas).post(base + "/shape-q").then().statusCode(405)
+                .header("Allow", "GET,HEAD,PUT,DELETE");
+        given().queryParams(sas).patch(base + "/shape-q/messages").then().statusCode(405)
+                .header("x-ms-error-code", "UnsupportedHttpVerb");
+        given().queryParams(sas).get(base + "/shape-q/messages/abc").then().statusCode(405)
+                .header("Allow", "DELETE");
+        given().queryParams(sas).get(base + "/shape-q/foo").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidUri")
+                .body(containsString("<UriPath>/shape-q/foo</UriPath>"));
+    }
+
+    /**
+     * Not probed: an account SAS narrower than {@code srt=sco} with every permission, and a service SAS. floci-az
+     * treats a request that matches no operation like an unknown {@code comp}: an account SAS needs only the Queue
+     * service, and a queue's own service SAS goes on to the handler's answer.
+     */
+    @Test
+    void aRequestThatMatchesNoOperationNeedsOnlyTheServiceOrTheQueuesOwnServiceSas() {
+        String base = "/" + ENDPOINT;
+        createQueue("narrow-q");
+
+        given().queryParams(accountSas("q", "s", "l")).get(base + "/narrow-q").then().statusCode(405);
+        given().queryParams(accountSas("q", "c", "l")).get(base + "/narrow-q/messages/abc").then().statusCode(405);
+        given().queryParams(accountSas("q", "o", "r")).post(base + "/narrow-q/elsewhere").then().statusCode(400)
+                .header("x-ms-error-code", "InvalidUri");
+        given().queryParams(accountSas("q", "c", "r")).delete(base).then().statusCode(400)
+                .header("x-ms-error-code", "InvalidQueryParameterValue");
+        given().queryParams(queueSas("narrow-q", "a")).get(base + "/narrow-q").then().statusCode(405);
+        given().queryParams(queueSas("narrow-q", "a")).head(base + "/narrow-q?comp=metadata").then().statusCode(403);
+        given().queryParams(queueSas("narrow-q", "r")).head(base + "/narrow-q?comp=metadata").then().statusCode(200);
+        given().queryParams(queueSas("narrow-q", "r")).get(base + "/narrow-q/foo").then().statusCode(400);
+        given().queryParams(queueSas("narrow-q", "raup")).get(base + "/other-q").then().statusCode(403)
+                .body(containsString("AuthenticationFailed"));
+        given().queryParams(accountSas("b", "sco", "rwdlacup")).get(base + "/narrow-q").then().statusCode(403)
+                .body(containsString("AuthorizationServiceMismatch"));
     }
 
     /**

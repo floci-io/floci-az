@@ -1,6 +1,7 @@
 package io.floci.az.services.iothub.routing;
 
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
+import io.floci.az.services.iothub.IotHubModels;
+import io.floci.az.services.iothub.IotHubTelemetry;
 
 import java.util.List;
 import java.util.Map;
@@ -13,7 +14,7 @@ import java.util.Map;
 public interface IotHubRouteDestination {
 
     /**
-     * The endpoint types it serves: {@link RoutingRules#EVENTS_ENDPOINT}, or some of
+     * The endpoint types it serves: {@link IotHubModels#EVENTS_ENDPOINT}, or some of
      * {@link RoutingRules#ENDPOINT_TYPES}.
      */
     List<String> endpointTypes();

@@ -218,13 +218,37 @@ Token tenant, issuer, and lifetime follow the [Entra ID](entra.md) settings
 
 ---
 
+## Federated token exchange
+
+Set `FLOCI_AZ_SERVICES_ENTRA_VALIDATE_CLIENT_CREDENTIALS=true` to enforce federated credentials
+at the [Entra token endpoint](entra.md#client-credential-validation). By default assertions are
+accepted without verification. For a local [AKS issuer](aks.md#oidc-issuer-and-workload-identity),
+set `ISSUER` to the returned `issuerURL`, including its trailing slash. Set `IDENTITY_ID` to the
+user-assigned identity's ARM resource ID and `CLIENT_ID` and `TENANT_ID` to its `properties.clientId`
+and `properties.tenantId`. The following example uses the default service account in the default
+namespace of the current kubectl context.
+
+```bash
+curl -X PUT "http://localhost:4577${IDENTITY_ID}/federatedIdentityCredentials/default?api-version=2023-01-31" \
+  -H 'Content-Type: application/json' -d @- <<EOF
+{"properties":{"issuer":"${ISSUER}","subject":"system:serviceaccount:default:default",
+               "audiences":["api://AzureADTokenExchange"]}}
+EOF
+
+TOKEN=$(kubectl create token default --audience api://AzureADTokenExchange)
+curl "http://localhost:4577/${TENANT_ID}/oauth2/v2.0/token" \
+  -d grant_type=client_credentials -d "client_id=${CLIENT_ID}" \
+  -d scope=https://management.azure.com/.default \
+  -d client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+  --data-urlencode "client_assertion=${TOKEN}"
+```
+
 ## Intentional deviations
 
 - **`clientSecretUrl` is synthetic**: real Azure returns a Key Vault-backed credential renewal
   URL for `identities/default`; the emulator returns a placeholder URL under the emulator base.
 - **Any `api-version` is accepted** on both planes; real IMDS rejects unknown versions.
 - **`isolationScope` is not modeled** on user-assigned identities.
-- **Federated identity credentials are CRUD-only**: no token-exchange semantics.
 - **Unknown identities return** `400 {"error":"invalid_request","error_description":"Identity not found"}`,
   matching real IMDS behavior for unassigned user identities.
 - **The system-assigned IMDS identity is not tied to a caller resource**: on real Azure, IMDS

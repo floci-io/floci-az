@@ -34,6 +34,9 @@ public class ClientCredentialsGrant implements GrantHandler {
                 request.tenantId(), request.issuer(), audience, request.clientObjectId(),
                 request.clientObjectId(), request.appId(), null, request.tokenVersion(), "app",
                 request.lifetimeSeconds()));
+        if (!request.v2()) {
+            return responses.v1Token(new EntraResponses.V1Token(token, audience, null, null, null, null));
+        }
         return responses.token(token, null, request.lifetimeSeconds(), null);
     }
 }

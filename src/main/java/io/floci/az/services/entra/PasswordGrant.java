@@ -63,9 +63,14 @@ public class PasswordGrant implements GrantHandler {
         String principalName = user == null ? username : user.userPrincipalName();
         String audience = request.v2() ? request.appId() : Scopes.firstScope(request.scope(), request.baseUrl());
         String scp = Scopes.normalize(request.scope());
+        String accessScp = Scopes.delegatedScopes(request.scope());
+        if (v1ForResource(request)) {
+            scp = Scopes.USER_IMPERSONATION;
+            accessScp = Scopes.USER_IMPERSONATION;
+        }
         String token = tokenIssuer.issue(new TokenIssuer.TokenSpec(
                 request.tenantId(), request.issuer(), audience, userOid, userOid, request.appId(),
-                Scopes.delegatedScopes(request.scope()),
+                accessScp,
                 request.tokenVersion(), null, request.lifetimeSeconds()),
                 TokenIssuer.userClaims(request.tokenVersion(), principalName));
         // MSAL asks for openid and client_info=1 on every password grant, and MSAL4J returns no account
@@ -86,6 +91,23 @@ public class PasswordGrant implements GrantHandler {
                     request.clientId(), user.id(), request.scope(), request.clientCredentialPresent(), false,
                     RefreshTokenGrant.expiry(false)));
         }
+        if (!request.v2()) {
+            return responses.v1Token(new EntraResponses.V1Token(token, audience, scp, idToken, refreshToken,
+                    clientInfo));
+        }
         return responses.token(token, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
+    }
+
+    /**
+     * A v1 request with a {@code resource} gets a token for it carrying {@code user_impersonation}, as the code and
+     * refresh grants do; live Entra answered every v1 resource token probed that way. The v1 password grant itself
+     * was not probed: the probe account needed MFA, which this grant cannot do.
+     */
+    private static boolean v1ForResource(TokenRequest request) {
+        if (request.v2()) {
+            return false;
+        }
+        String resource = request.form().get("resource");
+        return resource != null && !resource.isBlank();
     }
 }

@@ -389,7 +389,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
     }
 
-    /** Azure IoT Hub: Microsoft.Devices/IotHubs on ARM. */
+    /**
+     * Azure IoT Hub: Microsoft.Devices/IotHubs on ARM, and on each hub's host name its device identity registry,
+     * device telemetry over HTTPS and message routing.
+     */
     interface IotHubServiceConfig {
         @WithDefault("true")
         boolean enabled();
@@ -1391,7 +1394,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /** The console image. A {@code floci/floci-ui} image gets the built-in profile for its pre-v2 releases. */
-        @WithDefault("floci/floci-ui:0.11.0")
+        @WithDefault("floci/floci-ui:0.12.0")
         String image();
 
         /** The host port the console is published on. floci-aws's console defaults to the same port. */
