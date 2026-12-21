@@ -718,6 +718,16 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             .orElse(directory.defaultTenantId());
     }
 
+    /** Resolve only live RBAC vaults in the caller's tenant. Unknown accounts have no grants. */
+    Optional<ArmResourceId> rbacVault(CloudProfile cloud, String account, String tenant) {
+        return names.owner(cloud, CloudSuffix.KEYVAULT, account)
+            .filter(id -> vaults.get(id).map(Stored::value)
+                .map(document -> ArmJson.cast(document.get("properties")))
+                .filter(properties -> Boolean.TRUE.equals(properties.get("enableRbacAuthorization")))
+                .filter(properties -> tenant.equalsIgnoreCase(ArmJson.string(properties, "tenantId", null)))
+                .isPresent());
+    }
+
     // ── StoreIndexSource ────────────────────────────────────────────
 
     /**

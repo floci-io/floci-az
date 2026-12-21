@@ -9,6 +9,7 @@ import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.az.services.entra.TokenValidator;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,11 +45,16 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private final StorageBackend<String, StoredObject> store;
     private final EmulatorConfig config;
     private final KeyVaultArmService armService;
+    private final TokenValidator validator;
+    private final VaultSecretAccess secretAccess;
     private final KeyVaultKeys keys;
     private final KeyVaultCertificates certificates;
 
     @Inject
-    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService) {
+    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService,
+                           TokenValidator validator, VaultSecretAccess secretAccess) {
+        this.validator = validator;
+        this.secretAccess = secretAccess;
         this.store = factory.create("keyvault");
         this.config = config;
         this.armService = armService;
@@ -140,6 +146,15 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         if (hsm && isVaultOnlySurface(routePath, path)) {
             return kvError(404, "NotFound",
                     "Managed HSM does not support this resource type: " + routePath.split("/")[0]);
+        }
+
+        if (!hsm && config.services().authorization().vaultRbac()) {
+            if (validator.validate(auth, VaultSecretAccess::acceptsAudience).isPresent()) {
+                return kvError(401, "Unauthorized", "A valid vault access token is required.");
+            }
+            if (!secretAccess.permits(req, routePath, method)) {
+                return kvError(403, "Forbidden", "Caller is not authorized to perform this action.");
+            }
         }
 
         if ("secrets".equals(routePath)) {
@@ -506,6 +521,9 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private Response getSecretVersion(String account, String name, String version) {
         Optional<StoredObject> opt = store.get(secretVersionKey(account, name, version));
         if (opt.isEmpty()) return secretNotFound(name + "/" + version);
+        if (!"true".equals(opt.get().metadata().get("enabled"))) {
+            return kvError(403, "Forbidden", "The secret " + name + " is disabled.");
+        }
         return Response.ok(toJson(secretBundle(account, name, version, opt.get())), "application/json").build();
     }
 

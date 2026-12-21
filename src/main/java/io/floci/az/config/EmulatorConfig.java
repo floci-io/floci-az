@@ -689,6 +689,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean storageRbac();
 
+        /** Enforce signed bearer tokens and direct role grants on vault secrets. */
+        @WithDefault("false")
+        boolean vaultRbac();
+
         @WithDefault("true")
         boolean enabled();
     }
