@@ -35,11 +35,6 @@ public class BlobRoleAccess {
         if (caller.oid() == null || caller.oid().isBlank() || request.scope() == null || container.isEmpty()) {
             return false;
         }
-        // Multi-resource operations require separate authorization of every resource.
-        if (request.headers().getHeaderString("x-ms-copy-source") != null
-                || request.headers().getHeaderString("x-ms-rename-source") != null) {
-            return false;
-        }
         String comp = request.queryParams().get("comp");
         String action = request.queryParams().get("action");
         if (comp != null && !switch (comp) {
@@ -54,14 +49,21 @@ public class BlobRoleAccess {
         }) {
             return false;
         }
-        ArmResourceId owner = names.owner(request.scope().cloud(), CloudSuffix.BLOB, request.accountName())
+        return permitsSource(request, caller, request.accountName(), container, request.method());
+    }
+
+    boolean permitsSource(AzureRequest request, BearerClaims caller, String account, String container, String method) {
+        if (caller.oid() == null || caller.oid().isBlank() || request.scope() == null || container.isBlank()) {
+            return false;
+        }
+        ArmResourceId owner = names.owner(request.scope().cloud(), CloudSuffix.BLOB, account)
                 .orElse(null);
         if (owner == null || !directory.tenantOfSubscription(owner.subscriptionId())
                 .equalsIgnoreCase(caller.claims().get("tid"))) {
             return false;
         }
         return assignments.all().stream().anyMatch(assignment ->
-                grants(assignment, caller.oid(), owner, container, request.method()));
+                grants(assignment, caller.oid(), owner, container, method));
     }
 
     static boolean grants(Map<String, Object> assignment, String oid, ArmResourceId account,

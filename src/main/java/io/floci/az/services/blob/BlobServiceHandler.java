@@ -1857,7 +1857,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * identity when that is the account key (Shared Key) or a Bearer token and the source is in the same account.
      */
     private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source, boolean fromUrl) {
-        if (!config.strictStorageAccess()) {
+        if (!config.strictStorageAccess() && !config.services().authorization().storageRbac()) {
             return null;
         }
         if (publicAccessLevel(source.account(), source.container()).isPresent()) {
@@ -1872,7 +1872,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return null;
         }
         if (sameAccount && auth != null && auth.type() == AuthType.BEARER) {
-            return null;
+            return accessGate.permitsSource(request, source.account(), source.container(), false, false)
+                    ? null : StorageAccessRefusal.permissionMismatch().toXml();
         }
         return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
     }
@@ -1921,7 +1922,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     "InvalidAuthenticationInfo", COPY_SOURCE_MALFORMED_MESSAGE);
         }
         if (accessGate.acceptsCopySourceBearer(request, source.account())) {
-            return null;
+            return accessGate.permitsSource(request, source.account(), source.container(), false, true)
+                    ? null : StorageAccessRefusal.permissionMismatch().toXml();
         }
         return copySourceRefused(request, Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
                 COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
@@ -2759,6 +2761,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (source == null) {
             return new AzureErrorResponse("InvalidSourceUri", "The source URI is invalid.")
                     .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+
+        if (request.authContext() != null && request.authContext().type() == AuthType.BEARER
+                && !accessGate.permitsSource(request, request.accountName(), source.filesystem(), true, false)) {
+            return new AzureErrorResponse("AuthorizationPermissionMismatch",
+                    "This request is not authorized to perform this operation using this permission.")
+                    .toDataLakeJsonResponse(Response.Status.FORBIDDEN.getStatusCode());
         }
 
         String renameMode = request.queryParams().get("mode");

@@ -6,6 +6,7 @@ import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageChallenge;
@@ -100,6 +101,16 @@ public class BlobAccessGate {
             });
         }
         return anonymousRefusal(request, container, blob, publicLevel, () -> noAuthenticationInformation(request));
+    }
+
+    boolean permitsSource(AzureRequest request, String account, String container, boolean rename, boolean explicit) {
+        if (!config.services().authorization().storageRbac()) {
+            return true;
+        }
+        BearerClaims caller = explicit
+                ? BearerClaims.parse(request.headers().getHeaderString("x-ms-copy-source-authorization"))
+                : BearerClaims.of(request);
+        return roles.permitsSource(request, caller, account, container, rename ? "DELETE" : "GET");
     }
 
     private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob) {
