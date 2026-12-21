@@ -17,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -162,54 +163,105 @@ public class TlsProxyServer {
             frontSocket.pause();
 
             frontSocket.handler(buffer -> {
-                // Remove handler and keep socket paused to prevent data loss
-                // while we establish the backend connection.
-                frontSocket.handler(null);
-                frontSocket.pause();
-
                 // Inspect first byte to determine protocol
                 boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
-                int backendPort = tls ? httpsBackendPort : httpBackendPort;
-                TlsHandshakeObserver observer = tls ? new TlsHandshakeObserver() : null;
                 String clientAddress = frontSocket.remoteAddress() != null
                         ? frontSocket.remoteAddress().hostAddress() : "unknown";
-
-                // Connect to the appropriate backend
-                client.connect(backendPort, "127.0.0.1").onComplete(ar -> {
-                    if (ar.succeeded()) {
-                        NetSocket backSocket = ar.result();
-
-                        WriteStream<Buffer> toBackend = backSocket;
-                        WriteStream<Buffer> toClient = frontSocket;
-                        if (observer != null) {
-                            Consumer<Buffer> fromClient = chunk -> observer.client(chunk.getBytes())
-                                    .ifPresent(rejection -> rejections.accept(clientAddress, rejection));
-                            fromClient.accept(buffer);
-                            toBackend = new ObservedWriteStream(backSocket, observer, fromClient);
-                            toClient = new ObservedWriteStream(frontSocket, observer,
-                                    chunk -> observer.server(chunk.getBytes()));
-                        }
-
-                        // Send the initial buffer that we already read
-                        backSocket.write(buffer);
-
-                        // Bi-directional pipe — pipeTo handles end-of-stream
-                        // propagation and will resume the paused frontSocket.
-                        frontSocket.pipeTo(toBackend).onFailure(err ->
-                                LOG.debugv("TLS proxy: pipe front→back failed: {0}", err.getMessage()));
-                        backSocket.pipeTo(toClient).onFailure(err ->
-                                LOG.debugv("TLS proxy: pipe back→front failed: {0}", err.getMessage()));
-                    } else {
-                        LOG.warnv("TLS proxy: failed to connect to backend port {0}: {1}",
-                                String.valueOf(backendPort), ar.cause().getMessage());
-                        frontSocket.close();
-                    }
-                });
+                if (tls) {
+                    frontSocket.handler(null);
+                    frontSocket.pause();
+                    forward(frontSocket, buffer, httpsBackendPort, clientAddress, true);
+                } else {
+                    collectHttpHeaders(frontSocket, buffer, clientAddress);
+                }
             });
 
             // Resume to receive the first buffer
             frontSocket.resume();
         };
+    }
+
+    /** Captures the transport peer for IMDS before the local TCP proxy replaces it with loopback. */
+    private void collectHttpHeaders(NetSocket frontSocket, Buffer initial, String clientAddress) {
+        Buffer request = Buffer.buffer().appendBuffer(initial);
+        frontSocket.handler(chunk -> {
+            request.appendBuffer(chunk);
+            processHttpHeaders(frontSocket, request, clientAddress);
+        });
+        processHttpHeaders(frontSocket, request, clientAddress);
+        frontSocket.resume();
+    }
+
+    private void processHttpHeaders(NetSocket frontSocket, Buffer request, String clientAddress) {
+        byte[] all = request.getBytes();
+        int headerEnd = headerEnd(all);
+        if (headerEnd < 0) {
+            if (all.length > 16 * 1024) frontSocket.close();
+            return;
+        }
+        frontSocket.handler(null);
+        frontSocket.pause();
+        String header = new String(all, 0, headerEnd, StandardCharsets.ISO_8859_1);
+        String[] lines = header.split("\\r\\n", -1);
+        boolean imds = lines.length > 0 && lines[0].matches(
+                "(?i)\\S+\\s+/metadata/identity/oauth2/token(?:[?]\\S*)?\\s+HTTP/\\d(?:[.]\\d)?");
+        Buffer forwarded;
+        if (imds) {
+            StringBuilder safeHeader = new StringBuilder(lines[0]);
+            for (int i = 1; i < lines.length; i++) {
+                int colon = lines[i].indexOf(':');
+                String name = colon < 0 ? "" : lines[i].substring(0, colon).trim();
+                if (!name.equalsIgnoreCase("X-Floci-Imds-Peer") && !name.equalsIgnoreCase("Connection")) {
+                    safeHeader.append("\r\n").append(lines[i]);
+                }
+            }
+            safeHeader.append("\r\nX-Floci-Imds-Peer: ").append(clientAddress)
+                    .append("\r\nConnection: close");
+            forwarded = Buffer.buffer(safeHeader.toString()).appendString("\r\n\r\n");
+        } else {
+            forwarded = Buffer.buffer().appendBytes(all, 0, headerEnd + 4);
+        }
+        if (all.length > headerEnd + 4) {
+            forwarded.appendBytes(all, headerEnd + 4, all.length - headerEnd - 4);
+        }
+        forward(frontSocket, forwarded, httpBackendPort, clientAddress, false);
+    }
+
+    private static int headerEnd(byte[] bytes) {
+        for (int i = 0; i + 3 < bytes.length; i++) {
+            if (bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void forward(NetSocket frontSocket, Buffer initial, int backendPort, String clientAddress, boolean tls) {
+        TlsHandshakeObserver observer = tls ? new TlsHandshakeObserver() : null;
+        client.connect(backendPort, "127.0.0.1").onComplete(ar -> {
+            if (ar.failed()) {
+                LOG.warnv("TLS proxy: failed to connect to backend port {0}: {1}",
+                        String.valueOf(backendPort), ar.cause().getMessage());
+                frontSocket.close();
+                return;
+            }
+            NetSocket backSocket = ar.result();
+            WriteStream<Buffer> toBackend = backSocket;
+            WriteStream<Buffer> toClient = frontSocket;
+            if (observer != null) {
+                Consumer<Buffer> fromClient = chunk -> observer.client(chunk.getBytes())
+                        .ifPresent(rejection -> rejections.accept(clientAddress, rejection));
+                fromClient.accept(initial);
+                toBackend = new ObservedWriteStream(backSocket, observer, fromClient);
+                toClient = new ObservedWriteStream(frontSocket, observer,
+                        chunk -> observer.server(chunk.getBytes()));
+            }
+            backSocket.write(initial);
+            frontSocket.pipeTo(toBackend).onFailure(err ->
+                    LOG.debugv("TLS proxy: pipe front→back failed: {0}", err.getMessage()));
+            backSocket.pipeTo(toClient).onFailure(err ->
+                    LOG.debugv("TLS proxy: pipe back→front failed: {0}", err.getMessage()));
+        });
     }
 
     /**

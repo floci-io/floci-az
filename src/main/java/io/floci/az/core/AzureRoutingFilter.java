@@ -268,13 +268,18 @@ public class AzureRoutingFilter {
         final String capturedHost = h;
         String remoteAddress = serverRequest.remoteAddress() == null
                 ? null : serverRequest.remoteAddress().hostAddress();
+        String proxyPeer = headers.getHeaderString("X-Floci-Imds-Peer");
+        if (isImdsTokenPath(path0) && isLoopback(remoteAddress) && isIpAddress(proxyPeer)) {
+            remoteAddress = proxyPeer;
+        }
+        final String capturedRemoteAddress = remoteAddress;
 
         // Unordered: an ordered executeBlocking runs one task at a time per event-loop context, so requests
         // sharing an event loop queued behind each other, and a request that calls back into floci-az (a
         // deployment downloading a linked template from floci's own blob storage) waited on itself.
         return Uni.createFrom().completionStage(
             vertx.executeBlocking(() -> doFilter(
-                    requestContext, path0, rawPath0, rawQuery0, headers, capturedHost, remoteAddress,
+                    requestContext, path0, rawPath0, rawQuery0, headers, capturedHost, capturedRemoteAddress,
                     authority), false)
                  .toCompletionStage()
         );
@@ -286,7 +291,8 @@ public class AzureRoutingFilter {
         // Never trust a client-supplied account-suffix header: only dispatchByAccountSuffix may set it.
         // Header names are case-insensitive on the wire, so match keys case-insensitively.
         for (String header : new ArrayList<>(requestContext.getHeaders().keySet())) {
-            if ("x-floci-account-suffix".equalsIgnoreCase(header)) {
+            if ("x-floci-account-suffix".equalsIgnoreCase(header)
+                    || "x-floci-imds-peer".equalsIgnoreCase(header)) {
                 requestContext.getHeaders().remove(header);
             }
         }
@@ -315,6 +321,20 @@ public class AzureRoutingFilter {
         }
 
         return dispatchByAccountSuffix(ctx);
+    }
+
+    private static boolean isImdsTokenPath(String path) {
+        return path != null && path.replaceFirst("^/+", "").toLowerCase(Locale.ROOT)
+                .startsWith("metadata/identity/oauth2/token");
+    }
+
+    private static boolean isLoopback(String address) {
+        return "127.0.0.1".equals(address) || "::1".equals(address);
+    }
+
+    private static boolean isIpAddress(String address) {
+        return address != null && !address.isBlank()
+                && address.matches("[0-9a-fA-F:.%]+") && address.length() <= 64;
     }
 
     /** Where a browser opening the emulator's root is served from: the dashboard, which starts nothing. */

@@ -120,6 +120,43 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
+    void imdsHttpProxyOverwritesCallerPeerHeaderWithTransportAddress() throws Exception {
+        int httpBe = freePort();
+        int publicPort = freePort();
+        CompletableFuture<String> observed = new CompletableFuture<>();
+        httpBackend = vertx.createNetServer();
+        httpBackend.connectHandler(socket -> {
+            Buffer request = Buffer.buffer();
+            socket.handler(chunk -> {
+                request.appendBuffer(chunk);
+                String text = request.toString(StandardCharsets.ISO_8859_1);
+                if (text.contains("\r\n\r\n")) {
+                    observed.complete(text);
+                    socket.end(request);
+                }
+            });
+        });
+        httpBackend.listen(httpBe, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), httpBe, freePort());
+        awaitListening(publicPort);
+
+        String request = "GET /metadata/identity/oauth2/token?resource=x HTTP/1.1\r\n"
+                + "Host: localhost\r\nContent-Length: 4\r\n"
+                + "X-Floci-Imds-Peer: 192.0.2.44\r\n\r\nbody";
+        try (Socket socket = new Socket("127.0.0.1", publicPort)) {
+            socket.setSoTimeout(5_000);
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            socket.getInputStream().readAllBytes();
+        }
+        String forwarded = observed.get(5, TimeUnit.SECONDS);
+        assertTrue(forwarded.contains("X-Floci-Imds-Peer: 127.0.0.1"), forwarded);
+        assertFalse(forwarded.contains("X-Floci-Imds-Peer: 192.0.2.44"), forwarded);
+        assertTrue(forwarded.endsWith("body"), forwarded);
+    }
+
+    @Test
+    @Timeout(20)
     void tlsDisabled_bindsNothing() throws Exception {
         int publicPort = freePort();
         proxy = new TlsProxyServer(vertx, configWith(false, publicPort, 443), 4570, 4571);
@@ -231,7 +268,12 @@ class TlsProxyServerTest {
     private String roundTrip(int proxyPort, byte firstByte) throws Exception {
         awaitListening(proxyPort);
         try (Socket sock = new Socket("127.0.0.1", proxyPort)) {
-            sock.getOutputStream().write(new byte[]{firstByte});
+            if (firstByte == 'G') {
+                sock.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                        .getBytes(StandardCharsets.US_ASCII));
+            } else {
+                sock.getOutputStream().write(new byte[]{firstByte});
+            }
             sock.getOutputStream().flush();
             byte[] buf = new byte[64];
             int n = sock.getInputStream().read(buf);
