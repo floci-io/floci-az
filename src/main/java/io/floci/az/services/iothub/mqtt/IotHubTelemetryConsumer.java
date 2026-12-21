@@ -1,5 +1,8 @@
 package io.floci.az.services.iothub.mqtt;
 
+import io.floci.az.services.iothub.IotHubIngress;
+import io.floci.az.services.iothub.IotHubRef;
+import io.floci.az.services.iothub.IotHubTelemetry;
 import org.apache.qpid.proton.Proton;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.Symbol;
@@ -54,11 +57,11 @@ public class IotHubTelemetryConsumer {
     /** The annotation Artemis stamps with the broker's receipt time when {@code enable-ingress-timestamp} is on. */
     static final Symbol INGRESS_TIME = Symbol.valueOf("x-opt-ingress-time");
 
+    // The properties the broker plugin stamps. The plugin is built apart from floci-az, so they are spelled in both;
+    // IotHubTelemetryPluginTest checks that they match.
     static final String DEVICE_ID_PROPERTY = "floci_iothub_device_id";
     static final String PROPERTIES_PROPERTY = "floci_iothub_properties";
-    /** Must match {@code IotHubTelemetryPlugin.GENERATION_ID_PROPERTY}. */
     static final String GENERATION_ID_PROPERTY = "floci_iothub_generation_id";
-    /** Must match {@code IotHubTelemetryPlugin.MESSAGE_ID_PROPERTY}. */
     static final String MESSAGE_ID_PROPERTY = "floci_iothub_message_id";
     static final String RETAIN_PROPERTY = "mqtt.message.retain";
     /** What IoT Hub adds to a message a device published with RETAIN set; it keeps no retained message. */

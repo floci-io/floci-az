@@ -3712,6 +3712,23 @@
       ]
     },
     {
+      "namespace": "Microsoft.OperationsManagement",
+      "resourceTypes": [
+        {
+          "resourceType": "ManagementAssociations",
+          "apiVersions": ["2015-11-01-preview"]
+        },
+        {
+          "resourceType": "ManagementConfigurations",
+          "apiVersions": ["2015-11-01-preview"]
+        },
+        {
+          "resourceType": "solutions",
+          "apiVersions": ["2015-11-01-preview"]
+        }
+      ]
+    },
+    {
       "namespace": "Microsoft.PolicyInsights",
       "resourceTypes": [
         {

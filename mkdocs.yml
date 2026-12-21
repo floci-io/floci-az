@@ -62,6 +62,7 @@ nav:
     - Azure CLI & SDK Setup: getting-started/azure-setup.md
     - Terraform / OpenTofu: terraform.md
   - Configuration:
+    - Shared Core Settings: configuration/shared-core.md
     - Docker Compose: configuration/docker-compose.md
     - Docker Images: configuration/docker-images.md
     - Ports Reference: configuration/ports.md

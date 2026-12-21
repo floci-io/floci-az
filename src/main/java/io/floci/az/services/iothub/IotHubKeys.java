@@ -45,22 +45,4 @@ final class IotHubKeys {
     static String invalidKey(String what) {
         return "The " + what + " must be base64 of " + MIN_KEY_BYTES + " to " + MAX_KEY_BYTES + " bytes.";
     }
-
-    /**
-     * An {@code If-Match} header's ETag without its quotes or weak marker, {@code *} for the wildcard, or null when
-     * the header is absent or blank. The ARM and service APIs read it alike.
-     */
-    static String ifMatch(String header) {
-        if (header == null || header.isBlank()) {
-            return null;
-        }
-        String etag = header.trim();
-        if (etag.startsWith("W/")) {
-            etag = etag.substring(2);
-        }
-        if (etag.length() >= 2 && etag.startsWith("\"") && etag.endsWith("\"")) {
-            etag = etag.substring(1, etag.length() - 1);
-        }
-        return etag;
-    }
 }

@@ -1,7 +1,5 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.services.iothub.mqtt.IotHubIngress;
-import io.floci.az.services.iothub.mqtt.IotHubTelemetry;
 import io.floci.az.services.iothub.routing.IotHubRouter;
 
 import java.util.List;

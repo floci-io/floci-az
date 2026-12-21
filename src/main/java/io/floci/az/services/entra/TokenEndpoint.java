@@ -2,9 +2,11 @@ package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.FormBody;
+import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.services.botservice.BotServiceHandler;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
+import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -81,7 +83,7 @@ public class TokenEndpoint implements EntraEndpoint {
 
     @Override
     public void advertise(EntraRequest request, Map<String, Object> document) {
-        document.put("token_endpoint", request.tenantBase() + "/" + V2_PATH);
+        document.put("token_endpoint", request.tenantBase() + "/" + (request.v1() ? V1_PATH : V2_PATH));
         document.put("token_endpoint_auth_methods_supported", AUTH_METHODS);
         document.put("grant_types_supported", grantTypes());
     }
@@ -95,11 +97,10 @@ public class TokenEndpoint implements EntraEndpoint {
             return responses.error(AadstsError.UNSUPPORTED_GRANT_TYPE, grantType);
         }
         ClientCredentials credentials = ClientCredentials.from(form, authorizationHeader(request));
-        TokenRequest tokenRequest = tokenRequest(request, form, credentials);
+        String scope = form.getOrDefault("scope", form.get("resource"));
         Optional<ClientAuthenticator.Rejection> rejection;
         if (config.services().botService().enabled() && "client_credentials".equals(grantType)
-                && BotServiceHandler.AUDIENCE.equals(Scopes.clientCredentialsAudience(
-                    tokenRequest.scope(), tokenRequest.baseUrl()))) {
+                && BotServiceHandler.AUDIENCE.equals(Scopes.clientCredentialsAudience(scope, request.baseUrl()))) {
             if (credentials.clientSecret() == null) {
                 return responses.error(AadstsError.MISSING_CLIENT_CREDENTIAL);
             }
@@ -110,7 +111,7 @@ public class TokenEndpoint implements EntraEndpoint {
         if (rejection.isPresent()) {
             return responses.error(rejection.get().error(), rejection.get().argArray());
         }
-        return grant.handle(tokenRequest);
+        return grant.handle(tokenRequest(request, form, credentials, scope));
     }
 
     private static String authorizationHeader(EntraRequest request) {
@@ -118,24 +119,43 @@ public class TokenEndpoint implements EntraEndpoint {
         return headers == null ? null : headers.getHeaderString(HttpHeaders.AUTHORIZATION);
     }
 
-    private TokenRequest tokenRequest(EntraRequest request, Map<String, String> form, ClientCredentials credentials) {
+    private TokenRequest tokenRequest(EntraRequest request, Map<String, String> form, ClientCredentials credentials,
+                                      String scope) {
         boolean v2 = request.path().endsWith(V2_PATH);
         String clientId = credentials.clientId();
-        String scope = form.getOrDefault("scope", form.get("resource"));
         String directoryTenantId = request.directoryTenantId();
-        DirectoryApplication app = clientId == null
-                ? null
-                : directory.applicationByAppId(directoryTenantId, clientId).orElse(null);
-
-        String appId = app != null ? app.appId() : (clientId != null ? clientId : EntraStore.DEV_CLIENT_ID);
-        String clientObjectId = app != null
-                ? directory.servicePrincipalByAppId(directoryTenantId, appId).map(DirectoryServicePrincipal::id)
-                        .orElse(app.id())
-                : TokenIssuer.deterministicGuid(appId);
+        // A federated user-assigned identity is not a directory application. Its token carries the
+        // stored principal, as an IMDS token does, rather than a guid derived from the client id.
+        Optional<UserAssignedIdentity> managed = credentials.assertionValue() == null
+                ? Optional.empty()
+                : authenticator.managedIdentity(clientId);
+        String appId;
+        String clientObjectId;
+        if (managed.isPresent()) {
+            appId = managed.get().clientId();
+            clientObjectId = managed.get().principalId();
+        } else {
+            DirectoryApplication app = clientId == null
+                    ? null
+                    : directory.applicationByAppId(directoryTenantId, clientId).orElse(null);
+            appId = app != null ? app.appId() : (clientId != null ? clientId : EntraStore.DEV_CLIENT_ID);
+            clientObjectId = app != null
+                    ? directory.servicePrincipalByAppId(directoryTenantId, appId).map(DirectoryServicePrincipal::id)
+                            .orElse(app.id())
+                    : TokenIssuer.deterministicGuid(appId);
+        }
 
         return new TokenRequest(form, request.tenantId(), directoryTenantId, request.baseUrl(), v2, clientId, appId,
                 clientObjectId, issuers.issuer(request.baseUrl(), request.tenantId(), v2), scope,
                 config.services().entra().tokenLifetimeSeconds(),
-                credentials.clientSecret() != null || credentials.assertion());
+                credentials.clientSecret() != null || credentials.assertion(), graphUrl(request));
+    }
+
+    /** The Microsoft Graph URL of the cloud the request addressed, the public one when it named none. */
+    private static String graphUrl(EntraRequest request) {
+        if (request.request().scope() == null) {
+            return CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD).endpoints().microsoftGraph();
+        }
+        return request.request().scope().cloud().endpoints().microsoftGraph();
     }
 }

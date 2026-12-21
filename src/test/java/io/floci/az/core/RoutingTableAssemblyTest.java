@@ -40,6 +40,7 @@ class RoutingTableAssemblyTest {
 
     /** A4's HOST_ROUTES plus routes introduced by later services. */
     private static final Set<Map.Entry<String, String>> GOLDEN_HOST_ROUTES = Set.of(
+        Map.entry(".oic.prod-aks.azure.com", "aks"),
         Map.entry(".vault.azure.net", "keyvault"),
         Map.entry(".managedhsm.azure.net", "keyvault"),
         Map.entry(".communication.azure.com", "email"),
