@@ -299,6 +299,25 @@ setup() {
     assert_output --partial "No changes"
 }
 
+# azurerm grows an attached disk only after reading the Resource SKUs list for the VM's location. floci-az lists
+# none, so azurerm powers the VM off, deallocates it, patches the disk and starts the VM again. This runs after the
+# plan above, and no later test targets the data disk, so the larger size is left as applied.
+@test "OpenTofu: growing the attached data disk resizes it and leaves the VM running" {
+    cd "$TOFU_DIR"
+    run tofu apply -input=false -auto-approve -no-color -target=azurerm_managed_disk.data -var data_disk_size_gb=8
+    assert_success
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/disks/floci-test-data-disk?api-version=2023-04-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.diskSizeGB')" "8"
+    assert_equal "$(echo "$output" | jq -r '.properties.diskState')" "Attached"
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}/instanceView"
+    assert_success
+    assert_output --partial "PowerState/running"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_managed_disk.data -target=azurerm_virtual_machine_data_disk_attachment.data -var data_disk_size_gb=8
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: disk encryption set created with its identity and the key's versioned URL" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/diskEncryptionSets/floci-test-des?api-version=2022-03-02"
     assert_success
