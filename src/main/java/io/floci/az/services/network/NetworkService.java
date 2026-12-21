@@ -157,6 +157,17 @@ public class NetworkService {
         };
     }
 
+    /** True when a stored NIC owns this peer address, as configured by its IP configurations. */
+    public boolean nicOwnsAddress(String nicId, String address) {
+        if (nicId == null || address == null) return false;
+        Optional<Stored<Map<String, Object>>> nic = store.get(parseId(nicId));
+        if (nic.isEmpty()) return false;
+        return items(props(nic.get().value()), "ipConfigurations").stream()
+                .map(NetworkService::props)
+                .map(ip -> bodyString(ip, "privateIPAddress", ""))
+                .anyMatch(address::equals);
+    }
+
     /** {@code UpdateTags}: a {@code tags} object replaces the resource's tags whole; every other field stays. */
     private Response updateTags(AzureRequest request, String tail, ArmResourceId rid) {
         if (find(rid).isEmpty()) {

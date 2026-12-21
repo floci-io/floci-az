@@ -16,6 +16,8 @@ import io.floci.az.services.entra.TokenIssuer;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.FederatedIdentityCredential;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.az.services.vm.VmHandler;
+import io.floci.az.services.vm.VmModels.VirtualMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -68,12 +70,15 @@ public class ManagedIdentityHandler implements AzureServiceHandler, Resettable {
     private final TokenIssuer tokenIssuer;
 
     private final CloudDefaults defaults;
+    private final VmHandler vmHandler;
 
     @Inject
     public ManagedIdentityHandler(EmulatorConfig config, ManagedIdentityStore store,
                                   TokenIssuer tokenIssuer,
-                                  CloudDefaults defaults) {
+                                  CloudDefaults defaults,
+                                  VmHandler vmHandler) {
         this.defaults = defaults;
+        this.vmHandler = vmHandler;
         this.config = config;
         this.store = store;
         this.tokenIssuer = tokenIssuer;
@@ -336,7 +341,7 @@ public class ManagedIdentityHandler implements AzureServiceHandler, Resettable {
         String objectId = param(req, "object_id");
         String msiResId = param(req, "msi_res_id");
 
-        PrincipalResolution resolution = resolvePrincipal(clientId, objectId, msiResId);
+        PrincipalResolution resolution = resolveImdsPrincipal(req, clientId, objectId, msiResId);
         if (resolution instanceof PrincipalResolution.Failure failure) {
             return failure == PrincipalResolution.Failure.MULTIPLE_SELECTORS
                     ? imdsError(400, "invalid_request",
@@ -467,6 +472,38 @@ public class ManagedIdentityHandler implements AzureServiceHandler, Resettable {
         String scope = config.services().managedIdentity().systemAssignedScope();
         return new PrincipalResolution.Found(systemPrincipalId(scope), systemClientId(scope),
                 scope.startsWith("/") ? scope : "/" + scope);
+    }
+
+    /** IMDS identities are selected only from the VM that owns the transport peer address. */
+    private PrincipalResolution resolveImdsPrincipal(AzureRequest req, String clientId, String objectId,
+                                                     String resId) {
+        int selectors = (clientId != null ? 1 : 0) + (objectId != null ? 1 : 0) + (resId != null ? 1 : 0);
+        if (selectors > 1) return PrincipalResolution.Failure.MULTIPLE_SELECTORS;
+        Optional<VirtualMachine> caller = vmHandler.vmForImdsPeer(req.remoteAddress());
+        if (caller.isEmpty()) return PrincipalResolution.Failure.NOT_FOUND;
+        VirtualMachine vm = caller.get();
+        Map<String, Object> attached = vm.getIdentity();
+        if (attached == null) return PrincipalResolution.Failure.NOT_FOUND;
+
+        if (selectors == 0) {
+            Object type = attached.get("type");
+            Object principal = attached.get("principalId");
+            if (!(type instanceof String text) || !text.toLowerCase().contains("systemassigned")
+                    || !(principal instanceof String principalId)) {
+                return PrincipalResolution.Failure.NOT_FOUND;
+            }
+            return new PrincipalResolution.Found(principalId,
+                    TokenIssuer.deterministicGuid("msi-client:" + vm.armId().toLowerCase()), vm.armId());
+        }
+
+        PrincipalResolution selected = resolvePrincipal(clientId, objectId, resId);
+        if (!(selected instanceof PrincipalResolution.Found found)) return selected;
+        Object raw = attached.get("userAssignedIdentities");
+        if (!(raw instanceof Map<?, ?> identities)) return PrincipalResolution.Failure.NOT_FOUND;
+        boolean isAttached = identities.keySet().stream()
+                .filter(String.class::isInstance).map(String.class::cast)
+                .anyMatch(id -> id.equalsIgnoreCase(found.resourceId()));
+        return isAttached ? found : PrincipalResolution.Failure.NOT_FOUND;
     }
 
     private String resolveBaseUrl(AzureRequest request) {

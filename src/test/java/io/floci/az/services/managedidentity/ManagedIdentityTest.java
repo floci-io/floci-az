@@ -43,6 +43,10 @@ class ManagedIdentityTest {
     private static final String IMDS = "/metadata/identity/oauth2/token";
     private static final String APP_SERVICE = "/msi/token";
     private static final String APP_SERVICE_SECRET = "floci-az-msi-secret";
+    private static final String IMDS_VM = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+            + "/providers/Microsoft.Compute/virtualMachines/imds-test";
+    private static final String IMDS_NIC = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+            + "/providers/Microsoft.Network/networkInterfaces/imds-test-nic";
     private static final String UUID_PATTERN =
             "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
@@ -258,23 +262,17 @@ class ManagedIdentityTest {
 
     @Test
     void imdsSystemAssignedTokenMatchesIdentitiesDefault() throws Exception {
-        // The configured system-assigned scope (default subscription) must yield the same
-        // principal via ARM identities/default and via the IMDS token's oid claim.
-        String scope = "/subscriptions/00000000-0000-0000-0000-000000000001";
-        Map<String, String> armProps = given()
-                .when().get(scope + "/providers/Microsoft.ManagedIdentity/identities/default" + API)
-                .then().statusCode(200)
-                .extract().path("properties");
+        // IMDS returns the system identity attached to the VM owning the transport peer.
+        Map<String, Object> armIdentity = attachImdsVm("{\"type\":\"SystemAssigned\"}");
 
         Map<String, Object> tokenBody = given().header("Metadata", "true")
                 .when().get(IMDS + "?resource=https://management.azure.com/&api-version=2018-02-01")
                 .then().statusCode(200)
                 .extract().as(new TypeRef<Map<String, Object>>() {});
 
-        assertEquals(armProps.get("clientId"), tokenBody.get("client_id"));
         Map<?, ?> claims = mapper.readValue(
                 URL_DECODER.decode(((String) tokenBody.get("access_token")).split("\\.")[1]), Map.class);
-        assertEquals(armProps.get("principalId"), claims.get("oid"));
+        assertEquals(armIdentity.get("principalId"), claims.get("oid"));
     }
 
     @Test
@@ -306,6 +304,7 @@ class ManagedIdentityTest {
 
     @Test
     void imdsSystemAssignedTokenHasAllStringFields() {
+        attachImdsVm("{\"type\":\"SystemAssigned\"}");
         Map<String, Object> body = given().header("Metadata", "true")
                 .when().get(IMDS + "?resource=https://management.azure.com/&api-version=2018-02-01")
                 .then().statusCode(200)
@@ -333,6 +332,8 @@ class ManagedIdentityTest {
                 .then().statusCode(200).extract().path("properties");
         String clientId = identity.get("clientId");
         String principalId = identity.get("principalId");
+        attachImdsVm("{\"type\":\"UserAssigned\",\"userAssignedIdentities\":{\"" + BASE
+                + "/token-id\":{}}}");
 
         String accessToken = given().header("Metadata", "true")
                 .when().get(IMDS + "?resource=https://vault.azure.net"
@@ -369,6 +370,35 @@ class ManagedIdentityTest {
         verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
         assertTrue(verifier.verify(URL_DECODER.decode(parts[2])),
                 "IMDS token must verify against the emulator JWKS");
+    }
+
+    @Test
+    void imdsRejectsIdentityNotAttachedToCallerVm() {
+        attachImdsVm("{\"type\":\"SystemAssigned\"}");
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .when().put(BASE + "/unattached" + API).then().statusCode(201);
+        String clientId = given().when().get(BASE + "/unattached" + API).then().statusCode(200)
+                .extract().path("properties.clientId");
+        given().header("Metadata", "true")
+                .when().get(IMDS + "?resource=https://management.azure.com/&client_id=" + clientId
+                        + "&api-version=2018-02-01")
+                .then().statusCode(400).body("error_description", equalTo("Identity not found"));
+    }
+
+    /** Creates a mocked VM whose configured NIC address is the test client's loopback peer. */
+    private Map<String, Object> attachImdsVm(String identityJson) {
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"ipConfigurations":[
+                  {"name":"ipconfig1","properties":{"privateIPAddress":"127.0.0.1"}}]}}
+                """)
+                .when().put(IMDS_NIC + "?api-version=2024-05-01").then().statusCode(200);
+        String vmBody = """
+                {"location":"eastus","identity":%s,"properties":{"networkProfile":{"networkInterfaces":[{"id":"%s"}]}}}
+                """.formatted(identityJson, IMDS_NIC);
+        given().contentType("application/json").body(vmBody)
+                .when().put(IMDS_VM + "?api-version=2024-11-01").then().statusCode(201);
+        return given().when().get(IMDS_VM + "?api-version=2024-11-01").then().statusCode(200)
+                .extract().path("identity");
     }
 
     // ── App Service MI ──────────────────────────────────────────────────────────

@@ -98,6 +98,11 @@ public class VmContainerManager {
                 && lifecycleManager.isContainerRunning(vm.getContainerId());
     }
 
+    /** Addresses of the network namespaces backing this VM, for guest-scoped metadata requests. */
+    public List<String> addresses(VirtualMachine vm) {
+        return vm.getContainerId() == null ? List.of() : lifecycleManager.containerAddresses(vm.getContainerId());
+    }
+
     /*
      * The power actions report whether Docker reached the target state. ContainerLifecycleManager logs and
      * swallows a Docker error, so the outcome is read back from Docker afterwards, as AciContainerGroupManager
