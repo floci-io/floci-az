@@ -4,16 +4,15 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createServer } from "node:https";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
 import { ChannelValidation, SimpleCredentialProvider } from "botframework-connector";
 import { accessToken, botId, botSecret, connector, localAuthority, origin, serviceUrl, tenant,
-  type Reference } from "./client.ts";
+  type Reference } from "./teams/client";
 
+const teamsTest = process.env.FLOCI_AZ_TEAMS_COMPAT === "1" ? test : test.skip;
 const callbackOrigin = `https://127.0.0.1:${process.env.BOT_CALLBACK_PORT ?? 8443}`;
 const subscription = "00000000-0000-0000-0000-000000000001";
 const secondBotId = "a1000000-0000-4000-8000-000000000002";
@@ -105,7 +104,7 @@ function isConnectorError(
   };
 }
 
-test("proactive Teams notifications through MSAL, Graph and the Bot Connector SDK", { timeout: 60_000 }, async () => {
+teamsTest("proactive Teams notifications through MSAL, Graph and the Bot Connector SDK", async () => {
   const callbackActivities: Callback[] = [];
   const callbackPaths: string[] = [];
   let afterInstallation: (() => Promise<unknown>) | undefined;
@@ -173,7 +172,19 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
       `/subscriptions/${subscription}/providers/Microsoft.BotService${query}`, "GET", 200);
     assert.deepEqual(provider.resourceTypes.map(type => type.resourceType), ["botServices", "botServices/channels"]);
     await http("/v3/conversations", "POST", 401, createParameters(alice));
-    await http(botResource + query, "PUT", 201, provision(botId));
+    const { displayName, ...otherProperties } = provision(botId).properties;
+    for (const properties of [otherProperties, { ...otherProperties, displayName: 42 }]) {
+      const rejected = await http<{ error: { code: string; message: string } }>(
+        botResource + query, "PUT", 400, { ...provision(botId), properties });
+      assert.equal(rejected.error.code, "InvalidRequestContent");
+      assert.match(rejected.error.message, /properties\.displayName/);
+      await http(botResource + query, "GET", 404);
+    }
+    const createdBot = await http<ReturnType<typeof provision>>(botResource + query, "PUT", 201, provision(botId));
+    assert.equal(createdBot.properties.displayName, displayName);
+    await http(botResource + query, "PATCH", 400, { properties: { displayName: null } });
+    const persistedBot = await http<ReturnType<typeof provision>>(botResource + query, "GET", 200);
+    assert.equal(persistedBot.properties.displayName, displayName);
     await http(secondBot + query, "PUT", 201, provision(secondBotId));
     await http(channel + query, "PUT", 201, channelProperties(true));
     const channelRead = await http<ReturnType<typeof channelProperties>>(channel + query, "GET", 200);
@@ -238,7 +249,7 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
       await assert.rejects(connector(serviceUrl, async () => expiringToken).conversations
         .sendToConversation(reference.id, message("expired token")), isConnectorError(401, "Unauthorized"));
       await promisify(execFile)(process.execPath, [
-        fileURLToPath(new URL("./reopen.ts", import.meta.url)), referencesFile,
+        join(__dirname, "teams", "reopen.ts"), referencesFile,
       ]);
     } finally {
       await rm(stored, { recursive: true, force: true });
@@ -362,4 +373,4 @@ test("proactive Teams notifications through MSAL, Graph and the Bot Connector SD
     await fetch(origin + botResource + query, { method: "DELETE" });
     await fetch(origin + resourceGroup + "?api-version=2021-04-01", { method: "DELETE" });
   }
-});
+}, 60_000);

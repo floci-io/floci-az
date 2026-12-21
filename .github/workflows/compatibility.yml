@@ -166,6 +166,7 @@ jobs:
           - sdk-test-java-published
           - sdk-test-dotnet
           - sdk-test-node
+          - sdk-test-node-teams
           - sdk-test-cpp
           - compat-terraform
           - compat-opentofu
@@ -249,6 +250,10 @@ jobs:
               -e SERVICEBUS_AMQP_PORT=5672
               -e SERVICEBUS_NAMESPACE=default
               -e AZURE_POD_IDENTITY_AUTHORITY_HOST=http://floci-az:4577
+          # Teams callbacks require HTTPS on a shared loopback and a dedicated Entra fixture.
+          - test: sdk-test-node-teams
+            suite: sdk-test-node
+            min_tests: 1
           - test: sdk-test-cpp
             min_tests: 5
             timeout_minutes: 45
@@ -277,9 +282,11 @@ jobs:
         run: gunzip -c /tmp/floci-az-native-image.tar.gz | docker load
 
       - name: Create Docker network
+        if: matrix.test != 'sdk-test-node-teams'
         run: docker network create compat-net
 
       - name: Start floci-az
+        if: matrix.test != 'sdk-test-node-teams'
         run: |
           docker run -d --name floci-az --network compat-net \
             -v /var/run/docker.sock:/var/run/docker.sock \
@@ -297,6 +304,7 @@ jobs:
       # while the suites pass against the open port. Healthy takes one interval (5 s);
       # unhealthy takes retries x interval (50 s) and fails fast here.
       - name: Wait for floci-az to be healthy
+        if: matrix.test != 'sdk-test-node-teams'
         run: |
           health=starting
           for _ in $(seq 1 90); do
@@ -342,6 +350,7 @@ jobs:
       # A static initializer runs at native build time, where FLOCI_AZ_VERSION is unset, so a
       # regression there reports "dev" from every release binary; JVM-mode tests cannot see it.
       - name: Check floci-az reports its build version
+        if: matrix.test != 'sdk-test-node-teams'
         run: curl -sf http://localhost:4577/_floci/health | jq -e --arg v "ci-${{ github.sha }}" '.version == $v'
 
       - name: Checkout repository
@@ -368,8 +377,15 @@ jobs:
 
       - name: Run tests
         id: tests
+        env:
+          COMPAT_TEST: ${{ matrix.test }}
+          FLOCI_AZ_PARITY: ${{ matrix.parity }}
         run: |
           mkdir -p test-results
+          if [ "$COMPAT_TEST" = sdk-test-node-teams ]; then
+            bash .github/ci/teams-compat.sh floci-az:test-native floci-az-sdk-test-node test-results native
+            exit
+          fi
           docker run --rm --network compat-net \
             -e FLOCI_AZ_ENDPOINT=http://floci-az:4577 \
             ${{ matrix.extra_env }} \
@@ -407,5 +423,5 @@ jobs:
       - name: Dump floci-az logs
         # A job cancelled at timeout-minutes is not a failure, but a hung suite is the case
         # where the server log matters most.
-        if: failure() || cancelled()
+        if: (failure() || cancelled()) && matrix.test != 'sdk-test-node-teams'
         run: docker logs floci-az

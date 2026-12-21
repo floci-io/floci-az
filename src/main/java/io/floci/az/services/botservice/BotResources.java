@@ -171,6 +171,9 @@ class BotResources {
 
     private Response validateBot(ObjectNode bot, Optional<ObjectNode> existing, AzureRequest request) {
         JsonNode props = bot.path("properties");
+        if (!props.path("displayName").isString()) {
+            return error(400, "InvalidRequestContent", "Expected a string for properties.displayName");
+        }
         ApplicationIdentity identity = identity(bot);
         if (!"SingleTenant".equalsIgnoreCase(text(props, "msaAppType")) || !registered(identity)
                 || request.scope() != null && !identity.tenantId().equalsIgnoreCase(request.scope().tenantId())) {

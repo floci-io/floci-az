@@ -6,30 +6,25 @@ directory as Microsoft Graph. Messages are captured locally for tests.
 
 ## Run the TypeScript example
 
-The [compatibility scenario](https://github.com/floci-io/floci-az/tree/main/compatibility-tests/sdk-test-bot)
+The [compatibility scenario](https://github.com/floci-io/floci-az/blob/main/compatibility-tests/sdk-test-node/tests/teams.test.ts)
 provisions a bot, resolves a synthetic group via Graph, verifies incoming activities with the Bot
 Framework SDK, and sends notifications with its `ConnectorClient`. It exercises expired tokens,
-client restarts, throttling, and installation and channel changes. Use Java 25, Node.js 24 or later,
-OpenSSL, and jq.
+client restarts, throttling, and installation and channel changes. Run it with Docker, Java 25,
+and OpenSSL:
 
 ```bash
-./mvnw package -DskipTests
-npm ci --prefix compatibility-tests/sdk-test-bot
-npm run typecheck --prefix compatibility-tests/sdk-test-bot
-bash compatibility-tests/sdk-test-bot/run.sh
+make test-teams-node
 ```
 
-The runner starts an isolated emulator and HTTPS receiver with a temporary certificate and
-directory. It passes the local certificate to Node via `NODE_EXTRA_CA_CERTS` and imports it into a
-Java truststore for outbound callbacks. For custom certificates, trust the emulator's CA on the client
-and the receiver's CA in the emulator JVM. The test port defaults are 4577 for the emulator and 8443
-for the receiver. CI runs the built test with only a loopback network interface. Override the ports with `FLOCI_AZ_PORT` and `BOT_CALLBACK_PORT`.
+The Node compatibility matrix runs the same Jest test. The emulator and callback receiver share
+a loopback-only Docker network namespace and use a temporary HTTPS certificate. For custom
+certificates, trust the emulator's CA on the client and the receiver's CA in the emulator JVM.
 
 ## Provision a bot and enable Teams
 
 Set `FLOCI_AZ_SERVICES_BOT_SERVICE_ENABLED=true` before starting the emulator.
 Start with a single-tenant application in [the Entra directory](entra.md#startup-directory-seed-file).
-The sample uses the application in `compatibility-tests/sdk-test-bot/directory.json`. Use a bot
+The sample uses the application in `compatibility-tests/sdk-test-node/tests/teams/directory.json`. Use a bot
 resource group that belongs to the application's tenant.
 
 ```bash

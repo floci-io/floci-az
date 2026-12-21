@@ -1,5 +1,6 @@
 package io.floci.az.services.botservice;
 
+import io.floci.core.json.CoreJackson;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -9,7 +10,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 
 final class BotProtocol {
-    static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    static final JsonMapper JSON = CoreJackson.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     private BotProtocol() {}
 
