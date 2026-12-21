@@ -131,6 +131,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Network/virtualNetworks                                              RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/virtualNetworks/subnets                                      RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.OperationalInsights/workspaces                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.OperationsManagement/solutions                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.PolicyInsights/policyMetadata                                        TENANT          NONE      FILTER
         Microsoft.ResourceGraph/queries                                                RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Resources/deployments                                                RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
