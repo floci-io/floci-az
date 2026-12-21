@@ -217,8 +217,17 @@ class NetworkHandlerTest {
                 .body("error.code", equalTo("ResourceNotFound"));
     }
 
+    private void createTestSubnet(String name) {
+        given().contentType("application/json")
+                .body("{\"location\":\"eastus\",\"properties\":{\"addressSpace\":{\"addressPrefixes\":[\"10.10.0.0/16\"]}}}")
+                .when().put(BASE + "/virtualNetworks/vnet1" + API).then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{\"addressPrefix\":\"10.10.1.0/24\"}}")
+                .when().put(BASE + "/virtualNetworks/vnet1/subnets/" + name + API).then().statusCode(200);
+    }
+
     @Test
     void networkInterfaceSynthesizesPrivateIpForVmCompatibility() {
+        createTestSubnet("default");
         String nicBody = """
                 {
                   "location": "eastus",
@@ -242,7 +251,7 @@ class NetworkHandlerTest {
                 .then().statusCode(200)
                 .body("name", equalTo("nic1"))
                 .body("type", equalTo("Microsoft.Network/networkInterfaces"))
-                .body("properties.ipConfigurations[0].properties.privateIPAddress", equalTo("10.0.0.4"))
+                .body("properties.ipConfigurations[0].properties.privateIPAddress", equalTo("10.10.1.4"))
                 .body("properties.ipConfigurations[0].properties.privateIPAllocationMethod", equalTo("Dynamic"))
                 .body("properties.ipConfigurations[0].properties.primary", equalTo(true))
                 .body("properties.ipConfigurations[0].properties.provisioningState", equalTo("Succeeded"));
@@ -552,6 +561,7 @@ class NetworkHandlerTest {
 
     @Test
     void privateEndpointLifecycleAndNicSynthesis() {
+        createTestSubnet("pe-subnet");
         String peBody = """
                 {
                   "location": "eastus",
@@ -590,7 +600,7 @@ class NetworkHandlerTest {
         given().when().get(BASE + "/" + nicTail + API)
                 .then().statusCode(200)
                 .body("type", equalTo("Microsoft.Network/networkInterfaces"))
-                .body("properties.ipConfigurations[0].properties.privateIPAddress", equalTo("10.0.0.4"));
+                .body("properties.ipConfigurations[0].properties.privateIPAddress", equalTo("10.10.1.4"));
 
         // Private DNS zone group
         given().contentType("application/json")

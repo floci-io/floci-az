@@ -25,7 +25,9 @@ Compatible with ARM-speaking clients, Terraform's AzureRM provider, and OpenTofu
 - **Terraform/OpenTofu compatibility**: supports the Network resources needed by `azurerm_linux_virtual_machine`, `azurerm_private_dns_zone`, `azurerm_private_dns_zone_virtual_network_link`, `azurerm_private_endpoint`, `azurerm_network_security_group` / `azurerm_network_security_rule`, `azurerm_lb` (+ backend pool, probe, rule), and `azurerm_application_gateway`
 - **Resource group listing**: Network resources appear in ARM resource group resource listings
 
-Created resources return `properties.provisioningState = "Succeeded"`. NICs synthesize a dynamic private IP (`10.0.0.4`) when no private IP is supplied, and public IP resources synthesize a dynamic public IP (`20.0.0.4`) when no address is supplied. A public IP with `dnsSettings.domainNameLabel` returns `dnsSettings.fqdn` as `{label}.{location}.cloudapp.azure.com`, as Azure does (the public cloud's zone stands in for the national clouds). With `domainNameLabelScope` the name is `{label}.{hash}.{location}.sysgen.cloudapp.azure.com`: `TenantReuse`, `SubscriptionReuse` and `ResourceGroupReuse` share one 16-letter hash per label within the tenant, subscription or resource group, and `NoReuse` gives each public IP its own, kept across updates. Creating a private endpoint likewise synthesizes a backing network interface with a `10.0.0.4` private IP.
+Created resources return `properties.provisioningState = "Succeeded"`. NICs, private endpoint NICs and VNet firewall IP configurations with a subnet reference use its IPv4 range. The emulator skips the first four addresses and the last address of each prefix, checks static NIC addresses for conflicts and gives dynamic configurations the first available address. Repeated writes retain the same address while it is available. Deleting the resource releases its address. A reference to an unknown subnet fails with `InvalidResourceReference`.
+
+Public IP resources synthesize a dynamic public IP (`20.0.0.4`) when no address is supplied. A public IP with `dnsSettings.domainNameLabel` returns `dnsSettings.fqdn` as `{label}.{location}.cloudapp.azure.com`, as Azure does (the public cloud's zone stands in for the national clouds). With `domainNameLabelScope` the name is `{label}.{hash}.{location}.sysgen.cloudapp.azure.com`: `TenantReuse`, `SubscriptionReuse` and `ResourceGroupReuse` share one 16-letter hash per label within the tenant, subscription or resource group, and `NoReuse` gives each public IP its own, kept across updates.
 
 ---
 
@@ -125,8 +127,8 @@ floci-az:
 - No real L2/L3 networking, routing, peering, DNS, packet forwarding, or service endpoints
 - No NSG rule enforcement; NSG resources (including default rules) are stored as ARM state only
 - No route table or NAT gateway behavior; load balancers and application gateways are ARM-state synthesis only: no traffic is balanced or routed
-- Private endpoints and private DNS zones are ARM-state only: a backing NIC with a synthesized `10.0.0.4` is created and connections are auto-approved, but there is no real private-link traffic, name registration, or DNS resolution against the private zone records
-- No real IP address management; default private and public IPs are synthesized for SDK and provider compatibility
+- Private endpoints and private DNS zones are ARM-state only: a backing NIC is created and connections are auto-approved, but there is no real private-link traffic, name registration, or DNS resolution against the private zone records
+- Address allocation uses stored NIC and firewall IPv4 configurations. It does not coordinate with load balancers or allocate IPv6 addresses. The emulator uses a deterministic order, which Azure does not guarantee
 - Deletes are state-only; deleting a VNet also removes its child subnets from the store
 
 ## Storage
