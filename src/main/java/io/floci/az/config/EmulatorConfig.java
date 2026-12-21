@@ -1051,6 +1051,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
     /** Core's DNS keys; floci-az adds none. */
     interface DnsConfig extends CoreDnsConfig {
+        /** Resolve storage private endpoints linked to their VNet on the shared lab resolver. */
+        @WithDefault("false")
+        boolean storagePrivateLinks();
     }
 
     interface AuthConfig {

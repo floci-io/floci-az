@@ -136,3 +136,19 @@ persistent mode they survive a restart. Resource ids compare case-insensitively,
 path differs only in case addresses the same resource, and responses keep the casing of its first `PUT`.
 
 The goal is API parity for local provisioning workflows, especially SDK, Azure CLI, Terraform, and OpenTofu flows that need Network dependencies before creating other Azure resources.
+
+## Storage private endpoint DNS
+
+For a Blob or DFS storage endpoint, link a private DNS zone group to
+`privatelink.blob.core.windows.net` or `privatelink.dfs.core.windows.net` respectively.
+The zone's A record GET and list operations derive the storage account address from
+the endpoint's matching IP configuration, falling back to the synthesized NIC when
+the endpoint has no configurations. Endpoint and zone group changes are reflected
+on the next lookup. Explicit record sets take precedence and survive endpoint deletion.
+
+Set `FLOCI_AZ_DNS_STORAGE_PRIVATE_LINKS=true` to enable the embedded container resolver
+for these derived names. Link the zone to the endpoint subnet's VNet. With one
+unambiguous address the resolver answers both the account hostname and its
+privatelink hostname. Use an endpoint IP reachable by the client. This setting does
+not configure routes, security groups or per-client DNS views. Unmatched names use
+the existing resolver behavior. The shared resolver is intended for small labs.
