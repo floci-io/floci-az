@@ -315,3 +315,14 @@ floci-az:
   and `osProfile.customData` / SSH key injection are not applied.
 - Network dependency shells echo submitted properties with `provisioningState = "Succeeded"`;
   NIC private IPs and public IPs are synthesized, not allocated from a real address pool.
+
+## Managed identity on VM records
+
+VM PUT accepts the top-level `identity` block. For a user-assigned identity,
+create the managed identity first and pass its ARM resource ID as a key in
+`identity.userAssignedIdentities`. VM GET returns the stored client and
+principal IDs. A subsequent PUT with `identity.type` set to `None` removes
+the assignment. PATCH remains limited to tags.
+
+This describes ARM metadata only. The shared IMDS emulator does not restrict
+token requests to identities attached to the caller's backing container.
