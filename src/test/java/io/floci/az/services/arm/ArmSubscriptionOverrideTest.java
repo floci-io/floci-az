@@ -1,5 +1,6 @@
 package io.floci.az.services.arm;
 
+import io.floci.az.testing.ImdsVmFixture;
 import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -17,8 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Overriding the default subscription and tenant must move every surface that reports them: the ARM
- * tenant and subscription listings, and the IMDS system-assigned identity, whose scope follows the
- * subscription through the {@code system-assigned-scope} property expression.
+ * tenant and subscription listings, and the IMDS system-assigned identity attached to a VM in the
+ * configured subscription.
  */
 @QuarkusTest
 @TestProfile(ArmSubscriptionOverrideTest.OverrideProfile.class)
@@ -50,12 +51,12 @@ class ArmSubscriptionOverrideTest {
     }
 
     @Test
-    void systemAssignedIdentityScopeFollowsTheSubscription() throws Exception {
-        Map<String, String> armProps = given()
-                .when().get("/subscriptions/" + SUB
-                        + "/providers/Microsoft.ManagedIdentity/identities/default?api-version=2023-01-31")
+    void systemAssignedIdentityTokenUsesAttachedVmAndSubscriptionTenant() throws Exception {
+        String vm = ImdsVmFixture.attachSystemAssigned(SUB, "identity-rg", "identity-vm");
+        Map<String, Object> vmIdentity = given()
+                .when().get(vm + "?api-version=2024-11-01")
                 .then().statusCode(200)
-                .extract().path("properties");
+                .extract().path("identity");
 
         Map<String, Object> token = given().header("Metadata", "true")
                 .when().get("/metadata/identity/oauth2/token?resource=https://management.azure.com/&api-version=2018-02-01")
@@ -64,8 +65,8 @@ class ArmSubscriptionOverrideTest {
 
         Map<?, ?> claims = CoreJackson.jsonMapper().readValue(
                 Base64.getUrlDecoder().decode(((String) token.get("access_token")).split("\\.")[1]), Map.class);
-        assertEquals(armProps.get("principalId"), claims.get("oid"));
+        assertEquals(vmIdentity.get("principalId"), claims.get("oid"));
         assertEquals(TENANT, claims.get("tid"));
-        assertEquals(TENANT, armProps.get("tenantId"));
+        assertEquals(TENANT, vmIdentity.get("tenantId"));
     }
 }
