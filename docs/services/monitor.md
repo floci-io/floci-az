@@ -14,8 +14,8 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
 ## Features
 
 - **Log Analytics workspaces**: `Microsoft.OperationalInsights/workspaces` CreateOrUpdate, Get,
-  Delete, and List in a resource group or across the subscription; a `customerId` (workspace GUID) is generated when not supplied, kept across redeploys, and
-  indexed for query resolution. `sharedKeys` (and the `listKeys` form ARM templates call) answer
+  Delete, and List in a resource group or across the subscription; a `customerId` (workspace GUID) is generated on create, a sent one ignored as Azure documents it
+  read-only, kept across redeploys and recoveries, and indexed for query resolution. `sharedKeys` (and the `listKeys` form ARM templates call) answer
   `primarySharedKey` and `secondarySharedKey`, stable for the workspace's life
 - **Data Collection Endpoints (DCE)**: `Microsoft.Insights/dataCollectionEndpoints` CreateOrUpdate,
   Get, Delete, List in a resource group or across the subscription; the returned `logsIngestion.endpoint` points back at the emulator base URL
@@ -215,7 +215,9 @@ for table in response.tables:
 ```
 
 The workspace can be addressed by its `customerId` GUID or by its workspace name; the stream/table
-name is matched with or without the `Custom-` prefix and the `_CL` suffix used by custom logs.
+name is matched with or without the `Custom-` prefix and the `_CL` suffix used by custom logs. A workspace that
+does not exist, deleted ones included, answers `404` with
+`{"error": {"message": "The workspace could not be found", "code": "WorkspaceNotFoundError", "correlationId": ...}}`.
 
 ---
 
@@ -408,7 +410,7 @@ restarts in `persistent`/`hybrid`/`wal` modes.
 
 - **Deleted workspaces are kept for 14 days.** A workspace deleted without `force=true`, or with its resource group
   when `parity-overrides.resource-group-delete` makes the group delete cascade, is listed by `deletedWorkspaces` (at
-  subscription and resource-group scope) and no longer answers queries or ingestion. A `PUT` on the same id recovers
+  subscription and resource-group scope) and no longer answers queries (`404 WorkspaceNotFoundError`) or ingestion. A `PUT` on the same id recovers
   it with the same `customerId`, so its shared keys and its ingested records come back. `force=true` removes the
   workspace and frees its name, which is what `azd down --purge` sends. A workspace of the same name in another
   location of the group is not refused while the deleted one is kept.

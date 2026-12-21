@@ -16,6 +16,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -136,6 +137,30 @@ class ResourceGroupDeleteOverrideTest {
 
         given().when().get(vm + "?api-version=2024-03-01").then().statusCode(404);
         given().when().get(disk + diskApi).then().statusCode(404);
+    }
+
+    /**
+     * A set a disk names refuses its delete until the disk is gone, so the cascade comes back to it after the disk and
+     * deletes both, whichever it reached first.
+     */
+    @Test
+    void theCascadeDeletesADiskEncryptionSetAndTheDiskThatNamesIt() {
+        String set = group("rg-des") + "/providers/Microsoft.Compute/diskEncryptionSets/des1";
+        String disk = group("rg-des") + "/providers/Microsoft.Compute/disks/data1";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-des") + API).then().statusCode(201);
+        json("{\"location\":\"eastus\",\"identity\":{\"type\":\"SystemAssigned\"},\"properties\":{\"activeKey\":"
+                + "{\"keyUrl\":\"https://kv1.vault.azure.net/keys/k/0123456789abcdef0123456789abcdef\"}}}")
+            .when().put(set + "?api-version=2022-03-02").then().statusCode(200);
+        json("{\"location\":\"eastus\",\"properties\":{\"creationData\":{\"createOption\":\"Empty\"},"
+                + "\"diskSizeGB\":4,\"encryption\":{\"diskEncryptionSetId\":\"" + set + "\"}}}")
+            .when().put(disk + "?api-version=2023-04-02").then().statusCode(200);
+        given().when().get(group("rg-des") + "/resources" + API)
+            .then().statusCode(200).body("value.id", hasItems(set, disk));
+
+        given().when().delete(group("rg-des") + API).then().statusCode(202);
+
+        given().when().get(set + "?api-version=2022-03-02").then().statusCode(404);
+        given().when().get(disk + "?api-version=2023-04-02").then().statusCode(404);
     }
 
     /**

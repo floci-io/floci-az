@@ -17,7 +17,7 @@ import org.jboss.logging.Logger;
  * {@link EntraEndpoint}:
  * <ul>
  *   <li>{@code {tenant}/oauth2/v2.0/token} and {@code {tenant}/oauth2/token}: {@link TokenEndpoint}</li>
- *   <li>{@code {tenant}/oauth2/v2.0/authorize}: {@link AuthorizeEndpoint}</li>
+ *   <li>{@code {tenant}/oauth2/v2.0/authorize} and {@code {tenant}/oauth2/authorize}: {@link AuthorizeEndpoint}</li>
  *   <li>{@code {tenant}/discovery/v2.0/keys}: {@link JwksEndpoint}</li>
  *   <li>{@code {tenant}/v2.0/.well-known/openid-configuration} and
  *       {@code {tenant}/.well-known/openid-configuration}: {@link DiscoveryEndpoint}</li>

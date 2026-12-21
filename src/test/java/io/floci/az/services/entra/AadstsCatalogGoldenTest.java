@@ -58,6 +58,10 @@ class AadstsCatalogGoldenTest {
         GOLDEN.put(AadstsError.SPA_REFRESH_TOKEN_EXPIRED,
                 new Entry(700084, "invalid_grant", 400,
                         "refresh token was issued to a single-page app and has reached its fixed lifetime"));
+        GOLDEN.put(AadstsError.CONSENT_REQUIRED,
+                new Entry(65001, "invalid_grant", 400,
+                        "The user or administrator has not consented to use the application with ID '%s' named '%s'. "
+                                + "Send an interactive authorization request for this user and resource."));
         GOLDEN.put(AadstsError.INVALID_SCOPE,
                 new Entry(70011, "invalid_scope", 400,
                         "The provided value for the input parameter 'scope' is not valid."));
@@ -77,6 +81,9 @@ class AadstsCatalogGoldenTest {
                                 + "the application has not been installed by the administrator of the tenant or "
                                 + "consented to by any user in the tenant. You may have sent your authentication "
                                 + "request to the wrong tenant."));
+        GOLDEN.put(AadstsError.NO_MATCHING_FEDERATED_CREDENTIAL,
+                new Entry(70021, "invalid_client", 400,
+                        "No matching federated identity record found for presented assertion."));
         GOLDEN.put(AadstsError.INVALID_CLIENT_SECRET,
                 new Entry(7000215, "invalid_client", 401,
                         "Invalid client secret provided. Ensure the secret being sent in the request is the client "
@@ -106,6 +113,15 @@ class AadstsCatalogGoldenTest {
             Entry expected = golden.getValue();
             assertEquals(expected, new Entry(error.code(), error.oauthError(), error.httpStatus(),
                     error.messageTemplate()), error.name());
+        }
+    }
+
+    @Test
+    void onlyConsentRequiredCarriesASuberror() {
+        // Live Entra sent suberror=consent_required with AADSTS65001; MSAL reads it to retry interactively.
+        for (AadstsError error : AadstsError.values()) {
+            String expected = error == AadstsError.CONSENT_REQUIRED ? "consent_required" : null;
+            assertEquals(expected, error.suberror(), error.name());
         }
     }
 
