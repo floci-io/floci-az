@@ -55,7 +55,7 @@ class VmPollingUrlsTest {
         VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class),
             mock(AzureDirectory.class));
         handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
-                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets);
+                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets, mock(ArmIdentities.class));
     }
 
     @AfterEach
