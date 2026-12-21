@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1292,17 +1293,132 @@ public class NetworkService {
         return Response.ok().build();
     }
 
+    // Project the current zone groups instead of persisting a second, potentially stale copy.
+    // Explicit record sets always shadow derived records. A shared resolver cannot choose
+    // between different VNet views, so it only returns an unambiguous linked address.
+    private record StorageRecord(String zone, String account, String address, String vnet) {
+        String id() {
+            return zone + "/A/" + account;
+        }
+
+        Map<String, Object> document(List<StorageRecord> group) {
+            String fqdn = account + "." + parseId(zone).name() + ".";
+            List<Map<String, String>> addresses = group.stream().map(StorageRecord::address).distinct().sorted()
+                    .map(ip -> Map.of("ipv4Address", ip)).toList();
+            return Map.of("id", id(), "name", account, "type", "Microsoft.Network/privateDnsZones/A",
+                    "properties", Map.of("ttl", 30, "fqdn", fqdn, "aRecords", addresses));
+        }
+    }
+
+    private static List<?> items(Map<String, Object> properties, String key) {
+        return properties.get(key) instanceof List<?> list ? list : List.of();
+    }
+
+    private static Map<String, Object> props(Object resource) {
+        return cast(cast(resource).get("properties"));
+    }
+
+    private List<StorageRecord> storageRecords() {
+        List<StorageRecord> result = new ArrayList<>();
+        for (Stored<Map<String, Object>> entry : store.all()) {
+            if (!"Microsoft.Network/privateEndpoints/privateDnsZoneGroups".equals(entry.value().get("type"))) {
+                continue;
+            }
+            Map<String, Object> endpoint = find(entry.id().parent()).orElse(Map.of());
+            Map<String, Object> properties = props(endpoint);
+            String subnet = bodyString(cast(properties.get("subnet")), "id", "");
+            int boundary = subnet.toLowerCase(Locale.ROOT).lastIndexOf("/subnets/");
+            String vnet = boundary > 0 ? subnet.substring(0, boundary) : "";
+            for (Object config : items(props(entry.value()), "privateDnsZoneConfigs")) {
+                String id = bodyString(props(config), "privateDnsZoneId", "");
+                Optional<ArmResourceId> zone = ArmResourceId.parse(id);
+                if (zone.isEmpty() || !"Microsoft.Network/privateDnsZones".equals(
+                        find(zone.get()).map(doc -> doc.get("type")).orElse(""))) {
+                    continue;
+                }
+                for (Object connection : items(properties, "privateLinkServiceConnections")) {
+                    Map<String, Object> link = props(connection);
+                    Optional<ArmResourceId> target = ArmResourceId.parse(bodyString(link, "privateLinkServiceId", ""));
+                    if (target.isEmpty() || target.get().isCollection()
+                            || !"Microsoft.Storage/storageAccounts".equalsIgnoreCase(target.get().typePath())) {
+                        continue;
+                    }
+                    for (String service : List.of("blob", "dfs")) {
+                        if (items(link, "groupIds").stream().anyMatch(idValue -> service.equalsIgnoreCase(String.valueOf(idValue)))
+                                && zone.get().name().equalsIgnoreCase(
+                                "privatelink." + service + ".core.windows.net")) {
+                            endpointAddress(endpoint, service).ifPresent(ip -> result.add(
+                                    new StorageRecord(zone.get().id(), target.get().name(), ip, vnet)));
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private Optional<String> endpointAddress(Map<String, Object> endpoint, String service) {
+        List<?> configs = items(props(endpoint), "ipConfigurations");
+        if (configs.isEmpty()) {
+            configs = items(props(endpointNicId(endpoint).flatMap(this::find).orElse(Map.of())), "ipConfigurations");
+        }
+        return configs.stream().map(NetworkService::props)
+                .filter(p -> service.equalsIgnoreCase(bodyString(p, "groupId", service)))
+                .map(p -> bodyString(p, "privateIPAddress", ""))
+                .filter(ip -> ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
+                        && Arrays.stream(ip.split("\\.")).allMatch(octet -> Integer.parseInt(octet) <= 255))
+                .findFirst();
+    }
+
+    private List<Map<String, Object>> withStorageRecords(String zone, List<Map<String, Object>> existing) {
+        List<Map<String, Object>> result = new ArrayList<>(existing);
+        Map<String, List<StorageRecord>> records = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (StorageRecord record : storageRecords()) {
+            if (zone.equalsIgnoreCase(record.zone()) && find(record.id()).isEmpty()) {
+                records.computeIfAbsent(record.id(), ignored -> new ArrayList<>()).add(record);
+            }
+        }
+        for (List<StorageRecord> group : records.values()) {
+            result.add(group.getFirst().document(group));
+        }
+        return result;
+    }
+
+    public Optional<String> storageAddress(String hostname) {
+        String name = hostname.toLowerCase(Locale.ROOT);
+        if (!name.endsWith(".blob.core.windows.net") && !name.endsWith(".dfs.core.windows.net")) {
+            return Optional.empty();
+        }
+        Set<String> addresses = new HashSet<>();
+        for (StorageRecord record : storageRecords()) {
+            ArmResourceId zone = parseId(record.zone());
+            String fqdn = (record.account() + "." + zone.name()).toLowerCase(Locale.ROOT);
+            if ((!name.equalsIgnoreCase(fqdn) && !name.equalsIgnoreCase(fqdn.replace(".privatelink.", ".")))
+                    || record.vnet().isEmpty() || find(record.id()).isPresent()) {
+                continue;
+            }
+            if (children(zone.subscriptionId(), zone.resourceGroup(), record.zone() + "/virtualNetworkLinks")
+                    .stream().anyMatch(link -> record.vnet().equalsIgnoreCase(
+                            bodyString(cast(props(link).get("virtualNetwork")), "id", "")))) {
+                addresses.add(record.address());
+            }
+        }
+        return addresses.size() == 1 ? Optional.of(addresses.iterator().next()) : Optional.empty();
+    }
+
     private List<Map<String, Object>> listAllPrivateRecordSets(String sub, String rg, String zoneName) {
         String zoneId = privateZoneId(sub, rg, zoneName);
         String links = parseId(zoneId + "/virtualNetworkLinks").canonicalKey() + "/";
-        return descendants(sub, rg, zoneId).stream()
+        return withStorageRecords(zoneId, descendants(sub, rg, zoneId).stream()
                 .filter(r -> !String.valueOf(r.get("id")).toLowerCase(Locale.ROOT).startsWith(links))
                 .map(NetworkService::stripInternal)
-                .toList();
+                .toList());
     }
 
     private List<Map<String, Object>> listPrivateRecordSetsByType(String sub, String rg, String zoneName, String recordType) {
-        return children(sub, rg, privateZoneId(sub, rg, zoneName) + "/" + recordType);
+        String zone = privateZoneId(sub, rg, zoneName);
+        List<Map<String, Object>> records = children(sub, rg, zone + "/" + recordType);
+        return "A".equalsIgnoreCase(recordType) ? withStorageRecords(zone, records) : records;
     }
 
     private static String privateRecordSetId(String sub, String rg, String zoneName, String recordType,
@@ -1311,7 +1427,12 @@ public class NetworkService {
     }
 
     private Response getPrivateRecordSet(String sub, String rg, String zoneName, String recordType, String relativeRecordSetName) {
-        return find(privateRecordSetId(sub, rg, zoneName, recordType, relativeRecordSetName)).map(NetworkService::ok)
+        return find(privateRecordSetId(sub, rg, zoneName, recordType, relativeRecordSetName))
+                .or(() -> "A".equalsIgnoreCase(recordType)
+                        ? withStorageRecords(privateZoneId(sub, rg, zoneName), List.of()).stream()
+                                .filter(r -> relativeRecordSetName.equalsIgnoreCase(String.valueOf(r.get("name"))))
+                                .findFirst() : Optional.empty())
+                .map(NetworkService::ok)
                 .orElseGet(() -> notFound("privateDnsZones/" + zoneName + "/" + recordType + "/" + relativeRecordSetName));
     }
 
