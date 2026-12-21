@@ -26,7 +26,7 @@ Compatible with the `azure-mgmt-containerservice` SDK, the `az aks` CLI, Terrafo
 
 ## Endpoints
 
-All operations use ARM paths:
+Cluster management operations use ARM paths:
 
 ```
 PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.ContainerService/managedClusters/{name}
@@ -224,6 +224,53 @@ curl -s -X DELETE \
     ```
 
 ---
+
+## OIDC issuer and workload identity
+
+Enable the issuer in the managed cluster PUT body. Both profiles survive updates that omit them.
+A `securityProfile.workloadIdentity` object is merged with the stored one, so sending
+`workloadIdentity` as `{}` keeps `enabled`.
+
+```json
+{
+  "location": "eastus",
+  "properties": {
+    "oidcIssuerProfile": {"enabled": true},
+    "securityProfile": {"workloadIdentity": {"enabled": true}}
+  }
+}
+```
+
+Read `properties.oidcIssuerProfile.issuerURL` from the response and keep the trailing slash.
+The default local form is `http://eastus.oic.prod-aks.azure.com:4577/{tenantId}/{clusterGuid}/`.
+The cluster GUID is chosen at random the first time the issuer is enabled and kept for the life of
+the cluster, including an update that turns the issuer off and back on. Deleting the cluster and
+creating it again gets a new GUID.
+For local requests add `127.0.0.1 eastus.oic.prod-aks.azure.com` to your hosts file. In a pod,
+configure CoreDNS to resolve the regional hostname to the emulator's reachable address, as for
+`login.microsoftonline.com`. Both modes serve discovery and keys at the issuer.
+
+```bash
+curl "${ISSUER}.well-known/openid-configuration"
+curl "${ISSUER}openid/v1/jwks"
+```
+
+The issuer defaults to disabled. Changing `enabled` in real mode restarts k3s with its existing
+data volume. Wait for `Succeeded` before requesting a token. All clusters share one persistent
+RSA signing key. Use the exact cluster issuer in the [federated credential](managed-identity.md#federated-token-exchange).
+
+```bash
+kubectl create token default --audience api://AzureADTokenExchange
+```
+
+The k3s API server trusts the Kubernetes audiences and the cluster issuer. It does not trust
+`api://AzureADTokenExchange`, so a projected token for that audience cannot call the Kubernetes
+API. `kubectl create token --audience` still mints one for workload identity.
+
+The emulator records `securityProfile.workloadIdentity.enabled` without installing a mutating
+webhook. For a pod, mount a projected `serviceAccountToken` with that audience and set
+`AZURE_FEDERATED_TOKEN_FILE` to its path. Set `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` from
+the user-assigned identity and point `AZURE_AUTHORITY_HOST` at the emulator.
 
 ## Real vs Mocked Mode
 

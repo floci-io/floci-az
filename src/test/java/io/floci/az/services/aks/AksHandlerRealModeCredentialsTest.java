@@ -9,7 +9,10 @@ import org.junit.jupiter.api.Test;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Credential listing in real (k3s) mode with the container manager mocked out, so a cluster can be
@@ -89,5 +92,21 @@ class AksHandlerRealModeCredentialsTest {
             .when().post(BASE + "no-such-cluster/listClusterAdminCredential?api-version=2025-10-01")
             .then().statusCode(404)
             .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    @Test
+    @DisplayName("a PUT retried after a failed start starts the cluster again")
+    void retriedPutAfterFailedStartRestartsCluster() {
+        doThrow(new IllegalStateException("docker unavailable")).when(clusterManager).startCluster(any());
+        createCluster("retry-cluster", "Failed");
+
+        doNothing().when(clusterManager).startCluster(any());
+        given()
+            .contentType("application/json")
+            .body("{\"location\":\"eastus\",\"properties\":{}}")
+            .put(BASE + "retry-cluster?api-version=2025-10-01")
+            .then().statusCode(200)
+            .body("properties.provisioningState", equalTo("Creating"));
+        verify(clusterManager, times(2)).startCluster(any());
     }
 }

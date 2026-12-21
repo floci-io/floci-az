@@ -299,6 +299,35 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "Terraform: disk encryption set created with its identity and the key's versioned URL" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/diskEncryptionSets/floci-test-des?api-version=2022-03-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.identity.type')" "SystemAssigned"
+    assert_equal "$(echo "$output" | jq -r '.identity.principalId | test("^[0-9a-f-]{36}$")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.activeKey.keyUrl | test("/keys/floci-test-des-key/[^/]+$")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.properties.encryptionType')" "EncryptionAtRestWithCustomerKey"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+}
+
+@test "Terraform: the encrypted disk names the set, which lists it as associated" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/disks/floci-test-encrypted-disk?api-version=2023-04-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.encryption.type')" "EncryptionAtRestWithCustomerKey"
+    assert_equal "$(echo "$output" | jq -r '.properties.encryption.diskEncryptionSetId | ascii_downcase | endswith("/providers/microsoft.compute/diskencryptionsets/floci-test-des")')" "true"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/diskEncryptionSets/floci-test-des/associatedResources?api-version=2022-03-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.value | length')" "1"
+    assert_equal "$(echo "$output" | jq -r '.value[0] | ascii_downcase | endswith("/providers/microsoft.compute/disks/floci-test-encrypted-disk")')" "true"
+}
+
+@test "Terraform: a plan after apply leaves the disk encryption set and the encrypted disk unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_key_vault_key.des -target=azurerm_disk_encryption_set.des -target=azurerm_managed_disk.encrypted
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "Terraform: redis cache created with Succeeded state" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Cache/redis/${REDIS_NAME}"
     assert_success
@@ -815,6 +844,25 @@ setup() {
 @test "Terraform: a plan after apply leaves the system topic event subscription unchanged" {
     cd "$TF_DIR"
     run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventgrid_system_topic_event_subscription.sts
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "Terraform: Log Analytics solution created on the workspace with the plan Azure answers" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.OperationsManagement/solutions/ContainerInsights(floci-test-law)?api-version=2015-11-01-preview"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.name')" "ContainerInsights(floci-test-law)"
+    assert_equal "$(echo "$output" | jq -r '.plan.name')" "ContainerInsights(floci-test-law)"
+    assert_equal "$(echo "$output" | jq -r '.plan.publisher')" "Microsoft"
+    assert_equal "$(echo "$output" | jq -r '.plan.product')" "OMSGallery/ContainerInsights"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.workspaceResourceId | ascii_downcase | endswith("/providers/microsoft.operationalinsights/workspaces/floci-test-law")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+@test "Terraform: a plan after apply leaves the Log Analytics workspace and solution unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_log_analytics_workspace.law -target=azurerm_log_analytics_solution.containers
     assert_success
     assert_output --partial "No changes"
 }

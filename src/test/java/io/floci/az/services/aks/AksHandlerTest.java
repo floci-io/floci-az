@@ -17,6 +17,7 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Quarkus-level tests for {@link AksHandler}.
@@ -35,6 +36,107 @@ class AksHandlerTest {
     private static final String BASE =
             "/subscriptions/" + SUB + "/resourceGroups/" + RG
             + "/providers/Microsoft.ContainerService";
+
+    @Test
+    void workloadIdentityAndIssuerSurviveUpdatesAndDiscoveryTracksEnablement() {
+        String path = BASE + "/managedClusters/oidc?api-version=2024-04-01";
+        given().contentType("application/json").body("{}").put(path).then().statusCode(201)
+                .body("properties.oidcIssuerProfile.enabled", is(false))
+                .body("properties", not(hasKey("securityProfile")));
+        String issuer = given().contentType("application/json").body("""
+                {"location":"eastus","properties":{
+                  "oidcIssuerProfile":{"enabled":true,"issuerURL":"ignored"},
+                  "securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true))
+                .body("properties.oidcIssuerProfile.enabled", is(true))
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        URI uri = URI.create(issuer);
+        org.junit.jupiter.api.Assertions.assertEquals("eastus.oic.prod-aks.azure.com", uri.getHost());
+        given().contentType("application/json").body("{}").put(path).then().statusCode(200);
+        given().get(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(issuer))
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        String discovery = uri.getPath() + ".well-known/openid-configuration";
+        given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(200)
+                .body("issuer", is(issuer)).body("jwks_uri", is(issuer + "openid/v1/jwks"))
+                .body("id_token_signing_alg_values_supported", contains("RS256"));
+        given().header("Host", uri.getAuthority()).get(uri.getPath() + "openid/v1/jwks").then()
+                .statusCode(200).body("keys[0].kty", is("RSA")).body("keys[0].n", not(emptyOrNullString()));
+        given().contentType("application/json").body("""
+                {"properties":{"oidcIssuerProfile":{"enabled":false}}}
+                """).put(path).then().statusCode(200).body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
+        given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(404);
+    }
+
+    @Test
+    void emptyWorkloadIdentityObjectKeepsStoredMembers() {
+        String path = BASE + "/managedClusters/wi-merge?api-version=2024-04-01";
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(201)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{"enabled":false}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(false));
+    }
+
+    @Test
+    void nullOidcAndSecurityProfilesKeepStoredProfiles() {
+        String path = BASE + "/managedClusters/oidc-null?api-version=2024-04-01";
+        String issuer = given().contentType("application/json").body("""
+                {"location":"eastus","properties":{
+                  "oidcIssuerProfile":{"enabled":true},
+                  "securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        for (String props : List.of("\"oidcIssuerProfile\":null,\"securityProfile\":null",
+                "\"securityProfile\":{\"workloadIdentity\":null}")) {
+            given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{" + props + "}}")
+                    .put(path).then().statusCode(200);
+            given().get(path).then().statusCode(200)
+                    .body("properties.oidcIssuerProfile.enabled", is(true))
+                    .body("properties.oidcIssuerProfile.issuerURL", is(issuer))
+                    .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        }
+    }
+
+    @Test
+    void recreatedClusterGetsANewOidcIssuer() {
+        String path = BASE + "/managedClusters/issuer-id?api-version=2024-04-01";
+        String body = """
+                {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":true}}}
+                """;
+        String first = given().contentType("application/json").body(body).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        given().contentType("application/json").body(body).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(first));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":false}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
+        given().contentType("application/json").body(body).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(first));
+        given().delete(path).then().statusCode(202);
+        String second = given().contentType("application/json").body(body).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        assertNotEquals(first, second);
+    }
+
+    @Test
+    void malformedWorkloadIdentityProfilesAreRejected() {
+        for (String member : List.of("\"oidcIssuerProfile\":[]", "\"oidcIssuerProfile\":{\"enabled\":1}",
+                "\"securityProfile\":true", "\"securityProfile\":{\"workloadIdentity\":false}",
+                "\"securityProfile\":{\"workloadIdentity\":{\"enabled\":\"yes\"}}")) {
+            given().contentType("application/json").body("{\"properties\":{" + member + "}}")
+                    .put(BASE + "/managedClusters/invalid?api-version=2024-04-01").then().statusCode(400);
+        }
+    }
 
     @BeforeEach
     void reset() {

@@ -11,7 +11,9 @@ import java.util.Map;
 import java.util.Optional;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,6 +65,20 @@ class ClientAuthenticatorTest {
     }
 
     @Test
+    void uncheckedManagedIdentityAssertionStillGetsAToken() {
+        String path = "/subscriptions/test-sub/resourceGroups/rg/providers/Microsoft.ManagedIdentity/"
+                + "userAssignedIdentities/permissive";
+        String client = given().contentType("application/json").body("{}")
+                .put(path + "?api-version=2023-01-31").then().statusCode(anyOf(is(200), is(201)))
+                .extract().path("properties.clientId");
+        given().formParam("client_id", client).formParam("client_assertion", "not-a-jwt")
+                .formParam("grant_type", "client_credentials")
+                .formParam("scope", "https://management.azure.com/.default")
+                .post("/{tenant}/oauth2/v2.0/token", tenant().tenantId())
+                .then().statusCode(200).body("access_token", not(emptyOrNullString()));
+    }
+
+    @Test
     void theDevSecretValidates() {
         assertEquals(Optional.empty(), authenticator.check(
             new ClientCredentials(EntraStore.DEV_CLIENT_ID, EntraStore.DEV_CLIENT_SECRET, false), tenant(), true));
@@ -74,6 +90,24 @@ class ClientAuthenticatorTest {
             new ClientCredentials(EntraStore.DEV_CLIENT_ID, "wrong", false), tenant(), true).orElseThrow();
         assertEquals(AadstsError.INVALID_CLIENT_SECRET, rejection.error());
         assertEquals(List.of(EntraStore.DEV_CLIENT_ID), rejection.args());
+    }
+
+    @Test
+    void aManagedIdentityInAnotherTenantIsNotFound() {
+        String path = "/subscriptions/test-sub/resourceGroups/rg/providers/Microsoft.ManagedIdentity/"
+                + "userAssignedIdentities/tenant-mismatch?api-version=2023-01-31";
+        String client = given().contentType("application/json").body("{}").put(path)
+                .then().statusCode(anyOf(is(200), is(201))).extract().path("properties.clientId");
+        String other = "11111111-2222-3333-4444-555555555555";
+        try {
+            ClientAuthenticator.Rejection rejection = authenticator.check(new ClientCredentials(
+                    client, null, true, "not-a-jwt", null),
+                    new TenantRef(other, tenant().directoryTenantId(), false), true).orElseThrow();
+            assertEquals(AadstsError.APPLICATION_NOT_FOUND, rejection.error());
+            assertEquals(List.of(client, other), rejection.args());
+        } finally {
+            given().delete(path);
+        }
     }
 
     @Test
@@ -118,7 +152,7 @@ class ClientAuthenticatorTest {
 
         ClientCredentials fromForm = ClientCredentials.from(
             Map.of("client_id", "form-id", "client_secret", "form-secret", "client_assertion", "jwt"), basic);
-        assertEquals(new ClientCredentials("form-id", "form-secret", true), fromForm);
+        assertEquals(new ClientCredentials("form-id", "form-secret", true, "jwt", null), fromForm);
 
         assertEquals(new ClientCredentials(null, null, false), ClientCredentials.from(Map.of(), "Basic !!!"));
     }
