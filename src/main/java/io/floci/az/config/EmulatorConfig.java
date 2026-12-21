@@ -683,9 +683,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
     /**
      * Azure role-based access control under {@code Microsoft.Authorization}: Azure's built-in role definitions and
-     * the role assignments clients create. Assignments are stored and answered as Azure does; nothing enforces them.
+     * the role assignments clients create. Blob bearer authorization is opt-in.
      */
     interface AuthorizationConfig {
+        @WithDefault("false")
+        boolean storageRbac();
+
         @WithDefault("true")
         boolean enabled();
     }
