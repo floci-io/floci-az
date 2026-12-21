@@ -648,6 +648,7 @@ public class StorageAccountArmService
     private void syncAccountSettings(String account, Map<String, Object> properties) {
         syncAccessTier(account, properties);
         blobHandler.setAllowBlobPublicAccess(account, publicAccessAllowed(properties));
+        blobHandler.setHttpsOnly(account, Boolean.TRUE.equals(properties.get("supportsHttpsTrafficOnly")));
     }
 
     /**
@@ -714,6 +715,7 @@ public class StorageAccountArmService
             queueHandler.deleteQueues(account);
             tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
+            blobHandler.setHttpsOnly(account, false);
             keys.forget(id.name());
         });
         accounts.delete(id);
