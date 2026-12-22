@@ -333,7 +333,9 @@ final class GraphGroups {
      */
     static String securityIdentifier(String objectId) {
         try {
-            UUID.fromString(objectId);
+            if (!UUID.fromString(objectId).toString().equalsIgnoreCase(objectId)) {
+                return null;
+            }
         } catch (IllegalArgumentException | NullPointerException invalid) {
             return null;
         }
