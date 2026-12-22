@@ -1690,7 +1690,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl,
                                          boolean checksSourceProtocol) {
-        if ("http".equals(source.scheme()) && requiresHttps(source.account())) {
+        if (checksSourceProtocol && "http".equals(source.scheme()) && requiresHttps(source.account())) {
             return cannotVerifyCopySource(Response.Status.BAD_REQUEST.getStatusCode(),
                     "The account being accessed does not support http.");
         }

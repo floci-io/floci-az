@@ -8,9 +8,13 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
+import static io.floci.az.testing.StorageSigning.accountSas;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -27,6 +31,8 @@ class BlobStorageRbacTest {
 
     private static final String SUB = "/subscriptions/00000000-0000-0000-0000-000000000001";
     private static final String ACCOUNT = SUB + "/resourceGroups/lab/providers/Microsoft.Storage/storageAccounts/rbaclab";
+    private static final String HTTPS_SOURCE_ACCOUNT = "/subscriptions/00000000-0000-0000-0000-000000000001"
+            + "/resourceGroups/lab/providers/Microsoft.Storage/storageAccounts/devstoreaccount1";
     private static final String API = "?api-version=2023-05-01";
     private static final String ROLE = SUB + "/providers/Microsoft.Authorization/roleDefinitions/"
             + "ba92f5b4-2d11-453d-a403-e96b0029c9fe";
@@ -80,5 +86,33 @@ class BlobStorageRbacTest {
             given().header("Authorization", bearer).get("/rbaclab/source?restype=container")
                     .then().statusCode(enabled ? 400 : 200);
         }
+    }
+
+    @Test
+    void synchronousCopyCanReadHttpSourceOnHttpsOnlyAccountButAsyncCopyCannot() {
+        given().queryParams(accountSas("b", "co", "cw").query())
+                .put("/devstoreaccount1/copy-source?restype=container").then().statusCode(201);
+        given().queryParams(accountSas("b", "co", "cw").query()).header("x-ms-blob-type", "BlockBlob")
+                .body("copy-source").put("/devstoreaccount1/copy-source/source.txt").then().statusCode(201);
+        given().contentType("application/json")
+                .body(Map.of("location", "eastus", "kind", "StorageV2", "sku", Map.of("name", "Standard_LRS"),
+                        "properties", Map.of("supportsHttpsTrafficOnly", true)))
+                .put(HTTPS_SOURCE_ACCOUNT + API).then().statusCode(200);
+
+        grant("target");
+        String source = "http://localhost/devstoreaccount1/copy-source/source.txt?"
+                + query(accountSas("b", "o", "r").protocol("https").query());
+        given().header("Authorization", bearer).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source", source).put("/rbaclab/target/sync-copy.txt").then().statusCode(202);
+        given().header("Authorization", bearer).header("x-ms-copy-source", source)
+                .put("/rbaclab/target/async-copy.txt").then().statusCode(400)
+                .header("x-ms-error-code", "CannotVerifyCopySource");
+    }
+
+    private static String query(Map<String, String> parameters) {
+        return parameters.entrySet().stream()
+                .map(entry -> URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8) + "="
+                        + URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
     }
 }
