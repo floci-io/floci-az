@@ -60,7 +60,7 @@ class AmqpStandardMessageReencodeTest {
      * Loads the Artemis AMQP broker classes from the patched jar ahead of the stock copies on the
      * test classpath, which {@link PatchJarLoader}'s parent-first loader would pick.
      */
-    private static final class PatchedBrokerLoader extends URLClassLoader {
+    static final class PatchedBrokerLoader extends URLClassLoader {
         private static final String BROKER_PACKAGE = "org.apache.activemq.artemis.protocol.amqp.broker.";
 
         private final URLClassLoader patchJar;
