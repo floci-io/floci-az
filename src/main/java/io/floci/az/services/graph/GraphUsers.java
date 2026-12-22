@@ -135,7 +135,13 @@ final class GraphUsers {
             DirectoryObject user = current.get();
             ObjectNode props = user.props().deepCopy();
             for (Map.Entry<String, Object> entry : body.entrySet()) {
-                if (entry.getValue() == null) {
+                if (GraphDirectoryStore.PASSWORD_PROFILE.equals(entry.getKey())) {
+                    ObjectNode passwordProfile = props.get(entry.getKey()) instanceof ObjectNode existing
+                            ? existing.deepCopy() : mapper.createObjectNode();
+                    ObjectNode suppliedProfile = mapper.valueToTree(entry.getValue());
+                    passwordProfile.setAll(suppliedProfile);
+                    props.set(entry.getKey(), passwordProfile);
+                } else if (entry.getValue() == null) {
                     props.remove(entry.getKey());
                 } else {
                     props.set(entry.getKey(), mapper.valueToTree(entry.getValue()));

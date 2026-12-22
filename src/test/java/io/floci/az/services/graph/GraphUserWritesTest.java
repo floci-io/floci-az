@@ -255,6 +255,25 @@ class GraphUserWritesTest {
     }
 
     @Test
+    void patchPasswordUpdatesOnlyThePasswordAndPreservesExistingFlags() {
+        DirectoryObject original = store.get(TENANT, DirectoryEntitySet.USERS, user).orElseThrow();
+        original.props().putObject("passwordProfile").put("password", UUID.randomUUID().toString())
+                .put("forceChangePasswordNextSignIn", true)
+                .put("forceChangePasswordNextSignInWithMfa", false);
+        store.put(original);
+        String password = UUID.randomUUID().toString();
+
+        given().contentType("application/json").body(Map.of("passwordProfile", Map.of("password", password)))
+                .when().patch("/v1.0/users/{id}", user).then().statusCode(204);
+
+        DirectoryObject stored = store.get(TENANT, DirectoryEntitySet.USERS, user).orElseThrow();
+        assertTrue(stored.props().path("passwordProfile").path("forceChangePasswordNextSignIn").asBoolean());
+        assertFalse(stored.props().path("passwordProfile")
+                .path("forceChangePasswordNextSignInWithMfa").asBoolean());
+        assertTrue(passwordMatches(stored, password));
+    }
+
+    @Test
     void patchInvalidPropertyIsRejected() {
         Map<String, Object> nullDisplayName = new LinkedHashMap<>();
         nullDisplayName.put("displayName", null);
