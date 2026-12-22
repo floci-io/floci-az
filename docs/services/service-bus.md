@@ -169,11 +169,16 @@ semantics:
   everything). The usual SDK flow (add your real rule, then delete `$Default`) works as on Azure,
   as does passing a `DefaultRuleDescription` in the subscription create body
   (`CreateSubscriptionAsync(subscriptionOptions, ruleOptions)`).
-- **`CorrelationFilter`**: exact-match (case-sensitive) AND-combination over `CorrelationId`,
+- **`CorrelationFilter`**: exact-match (case-sensitive values) AND-combination over `CorrelationId`,
   `Label`/`Subject`, `SessionId`, and application properties.
 - **`SqlFilter`**: SQL92 expressions over application properties and `sys.CorrelationId`,
   `sys.Label`, `sys.Subject`, `sys.SessionId` (including `LIKE`, `IN`, `BETWEEN`, `IS NULL`,
   `EXISTS(prop)`, arithmetic and boolean operators).
+- Application property names match in any case, as on Azure. A message sent with names that
+  differ only by case keeps one property, with the first name and the last value. This happens
+  before filters run, so filters see the value that receivers get. A
+  `DeadLetterReason` or `DeadLetterErrorDescription` set on dead-lettering replaces a property the
+  sender named in another case.
 - **`TrueFilter`** / **`FalseFilter`**: accept-all / accept-none.
 - Rules can be managed through the management plane (Atom or ARM), declared in the topology file,
   or managed over AMQP with the SDKs' rule manager (`ServiceBusRuleManager` in .NET,
@@ -199,7 +204,7 @@ dead-lettering).
 - **Rule actions** (`SqlRuleAction`) are stored and echoed back by the management API but are
   **not applied** to delivered messages, and rules with actions do not produce extra message
   copies.
-- Property names in filters are case-sensitive and must be valid selector identifiers
+- Property names in filters must be valid selector identifiers
   (letters, digits, `_`, `$`). Correlation-filter values typed `int`/`long`/`double`/`boolean`
   etc. compare with their declared type; other non-string types compare as strings. Over AMQP, a
   correlation property must be a string, a number or a boolean; any other type is rejected.

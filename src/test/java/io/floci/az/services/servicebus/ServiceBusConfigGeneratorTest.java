@@ -56,6 +56,8 @@ class ServiceBusConfigGeneratorTest {
         assertTrue(brokerXml.contains(
                 "class-name=\"io.floci.az.artemis.ServiceBusManagementPlugin\""));
         assertTrue(brokerXml.contains(
+                "class-name=\"io.floci.az.artemis.ServiceBusPropertyNamePlugin\""));
+        assertTrue(brokerXml.contains(
                 "class-name=\"org.apache.activemq.artemis.protocol.amqp.proton.ServiceBusDeferralSupport\""));
         assertTrue(brokerXml.contains("<enable-ingress-timestamp>true</enable-ingress-timestamp>"));
     }
@@ -163,7 +165,8 @@ class ServiceBusConfigGeneratorTest {
                         "io/floci/az/artemis/ServiceBusExpiryPluginMBean.class",
                         "io/floci/az/artemis/ServiceBusDeadLetterPlugin.class",
                         "io/floci/az/artemis/ServiceBusDeadLetterReason.class",
-                        "io/floci/az/artemis/ServiceBusManagementPlugin.class");
+                        "io/floci/az/artemis/ServiceBusManagementPlugin.class",
+                        "io/floci/az/artemis/ServiceBusPropertyNamePlugin.class");
                 Set<String> packagedClasses = new HashSet<>();
                 for (var entry = jar.getNextJarEntry(); entry != null; entry = jar.getNextJarEntry()) {
                     if (expectedClasses.contains(entry.getName())) {

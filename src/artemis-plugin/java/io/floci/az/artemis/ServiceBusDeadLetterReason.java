@@ -1,6 +1,9 @@
 package io.floci.az.artemis;
 
 import org.apache.activemq.artemis.api.core.Message;
+import org.apache.activemq.artemis.api.core.SimpleString;
+
+import java.util.List;
 
 /**
  * The reason and description Azure Service Bus gives a message that the broker, not a client,
@@ -32,16 +35,31 @@ final class ServiceBusDeadLetterReason {
      */
     static void stamp(Message deadLetter, String reason, String description) {
         try {
-            if (deadLetter.getObjectProperty(REASON_PROPERTY) != null) {
-                return;
+            boolean changed = restoreName(deadLetter, REASON_PROPERTY);
+            changed |= restoreName(deadLetter, DESCRIPTION_PROPERTY);
+            if (deadLetter.getObjectProperty(REASON_PROPERTY) == null) {
+                deadLetter.putStringProperty(REASON_PROPERTY, reason);
+                deadLetter.putStringProperty(DESCRIPTION_PROPERTY, description);
+                changed = true;
             }
-            deadLetter.putStringProperty(REASON_PROPERTY, reason);
-            deadLetter.putStringProperty(DESCRIPTION_PROPERTY, description);
-            deadLetter.reencode();
+            if (changed) {
+                deadLetter.reencode();
+            }
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING,
                     "Could not set the dead-letter reason " + reason + " on message "
                             + deadLetter.getMessageID(), e);
         }
+    }
+
+    private static boolean restoreName(Message message, String name) {
+        for (SimpleString existing : List.copyOf(message.getPropertyNames())) {
+            String sent = existing.toString();
+            if (!sent.equals(name) && sent.equalsIgnoreCase(name)) {
+                message.putObjectProperty(name, message.removeProperty(existing));
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -10,7 +10,9 @@ import org.apache.qpid.proton.amqp.messaging.Rejected;
 import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Applies Azure settlement properties to the message before Artemis reroutes or redelivers it:
@@ -18,6 +20,8 @@ import java.util.Map;
  * modified outcome's message annotations.
  */
 public final class ServiceBusDeadLetterSupport {
+
+   private static final Set<String> SYSTEM_PROPERTIES = Set.of("DeadLetterReason", "DeadLetterErrorDescription");
 
    private ServiceBusDeadLetterSupport() {
    }
@@ -46,7 +50,8 @@ public final class ServiceBusDeadLetterSupport {
       for (Object rawEntry : properties.entrySet()) {
          Map.Entry<?, ?> entry = (Map.Entry<?, ?>) rawEntry;
          Object value = entry.getValue();
-         message.putObjectProperty(entry.getKey().toString(), convert ? compatiblePropertyValue(value) : value);
+         message.putObjectProperty(targetName(message, entry.getKey().toString()),
+            convert ? compatiblePropertyValue(value) : value);
       }
       // Reencoding resets AMQPStandardMessage's cached estimate. QueueImpl.refDown
       // later releases the new estimate, so keep its existing paging owner in balance.
@@ -55,6 +60,19 @@ public final class ServiceBusDeadLetterSupport {
       if (message.getRefCount() > 0 && message.getOwner() instanceof PagingStore owner) {
          owner.addSize(message.getMemoryEstimate() - previousEstimate, false);
       }
+   }
+
+   private static String targetName(Message message, String name) {
+      boolean systemName = SYSTEM_PROPERTIES.contains(name);
+      for (SimpleString existing : List.copyOf(message.getPropertyNames())) {
+         if (existing.toString().equalsIgnoreCase(name)) {
+            if (!systemName) {
+               return existing.toString();
+            }
+            message.removeProperty(existing);
+         }
+      }
+      return name;
    }
 
    private static Object compatiblePropertyValue(Object value) {

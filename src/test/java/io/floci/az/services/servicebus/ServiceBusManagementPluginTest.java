@@ -20,6 +20,7 @@ import org.apache.qpid.proton.Proton;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.Symbol;
 import org.apache.qpid.proton.amqp.messaging.AmqpValue;
+import org.apache.qpid.proton.amqp.messaging.ApplicationProperties;
 import org.apache.qpid.proton.amqp.messaging.MessageAnnotations;
 import org.apache.qpid.proton.amqp.messaging.Properties;
 import org.apache.qpid.proton.codec.ReadableBuffer;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -143,6 +145,24 @@ class ServiceBusManagementPluginTest {
         // An AMQP array of long, as the SDKs read it.
         assertArrayEquals(new long[]{41L, 42L},
                 (long[]) ((Map<?, ?>) ((AmqpValue) response.getBody()).getValue()).get("sequence-numbers"));
+    }
+
+    @Test
+    void scheduleKeepsOneOfTheNamesThatDifferOnlyByCase() throws Exception {
+        ActiveMQServer server = mock(ActiveMQServer.class, RETURNS_DEEP_STUBS);
+        org.apache.qpid.proton.message.Message sent = Proton.message();
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("Test", "v1");
+        properties.put("tesT", "v2");
+        sent.setApplicationProperties(new ApplicationProperties(properties));
+        sent.setBody(new AmqpValue("payload"));
+        byte[] buffer = new byte[1024];
+        Binary encoded = new Binary(buffer, 0, sent.encode(buffer, 0, buffer.length));
+
+        List<Message> routed = route(server, request("com.microsoft:schedule-message",
+                Map.of("messages", List.of(Map.of("message-id", "a", "message", encoded)))));
+
+        assertEquals(Map.of("Test", "v2"), ((AMQPMessage) routed.get(0)).getApplicationProperties().getValue());
     }
 
     @Test

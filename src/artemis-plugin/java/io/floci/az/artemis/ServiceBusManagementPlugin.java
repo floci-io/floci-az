@@ -242,6 +242,7 @@ public final class ServiceBusManagementPlugin implements ActiveMQServerPlugin {
                 message.setIngressTimestamp();
                 message.reencode();
             }
+            ServiceBusPropertyNamePlugin.collapse(message);
             activeServer.getPostOffice().route(message, false);
             sequenceNumbers[i] = sequenceNumber;
         }
