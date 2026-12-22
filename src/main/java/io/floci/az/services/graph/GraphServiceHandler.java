@@ -43,9 +43,11 @@ import java.util.function.Predicate;
  * <ul>
  *   <li>{@code GET v1.0/servicePrincipals} — service principal discovery, used by the azurerm
  *       provider during initialization</li>
- *   <li>{@code GET} / {@code POST v1.0/groups}, {@code DELETE v1.0/groups/{id}}: list, create and delete
- *       groups ({@link GraphGroups})</li>
- *   <li>{@code GET v1.0/users}, {@code DELETE v1.0/users/{id}}: list and delete users ({@link GraphUsers})</li>
+ *   <li>{@code GET} / {@code POST v1.0/groups}, {@code GET} / {@code PATCH} / {@code DELETE v1.0/groups/{id}}:
+ *       list, create, read, update and delete groups ({@link GraphGroups})</li>
+ *   <li>{@code GET} / {@code POST v1.0/users}, {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id}}:
+ *       list, create, read, update and delete users
+ *       ({@link GraphUsers})</li>
  *   <li>{@code POST v1.0/users/{id}/getMemberGroups} — transitive group membership (direct only;
  *       no nested-group support yet)</li>
  *   <li>{@code POST v1.0/groups/{id}/members/$ref} — add a member</li>
@@ -108,19 +110,27 @@ public class GraphServiceHandler implements AzureServiceHandler {
             };
         }
         if (segments.length == 2 && "groups".equals(segments[0])) {
-            return "DELETE".equals(request.method())
-                    ? groups().delete(segments[1])
-                    : methodNotAllowed();
+            return switch (request.method()) {
+                case "GET" -> groups().get(segments[1]);
+                case "PATCH" -> groups().patch(segments[1], request);
+                case "DELETE" -> groups().delete(segments[1]);
+                default -> methodNotAllowed();
+            };
         }
         if (segments.length == 1 && "users".equals(segments[0])) {
-            return "GET".equals(request.method())
-                    ? users().list(request)
-                    : methodNotAllowed();
+            return switch (request.method()) {
+                case "GET" -> users().list(request);
+                case "POST" -> users().create(request);
+                default -> methodNotAllowed();
+            };
         }
         if (segments.length == 2 && "users".equals(segments[0])) {
-            return "DELETE".equals(request.method())
-                    ? users().delete(segments[1])
-                    : methodNotAllowed();
+            return switch (request.method()) {
+                case "GET" -> users().get(segments[1]);
+                case "PATCH" -> users().patch(segments[1], request);
+                case "DELETE" -> users().delete(segments[1]);
+                default -> methodNotAllowed();
+            };
         }
         if (segments.length == 1 && "servicePrincipals".equals(segments[0])) {
             return "GET".equals(request.method())

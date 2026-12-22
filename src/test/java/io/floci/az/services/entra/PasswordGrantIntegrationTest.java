@@ -103,6 +103,31 @@ class PasswordGrantIntegrationTest {
                 .body("error", is("invalid_grant")).body("error_codes", contains(50126));
     }
 
+    @Test
+    void graphCreatedUserCanSignIn() {
+        String principal = UUID.randomUUID() + "@local.invalid";
+        String password = UUID.randomUUID().toString();
+        String id = given().contentType("application/json")
+                .body(Map.of("accountEnabled", true, "displayName", "Graph user", "mailNickname", "graphuser",
+                        "userPrincipalName", principal, "passwordProfile", Map.of("password", password)))
+                .when().post("/v1.0/users").then().statusCode(201).extract().path("id");
+        try {
+            client().formParam("grant_type", "password").formParam("username", principal)
+                    .formParam("password", password).formParam("scope", SCOPE)
+                    .post(TOKEN).then().statusCode(200);
+        } finally {
+            directory.delete(TENANT, DirectoryEntitySet.USERS, id);
+        }
+    }
+
+    @Test
+    void userCanSignInAfterGraphPasswordUpdate() {
+        String password = UUID.randomUUID().toString();
+        given().contentType("application/json").body(Map.of("passwordProfile", Map.of("password", password)))
+                .when().patch("/v1.0/users/{id}", user.id()).then().statusCode(204);
+        passwordRequest(password, SCOPE).post(TOKEN).then().statusCode(200);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"username", "password", "client_id"})
     void missingOrBlankRequiredFieldsCannotUseDevelopmentDefaults(String field) {

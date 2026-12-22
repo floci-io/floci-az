@@ -3,7 +3,7 @@
 A narrow slice of Microsoft Graph at `/v1.0/...`, added alongside
 [Entra ID phase 2](entra.md) ([#120](https://github.com/floci-io/floci-az/issues/120)): service
 principal discovery (used by the azurerm provider), creating and deleting groups, managing their
-membership, and looking users up and deleting them; not a general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
+membership, and creating, looking up, updating and deleting users; not a general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
 [Microsoft Entra ID](entra.md): a token's `oid` claim and a Graph lookup resolve to the same
 directory identity, and the [dev seed](entra.md#default-tenant--dev-credentials) (dev user + dev
 group) is available here too.
@@ -15,8 +15,13 @@ group) is available here too.
 | `GET /v1.0/servicePrincipals?$filter=appId eq '{id}'` | Service principal discovery (azurerm provider bootstrap) |
 | `GET /v1.0/groups?$filter=id in ('id1','id2')&$expand=members` | List groups, optionally filtered and expanded |
 | `POST /v1.0/groups` | Create a group: `201` with Graph's default group properties |
+| `GET /v1.0/groups/{id}` | Read a group by object id |
+| `PATCH /v1.0/groups/{id}` | Update a group |
 | `DELETE /v1.0/groups/{id}` | Delete a group |
 | `GET /v1.0/users?$filter=mail eq '{address}'` | List users, optionally filtered |
+| `POST /v1.0/users` | Create an ordinary user: `201` with Graph's default user properties |
+| `GET /v1.0/users/{id}` | Read a user by object id or userPrincipalName |
+| `PATCH /v1.0/users/{id}` | Update a user by object id or userPrincipalName |
 | `DELETE /v1.0/users/{id}` | Delete a user, by object id or userPrincipalName |
 | `POST /v1.0/users/{id}/getMemberGroups` | Group object ids a user directly belongs to |
 | `POST /v1.0/groups/{id}/members/$ref` | Add a member to a group |
@@ -53,7 +58,7 @@ compound filters, other filter operators, nested expansion, ordering and paginat
 implemented. Unsupported filter expressions or expansions return `400 Request_BadRequest`.
 The list holds the seeded groups and the groups created with `POST /v1.0/groups`.
 
-### Create and delete groups
+### Create, read, update and delete groups
 
 `POST /v1.0/groups` creates a group from the [group resource](https://learn.microsoft.com/en-us/graph/api/group-post-groups)
 sent. `displayName`, `mailEnabled`, `mailNickname` and `securityEnabled` are required:
@@ -90,12 +95,26 @@ accepts on create); read-only ones such as `id`, `mail` or `securityIdentifier` 
   which a local token does not tell apart; bind the owners you want.
 - `mail` stays `null`: Microsoft 365 groups get no mailbox address here.
 
+`GET /v1.0/groups/{id}` returns the group's stored properties and Graph's default group properties,
+or `404 Request_ResourceNotFound` if the group is not in the default tenant. A seeded group whose id
+cannot be parsed as a UUID has a `null` security identifier. Short-form UUID ids are not supported.
+The `$select` query option is not implemented and is currently ignored.
+
+`PATCH /v1.0/groups/{id}` updates `description`, `displayName`, `mailNickname`,
+`preferredDataLocation`, `securityEnabled` and `visibility`. Unspecified properties and existing
+memberships are preserved; nullable properties can be cleared with `null`. A successful update returns
+`204 No Content`; a missing group returns `404 Request_ResourceNotFound`, and invalid or unsupported
+properties return `400 Request_BadRequest`. Other update properties, membership bindings and extensions
+are not implemented. Validation matches group creation: optional property types and visibility restrictions
+are not enforced, and mail nicknames may contain periods, unlike Graph's documented update rules. Graph's
+permissions and replication delays are not modeled.
+
 `DELETE /v1.0/groups/{id}` answers `204 No Content`, and `404 Request_ResourceNotFound` for a group
 that is not there. The group is removed at once, together with its own member and owner links and its
 membership in other groups. Graph keeps a deleted group in `deletedItems` for 30 days; this emulator
 serves no `deletedItems`, so a deleted group cannot be restored.
 
-### List and delete users
+### List, create, read, update and delete users
 
 `GET /v1.0/users` lists the default tenant's users with Graph's default properties: `businessPhones`,
 `displayName`, `givenName`, `jobTitle`, `mail`, `mobilePhone`, `officeLocation`, `preferredLanguage`,
@@ -107,11 +126,29 @@ serves no `deletedItems`, so a deleted group cannot be restored.
 curl -sG http://localhost:4577/v1.0/users --data-urlencode "\$filter=mail eq 'dev-user@floci-az.local'"
 ```
 
+`GET /v1.0/users/{id}` returns the same default user properties for an object id or userPrincipalName,
+or `404 Request_ResourceNotFound` if the user is not in the default tenant. The `$select` query option
+is not implemented and is currently ignored, so non-default properties cannot be selected.
+
+`POST /v1.0/users` creates an ordinary user. It requires `accountEnabled`, `displayName`, `mailNickname`,
+`userPrincipalName` and `passwordProfile`. The optional properties listed for PATCH below are also accepted;
+known read-only fields are ignored. A successful request returns `201 Created` with Graph's default user
+properties; invalid or unsupported properties and duplicate principal names return `400 Request_BadRequest`.
+Social, local-account and federated identities are not modeled.
+
+`PATCH /v1.0/users/{id}` updates `accountEnabled`, `businessPhones`, `displayName`, `givenName`,
+`jobTitle`, `mail`, `mailNickname`, `mobilePhone`, `officeLocation`, `passwordProfile`, `preferredLanguage`,
+`surname` and `userPrincipalName`. Supplied values replace existing values, including entire objects;
+omitted top-level properties, memberships and ownerships are preserved. The response is `204 No Content`
+on success, `400 Request_BadRequest` for an invalid request or unsupported property, and
+`404 Request_ResourceNotFound` for an unknown user. Principal names must be unique within the tenant,
+ignoring case. UPN format and domain validation, password policies, permissions, `proxyAddresses` updates,
+extensions and other user properties are not implemented.
+
 `DELETE /v1.0/users/{id}` takes the object id or the userPrincipalName and answers `204 No Content`,
 or `404 Request_ResourceNotFound` for a user that is not there. The user is removed at once, with its
 group memberships and its ownership of groups and applications. As with groups, Graph's 30 days in
-`deletedItems` are not modeled. Users themselves come from the [directory seed](entra.md): there is no
-`POST /v1.0/users`.
+`deletedItems` are not modeled. Users can also come from the [directory seed](entra.md).
 
 ### `getMemberGroups`
 
@@ -196,8 +233,8 @@ removes it the same way.
 
 ## Out of scope
 
-Full Graph CRUD beyond the slice above (service principals beyond discovery, creating and updating
-users, reading and updating one group and listing its owners, `deletedItems`, the `beta` endpoint
+Full Graph CRUD beyond the slice above (service principals beyond discovery, other user and group updates
+and listing group owners, `deletedItems`, the `beta` endpoint
 the azuread Terraform provider uses, directory roles, conditional access, application `keyCredentials`, API permissions and
 `requiredResourceAccess`, federated identity credentials) remains open
 ([#23](https://github.com/floci-io/floci-az/issues/23)).

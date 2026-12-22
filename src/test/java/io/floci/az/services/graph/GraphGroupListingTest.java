@@ -60,6 +60,17 @@ class GraphGroupListingTest {
     }
 
     @Test
+    void groupLookupReturnsGraphNotFoundForMissinGroup() {
+        String id = UUID.randomUUID().toString();
+        given().when().get("/v1.0/groups/{id}", id).then().statusCode(404)
+                .contentType(containsString("application/json"))
+                .body("error.code", is("Request_ResourceNotFound"))
+                .body("error.message", is("Resource '" + id
+                        + "' does not exist or one of its queried reference-property objects are not present."))
+                .body("error.innerError.'request-id'", notNullValue());
+    }
+
+    @Test
     void inFilterExpandsMembersAndKeepsEmptyGroups() {
         given().queryParam("$filter", "id in ('" + group + "', '" + emptyGroup + "')")
                 .queryParam("$expand", "members")

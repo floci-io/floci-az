@@ -21,7 +21,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * {@code POST v1.0/groups} and {@code DELETE v1.0/groups/{id}}.
+ * {@code POST v1.0/groups} and {@code GET} / {@code PATCH} / {@code DELETE v1.0/groups/{id}}.
  *
  * <p>A created group answers {@code 201} with Graph's default group properties. {@code members@odata.bind}
  * and {@code owners@odata.bind} link the objects they reference, at most 20 between them, as Graph allows on
@@ -46,6 +46,8 @@ final class GraphGroups {
             "isAssignableToRole", "mailEnabled", "mailNickname", "membershipRule", "membershipRuleProcessingState",
             "preferredDataLocation", "preferredLanguage", "resourceBehaviorOptions", "resourceProvisioningOptions",
             "securityEnabled", "theme", "visibility");
+    private static final Set<String> UPDATABLE = Set.of("description", "displayName", "mailNickname",
+            "preferredDataLocation", "securityEnabled", "visibility");
 
     private final GraphDirectoryStore store;
     private final ObjectMapper mapper;
@@ -67,7 +69,7 @@ final class GraphGroups {
         if (body == null) {
             return responses.badRequest("The request body is not valid JSON.");
         }
-        Optional<String> invalid = invalidRequiredProperty(body);
+        Optional<String> invalid = invalidRequiredCreateProperty(body);
         if (invalid.isPresent()) {
             return responses.badRequest(invalid.get());
         }
@@ -99,6 +101,40 @@ final class GraphGroups {
         return responses.json(201, group(created));
     }
 
+    Response get(String id) {
+        return store.get(tenantId, DirectoryEntitySet.GROUPS, id)
+                .map(group -> responses.json(200, group(group)))
+                .orElseGet(() -> responses.notFound(id));
+    }
+
+    Response patch(String id, AzureRequest request) {
+        Map<String, Object> body = responses.readObject(request);
+        synchronized (store) {
+            Optional<DirectoryObject> current = store.get(tenantId, DirectoryEntitySet.GROUPS, id);
+            if (current.isEmpty()) {
+                return responses.notFound(id);
+            }
+            if (body == null) {
+                return responses.badRequest("The request body is not valid JSON.");
+            }
+            Optional<String> invalid = invalidRequiredUpdateProperty(body);
+            if (invalid.isPresent()) {
+                return responses.badRequest(invalid.get());
+            }
+            ObjectNode props = current.get().props().deepCopy();
+            for (Map.Entry<String, Object> entry : body.entrySet()) {
+                if (entry.getValue() == null) {
+                    props.remove(entry.getKey());
+                } else {
+                    props.set(entry.getKey(), mapper.valueToTree(entry.getValue()));
+                }
+            }
+            store.put(new DirectoryObject(current.get().id(), current.get().tenantId(), current.get().entitySet(),
+                    props, current.get().created()));
+        }
+        return responses.noContent();
+    }
+
     Response delete(String id) {
         synchronized (store) {
             if (store.get(tenantId, DirectoryEntitySet.GROUPS, id).isEmpty()) {
@@ -114,24 +150,43 @@ final class GraphGroups {
 
     // ── Validation ───────────────────────────────────────────────────────────────
 
-    private static Optional<String> invalidRequiredProperty(Map<String, Object> body) {
-        Optional<String> displayName = requiredString(body, "displayName", MAX_DISPLAY_NAME);
-        if (displayName.isPresent()) {
-            return displayName;
+    private static Optional<String> invalidRequiredUpdateProperty(Map<String, Object> body) {
+        for (String property : body.keySet()) {
+            if (!UPDATABLE.contains(property)) {
+                return Optional.of("Property '" + property + "' cannot be updated.");
+            }
         }
-        Optional<String> mailNickname = requiredString(body, "mailNickname", MAX_MAIL_NICKNAME);
-        if (mailNickname.isPresent()) {
-            return mailNickname;
+        return invalidRequiredProperties(body, false);
+    }
+
+    private static Optional<String> invalidRequiredCreateProperty(Map<String, Object> body) {
+        return invalidRequiredProperties(body, true);
+    }
+
+    private static Optional<String> invalidRequiredProperties(Map<String, Object> body, boolean requireAll) {
+        if (requireAll || body.containsKey("displayName")) {
+            Optional<String> displayName = requiredString(body, "displayName", MAX_DISPLAY_NAME);
+            if (displayName.isPresent()) {
+                return displayName;
+            }
         }
-        if (!MAIL_NICKNAME.matcher((String) body.get("mailNickname")).matches()) {
-            return Optional.of(invalidValue("mailNickname"));
+        if (requireAll || body.containsKey("mailNickname")) {
+            Optional<String> mailNickname = requiredString(body, "mailNickname", MAX_MAIL_NICKNAME);
+            if (mailNickname.isPresent()) {
+                return mailNickname;
+            }
+            if (!MAIL_NICKNAME.matcher((String) body.get("mailNickname")).matches()) {
+                return Optional.of(invalidValue("mailNickname"));
+            }
         }
         for (String flag : List.of("mailEnabled", "securityEnabled")) {
-            if (!body.containsKey(flag) || body.get(flag) == null) {
-                return Optional.of(requiredValue(flag));
-            }
-            if (!(body.get(flag) instanceof Boolean)) {
-                return Optional.of(invalidValue(flag));
+            if (requireAll || body.containsKey(flag)) {
+                if (body.get(flag) == null) {
+                    return Optional.of(requiredValue(flag));
+                }
+                if (!(body.get(flag) instanceof Boolean)) {
+                    return Optional.of(invalidValue(flag));
+                }
             }
         }
         return Optional.empty();
@@ -274,9 +329,14 @@ final class GraphGroups {
 
     /**
      * The {@code S-1-12-1-...} SID Entra derives from an object id: the GUID's 16 bytes, in their Windows
-     * order, read as four little-endian unsigned 32-bit integers.
+     * order, read as four little-endian unsigned 32-bit integers. Returns null when the id cannot be parsed as a UUID.
      */
     static String securityIdentifier(String objectId) {
+        try {
+            UUID.fromString(objectId);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            return null;
+        }
         String hex = objectId.replace("-", "");
         return "S-1-12-1-" + Long.parseLong(hex.substring(0, 8), 16)
                 + "-" + Long.parseLong(hex.substring(12, 16) + hex.substring(8, 12), 16)
