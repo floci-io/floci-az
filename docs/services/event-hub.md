@@ -129,6 +129,7 @@ services:
 | `FLOCI_AZ_SERVICES_EVENT_HUB_KAFKA_ENABLED` | `false` | Enable Kafka-compatible endpoint |
 | `FLOCI_AZ_SERVICES_EVENT_HUB_KAFKA_PORT` | `9093` | Host port for Kafka (Redpanda). Redpanda advertises it on `localhost`, or on the Docker daemon's host with `FLOCI_AZ_DOCKER_ENDPOINT_MODE=published` |
 | `FLOCI_AZ_SERVICES_EVENT_HUB_ARTEMIS_IMAGE` | `apache/artemis:2.57.0` | Artemis image; must match the Artemis version floci-az was built against, because the patched AMQP jars it copies in are version-specific |
+| `FLOCI_AZ_SERVICES_EVENT_HUB_ARTEMIS_HEAP` | unset | Broker JVM heap, initial and maximum, such as `384m`; unset keeps the image's `-Xms512M -Xmx2G`. A set value also passes the other default JVM arguments of Artemis 2.57.0, replacing those of the image |
 | `FLOCI_AZ_SERVICES_EVENT_HUB_REDPANDA_IMAGE` | `redpandadata/redpanda:v26.3.1` | Redpanda image |
 
 ### application.yml

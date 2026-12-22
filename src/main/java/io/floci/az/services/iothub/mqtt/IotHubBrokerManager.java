@@ -2,6 +2,7 @@ package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ServiceHealth;
+import io.floci.az.core.docker.ArtemisJavaArgs;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
@@ -253,7 +254,7 @@ public class IotHubBrokerManager implements ServiceHealth {
             if (!lifecycleManager.removeIfExistsAndConfirm(containerName)) {
                 throw new IllegalStateException("Could not remove stale container " + containerName);
             }
-            ContainerSpec spec = containerBuilder.newContainer(config.services().iothub().mqtt().artemisImage())
+            ContainerBuilder.Builder broker = containerBuilder.newContainer(config.services().iothub().mqtt().artemisImage())
                     .withName(containerName)
                     .withEnv("ANONYMOUS_LOGIN", "true")
                     // broker.xml is replaced, so disk tuning only delays readiness.
@@ -264,8 +265,10 @@ public class IotHubBrokerManager implements ServiceHealth {
                     .withLoopbackDynamicPort(IotHubBrokerConfigGenerator.MQTT_PORT)
                     .withLoopbackDynamicPort(IotHubBrokerConfigGenerator.AMQP_PORT)
                     .withDockerNetwork(config.docker().network())
-                    .withLogRotation()
-                    .build();
+                    .withLogRotation();
+            config.services().iothub().mqtt().artemisHeap()
+                    .ifPresent(heap -> broker.withEnv("JAVA_ARGS", ArtemisJavaArgs.withHeap(heap)));
+            ContainerSpec spec = broker.build();
             containerId = lifecycleManager.create(spec);
             // One upload, not one per file: the instance directory is the image's volume, and Podman hides a file
             // under it from the second upload on (see ContainerLifecycleManager.copyFilesToContainer).

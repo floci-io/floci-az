@@ -423,6 +423,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
+
         /**
          * How many bytes of telemetry a hub's broker holds before floci-az has taken them. A device that publishes
          * at QoS 1 into a full backlog is disconnected without a PUBACK, and so publishes again.
@@ -979,6 +982,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
+
         @WithDefault("10")
         int maxDeliveryCount();
 
@@ -1019,6 +1025,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
+
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
 
         @WithDefault("redpandadata/redpanda:v26.3.1")
         String redpandaImage();
