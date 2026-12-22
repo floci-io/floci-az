@@ -12,7 +12,6 @@ import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Applies Azure settlement properties to the message before Artemis reroutes or redelivers it:
@@ -21,7 +20,7 @@ import java.util.Set;
  */
 public final class ServiceBusDeadLetterSupport {
 
-   private static final Set<String> SYSTEM_PROPERTIES = Set.of("DeadLetterReason", "DeadLetterErrorDescription");
+   private static final List<String> SYSTEM_PROPERTIES = List.of("DeadLetterReason", "DeadLetterErrorDescription");
 
    private ServiceBusDeadLetterSupport() {
    }
@@ -63,16 +62,16 @@ public final class ServiceBusDeadLetterSupport {
    }
 
    private static String targetName(Message message, String name) {
-      boolean systemName = SYSTEM_PROPERTIES.contains(name);
+      String systemName = SYSTEM_PROPERTIES.stream().filter(name::equalsIgnoreCase).findFirst().orElse(null);
       for (SimpleString existing : List.copyOf(message.getPropertyNames())) {
          if (existing.toString().equalsIgnoreCase(name)) {
-            if (!systemName) {
+            if (systemName == null) {
                return existing.toString();
             }
             message.removeProperty(existing);
          }
       }
-      return name;
+      return systemName == null ? name : systemName;
    }
 
    private static Object compatiblePropertyValue(Object value) {

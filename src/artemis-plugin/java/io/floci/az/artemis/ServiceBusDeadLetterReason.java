@@ -35,31 +35,22 @@ final class ServiceBusDeadLetterReason {
      */
     static void stamp(Message deadLetter, String reason, String description) {
         try {
-            boolean changed = restoreName(deadLetter, REASON_PROPERTY);
-            changed |= restoreName(deadLetter, DESCRIPTION_PROPERTY);
-            if (deadLetter.getObjectProperty(REASON_PROPERTY) == null) {
-                deadLetter.putStringProperty(REASON_PROPERTY, reason);
-                deadLetter.putStringProperty(DESCRIPTION_PROPERTY, description);
-                changed = true;
+            if (deadLetter.getObjectProperty(REASON_PROPERTY) != null) {
+                return;
             }
-            if (changed) {
-                deadLetter.reencode();
+            for (SimpleString name : List.copyOf(deadLetter.getPropertyNames())) {
+                if (REASON_PROPERTY.equalsIgnoreCase(name.toString())
+                        || DESCRIPTION_PROPERTY.equalsIgnoreCase(name.toString())) {
+                    deadLetter.removeProperty(name);
+                }
             }
+            deadLetter.putStringProperty(REASON_PROPERTY, reason);
+            deadLetter.putStringProperty(DESCRIPTION_PROPERTY, description);
+            deadLetter.reencode();
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING,
                     "Could not set the dead-letter reason " + reason + " on message "
                             + deadLetter.getMessageID(), e);
         }
-    }
-
-    private static boolean restoreName(Message message, String name) {
-        for (SimpleString existing : List.copyOf(message.getPropertyNames())) {
-            String sent = existing.toString();
-            if (!sent.equals(name) && sent.equalsIgnoreCase(name)) {
-                message.putObjectProperty(name, message.removeProperty(existing));
-                return true;
-            }
-        }
-        return false;
     }
 }

@@ -13,6 +13,7 @@ import org.apache.qpid.proton.amqp.messaging.Rejected;
 import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URLClassLoader;
@@ -125,8 +126,9 @@ class ServiceBusDeadLetterSupportTest {
         assertEquals("preserved", redelivered.getObjectProperty("custom"));
     }
 
-    @Test
-    void deadLetterDeliversItsReasonUnderTheSystemName() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"DeadLetterReason", "deadLetterReason", "deadletterreason"})
+    void deadLetterDeliversItsReasonUnderTheSystemName(String suppliedName) throws Exception {
         org.apache.qpid.proton.message.Message encoded = Proton.message();
         encoded.setBody(new AmqpValue("payload"));
         encoded.setApplicationProperties(new ApplicationProperties(Map.of("deadletterreason", "sent")));
@@ -134,7 +136,7 @@ class ServiceBusDeadLetterSupportTest {
         int length = encoded.encode(bytes, 0, bytes.length);
         Message message = new AMQPStandardMessage(0, Arrays.copyOf(bytes, length), null);
         ErrorCondition error = new ErrorCondition(Symbol.valueOf("com.microsoft:dead-letter"), null);
-        error.setInfo(Map.of(Symbol.valueOf("DeadLetterReason"), "poison"));
+        error.setInfo(Map.of(Symbol.valueOf(suppliedName), "poison"));
         Rejected rejected = new Rejected();
         rejected.setError(error);
 
