@@ -620,6 +620,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             String body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
             // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
             rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
+        } catch (BlobCorsRules.InvalidValueException e) {
+            LOGGER.debugv("Rejecting CORS rule for {0}: {1}", request.accountName(), e.getMessage());
+            return new AzureErrorResponse("InvalidXmlNodeValue",
+                    "The value for one of the XML nodes is not in the correct format.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         } catch (IOException | XMLStreamException e) {
             LOGGER.debugv("Rejecting service properties body for {0}: {1}", request.accountName(), e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());

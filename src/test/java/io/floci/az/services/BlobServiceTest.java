@@ -175,6 +175,35 @@ public class BlobServiceTest {
     }
 
     @Test
+    void aCorsRuleInAnUnrelatedElementIsRejectedAndKeepsRules() {
+        setCors(ONE_RULE);
+        assertSetRejectedAndRulesKept("<Cors/><Other>" + ONE_RULE + "</Other>", "InvalidXmlDocument");
+    }
+
+    @Test
+    void aRepeatedCorsFieldIsRejectedAndKeepsRules() {
+        setCors(ONE_RULE);
+        assertSetRejectedAndRulesKept(ONE_RULE.replace("<AllowedMethods>",
+            "<AllowedOrigins>http://other.test</AllowedOrigins><AllowedMethods>"), "InvalidXmlDocument");
+    }
+
+    /** Azure answers a bad rule with a 400 and leaves the stored rules as they were. */
+    private void assertSetRejectedAndRulesKept(String groups, String errorCode) {
+        given()
+            .contentType("application/xml")
+            .body("<StorageServiceProperties>" + groups + "</StorageServiceProperties>")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", errorCode);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+    }
+
+    @Test
     void malformedSetKeepsRules() {
         setCors(ONE_RULE);
         given()
@@ -216,20 +245,7 @@ public class BlobServiceTest {
     @Test
     void aSetWithABadMaxAgeIsRejectedAndKeepsRules() {
         setCors(ONE_RULE);
-        given()
-            .contentType("application/xml")
-            .body("<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>*</AllowedOrigins>"
-                + "<AllowedMethods>GET</AllowedMethods><MaxAgeInSeconds>abc</MaxAgeInSeconds></CorsRule></Cors>"
-                + "</StorageServiceProperties>")
-            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
-            .then()
-            .statusCode(400)
-            .header("x-ms-error-code", "InvalidXmlDocument");
-        given()
-            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
-            .then()
-            .statusCode(200)
-            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+        assertSetRejectedAndRulesKept(ONE_RULE.replace(">500<", ">abc<"), "InvalidXmlNodeValue");
     }
 
     @Test
