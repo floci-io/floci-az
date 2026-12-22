@@ -200,6 +200,7 @@ floci-az:
     managed-identity:
       enabled: true
       system-assigned-scope: subscriptions/${floci-az.services.arm.default-subscription-id}
+      imds-vm-scoping: false
       app-service-enabled: true
       app-service-path: msi/token
       app-service-header-secret: floci-az-msi-secret
@@ -209,6 +210,7 @@ floci-az:
 |---|---|---|---|
 | `enabled` | `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_ENABLED` | `true` | Enables the ARM provider and both token endpoints |
 | `system-assigned-scope` | `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_SYSTEM_ASSIGNED_SCOPE` | `subscriptions/` + the [ARM](arm.md) `default-subscription-id` | ARM scope that seeds the system-assigned IMDS identity's `principalId`/`clientId`. Set it to your resource's scope (e.g. `subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/virtualMachines/{vm}`) so IMDS tokens match `GET {scope}/.../identities/default` reads |
+| `imds-vm-scoping` | `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_IMDS_VM_SCOPING` | `false` | Restricts IMDS token selection to an identity attached to the uniquely matched running VM behind a trusted proxy peer binding. Requires `floci-az.tls.enabled=true`; mocked VMs and direct backend requests fail closed when enabled. |
 | `app-service-enabled` | `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_APP_SERVICE_ENABLED` | `true` | Enables the App Service Managed Identity token endpoint at `app-service-path` |
 | `app-service-path` | `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_APP_SERVICE_PATH` | `msi/token` | Data-plane token path for App Service Managed Identity, stored with no leading slash |
 | `app-service-header-secret` | `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_APP_SERVICE_HEADER_SECRET` | `floci-az-msi-secret` | Secret value the `X-IDENTITY-HEADER` header must carry |
@@ -251,12 +253,16 @@ curl "http://localhost:4577/${TENANT_ID}/oauth2/v2.0/token" \
 - **`isolationScope` is not modeled** on user-assigned identities.
 - **Unknown identities return** `400 {"error":"invalid_request","error_description":"Identity not found"}`,
   matching real IMDS behavior for unassigned user identities.
-- **The system-assigned IMDS identity is not tied to a caller resource**: on real Azure, IMDS
-  runs on the resource and returns that resource's own identity. The emulator is not attached to
-  a resource, so system-assigned tokens are seeded from the configured `system-assigned-scope`
-  (default: the default subscription). `identities/default` reads for *other* scopes return
-  different (deterministic) GUIDs; set `system-assigned-scope` to your resource's scope when
-  your code compares an ARM-read `principalId` against the token's `oid`.
+- **Unscoped IMDS remains the default** for compatibility: without `imds-vm-scoping`, system-assigned
+  tokens are seeded from the configured `system-assigned-scope` (default: the default subscription)
+  and user-assigned selectors are not checked against a caller VM. Set
+  `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_IMDS_VM_SCOPING=true` to require a trusted proxy peer bound to
+  the live backing container of exactly one VM, then select only identities attached to that VM.
+  Enable the TLS proxy (`floci-az.tls.enabled=true`) so the backend can associate the original peer
+  with its proxy connection.
+  Mocked VM records cannot establish caller ownership. `identities/default` reads for other scopes
+  return deterministic GUIDs; set `system-assigned-scope` to your resource's scope when comparing
+  an ARM-read `principalId` against a token's `oid`.
 - **Identity state follows `storage.mode`**: identities and federated credentials are kept in the
   `managedidentity` store, so under a persistent mode they survive a restart with the same client and
   principal ids. An identity addressed in another casing (`resourcegroups/RG`, `MyIdentity`) is the same

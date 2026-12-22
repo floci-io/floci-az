@@ -14,7 +14,6 @@ import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.services.managedidentity.ArmIdentities;
-import io.floci.az.services.network.NetworkService;
 import io.floci.az.services.vm.VmModels.PowerState;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
 import io.floci.core.json.CoreJackson;
@@ -128,7 +127,6 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     });
 
     private final ArmIdentities identities;
-    private final NetworkService networkService;
     private final CloudDefaults defaults;
 
     @Inject
@@ -138,10 +136,8 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                      CloudDefaults defaults,
                      VmDisks disks,
                      VmDiskEncryptionSets encryptionSets,
-                     ArmIdentities identities,
-                     NetworkService networkService) {
+                     ArmIdentities identities) {
         this.identities = identities;
-        this.networkService = networkService;
         this.defaults = defaults;
         this.config = config;
         this.containerManager = containerManager;
@@ -150,14 +146,6 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         this.extensions = new VmExtensions(storageFactory);
         this.disks = disks;
         this.encryptionSets = encryptionSets;
-    }
-
-    /** Compatibility constructor for focused unit tests that do not exercise VM NIC matching. */
-    public VmHandler(EmulatorConfig config, VmContainerManager containerManager, StorageFactory storageFactory,
-                     CloudDefaults defaults, VmDisks disks, VmDiskEncryptionSets encryptionSets,
-                     ArmIdentities identities) {
-        this(config, containerManager, storageFactory, defaults, disks, encryptionSets, identities,
-                new NetworkService(storageFactory));
     }
 
     @PostConstruct
@@ -980,19 +968,12 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             return Optional.empty();
         }
         String peer = normalizePeerAddress(peerAddress);
-        return scanAll().stream().filter(vm -> containerManager.addresses(vm).stream()
-                .map(VmHandler::normalizePeerAddress).anyMatch(peer::equals)
-                || vmNicOwnsAddress(vm, peer)).findFirst();
-    }
-
-    private boolean vmNicOwnsAddress(VirtualMachine vm, String peer) {
-        Map<String, Object> properties = vm.getProperties();
-        if (properties == null || !(properties.get("networkProfile") instanceof Map<?, ?> profile)
-                || !(profile.get("networkInterfaces") instanceof List<?> nics)) return false;
-        return nics.stream().filter(Map.class::isInstance).map(item -> (Map<?, ?>) item)
-                .map(item -> item.get("id"))
-                .filter(String.class::isInstance).map(String.class::cast)
-                .anyMatch(id -> networkService.nicOwnsAddress(id, peer));
+        List<VirtualMachine> matches = scanAll().stream()
+                .filter(containerManager::isRunning)
+                .filter(vm -> containerManager.addresses(vm).stream()
+                        .map(VmHandler::normalizePeerAddress).anyMatch(peer::equals))
+                .toList();
+        return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
     }
 
     private static String normalizePeerAddress(String address) {

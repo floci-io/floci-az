@@ -2,6 +2,7 @@ package io.floci.az.core.tls;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.BannerLogger;
+import io.floci.az.core.TrustedImdsPeerRegistry;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -69,6 +70,7 @@ public class TlsProxyServer {
 
     private final Vertx vertx;
     private final EmulatorConfig config;
+    private final TrustedImdsPeerRegistry trustedImdsPeers;
     private final int httpBackendPort;
     private final int httpsBackendPort;
     private final List<NetServer> proxyServers = new ArrayList<>();
@@ -83,20 +85,27 @@ public class TlsProxyServer {
     private static final int MAX_REMEMBERED_CLIENTS = 1024;
 
     @Inject
-    public TlsProxyServer(Vertx vertx, EmulatorConfig config) {
-        this(vertx, config, HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT);
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, TrustedImdsPeerRegistry trustedImdsPeers) {
+        this(vertx, config, HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT, null, trustedImdsPeers);
     }
 
     /** Visible for testing — lets tests point the proxy at backends on non-default ports. */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, int httpBackendPort, int httpsBackendPort) {
-        this(vertx, config, httpBackendPort, httpsBackendPort, null);
+        this(vertx, config, httpBackendPort, httpsBackendPort, null, new TrustedImdsPeerRegistry());
     }
 
     /** Visible for testing: {@code rejections} replaces the rate-limited WARN when not null. */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, int httpBackendPort, int httpsBackendPort,
                    BiConsumer<String, TlsHandshakeObserver.Rejection> rejections) {
+        this(vertx, config, httpBackendPort, httpsBackendPort, rejections, new TrustedImdsPeerRegistry());
+    }
+
+    TlsProxyServer(Vertx vertx, EmulatorConfig config, int httpBackendPort, int httpsBackendPort,
+                   BiConsumer<String, TlsHandshakeObserver.Rejection> rejections,
+                   TrustedImdsPeerRegistry trustedImdsPeers) {
         this.vertx = vertx;
         this.config = config;
+        this.trustedImdsPeers = trustedImdsPeers;
         this.httpBackendPort = httpBackendPort;
         this.httpsBackendPort = httpsBackendPort;
         this.rejections = rejections != null ? rejections : this::warnRejection;
@@ -172,7 +181,9 @@ public class TlsProxyServer {
                     frontSocket.pause();
                     forward(frontSocket, buffer, httpsBackendPort, clientAddress, true);
                 } else {
-                    collectHttpHeaders(frontSocket, buffer, clientAddress);
+                    frontSocket.handler(null);
+                    frontSocket.pause();
+                    forward(frontSocket, buffer, httpBackendPort, clientAddress, false);
                 }
             });
 
@@ -246,6 +257,12 @@ public class TlsProxyServer {
                 return;
             }
             NetSocket backSocket = ar.result();
+            Runnable releasePeer = trustedImdsPeers.register(backSocket.localAddress(), clientAddress);
+            frontSocket.closeHandler(ignored -> {
+                releasePeer.run();
+                backSocket.close();
+            });
+            backSocket.closeHandler(ignored -> releasePeer.run());
             WriteStream<Buffer> toBackend = backSocket;
             WriteStream<Buffer> toClient = frontSocket;
             if (observer != null) {

@@ -261,10 +261,7 @@ class ManagedIdentityTest {
     }
 
     @Test
-    void imdsSystemAssignedTokenMatchesIdentitiesDefault() throws Exception {
-        // IMDS returns the system identity attached to the VM owning the transport peer.
-        Map<String, Object> armIdentity = attachImdsVm("{\"type\":\"SystemAssigned\"}");
-
+    void imdsSystemAssignedTokenUsesConfiguredScopeWhenVmScopingIsOff() throws Exception {
         Map<String, Object> tokenBody = given().header("Metadata", "true")
                 .when().get(IMDS + "?resource=https://management.azure.com/&api-version=2018-02-01")
                 .then().statusCode(200)
@@ -272,7 +269,7 @@ class ManagedIdentityTest {
 
         Map<?, ?> claims = mapper.readValue(
                 URL_DECODER.decode(((String) tokenBody.get("access_token")).split("\\.")[1]), Map.class);
-        assertEquals(armIdentity.get("principalId"), claims.get("oid"));
+        assertEquals("/subscriptions/00000000-0000-0000-0000-000000000001", claims.get("xms_mirid"));
     }
 
     @Test
@@ -373,8 +370,7 @@ class ManagedIdentityTest {
     }
 
     @Test
-    void imdsRejectsIdentityNotAttachedToCallerVm() {
-        attachImdsVm("{\"type\":\"SystemAssigned\"}");
+    void imdsUnscopedModeAllowsKnownUserAssignedIdentity() {
         given().contentType("application/json").body("{\"location\":\"eastus\"}")
                 .when().put(BASE + "/unattached" + API).then().statusCode(201);
         String clientId = given().when().get(BASE + "/unattached" + API).then().statusCode(200)
@@ -382,7 +378,7 @@ class ManagedIdentityTest {
         given().header("Metadata", "true")
                 .when().get(IMDS + "?resource=https://management.azure.com/&client_id=" + clientId
                         + "&api-version=2018-02-01")
-                .then().statusCode(400).body("error_description", equalTo("Identity not found"));
+                .then().statusCode(200).body("client_id", equalTo(clientId));
     }
 
     /** Creates a mocked VM whose configured NIC address is the test client's loopback peer. */

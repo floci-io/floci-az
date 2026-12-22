@@ -630,6 +630,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
+        /** Restricts IMDS token selection to identities on the caller's live backing VM. */
+        @WithDefault("false")
+        boolean imdsVmScoping();
+
         /**
          * ARM scope that seeds the system-assigned IMDS identity's principalId/clientId.
          * The emulator is not attached to a real Azure resource, so the "own" identity

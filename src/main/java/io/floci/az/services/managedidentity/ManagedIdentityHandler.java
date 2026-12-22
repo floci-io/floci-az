@@ -15,9 +15,9 @@ import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.services.entra.TokenIssuer;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.FederatedIdentityCredential;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
-import io.floci.core.lifecycle.Resettable;
 import io.floci.az.services.vm.VmHandler;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -341,7 +341,9 @@ public class ManagedIdentityHandler implements AzureServiceHandler, Resettable {
         String objectId = param(req, "object_id");
         String msiResId = param(req, "msi_res_id");
 
-        PrincipalResolution resolution = resolveImdsPrincipal(req, clientId, objectId, msiResId);
+        PrincipalResolution resolution = config.services().managedIdentity().imdsVmScoping()
+                ? resolveImdsPrincipal(req, clientId, objectId, msiResId)
+                : resolvePrincipal(clientId, objectId, msiResId);
         if (resolution instanceof PrincipalResolution.Failure failure) {
             return failure == PrincipalResolution.Failure.MULTIPLE_SELECTORS
                     ? imdsError(400, "invalid_request",

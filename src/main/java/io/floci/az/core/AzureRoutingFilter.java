@@ -43,6 +43,7 @@ public class AzureRoutingFilter {
     private final ScopeResolver scopeResolver;
     private final Vertx vertx;
     private final EmulatorConfig config;
+    private final TrustedImdsPeerRegistry trustedImdsPeers;
 
     /**
      * The routing chain, in priority order. Each stage either handles the request, hands it to
@@ -55,13 +56,15 @@ public class AzureRoutingFilter {
 
     @Inject
     public AzureRoutingFilter(AzureServiceRegistry serviceRegistry, RouteDispatcher dispatcher, ArmRouter armRouter,
-            ScopeResolver scopeResolver, Vertx vertx, EmulatorConfig config) {
+            ScopeResolver scopeResolver, Vertx vertx, EmulatorConfig config,
+            TrustedImdsPeerRegistry trustedImdsPeers) {
         this.serviceRegistry = serviceRegistry;
         this.dispatcher = dispatcher;
         this.armRouter = armRouter;
         this.scopeResolver = scopeResolver;
         this.vertx = vertx;
         this.config = config;
+        this.trustedImdsPeers = trustedImdsPeers;
         this.stages = List.of(
             this::routeByHostSuffix,
             this::routeByHostServiceMarker,
@@ -268,9 +271,8 @@ public class AzureRoutingFilter {
         final String capturedHost = h;
         String remoteAddress = serverRequest.remoteAddress() == null
                 ? null : serverRequest.remoteAddress().hostAddress();
-        String proxyPeer = headers.getHeaderString("X-Floci-Imds-Peer");
-        if (isImdsTokenPath(path0) && isLoopback(remoteAddress) && isIpAddress(proxyPeer)) {
-            remoteAddress = proxyPeer;
+        if (isImdsTokenPath(path0)) {
+            remoteAddress = trustedImdsPeers.peerFor(serverRequest.remoteAddress()).orElse(remoteAddress);
         }
         final String capturedRemoteAddress = remoteAddress;
 
@@ -326,15 +328,6 @@ public class AzureRoutingFilter {
     private static boolean isImdsTokenPath(String path) {
         return path != null && path.replaceFirst("^/+", "").toLowerCase(Locale.ROOT)
                 .startsWith("metadata/identity/oauth2/token");
-    }
-
-    private static boolean isLoopback(String address) {
-        return "127.0.0.1".equals(address) || "::1".equals(address);
-    }
-
-    private static boolean isIpAddress(String address) {
-        return address != null && !address.isBlank()
-                && address.matches("[0-9a-fA-F:.%]+") && address.length() <= 64;
     }
 
     /** Where a browser opening the emulator's root is served from: the dashboard, which starts nothing. */
