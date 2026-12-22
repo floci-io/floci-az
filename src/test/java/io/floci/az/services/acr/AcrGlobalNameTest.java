@@ -1,10 +1,10 @@
 package io.floci.az.services.acr;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.services.acr.AcrModels.Registry;
 import io.floci.az.testing.NoDockerProfile;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -99,7 +99,7 @@ class AcrGlobalNameTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("acr");
         String oldKey = "Sub-Legacy/RG-Legacy/legacyreg";
         backend.put(oldKey, new StoredObject(oldKey,
-            JacksonConfig.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
+            CoreJackson.jsonMapper().writeValueAsBytes(legacy), Map.of(), Instant.now(),
             oldKey));
         names.clear();
 

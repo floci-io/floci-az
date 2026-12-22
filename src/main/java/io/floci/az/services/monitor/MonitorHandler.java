@@ -3,8 +3,6 @@ package io.floci.az.services.monitor;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
@@ -22,6 +20,8 @@ import io.floci.az.services.monitor.MonitorModels.MonitorResource;
 import io.floci.az.services.monitor.activitylog.ActivityLogEndpoint;
 import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
 import io.floci.az.services.monitor.activitylog.ActivityLogScope;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.configuration.MemorySize;
@@ -63,7 +63,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         StoreIndexSource {
 
     private static final Logger LOG = Logger.getLogger(MonitorHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static final Pattern WORKSPACE_PATTERN = Pattern.compile(
         "subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\\.OperationalInsights/workspaces/([^/?]+)", Pattern.CASE_INSENSITIVE);
@@ -88,14 +88,15 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         Pattern.CASE_INSENSITIVE);
 
     /**
-     * The workspaces, data collection endpoints and rules, components, metric alerts and action groups a resource
-     * group or subscription lists.
+     * The workspaces, data collection endpoints and rules, components, metric alerts, action groups and Log Analytics
+     * solutions a resource group or subscription lists.
      */
     private static final Pattern COLLECTION_PATTERN = Pattern.compile(
         "subscriptions/([^/]+)(?:/resourceGroups/([^/]+))?/providers/"
             + "(Microsoft\\.OperationalInsights/workspaces|Microsoft\\.Insights/dataCollectionEndpoints"
             + "|Microsoft\\.Insights/dataCollectionRules|Microsoft\\.Insights/components"
-            + "|Microsoft\\.Insights/metricAlerts|Microsoft\\.Insights/actionGroups)/?(?:\\?.*)?",
+            + "|Microsoft\\.Insights/metricAlerts|Microsoft\\.Insights/actionGroups"
+            + "|Microsoft\\.OperationsManagement/solutions)/?(?:\\?.*)?",
         Pattern.CASE_INSENSITIVE);
 
     /** {@code DeletedWorkspaces_List} and {@code DeletedWorkspaces_ListByResourceGroup}. */
@@ -143,6 +144,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     private final ArmResourceStore<BillingFeatures> billingFeatures;
     private final MonitorMetricAlerts metricAlerts;
     private final MonitorActionGroups actionGroups;
+    private final MonitorSolutions solutions;
 
     /**
      * Held by a component PUT and DELETE and by a billing features PUT. A billing PUT checks that its component
@@ -195,6 +197,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             BillingFeatures.class, BillingFeatures::id, key -> false);
         this.metricAlerts = new MonitorMetricAlerts(factory);
         this.actionGroups = new MonitorActionGroups(factory);
+        this.solutions = new MonitorSolutions(factory, config,
+            id -> workspaces.get(id).map(ArmResourceStore.Stored::value));
         this.config = config;
         this.maxDecodedBodyBytes = maxBodySize.asLongValue();
     }
@@ -240,7 +244,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
 
     @Override
     public Set<String> providerNamespaces() {
-        return Set.of("Microsoft.OperationalInsights", "Microsoft.Insights");
+        return Set.of("Microsoft.OperationalInsights", "Microsoft.Insights", MonitorSolutions.NAMESPACE);
     }
 
     /**
@@ -292,6 +296,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             return metricAlerts.handle(req, path, method);
         } else if (ArmPaths.hasProviderType(path, "Microsoft.Insights", "actionGroups")) {
             return actionGroups.handle(req, path, method);
+        } else if (ArmPaths.hasProviderType(path, MonitorSolutions.NAMESPACE, "solutions")) {
+            return solutions.handle(req, path, method);
         } else if (isDiagnosticSettingsPath(path)) {
             return handleDiagnosticSettingsArm(req, path, method.toUpperCase());
         }
@@ -299,8 +305,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     }
 
     /**
-     * The workspaces, data collection endpoints, rules, components, metric alerts or action groups in a resource
-     * group, or a whole subscription.
+     * The workspaces, data collection endpoints, rules, components, metric alerts, action groups or Log Analytics
+     * solutions in a resource group, or a whole subscription.
      */
     private Response listCollection(String type, ArmScope scope) {
         List<?> value;
@@ -310,6 +316,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             value = metricAlerts.list(scope);
         } else if (MonitorActionGroups.TYPE.equalsIgnoreCase(type)) {
             value = actionGroups.list(scope);
+        } else if (MonitorSolutions.TYPE.equalsIgnoreCase(type)) {
+            value = solutions.list(scope);
         } else {
             value = storeOf(type).list(scope).stream().map(ArmResourceStore.Stored::value).toList();
         }
@@ -347,8 +355,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     }
 
     /**
-     * Workspaces, data collection endpoints and rules, components, metric alerts and action groups in a subscription,
-     * or in one of its resource groups. Diagnostic settings are extension resources and are not listed.
+     * Workspaces, data collection endpoints and rules, components, metric alerts, action groups and Log Analytics
+     * solutions in a subscription, or in one of its resource groups. Diagnostic settings are extension resources and are not listed.
      */
     @Override
     public List<Map<String, Object>> indexEntries(ArmScope scope) {
@@ -361,7 +369,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
                 .map(ArmResourceStore.Stored::value)
                 .map(ArmResources::indexEntry);
         return Stream.of(monitorResources, componentEntries, metricAlerts.indexEntries(scope).stream(),
-                actionGroups.indexEntries(scope).stream())
+                actionGroups.indexEntries(scope).stream(), solutions.indexEntries(scope).stream())
             .flatMap(entries -> entries)
             .toList();
     }
@@ -429,12 +437,11 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
                     ? recoverDeletedWorkspace(id) : Optional.empty();
                 workspace = workspaces.createOrUpdate(id, stored -> {
                     Optional<MonitorResource> existing = stored.or(() -> recovered);
-                    // customerId is read-only: a redeploy keeps the one the workspace was created with
+                    // customerId is read-only: Azure generates it, so one the request sends is ignored, and a
+                    // redeploy or a recovery keeps the one the workspace was created with
                     String customerId = existing.map(ws -> ws.property("customerId"))
-                        .orElse(props.get("customerId") instanceof String text ? text : null);
-                    if (isBlank(customerId)) {
-                        customerId = UUID.randomUUID().toString();
-                    }
+                        .filter(existingId -> !isBlank(existingId))
+                        .orElseGet(() -> UUID.randomUUID().toString());
                     Map<String, Object> newProps = new LinkedHashMap<>(props);
                     newProps.put("provisioningState", "Succeeded");
                     newProps.put("customerId", customerId);
@@ -1075,20 +1082,11 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         if (parts.length < 4) {
             return Response.status(400).entity("Invalid query path").build();
         }
-        String workspaceId = parts[2];
-
-        // The path names the workspace by its customerId, under which its records are kept, or by its name
-        String requested = parts[2];
-        if (indexed(workspaceIndex(), requested).isEmpty()) {
-            Optional<String> byName = workspaces.all().stream().map(ArmResourceStore.Stored::value)
-                .filter(ws -> requested.equals(ws.name()))
-                .map(ws -> ws.property("customerId"))
-                .filter(customerId -> customerId != null)
-                .findFirst();
-            if (byName.isPresent()) {
-                workspaceId = byName.get();
-            }
+        Optional<String> customerId = liveCustomerId(parts[2]);
+        if (customerId.isEmpty()) {
+            return workspaceNotFound();
         }
+        String workspaceId = customerId.get();
 
         Map<String, Object> queryBody = parseBody(req);
         String queryStr = (String) queryBody.get("query");
@@ -1149,6 +1147,38 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         responseMap.put("tables", List.of(tableMap));
 
         return Response.ok(responseMap).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /**
+     * The customerId, under which its records are kept, of the live workspace the query path names by its customerId
+     * or by its name. A deleted workspace has none: "At deletion: The workspace becomes inaccessible." An exact
+     * name is matched before a customerId in another case, so that a workspace named after another workspace's
+     * customerId in capitals answers with its own records.
+     */
+    private Optional<String> liveCustomerId(String requested) {
+        if (indexed(workspaceIndex(), requested).isPresent()) {
+            return Optional.of(requested);
+        }
+        Optional<String> byName = workspaces.all().stream().map(ArmResourceStore.Stored::value)
+            .filter(ws -> requested.equals(ws.name()))
+            .map(ws -> ws.property("customerId"))
+            .filter(id -> id != null)
+            .findFirst();
+        if (byName.isPresent()) {
+            return byName;
+        }
+        synchronized (this) {
+            return workspaceIndex().keySet().stream().filter(requested::equalsIgnoreCase).findFirst();
+        }
+    }
+
+    /** The query API's {@code 404 WorkspaceNotFoundError}, as Azure answers a workspace it does not have. */
+    private static Response workspaceNotFound() {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("message", "The workspace could not be found");
+        error.put("code", "WorkspaceNotFoundError");
+        error.put("correlationId", UUID.randomUUID().toString());
+        return Response.status(404).entity(Map.of("error", error)).type(MediaType.APPLICATION_JSON).build();
     }
 
     private String determineColType(String colName, List<List<Object>> rows, int colIdx) {
@@ -1226,6 +1256,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         billingFeatures.clear();
         metricAlerts.clear();
         actionGroups.clear();
+        solutions.clear();
         store.clear();
         rulesByImmutableId = null;
         workspacesByCustomerId = null;

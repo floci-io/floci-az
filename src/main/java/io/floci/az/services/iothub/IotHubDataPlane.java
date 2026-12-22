@@ -1,10 +1,10 @@
 package io.floci.az.services.iothub;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmJson;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -12,13 +12,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -33,7 +31,7 @@ import java.util.regex.Pattern;
  * The service API a hub serves on {@code https://{hub}.azure-devices.net}: its device identity registry, as
  * {@code az iot hub device-identity} and the service SDKs manage it, and the bulk key regeneration
  * {@code device-identity renew-key} calls, and device-to-cloud telemetry over HTTPS ({@link IotHubDeviceMessages}).
- * Twins, modules, jobs, configurations and the other device endpoints are not served yet and answer {@code 404}.
+ * Twins, modules, jobs, configurations and cloud-to-device messages are not served and answer {@code 404}.
  *
  * <p>Every request is checked against the hub's shared access policies ({@link IotHubSas}). Errors are answered in
  * the shape the IoT Hub service SDKs parse, {@code {"Message": "ErrorCode:{code};{text}", "ExceptionMessage":
@@ -44,7 +42,7 @@ public class IotHubDataPlane {
 
     private static final Logger LOG = Logger.getLogger(IotHubDataPlane.class);
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String JSON = "application/json; charset=utf-8";
     private static final String ERROR_CODE_HEADER = "iothub-errorcode";
 
@@ -55,9 +53,8 @@ public class IotHubDataPlane {
     private static final Pattern DEVICE_ID = Pattern.compile("[A-Za-z0-9\\-.%_*?!(),:=@$']{1,128}");
     /** "A 128 character-long string", in any UTF-8 characters. */
     private static final int MAX_STATUS_REASON = 128;
-    /** The symmetric keys IoT Hub accepts are 16 to 64 bytes, base64. */
 
-    private static final String SAS = "sas";
+    private static final String SAS = IotHubModels.SAS_AUTH;
     private static final String SELF_SIGNED = "selfSigned";
     private static final List<String> AUTH_TYPES = List.of(SAS, SELF_SIGNED, "certificateAuthority", "none");
     private static final String ENABLED = "enabled";
@@ -94,20 +91,6 @@ public class IotHubDataPlane {
         this.arm = arm;
         this.devices = devices;
         this.deviceMessages = deviceMessages;
-    }
-
-    /** A request refused part way, with the answer to send. */
-    private static final class Refused extends RuntimeException {
-        private final transient Response response;
-
-        Refused(Response response) {
-            super(null, null, false, false);
-            this.response = response;
-        }
-
-        Response response() {
-            return response;
-        }
     }
 
     /** Serves one request addressed to a hub's host. */
@@ -165,7 +148,7 @@ public class IotHubDataPlane {
                 case "DELETE" -> delete(req, context, deviceId);
                 default -> methodNotAllowed();
             };
-        } catch (Refused refused) {
+        } catch (IotHubRefusal refused) {
             return refused.response();
         } catch (ArmJson.InvalidBodyException e) {
             return error(400, "ArgumentInvalid", "The request body is not a JSON object.");
@@ -225,7 +208,7 @@ public class IotHubDataPlane {
             return error(400, "ArgumentInvalid", "The deviceId in the body, '" + sentId
                     + "', does not match the device ID in the request URI, '" + deviceId + "'.");
         }
-        String ifMatch = ifMatch(req);
+        String ifMatch = IotHubRequests.ifMatch(req);
         Device written;
         synchronized (devices.writeLock()) {
             // Checked under the lock the hub's delete takes to clear its devices, so no device outlives its hub.
@@ -252,7 +235,7 @@ public class IotHubDataPlane {
 
     /** {@code DELETE /devices/{id}}: {@code If-Match} names the ETag to delete, and {@code *} or none any. */
     private Response delete(AzureRequest req, Context context, String deviceId) {
-        String ifMatch = ifMatch(req);
+        String ifMatch = IotHubRequests.ifMatch(req);
         synchronized (devices.writeLock()) {
             if (!stillCurrent(req, context)) {
                 return hubGone(context);
@@ -301,7 +284,7 @@ public class IotHubDataPlane {
                 String deviceId = (String) ((Map<String, Object>) entry).get("id");
                 Optional<Device> existing = renewedById.containsKey(deviceId)
                         ? Optional.of(renewedById.get(deviceId)) : devices.get(context.registry(), deviceId);
-                if (existing.isEmpty() || !SAS.equals(existing.get().authType())) {
+                if (existing.isEmpty() || !existing.get().usesSas()) {
                     Map<String, Object> failure = new LinkedHashMap<>();
                     failure.put("id", deviceId);
                     failure.put("errorCode", existing.isEmpty() ? "DeviceNotFound" : "ArgumentInvalid");
@@ -351,7 +334,7 @@ public class IotHubDataPlane {
         if (statusReason != null && statusReason.length() > MAX_STATUS_REASON) {
             throw refused("The statusReason is longer than " + MAX_STATUS_REASON + " characters.");
         }
-        String now = Instant.now().truncatedTo(ChronoUnit.MILLIS).toString();
+        String now = IotHubModels.now();
         boolean statusChanged = existing.map(device -> !device.status().equals(status)).orElse(true);
         String generationId = existing.map(Device::generationId).orElseGet(this::newGenerationId);
 
@@ -438,7 +421,7 @@ public class IotHubDataPlane {
 
     private static void refuseDeviceId(String deviceId) {
         if (!DEVICE_ID.matcher(deviceId).matches()) {
-            throw new Refused(error(400, "ArgumentInvalid", "The device ID '" + deviceId + "' is not valid: it must "
+            throw new IotHubRefusal(error(400, "ArgumentInvalid", "The device ID '" + deviceId + "' is not valid: it must "
                     + "be 1 to 128 ASCII letters, digits and the characters - . % _ * ? ! ( ) , : = @ $ '."));
         }
     }
@@ -460,8 +443,8 @@ public class IotHubDataPlane {
             return error(400, "SqlQueryInvalid", "floci-az serves only the queries '" + ALL_DEVICES + "' and '"
                     + EDGE_DEVICES + "'.");
         }
-        int pageSize = pageSize(header(req, "x-ms-max-item-count"), DEFAULT_PAGE);
-        int offset = continuation(header(req, CONTINUATION));
+        int pageSize = pageSize(IotHubRequests.header(req, "x-ms-max-item-count"), DEFAULT_PAGE);
+        int offset = continuation(IotHubRequests.header(req, CONTINUATION));
         IotHubDevices.Registry registry = context.registry();
         // Every device: only the page is read. Edge devices: the filter needs every device read.
         List<Device> matching = edgeOnly
@@ -500,7 +483,7 @@ public class IotHubDataPlane {
         } catch (IllegalArgumentException ignored) {
             // Not a token floci-az issued: safe to drop, since the refusal below answers it.
         }
-        throw new Refused(error(400, "ArgumentInvalid", "The continuation token is not valid."));
+        throw new IotHubRefusal(error(400, "ArgumentInvalid", "The continuation token is not valid."));
     }
 
     private static int pageSize(String sent, int fallback) {
@@ -612,20 +595,10 @@ public class IotHubDataPlane {
         List<String> segments = new ArrayList<>();
         for (String segment : path.split("/")) {
             if (!segment.isEmpty()) {
-                // URLDecoder would turn '+' into a space; in a path it is a literal '+'.
-                segments.add(URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8));
+                segments.add(IotHubText.percentDecode(segment).orElseThrow(IllegalArgumentException::new));
             }
         }
         return segments;
-    }
-
-    /** {@code If-Match} without its quotes or weak marker, or null when it is absent. */
-    private static String ifMatch(AzureRequest req) {
-        return IotHubKeys.ifMatch(header(req, "If-Match"));
-    }
-
-    private static String header(AzureRequest req, String name) {
-        return req.headers() == null ? null : req.headers().getHeaderString(name);
     }
 
     @SuppressWarnings("unchecked")
@@ -679,8 +652,8 @@ public class IotHubDataPlane {
         return Response.status(status).type(JSON).header(ERROR_CODE_HEADER, code).entity(write(body)).build();
     }
 
-    private static Refused refused(String message) {
-        return new Refused(error(400, "ArgumentInvalid", message));
+    private static IotHubRefusal refused(String message) {
+        return new IotHubRefusal(error(400, "ArgumentInvalid", message));
     }
 
     private static Response deviceNotFound(String deviceId) {

@@ -2,10 +2,10 @@ package io.floci.az.services.aci;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

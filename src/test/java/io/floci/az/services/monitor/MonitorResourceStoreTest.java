@@ -1,7 +1,7 @@
 package io.floci.az.services.monitor;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DisplayName("Monitor: workspaces, data collection rules and diagnostic settings in the ARM resource store")
 class MonitorResourceStoreTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String API = "?api-version=2022-10-01";
     private static final String GROUP = "/subscriptions/Sub-Monitor/resourceGroups/RG-Monitor";
     private static final String LEGACY_GROUP = "/subscriptions/Sub-Legacy/resourceGroups/RG-Legacy";

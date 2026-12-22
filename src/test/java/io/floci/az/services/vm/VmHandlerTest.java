@@ -1,8 +1,8 @@
 package io.floci.az.services.vm;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -139,7 +139,7 @@ class VmHandlerTest {
         stored.setProperties(properties);
         String key = (BASE + "/virtualMachines/storedvm").toLowerCase();
         storageFactory.<StoredObject>create("vm").put(key, new StoredObject(key,
-                JacksonConfig.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), key));
+                CoreJackson.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), key));
 
         given().when().get(BASE + "/virtualMachines/storedvm" + API)
                 .then().statusCode(200)

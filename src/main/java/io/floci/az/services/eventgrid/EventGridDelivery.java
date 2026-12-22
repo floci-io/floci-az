@@ -1,10 +1,10 @@
 package io.floci.az.services.eventgrid;
 
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.eventgrid.EventGridModels.DeadLetterDestination;
 import io.floci.az.services.eventgrid.EventGridModels.EventSubscription;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit;
 public class EventGridDelivery implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(EventGridDelivery.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private static final long BACKOFF_BASE_MS = 200;
     private static final long BACKOFF_CAP_MS = 30_000;

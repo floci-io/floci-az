@@ -1,6 +1,6 @@
 package io.floci.az.core.nativeimage;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -51,7 +51,7 @@ class ReflectConfigTest {
     private List<String> readRegisteredNames() throws Exception {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream(RESOURCE)) {
             assertNotNull(in, "missing resource: " + RESOURCE);
-            JsonNode root = JacksonConfig.jsonMapper().readTree(in);
+            JsonNode root = CoreJackson.jsonMapper().readTree(in);
             List<String> names = new ArrayList<>();
             for (JsonNode entry : root) {
                 JsonNode name = entry.get("name");

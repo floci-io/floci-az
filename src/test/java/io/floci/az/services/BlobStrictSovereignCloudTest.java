@@ -50,7 +50,7 @@ class BlobStrictSovereignCloudTest {
         given().header("Host", ACCOUNT + ".blob.core.usgovcloudapi.net").auth().oauth2("anything")
                 .put("/gov-c?restype=container").then().statusCode(401)
                 .header("WWW-Authenticate", matchesPattern(
-                        "Bearer authorization_uri=http://" + ACCOUNT + "\\.blob\\.core\\.usgovcloudapi\\.net"
+                        "Bearer authorization_uri=http://localhost:\\d+"
                                 + "/00000000-0000-0000-0000-000000000002/oauth2/authorize "
                                 + "resource_id=https://storage\\.azure\\.com"));
     }

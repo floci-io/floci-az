@@ -92,17 +92,29 @@ public class ScopeResolver {
 
     /**
      * Whether {@code path} is one of the Entra (OpenID Connect) endpoints served at the ARM base URL:
-     * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/v2.0/token}, {@code {tenant}/oauth2/token},
-     * {@code {tenant}/discovery/v2.0/keys}, {@code {tenant}[/v2.0]/.well-known/openid-configuration} and
+     * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/authorize}, {@code {tenant}/oauth2/v2.0/token},
+     * {@code {tenant}/oauth2/token}, {@code {tenant}/discovery/v2.0/keys},
+     * {@code {tenant}[/v2.0]/.well-known/openid-configuration} and
      * {@code common/userrealm/{username}} and {@code common/discovery/instance}.
      */
     public static boolean isEntraPath(String path) {
         return "oidc/userinfo".equals(path) || path.contains("oauth2/v2.0/token") || path.endsWith("oauth2/token")
-            || path.contains("oauth2/v2.0/authorize")
+            || path.contains("oauth2/v2.0/authorize") || isV1AuthorizePath(path)
             || path.endsWith("discovery/v2.0/keys")
             || path.endsWith(".well-known/openid-configuration")
             || isUserRealmPath(path)
             || isInstanceDiscoveryPath(path);
+    }
+
+    /**
+     * {@code {tenant}/oauth2/authorize}, the v1 authorize endpoint, and nothing longer: matched on its three segments
+     * so that a storage path such as {@code {account}/{container}/oauth2/authorize} still reaches storage.
+     */
+    static boolean isV1AuthorizePath(String path) {
+        if (!path.endsWith("/oauth2/authorize")) {
+            return false;
+        }
+        return path.split("/").length == 3;
     }
 
     /**

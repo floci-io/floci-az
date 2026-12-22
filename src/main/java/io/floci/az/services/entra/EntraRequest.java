@@ -28,4 +28,13 @@ public record EntraRequest(AzureRequest request, String path, String tenantSegme
     public String tenantBase() {
         return baseUrl + "/" + tenantSegment;
     }
+
+    /**
+     * Whether the request came in on a v1 path, one without a {@code v2.0} segment: {@code /{tenant}/oauth2/token}
+     * or {@code /{tenant}/.well-known/openid-configuration}. Live Entra's v1 discovery document advertises the v1
+     * endpoints and the v1 issuer.
+     */
+    public boolean v1() {
+        return !path.contains("v2.0/");
+    }
 }

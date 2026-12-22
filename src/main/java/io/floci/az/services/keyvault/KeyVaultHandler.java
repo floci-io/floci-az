@@ -3,12 +3,12 @@ package io.floci.az.services.keyvault;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.RequestUrls;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
 public class KeyVaultHandler implements AzureServiceHandler, Resettable {
 
     private static final Logger LOG = Logger.getLogger(KeyVaultHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String RECOVERY_LEVEL = "Purgeable";
     // Soft-delete retention (7 days in seconds)
     private static final long PURGE_RETENTION_SECONDS = 7L * 24 * 3600;

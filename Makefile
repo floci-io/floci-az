@@ -229,7 +229,7 @@ compat-run: compat-network
 	docker run -d --name floci-az --network $(COMPAT_NETWORK) \
 		-v /var/run/docker.sock:/var/run/docker.sock \
 		-p $(PORT):4577 \
-		-e FLOCI_AZ_SERVICES_DOCKER_NETWORK=$(COMPAT_NETWORK) \
+		-e FLOCI_AZ_DOCKER_NETWORK=$(COMPAT_NETWORK) \
 		-e FLOCI_AZ_TLS_ENABLED=true \
 		-e FLOCI_AZ_HOSTNAME=floci-az \
 		$(FLOCI_AZ_COMPAT_EXTRA_ENV) \

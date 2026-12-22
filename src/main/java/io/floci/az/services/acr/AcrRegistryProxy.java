@@ -1,7 +1,7 @@
 package io.floci.az.services.acr;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -37,7 +37,7 @@ import java.util.Set;
 public class AcrRegistryProxy {
 
     private static final Logger LOG = Logger.getLogger(AcrRegistryProxy.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** Headers that belong to one hop and must not be forwarded; also the ones HttpClient rejects. */
     private static final Set<String> HOP_BY_HOP = Set.of(

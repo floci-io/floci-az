@@ -1,7 +1,7 @@
 package io.floci.az.services.entra;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -34,7 +34,7 @@ class RefreshTokenGrantIntegrationTest {
     private static final String REDIRECT = "https://app.local/callback";
     private static final String SCOPE = "openid profile email offline_access api://resource/read";
     private static final String VERIFIER = "a-valid-pkce-verifier-with-at-least-43-characters-long";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     @Inject
     EntraStore store;
@@ -76,7 +76,7 @@ class RefreshTokenGrantIntegrationTest {
                 .queryParam("response_type", "code").queryParam("scope", scope).queryParam("nonce", "original-nonce")
                 .queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256")
                 .get("/" + TENANT + "/oauth2/v2.0/authorize").then().statusCode(302).extract().header("Location");
-        String code = URI.create(location).getQuery().substring("code=".length());
+        String code = URI.create(location).getQuery().split("&")[0].substring("code=".length());
         return tokenRequest(clientId, secret).formParam("grant_type", "authorization_code").formParam("code", code)
                 .formParam("redirect_uri", REDIRECT).formParam("code_verifier", VERIFIER)
                 .post(TOKEN);

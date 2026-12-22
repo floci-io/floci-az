@@ -2,7 +2,6 @@ package io.floci.az.services.aci;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerStateInfo;
@@ -10,6 +9,7 @@ import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -157,7 +157,7 @@ public class AciContainerGroupManager {
             // port bindings / DNS / extra hosts in this mode, so none are set here.
             builder.withNetworkMode("container:" + joinNetnsOfContainerId);
         } else {
-            builder.withDockerNetwork(config.services().dockerNetwork());
+            builder.withDockerNetwork(config.docker().network());
             portBindings.forEach(builder::withPortBinding);
         }
 

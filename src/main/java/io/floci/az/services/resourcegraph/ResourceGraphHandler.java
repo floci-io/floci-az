@@ -3,7 +3,6 @@ package io.floci.az.services.resourcegraph;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmJson;
@@ -11,6 +10,7 @@ import io.floci.az.services.resourcegraph.kql.Kql;
 import io.floci.az.services.resourcegraph.kql.KqlEngine;
 import io.floci.az.services.resourcegraph.kql.KqlException;
 import io.floci.az.services.resourcegraph.kql.KqlValues;
+import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -41,7 +41,7 @@ public class ResourceGraphHandler implements AzureServiceHandler {
     static final int MAX_PAGE = 1000;
 
     private static final Logger LOG = Logger.getLogger(ResourceGraphHandler.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final EmulatorConfig config;
     private final GraphTables tables;

@@ -2,10 +2,10 @@ package io.floci.az.services.aci;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
-import io.floci.az.core.docker.ContainerDetector;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.PortAllocator;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -44,7 +44,9 @@ class AciSecretVolumeUploadTest {
         ContainerSpec spec = new ContainerSpec("busybox");
 
         when(config.services()).thenReturn(services);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.DockerConfig dockerConfig = mock(EmulatorConfig.DockerConfig.class);
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(containerBuilder.newContainer("busybox")).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         when(lifecycleManager.create(spec)).thenReturn("container-id");

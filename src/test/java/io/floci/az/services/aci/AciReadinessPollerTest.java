@@ -1,10 +1,10 @@
 package io.floci.az.services.aci;
 
 import io.floci.az.config.EmulatorConfig;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,7 +29,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("ACI readiness poller: a DELETE or a replacing PUT during the check is not undone")
 class AciReadinessPollerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
     private static final String KEY =
         "/subscriptions/sub-poll/resourcegroups/rg/providers/microsoft.containerinstance/containergroups/web";
 

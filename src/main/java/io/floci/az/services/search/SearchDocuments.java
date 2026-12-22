@@ -1,9 +1,9 @@
 package io.floci.az.services.search;
 
 import io.floci.az.core.AzureRequest;
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.search.SearchErrors.Refused;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
@@ -71,7 +71,7 @@ public class SearchDocuments {
     private static final Logger LOG = Logger.getLogger(SearchDocuments.class);
 
     /** Refuses content after the first JSON value, so a batch with trailing content writes nothing. */
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 

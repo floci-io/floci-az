@@ -1,6 +1,6 @@
 package io.floci.az.services.deployments;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -16,7 +16,7 @@ import java.util.Map;
 final class TemplateValues {
 
     static final JsonNodeFactory NODES = JsonNodeFactory.instance;
-    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private TemplateValues() {
     }

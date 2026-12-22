@@ -16,7 +16,7 @@ quarkus:
       origins: /.*/
   jackson:
     # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
-    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored by floci-core (QuarkusJacksonCustomizers).
     fail-on-null-for-primitives: false
     fail-on-trailing-tokens: false
     default-view-inclusion: true
@@ -58,6 +58,9 @@ floci-az:
     public-hosts: false  # FLOCI_AZ_TLS_PUBLIC_HOSTS: answer for management.azure.com and friends in the cert and DNS, for clients such as azd
     https-port: 443    # FLOCI_AZ_TLS_HTTPS_PORT — also bind 443 so Azure SDK default-HTTPS clients reach floci-az (0 disables)
   base-url: http://localhost:4577
+  jackson:
+    # Azure Storage allows PutBlob up to 5000 MiB and Functions ZIPs reach several hundred MB.
+    max-string-length: 536870912
   storage:
     # Global default — applies to every service unless overridden below.
     # Supported modes: memory, persistent, hybrid, wal
@@ -67,42 +70,42 @@ floci-az:
     wal:
       compaction-interval-ms: 30000
     hybrid:
-      flush-interval-ms: 5000
+      flush-interval: 5s
     services:
       blob:
         # mode: wal          # uncomment to override for blob only
-        flush-interval-ms: 5000
+        flush-interval: 5s
       queue:
         # mode: memory
-        flush-interval-ms: 5000
+        flush-interval: 5s
       table:
         # mode: persistent
-        flush-interval-ms: 5000
+        flush-interval: 5s
       app-config:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       cosmos:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       key-vault:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       service-bus:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       sql:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       monitor:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       container-apps:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       email:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       search:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       iothub:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       cognitive-services:
-        flush-interval-ms: 5000
+        flush-interval: 5s
       directory:                    # tenants, subscriptions (seeded, configured, first use), management groups and their
                                     # subscription placements and, under the resource-group overrides, groups
-        flush-interval-ms: 5000
+        flush-interval: 5s
 
   # How closely floci-az follows Azure where Azure differs from what floci-az has always answered.
   # compat (default): nothing a client could rely on changes. azure: every parity override on.
@@ -206,6 +209,7 @@ floci-az:
       - 8.8.4.4
 
   docker:
+    # network:         # optional: shared Docker network for sidecar containers
     docker-host: unix:///var/run/docker.sock
     # How sidecars are addressed: auto (container name/IP when floci-az runs in a
     # container, localhost otherwise) or published (the Docker daemon's host and the
@@ -222,7 +226,7 @@ floci-az:
   # container on demand and redirects to it once it is ready.
   ui:
     enabled: true                     # FLOCI_AZ_UI_ENABLED
-    image: floci/floci-ui:0.11.0       # FLOCI_AZ_UI_IMAGE
+    image: floci/floci-ui:0.12.0       # FLOCI_AZ_UI_IMAGE
     port: 4500                        # FLOCI_AZ_UI_PORT: host port; floci-aws's console uses 4500 too, move one to run both
     internal-port: 4500               # FLOCI_AZ_UI_INTERNAL_PORT: the console's PORT inside its container
     # endpoint: http://floci-az:4577  # FLOCI_AZ_UI_ENDPOINT: how the console reaches floci-az (derived when unset)
@@ -385,13 +389,12 @@ floci-az:
       # issuer:                     # optional override; default derived from request base URL as {baseUrl}/{tenant}/v2.0
       token-lifetime-seconds: 3599
       validate-tokens: false        # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_TOKENS: true = turn on parity-overrides.strict-tokens (ARM requests only)
-      validate-client-credentials: false   # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_CLIENT_CREDENTIALS: true = unknown client_id and wrong secrets are rejected (AADSTS700016, AADSTS7000215)
+      validate-client-credentials: false   # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_CLIENT_CREDENTIALS: true = validate clients, secrets and managed identity assertions (AADSTS700016, AADSTS7000215, AADSTS70021)
       validate-user-credentials: false     # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_USER_CREDENTIALS: true = validate directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
       # seed-file:                  # FLOCI_AZ_SERVICES_ENTRA_SEED_FILE: optional startup directory JSON
     graph:
       enabled: true                 # Microsoft Graph slice at /v1.0/...: servicePrincipals discovery + group membership
-    # docker-network:  # optional: shared Docker network for sidecar containers
     email:
       enabled: true
     search:
@@ -409,7 +412,7 @@ floci-az:
         timeout-seconds: 30   # for an embedding call or an image URL
         allow-private-image-urls: false   # true: imageUrl queries may fetch from loopback and private addresses
     iothub:
-      enabled: true       # Microsoft.Devices: Azure IoT Hub hubs and their shared access policies (management plane)
+      enabled: true       # Microsoft.Devices: Azure IoT Hub hubs, device registry, HTTPS telemetry and routing
       mqtt:
         enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
         port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)

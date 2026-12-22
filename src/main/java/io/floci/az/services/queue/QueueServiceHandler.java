@@ -4,15 +4,15 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
-import io.floci.az.core.JacksonConfig;
-import io.floci.az.core.Resettable;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
+import io.floci.az.core.XmlMappers;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,6 +59,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private static final String NS_PREFIX = "__ns__:";
     private static final Set<String> SERVICE_COMPS = Set.of("list", "properties", "stats");
     private static final Set<String> QUEUE_COMPS = Set.of("acl", "metadata");
+    /** The {@code Allow} header of a 405 on a queue: GET is listed although a GET with no comp is refused. */
+    private static final String QUEUE_ALLOWED_VERBS = "GET,HEAD,PUT,DELETE";
+    private static final String MESSAGE_ALLOWED_VERBS = "DELETE";
     private static final StoredObject NS_SENTINEL =
             new StoredObject("", new byte[0], Map.of(), Instant.EPOCH, "");
     private static final long DEFAULT_MESSAGE_TTL_SECONDS = 604800;
@@ -72,7 +75,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private static final int MESSAGE_LOCK_COUNT = 64;
 
     private final StorageBackend<String, StoredObject> store;
-    private final XmlMapper xmlMapper = JacksonConfig.xmlMapperBuilder().build();
+    private final XmlMapper xmlMapper = XmlMappers.xmlMapperBuilder().build();
 
     private final EmulatorConfig config;
     private final QueueAccessGate accessGate;
@@ -146,15 +149,84 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
+     * Whether a request at the service names no Queue operation: it has no {@code comp}, or names {@code
+     * comp=properties} without {@code restype=service}. Azure answers {@code 400 InvalidQueryParameterValue} naming
+     * {@code comp}, with the value the request gave or an empty one (live probe 2026-12-15).
+     */
+    static boolean namesNoServiceOperation(Map<String, String> query) {
+        String comp = query.get("comp");
+        if (comp == null) {
+            return true;
+        }
+        return "properties".equals(comp) && !"service".equals(query.get("restype"));
+    }
+
+    /**
+     * Whether a request on a queue with no {@code comp} uses a verb other than PUT (Create Queue) or DELETE (Delete
+     * Queue). Azure answers {@code 405 UnsupportedHttpVerb}, GET and HEAD included (live probe 2026-12-15).
+     */
+    static boolean isUnsupportedQueueVerb(String method, Map<String, String> query) {
+        if (query.get("comp") != null) {
+            return false;
+        }
+        return !"PUT".equalsIgnoreCase(method) && !"DELETE".equalsIgnoreCase(method);
+    }
+
+    /**
+     * Whether a request under a queue's {@code /messages} uses a verb Azure answers {@code 405 UnsupportedHttpVerb}:
+     * GET on one message, whatever follows its id, or PATCH on the messages (live probe 2026-12-15).
+     */
+    static boolean isUnsupportedMessagesVerb(String method, boolean onOneMessage) {
+        if (onOneMessage) {
+            return "GET".equalsIgnoreCase(method);
+        }
+        return "PATCH".equalsIgnoreCase(method);
+    }
+
+    /** {@code 405 UnsupportedHttpVerb} with the {@code Allow} header Azure sends for the resource. */
+    private static Response unsupportedHttpVerb(String allow) {
+        return unsupportedHttpVerbBuilder().header("Allow", allow).build();
+    }
+
+    /** {@code 405 UnsupportedHttpVerb} on a queue's messages, where the live probe recorded no {@code Allow}. */
+    private static Response unsupportedHttpVerb() {
+        return unsupportedHttpVerbBuilder().build();
+    }
+
+    // The message is Learn's, from the common REST API error codes; the probe recorded only the code.
+    private static Response.ResponseBuilder unsupportedHttpVerbBuilder() {
+        String body = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+                .start("Error")
+                .elem("Code", "UnsupportedHttpVerb")
+                .elem("Message", "The resource doesn't support the specified HTTP verb.")
+                .end("Error")
+                .build();
+        return Response.status(Response.Status.METHOD_NOT_ALLOWED)
+                .type(MediaType.APPLICATION_XML)
+                .header("x-ms-error-code", "UnsupportedHttpVerb")
+                .entity(body);
+    }
+
+    /**
      * A queue-level request with a {@code comp} the service does not know: Azure answers {@code 400 InvalidUri} for
      * any credential rather than running Create Queue or another operation (live probe 2026-12-13, a PUT).
      */
     private static Response invalidUri() {
+        return invalidUri(null);
+    }
+
+    /**
+     * {@code 400 InvalidUri}. A path under a queue other than {@code /messages} gets it naming the path in {@code
+     * UriPath} (live probe 2026-12-15); {@code UriPath} is left out when it is null.
+     */
+    private static Response invalidUri(String uriPath) {
         String body = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
                 .start("Error")
                 .elem("Code", "InvalidUri")
                 .elem("Message", "The requested URI does not represent any resource on the server.")
+                .elem("UriPath", uriPath)
                 .end("Error")
                 .build();
         return Response.status(Response.Status.BAD_REQUEST)
@@ -200,72 +272,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (refusal.isPresent()) {
             response = refusal.get().toXml();
-        } else if ((path.isEmpty() || path.equals("/")) && isGetServiceStats(method, query)) {
-            response = serviceStatsOnPrimary();
-        } else if ((path.isEmpty() || path.equals("/")) && hasUnknownServiceComp(query)) {
-            response = invalidComp(query.get("comp"));
         } else if (path.isEmpty() || path.equals("/")) {
-            if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
-                response = listQueues(request);
-            } else if ("service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
-                if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                    response = getQueueServiceProperties();
-                } else if ("PUT".equalsIgnoreCase(method)) {
-                    response = Response.accepted().build();
-                } else {
-                    response = new AzureErrorResponse(
-                            "NotImplemented", "The requested operation is not implemented.")
-                            .toXmlResponse(501);
-                }
-            } else {
-                response = new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
-                        .toXmlResponse(501);
-            }
+            response = serviceResponse(request, method, query);
         } else {
-            String[] parts = path.split("/");
-            String queueName = parts[0];
-            String subPath = parts.length > 1 ? parts[1] : "";
-
-            if (subPath.isEmpty() && hasUnknownQueueComp(query)) {
-                response = invalidUri();
-            } else if (subPath.isEmpty()) {
-                if ("acl".equals(query.get("comp"))) {
-                    response = handleQueueAcl(request, queueName);
-                } else if ("PUT".equalsIgnoreCase(method) && "metadata".equals(query.get("comp"))) {
-                    response = setQueueMetadata(request, queueName);
-                } else if ("GET".equalsIgnoreCase(method) && "metadata".equals(query.get("comp"))) {
-                    response = getQueueMetadata(request, queueName);
-                } else if ("PUT".equalsIgnoreCase(method)) {
-                    response = createQueue(request, queueName);
-                } else if ("DELETE".equalsIgnoreCase(method)) {
-                    response = deleteQueue(request, queueName);
-                } else if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                    response = getQueue(request, queueName);
-                } else {
-                    response = new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
-                            .toXmlResponse(501);
-                }
-            } else if ("messages".equals(subPath)) {
-                if ("POST".equalsIgnoreCase(method)) {
-                    response = putMessage(request, queueName);
-                } else if ("GET".equalsIgnoreCase(method)) {
-                    response = getMessages(request, queueName, "true".equals(query.get("peekonly")));
-                } else if ("PUT".equalsIgnoreCase(method) && parts.length > 2) {
-                    response = updateMessage(request, queueName, parts[2], query.get("popreceipt"));
-                } else if ("DELETE".equalsIgnoreCase(method)) {
-                    if (parts.length > 2) {
-                        response = deleteMessage(request, queueName, parts[2], query.get("popreceipt"));
-                    } else {
-                        response = clearMessages(request, queueName);
-                    }
-                } else {
-                    response = new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
-                            .toXmlResponse(501);
-                }
-            } else {
-                response = new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
-                        .toXmlResponse(501);
-            }
+            response = queueResponse(request, method, query, path);
         }
 
         // An AuthenticationFailed carries the request id its message names.
@@ -277,6 +287,104 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
                 .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
                 .header("Date", RFC1123_DATE_TIME.format(Instant.now()))
                 .build();
+    }
+
+    private Response serviceResponse(AzureRequest request, String method, Map<String, String> query) {
+        if (isGetServiceStats(method, query)) {
+            return serviceStatsOnPrimary();
+        }
+        if (hasUnknownServiceComp(query)) {
+            return invalidComp(query.get("comp"));
+        }
+        if (namesNoServiceOperation(query)) {
+            return invalidComp(Objects.requireNonNullElse(query.get("comp"), ""));
+        }
+        if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
+            return listQueues(request);
+        }
+        if (!"properties".equals(query.get("comp"))) {
+            return notImplemented();
+        }
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            return getQueueServiceProperties();
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return Response.accepted().build();
+        }
+        return notImplemented();
+    }
+
+    private Response queueResponse(AzureRequest request, String method, Map<String, String> query, String path) {
+        String[] parts = path.split("/");
+        String queueName = parts[0];
+        if (parts.length == 1) {
+            return queueLevelResponse(request, method, query, queueName);
+        }
+        if (!"messages".equals(parts[1])) {
+            return invalidUri("/" + path);
+        }
+        return messagesResponse(request, method, query, queueName, parts);
+    }
+
+    private Response queueLevelResponse(
+            AzureRequest request, String method, Map<String, String> query, String queueName) {
+        String comp = query.get("comp");
+        boolean read = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        if (hasUnknownQueueComp(query)) {
+            return invalidUri();
+        }
+        if (isUnsupportedQueueVerb(method, query)) {
+            return unsupportedHttpVerb(QUEUE_ALLOWED_VERBS);
+        }
+        if ("acl".equals(comp)) {
+            return handleQueueAcl(request, queueName);
+        }
+        if ("PUT".equalsIgnoreCase(method) && "metadata".equals(comp)) {
+            return setQueueMetadata(request, queueName);
+        }
+        if (read && "metadata".equals(comp)) {
+            return getQueueMetadata(request, queueName);
+        }
+        if ("PUT".equalsIgnoreCase(method)) {
+            return createQueue(request, queueName);
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return deleteQueue(request, queueName);
+        }
+        return notImplemented();
+    }
+
+    private Response messagesResponse(
+            AzureRequest request, String method, Map<String, String> query, String queueName, String[] parts) {
+        boolean onOneMessage = parts.length > 2;
+        boolean unsupported = isUnsupportedMessagesVerb(method, onOneMessage);
+        if (unsupported && onOneMessage) {
+            return unsupportedHttpVerb(MESSAGE_ALLOWED_VERBS);
+        }
+        if (unsupported) {
+            return unsupportedHttpVerb();
+        }
+        if ("POST".equalsIgnoreCase(method)) {
+            return putMessage(request, queueName);
+        }
+        if ("GET".equalsIgnoreCase(method)) {
+            return getMessages(request, queueName, "true".equals(query.get("peekonly")));
+        }
+        if ("PUT".equalsIgnoreCase(method) && onOneMessage) {
+            return updateMessage(request, queueName, parts[2], query.get("popreceipt"));
+        }
+        if ("DELETE".equalsIgnoreCase(method) && onOneMessage) {
+            return deleteMessage(request, queueName, parts[2], query.get("popreceipt"));
+        }
+        if ("DELETE".equalsIgnoreCase(method)) {
+            return clearMessages(request, queueName);
+        }
+        return notImplemented();
+    }
+
+    private static Response notImplemented() {
+        return new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
+                .toXmlResponse(501);
     }
 
     private Response getQueueServiceProperties() {
@@ -434,8 +542,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         if ("PUT".equalsIgnoreCase(method)) {
             return setQueueAcl(request, queueName);
         }
-        return new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
-                .toXmlResponse(501);
+        return notImplemented();
     }
 
     private Response getQueueAcl(AzureRequest request, String queueName) {
@@ -497,14 +604,6 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private static Response queueNotFound() {
         return new AzureErrorResponse("QueueNotFound", "The specified queue does not exist.")
                 .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
-    }
-
-    private Response getQueue(AzureRequest request, String queueName) {
-        if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
-            return new AzureErrorResponse("QueueNotFound", "The specified queue does not exist.")
-                    .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
-        }
-        return Response.ok().build();
     }
 
     private Response putMessage(AzureRequest request, String queueName) {

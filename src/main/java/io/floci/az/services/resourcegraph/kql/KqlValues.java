@@ -1,6 +1,6 @@
 package io.floci.az.services.resourcegraph.kql;
 
-import io.floci.az.core.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
  */
 public final class KqlValues {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     /** The units a timespan literal takes, singular or plural, the same list the parser accepts. */
     static final String TIMESPAN_UNITS = "d|h|m|s|ms|microsecond|microseconds|tick|ticks";
 

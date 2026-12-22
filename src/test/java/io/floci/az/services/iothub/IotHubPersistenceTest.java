@@ -1,12 +1,12 @@
 package io.floci.az.services.iothub;
 
-import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.storage.StorageLadderOverrideTest;
 import io.floci.az.services.iothub.IotHubModels.AccessPolicy;
 import io.floci.az.services.iothub.IotHubModels.ConsumerGroup;
 import io.floci.az.services.iothub.IotHubModels.Device;
 import io.floci.az.services.iothub.IotHubModels.IotHubResource;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.PersistentStorage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -56,7 +56,7 @@ class IotHubPersistenceTest {
         PersistentStorage<String, StoredObject> reloaded =
             new PersistentStorage<>(DIR.resolve("iothub.json"), new TypeReference<Map<String, StoredObject>>() { });
         reloaded.load();
-        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+        ObjectMapper mapper = CoreJackson.jsonMapperBuilder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .build();
         List<IotHubResource> hubs = reloaded.scan(key -> key.endsWith("/iothubs/persisted-hub")).stream()
@@ -100,7 +100,7 @@ class IotHubPersistenceTest {
 
     private static Device readDevice(StoredObject stored) {
         try {
-            return JacksonConfig.jsonMapper().readValue(stored.data(), Device.class);
+            return CoreJackson.jsonMapper().readValue(stored.data(), Device.class);
         } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
