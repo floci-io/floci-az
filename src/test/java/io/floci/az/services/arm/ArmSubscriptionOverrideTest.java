@@ -1,6 +1,6 @@
 package io.floci.az.services.arm;
 
-import io.floci.az.testing.ImdsVmFixture;
+import io.floci.az.services.entra.TokenIssuer;
 import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -34,7 +34,8 @@ class ArmSubscriptionOverrideTest {
         public Map<String, String> getConfigOverrides() {
             return Map.of(
                     "floci-az.services.arm.default-subscription-id", SUB,
-                    "floci-az.services.entra.default-tenant-id", TENANT);
+                    "floci-az.services.entra.default-tenant-id", TENANT,
+                    "floci-az.services.managed-identity.system-assigned-scope", "subscriptions/" + SUB);
         }
     }
 
@@ -51,13 +52,7 @@ class ArmSubscriptionOverrideTest {
     }
 
     @Test
-    void systemAssignedIdentityTokenUsesAttachedVmAndSubscriptionTenant() throws Exception {
-        String vm = ImdsVmFixture.attachSystemAssigned(SUB, "identity-rg", "identity-vm");
-        Map<String, Object> vmIdentity = given()
-                .when().get(vm + "?api-version=2024-11-01")
-                .then().statusCode(200)
-                .extract().path("identity");
-
+    void systemAssignedIdentityTokenUsesConfiguredScopeAndSubscriptionTenant() throws Exception {
         Map<String, Object> token = given().header("Metadata", "true")
                 .when().get("/metadata/identity/oauth2/token?resource=https://management.azure.com/&api-version=2018-02-01")
                 .then().statusCode(200)
@@ -65,8 +60,8 @@ class ArmSubscriptionOverrideTest {
 
         Map<?, ?> claims = CoreJackson.jsonMapper().readValue(
                 Base64.getUrlDecoder().decode(((String) token.get("access_token")).split("\\.")[1]), Map.class);
-        assertEquals(vmIdentity.get("principalId"), claims.get("oid"));
+        assertEquals(TokenIssuer.deterministicGuid("msi-principal:subscriptions/" + SUB.toLowerCase()),
+                claims.get("oid"));
         assertEquals(TENANT, claims.get("tid"));
-        assertEquals(TENANT, vmIdentity.get("tenantId"));
     }
 }
