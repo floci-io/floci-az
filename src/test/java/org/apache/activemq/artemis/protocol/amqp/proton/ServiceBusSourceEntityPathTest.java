@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.net.URLClassLoader;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -95,7 +96,7 @@ class ServiceBusSourceEntityPathTest {
         when(services.serviceBus()).thenReturn(serviceBus);
         when(serviceBus.maxDeliveryCount()).thenReturn(10);
 
-        String brokerXml = new ServiceBusConfigGenerator(config).generate("default");
+        String brokerXml = new ServiceBusConfigGenerator(config).generate("default", Map.of());
         assertTrue(brokerXml.contains("<name>" + serviceBusBrokerPrefix + "default</name>"), brokerXml);
     }
 }

@@ -90,7 +90,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
     private static final int JOLOKIA_PORT = 8161;
     private static final Duration MESSAGE_COUNT_TIMEOUT = Duration.ofSeconds(3);
     private static final String MANAGEMENT_SUFFIX = "/$management";
-    private static final String DEAD_LETTER_QUEUE_SUFFIX = "/$DeadLetterQueue";
+    static final String DEAD_LETTER_QUEUE_SUFFIX = "/$DeadLetterQueue";
     private static final String SUBSCRIPTION_DIVERT_SUFFIX = "/$Divert";
     private static final String TOPIC_ADDRESS_SUFFIX = "/$Topic";
     private static final String TOPIC_DIVERT_SUFFIX = "/$TopicDivert";
@@ -140,6 +140,10 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
     // Namespaces floci-az was configured to start (start-on-boot or the topology file) whose
     // start failed; cleared once the namespace starts.
     private final ConcurrentHashMap<String, String> startFailures = new ConcurrentHashMap<>();
+    // Max delivery count of each queue whose address settings are still those broker.xml declared,
+    // by namespace; a queue is dropped once its settings change or it is deleted.
+    private final ConcurrentHashMap<String, Map<String, Integer>> declaredMaxDeliveryCounts =
+            new ConcurrentHashMap<>();
 
     private final EmulatorConfig config;
     private final ContainerBuilder containerBuilder;
@@ -196,8 +200,20 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
         this(config, containerBuilder, lifecycleManager, null, configGenerator, tlsGenerator);
     }
 
-    public synchronized NamespaceState startNamespace(
+    public NamespaceState startNamespace(
             String namespaceName, int amqpHostPort, int amqpsHostPort) {
+        return startNamespace(namespaceName, amqpHostPort, amqpsHostPort, Map.of());
+    }
+
+    /**
+     * As {@link #startNamespace(String, int, int)}, declaring the address settings of queues that
+     * are about to be created in broker.xml, so creating each one does not change them at runtime.
+     *
+     * @param maxDeliveryCounts max delivery count by queue name
+     */
+    synchronized NamespaceState startNamespace(
+            String namespaceName, int amqpHostPort, int amqpsHostPort,
+            Map<String, Integer> maxDeliveryCounts) {
         NamespaceState existing = namespaces.get(namespaceName);
         if (existing != null) {
             return existing;
@@ -231,7 +247,8 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                                 + namespaceName + "': " + rootMessage(e), e);
             }
 
-            String brokerXml = configGenerator.generate(namespaceName);
+            String brokerXml = configGenerator.generate(namespaceName, maxDeliveryCounts);
+            declaredMaxDeliveryCounts.put(namespaceName, new ConcurrentHashMap<>(maxDeliveryCounts));
             ContainerSpec spec = containerBuilder.newContainer(
                             config.services().serviceBus().artemisImage())
                     .withName(containerName)
@@ -344,6 +361,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
     private void cleanupFailedStart(String namespaceName, String containerName,
                                     String containerId, ServiceBusCbsResponder cbs) {
         namespaces.remove(namespaceName);
+        declaredMaxDeliveryCounts.remove(namespaceName);
         ServiceBusCbsResponder registeredCbs = cbsResponders.remove(namespaceName);
         if (registeredCbs != null) {
             registeredCbs.stop();
@@ -425,6 +443,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
         if (state == null) {
             return false;
         }
+        declaredMaxDeliveryCounts.remove(namespaceName);
         ServiceBusCbsResponder cbs = cbsResponders.remove(namespaceName);
         if (cbs != null) {
             cbs.stop();
@@ -516,7 +535,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     jsonArr(messageQueueConfiguration(deadLetterQueue)));
             createManagementAddress(http, baseUrl, auth, mbean, queueName);
             createManagementAddress(http, baseUrl, auth, mbean, deadLetterQueue);
-            applyQueueSettings(http, baseUrl, auth, mbean, queueName, requiresSession,
+            applyQueueSettings(http, baseUrl, auth, mbean, namespaceName, queueName, requiresSession,
                     lockDurationSeconds, maxDeliveryAttempts, duplicateDetection, lifetime);
         });
     }
@@ -535,7 +554,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             ServiceBusEntityXml.DuplicateDetectionSettings duplicateDetection,
             ServiceBusEntityXml.MessageLifetimeSettings lifetime) {
         withJolokia(namespaceName, (http, baseUrl, auth, mbean) ->
-                applyQueueSettings(http, baseUrl, auth, mbean, queueName, requiresSession,
+                applyQueueSettings(http, baseUrl, auth, mbean, namespaceName, queueName, requiresSession,
                         lockDurationSeconds, maxDeliveryAttempts, duplicateDetection, lifetime));
     }
 
@@ -564,6 +583,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
 
     private void applyQueueSettings(
             HttpClient http, String baseUrl, String auth, String mbean,
+            String namespaceName,
             String queueName,
             boolean requiresSession,
             long lockDurationSeconds,
@@ -577,9 +597,13 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
         applyLockMetadata(http, baseUrl, auth, mbean, queueName,
                 requiresSession, lockDurationSeconds);
         applyLockMetadata(http, baseUrl, auth, mbean, deadLetterQueue, false, lockDurationSeconds);
-        jolokiaExec(http, baseUrl, auth, mbean,
-                "addAddressSettings(java.lang.String,java.lang.String)",
-                jsonArr(queueName, addressSettings));
+        Map<String, Integer> declared = declaredMaxDeliveryCounts.getOrDefault(namespaceName, Map.of());
+        if (!Integer.valueOf(maxDeliveryAttempts).equals(declared.get(queueName))) {
+            forgetDeclaredSettings(namespaceName, queueName);
+            jolokiaExec(http, baseUrl, auth, mbean,
+                    "addAddressSettings(java.lang.String,java.lang.String)",
+                    jsonArr(queueName, addressSettings));
+        }
         configureDuplicateDetection(
                 http, baseUrl, auth, queueName, duplicateDetection);
         configureExpiry(
@@ -587,8 +611,17 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                 lifetime.deadLetterOnExpiration() ? deadLetterQueue : "");
     }
 
+    /** Makes the next change to a queue set its address settings on the running broker. */
+    private void forgetDeclaredSettings(String namespaceName, String queueName) {
+        Map<String, Integer> declared = declaredMaxDeliveryCounts.get(namespaceName);
+        if (declared != null) {
+            declared.remove(queueName);
+        }
+    }
+
     /** Removes an ANYCAST queue from the running Artemis broker. */
     public void jolokiaDeleteQueue(String namespaceName, String queueName) {
+        forgetDeclaredSettings(namespaceName, queueName);
         String deadLetterQueue = queueName + DEAD_LETTER_QUEUE_SUFFIX;
         withJolokia(namespaceName, (http, baseUrl, auth, mbean) -> {
             deleteManagementAddress(http, baseUrl, auth, mbean, queueName);
@@ -723,7 +756,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     jsonArr(messageQueueConfiguration(deadLetterQueue)));
             createManagementAddress(http, baseUrl, auth, mbean, queueName);
             createManagementAddress(http, baseUrl, auth, mbean, deadLetterQueue);
-            applyQueueSettings(http, baseUrl, auth, mbean, queueName, requiresSession,
+            applyQueueSettings(http, baseUrl, auth, mbean, namespaceName, queueName, requiresSession,
                     lockDurationSeconds, maxDeliveryAttempts, duplicateDetection, lifetime);
             jolokiaCreateDivert(http, baseUrl, auth, mbean, divertName,
                     topicName + TOPIC_ADDRESS_SUFFIX, queueName, filter, false);
@@ -747,6 +780,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
         String queueName = topicName + "/Subscriptions/" + subName;
         String deadLetterQueue = queueName + DEAD_LETTER_QUEUE_SUFFIX;
         String divertName = queueName + SUBSCRIPTION_DIVERT_SUFFIX;
+        forgetDeclaredSettings(namespaceName, queueName);
         withJolokia(namespaceName, (http, baseUrl, auth, mbean) -> {
             deleteManagementAddress(http, baseUrl, auth, mbean, queueName);
             deleteManagementAddress(http, baseUrl, auth, mbean, deadLetterQueue);
