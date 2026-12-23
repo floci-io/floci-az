@@ -4,6 +4,12 @@ variable "storage_tags" {
   default     = { env = "floci-test" }
 }
 
+variable "data_disk_size_gb" {
+  description = "The attached data disk's size; a test applies a larger one to exercise the resize of an attached disk."
+  type        = number
+  default     = 4
+}
+
 variable "location" {
   type    = string
   default = "eastus"
@@ -246,7 +252,7 @@ resource "azurerm_managed_disk" "data" {
   location             = azurerm_resource_group.rg.location
   storage_account_type = "Standard_LRS"
   create_option        = "Empty"
-  disk_size_gb         = 4
+  disk_size_gb         = var.data_disk_size_gb
 
   tags = {
     purpose = "compat"
