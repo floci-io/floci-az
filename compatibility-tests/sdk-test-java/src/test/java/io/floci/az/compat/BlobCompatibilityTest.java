@@ -13,9 +13,11 @@ import com.azure.storage.blob.models.AccessTier;
 import com.azure.storage.blob.models.BlobContainerItem;
 import com.azure.storage.blob.models.BlobContainerListDetails;
 import com.azure.storage.blob.models.BlobCopyInfo;
+import com.azure.storage.blob.models.BlobCorsRule;
 import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobHttpHeaders;
 import com.azure.storage.blob.models.BlobItem;
+import com.azure.storage.blob.models.BlobListDetails;
 import com.azure.storage.blob.models.BlobProperties;
 import com.azure.storage.blob.models.BlobRange;
 import com.azure.storage.blob.models.BlobRequestConditions;
@@ -1087,6 +1089,37 @@ class BlobCompatibilityTest {
         assertNotNull(props.getMinuteMetrics());
     }
 
+    @Test
+    @DisplayName("service properties: CORS rules set through the SDK come back from getProperties")
+    void serviceCorsRulesRoundTrip() {
+        try {
+            BlobServiceProperties props = client.getProperties();
+            props.setCors(List.of(new BlobCorsRule()
+                .setAllowedOrigins("http://app.test")
+                .setAllowedMethods("GET,PUT")
+                .setAllowedHeaders("x-ms-*")
+                .setExposedHeaders("x-ms-meta-*")
+                .setMaxAgeInSeconds(500)));
+            client.setProperties(props);
+
+            List<BlobCorsRule> rules = client.getProperties().getCors();
+            assertEquals(1, rules.size());
+            BlobCorsRule rule = rules.get(0);
+            assertEquals("http://app.test", rule.getAllowedOrigins());
+            assertEquals("GET,PUT", rule.getAllowedMethods());
+            assertEquals("x-ms-*", rule.getAllowedHeaders());
+            assertEquals("x-ms-meta-*", rule.getExposedHeaders());
+            assertEquals(500, rule.getMaxAgeInSeconds());
+
+            BlobServiceProperties cleared = client.getProperties();
+            cleared.setCors(List.of());
+            client.setProperties(cleared);
+            assertTrue(client.getProperties().getCors().isEmpty());
+        } finally {
+            client.setProperties(new BlobServiceProperties().setCors(List.of()));
+        }
+    }
+
     // --- Leases (the WebJobs/Durable Functions host backplane primitive) ---
 
     private BlobClient leasedBlob(BlobContainerClient container, String blobName) {
@@ -1265,6 +1298,38 @@ class BlobCompatibilityTest {
         BlobStorageException missing = assertThrows(BlobStorageException.class,
             () -> parts.stageBlockFromUrl(head, container.getBlobClient("missing.txt").getBlobUrl(), null));
         assertEquals(BlobErrorCode.CANNOT_VERIFY_COPY_SOURCE, missing.getErrorCode());
+
+        container.delete();
+    }
+
+    @Test
+    @DisplayName("list blobs with snapshots returns snapshots oldest to newest before base blob with their metadata")
+    void listBlobsWithSnapshots() {
+        BlobContainerClient container = client.createBlobContainer(containerName());
+        BlobClient blob = container.getBlobClient("doc.txt");
+
+        blob.upload(BinaryData.fromString("v1"), true);
+        blob.setMetadata(Map.of("version", "1"));
+        String snap1 = blob.createSnapshot().getSnapshotId();
+
+        blob.upload(BinaryData.fromString("v2-longer"), true);
+        blob.setMetadata(Map.of("version", "2"));
+        String snap2 = blob.createSnapshot().getSnapshotId();
+
+        blob.upload(BinaryData.fromString("v3"), true);
+        blob.setMetadata(Map.of("version", "3"));
+
+        ListBlobsOptions options = new ListBlobsOptions()
+            .setDetails(new BlobListDetails().setRetrieveSnapshots(true).setRetrieveMetadata(true));
+        List<BlobItem> listed = container.listBlobs(options, null).stream().toList();
+
+        assertEquals(3, listed.size());
+        assertEquals(snap1, listed.get(0).getSnapshot());
+        assertEquals("1", listed.get(0).getMetadata().get("version"));
+        assertEquals(snap2, listed.get(1).getSnapshot());
+        assertEquals("2", listed.get(1).getMetadata().get("version"));
+        assertNull(listed.get(2).getSnapshot());
+        assertEquals("3", listed.get(2).getMetadata().get("version"));
 
         container.delete();
     }

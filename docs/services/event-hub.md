@@ -74,6 +74,8 @@ producer.close();
 
 Reading an event does not remove it, as in Azure. Every receiver reads a partition from its own start position (earliest, latest, an offset, a sequence number or an enqueued time) and keeps receiving the events sent after it attached. Two receivers on the same partition and consumer group each get every event, and a new receiver can read the same events again.
 
+A receiver gets the events of a partition in the order of their sequence numbers, as in Azure, also when several producers send to the partition at the same time. Sends to one partition take turns from the moment an event gets its sequence number until it is in the partition, so they wait for each other. Sends to different partitions do not. A send waits at most 10 seconds for its turn. After that the send fails with `com.microsoft:server-busy`, as Azure answers a send it cannot take, and the client retries it. The failed send takes no sequence number, so the sequence has no gap and the order holds. This happens only when the broker's threads are all busy.
+
 An event stays until its hub's retention ends, measured from the time it was enqueued, and then it is gone for every receiver. Set the retention per hub in the entities, for example `eh1:4:PT10M`.
 
 Azure sets a retention in whole hours, one hour or more ([`retentionTimeInHours`](https://github.com/Azure/azure-rest-api-specs/blob/7efab4ca79331ad2ac48eb67fb944d030745918d/specification/eventhub/resource-manager/Microsoft.EventHub/Eventhub/stable/2026-01-01/openapi.json#L6531)). A retention that is not a whole number of hours, such as `PT10M`, is an emulator allowance: it lets a test watch events leave without waiting an hour.
@@ -127,6 +129,7 @@ services:
 | `FLOCI_AZ_SERVICES_EVENT_HUB_KAFKA_ENABLED` | `false` | Enable Kafka-compatible endpoint |
 | `FLOCI_AZ_SERVICES_EVENT_HUB_KAFKA_PORT` | `9093` | Host port for Kafka (Redpanda). Redpanda advertises it on `localhost`, or on the Docker daemon's host with `FLOCI_AZ_DOCKER_ENDPOINT_MODE=published` |
 | `FLOCI_AZ_SERVICES_EVENT_HUB_ARTEMIS_IMAGE` | `apache/artemis:2.57.0` | Artemis image; must match the Artemis version floci-az was built against, because the patched AMQP jars it copies in are version-specific |
+| `FLOCI_AZ_SERVICES_EVENT_HUB_ARTEMIS_HEAP` | unset | Broker JVM heap, initial and maximum, such as `384m`; unset keeps the image's `-Xms512M -Xmx2G`. A set value also passes the other default JVM arguments of Artemis 2.57.0, replacing those of the image |
 | `FLOCI_AZ_SERVICES_EVENT_HUB_REDPANDA_IMAGE` | `redpandadata/redpanda:v26.3.1` | Redpanda image |
 
 ### application.yml

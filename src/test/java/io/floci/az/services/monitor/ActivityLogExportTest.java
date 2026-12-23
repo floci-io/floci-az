@@ -211,4 +211,23 @@ class ActivityLogExportTest {
         assertEquals(2, correlations.stream().filter("corr-export-fails"::equals).count(),
                 "the write's begin and end entries are kept");
     }
+
+    @Test
+    void aStorageDestinationThatThrowsStillLetsTheWorkspaceReceiveTheEntry() {
+        QuarkusMock.installMockForType(new ActivityLogStorageExport(null) {
+            @Override
+            void deliver(String storageAccountId, ActivityLogExport.Exported exported) {
+                throw new IllegalStateException("storage export refused by the test");
+            }
+        }, ActivityLogStorageExport.class);
+        given().contentType("application/json")
+                .body("{\"properties\": {\"storageAccountId\": \"" + SA + "\", \"workspaceId\": \"" + WORKSPACE
+                        + "\", \"logs\": [{\"category\": \"Administrative\", \"enabled\": true}]}}")
+                .when().put(SETTING + API).then().statusCode(200);
+
+        storageAccount("corr-storage-throws");
+
+        assertEquals(2, rows("CorrelationId == 'corr-storage-throws'").size(),
+                "the write's start and success reach the workspace");
+    }
 }

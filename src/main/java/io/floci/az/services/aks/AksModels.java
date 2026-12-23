@@ -67,6 +67,13 @@ public class AksModels {
         private Boolean disableLocalAccounts;
         /** {@code properties.aadProfile} as sent, the request's tenant filled in; {@code null} when no PUT sent it. */
         private Map<String, Object> aadProfile;
+        private Map<String, Object> oidcIssuerProfile;
+        /**
+         * Issuer id assigned the first time OIDC is enabled. Kept for the life of this cluster so later
+         * updates rebuild the same URL. Absent from the ARM document. A new cluster gets a new id.
+         */
+        private String oidcIssuerId;
+        private Map<String, Object> securityProfile;
         /**
          * {@code properties.nodeProvisioningProfile} as sent, Azure's {@code mode} and {@code defaultNodePools}
          * defaults filled in; {@code null} on a cluster stored before it was kept.
@@ -151,6 +158,16 @@ public class AksModels {
             this.disableLocalAccounts = disableLocalAccounts;
         }
 
+        public Map<String, Object> getOidcIssuerProfile() { return oidcIssuerProfile; }
+        public void setOidcIssuerProfile(Map<String, Object> profile) { oidcIssuerProfile = profile; }
+        public String getOidcIssuerId() { return oidcIssuerId; }
+        public void setOidcIssuerId(String oidcIssuerId) { this.oidcIssuerId = oidcIssuerId; }
+        public Map<String, Object> getSecurityProfile() { return securityProfile; }
+        public void setSecurityProfile(Map<String, Object> profile) { securityProfile = profile; }
+        public String issuerUrl() {
+            return oidcIssuerProfile != null && Boolean.TRUE.equals(oidcIssuerProfile.get("enabled"))
+                    ? (String) oidcIssuerProfile.get("issuerURL") : null;
+        }
         public Map<String, Object> getAadProfile() { return aadProfile; }
         public void setAadProfile(Map<String, Object> aadProfile) { this.aadProfile = aadProfile; }
 
@@ -183,6 +200,8 @@ public class AksModels {
         private Integer osDiskSizeGB;
         /** The pool's rolling-upgrade settings as Azure echoes them, or null when unset. */
         private Map<String, Object> upgradeSettings;
+        /** The tags of the pool's scale set, separate from the cluster's, or null when never set. */
+        private Map<String, String> tags;
 
         public String getName() { return name; }
         public void setName(String name) { this.name = name; }
@@ -211,6 +230,9 @@ public class AksModels {
 
         public Map<String, Object> getUpgradeSettings() { return upgradeSettings; }
         public void setUpgradeSettings(Map<String, Object> upgradeSettings) { this.upgradeSettings = upgradeSettings; }
+
+        public Map<String, String> getTags() { return tags; }
+        public void setTags(Map<String, String> tags) { this.tags = tags; }
 
         /** The type Azure gives a pool whose request names none. */
         public static final String DEFAULT_TYPE = "VirtualMachineScaleSets";

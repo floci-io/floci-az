@@ -24,7 +24,7 @@
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <!-- What checkstyle:check reads; tools/checkstyle/test-rules.sh points it at the rule fixtures. -->
         <checkstyle.sourceDirectory>${project.basedir}/src/main/java</checkstyle.sourceDirectory>
-        <floci-core.version>0.3.0</floci-core.version>
+        <floci-core.version>0.4.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
@@ -413,6 +413,13 @@
                                     file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/ProtonServerReceiverContext.java"
                                     token="address = SimpleString.of(targetAddress);"
                                     value="address = SimpleString.of(ServiceBusSessionSupport.targetEntityPath(sessionSPI.getProtocolManager().getServer(), targetAddress));"
+                                    failOnNoReplacements="true" />
+                                <!-- A send refused with one of Azure's conditions is rejected with it
+                                     (AmqpSendRejection), so that the Azure SDKs act on it. -->
+                                <replace
+                                    file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/ProtonServerReceiverContext.java"
+                                    token="public class ProtonServerReceiverContext extends ProtonAbstractReceiver {"
+                                    value="public class ProtonServerReceiverContext extends ProtonAbstractReceiver {&#10;&#10;   @Override&#10;   public void deliveryFailed(Delivery delivery, Receiver receiver, Exception e) {&#10;      if (!AmqpSendRejection.reject(connection, this, delivery, e)) {&#10;         super.deliveryFailed(delivery, receiver, e);&#10;      }&#10;   }"
                                     failOnNoReplacements="true" />
                                 <replace
                                     file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/ProtonServerReceiverContext.java"

@@ -60,10 +60,13 @@ public class DiscoveryProvider {
 
     public Map<String, Object> document(EntraRequest request) {
         Map<String, Object> fields = new HashMap<>();
-        fields.put("issuer", issuers.discoveryIssuer(request.baseUrl(), request.tenantSegment()));
+        // The v1 document (no v2.0 segment) names the v1 issuer and endpoints, as live Entra's does: an OIDC client
+        // that checks a v1 token's iss against it would otherwise reject every token.
+        fields.put("issuer", issuers.discoveryIssuer(request.baseUrl(), request.tenantSegment(), !request.v1()));
         // Kept although there is no logout route yet: msal-js throws endSessionEndpointNotSupported on
         // logout when the field is missing (msal-common src/authority/Authority.ts, endSessionEndpoint).
-        fields.put("end_session_endpoint", request.tenantBase() + "/oauth2/v2.0/logout");
+        fields.put("end_session_endpoint",
+                request.tenantBase() + (request.v1() ? "/oauth2/logout" : "/oauth2/v2.0/logout"));
         fields.put("http_logout_supported", true);
         fields.put("frontchannel_logout_supported", true);
         fields.put("subject_types_supported", List.of("pairwise"));

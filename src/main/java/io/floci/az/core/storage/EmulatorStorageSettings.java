@@ -63,6 +63,7 @@ public final class EmulatorStorageSettings extends ConfigStorageSettings {
             case "iothub" -> Optional.of(services.iothub());
             case "cognitiveservices" -> Optional.of(services.cognitiveServices());
             case "containerapps" -> Optional.of(services.containerApps());
+            case "bot-service" -> Optional.of(services.botService());
             case "directory" -> Optional.of(services.directory());
             default -> Optional.empty();
         };

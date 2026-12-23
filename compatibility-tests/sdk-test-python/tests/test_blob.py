@@ -4,6 +4,7 @@ import requests
 import uuid
 from azure.core import MatchConditions
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError, ResourceExistsError
+from azure.storage.blob import BlobAnalyticsLogging, CorsRule, RetentionPolicy
 from azure.storage.blob._shared.authentication import StorageHttpChallenge
 
 ACCOUNT_NAME = "devstoreaccount1"
@@ -237,3 +238,61 @@ def test_refused_anonymous_request_carries_a_parsable_challenge(blob_service_cli
         assert challenge.resource_id == "https://storage.azure.com"
     finally:
         blob_service_client.delete_container(name)
+
+
+def test_service_cors_rules_round_trip(blob_service_client):
+    rule = CorsRule(
+        ["http://app.test"],
+        ["GET", "PUT"],
+        allowed_headers=["x-ms-*"],
+        exposed_headers=["x-ms-meta-*"],
+        max_age_in_seconds=500,
+    )
+    try:
+        blob_service_client.set_service_properties(cors=[rule])
+
+        rules = blob_service_client.get_service_properties()["cors"]
+        assert len(rules) == 1
+        assert rules[0].allowed_origins == "http://app.test"
+        assert rules[0].allowed_methods == "GET,PUT"
+        assert rules[0].max_age_in_seconds == 500
+
+        # Every argument left at None is left out of the request, so this Set has no <Cors>.
+        blob_service_client.set_service_properties(
+            analytics_logging=BlobAnalyticsLogging(
+                read=False, write=False, delete=False,
+                retention_policy=RetentionPolicy(enabled=False),
+            )
+        )
+        assert len(blob_service_client.get_service_properties()["cors"]) == 1
+
+        blob_service_client.set_service_properties(cors=[])
+        assert blob_service_client.get_service_properties()["cors"] == []
+    finally:
+        blob_service_client.set_service_properties(cors=[])
+
+
+def test_list_blobs_with_snapshots(blob_service_client):
+    container_name = make_container_name()
+    blob_service_client.create_container(container_name)
+    container = blob_service_client.get_container_client(container_name)
+    blob = container.get_blob_client("doc.txt")
+
+    blob.upload_blob(b"v1", metadata={"version": "1"}, overwrite=True)
+    snap1 = blob.create_snapshot()["snapshot"]
+
+    blob.upload_blob(b"v2-longer", metadata={"version": "2"}, overwrite=True)
+    snap2 = blob.create_snapshot()["snapshot"]
+
+    blob.upload_blob(b"v3", metadata={"version": "3"}, overwrite=True)
+
+    listed = list(container.list_blobs(include=["snapshots", "metadata"]))
+    assert len(listed) == 3
+    assert listed[0].snapshot == snap1
+    assert listed[0].metadata == {"version": "1"}
+    assert listed[1].snapshot == snap2
+    assert listed[1].metadata == {"version": "2"}
+    assert listed[2].snapshot is None
+    assert listed[2].metadata == {"version": "3"}
+
+    blob_service_client.delete_container(container_name)

@@ -4,15 +4,20 @@ import io.floci.az.testing.NoDockerProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Quarkus-level tests for {@link AksHandler}.
@@ -31,6 +36,107 @@ class AksHandlerTest {
     private static final String BASE =
             "/subscriptions/" + SUB + "/resourceGroups/" + RG
             + "/providers/Microsoft.ContainerService";
+
+    @Test
+    void workloadIdentityAndIssuerSurviveUpdatesAndDiscoveryTracksEnablement() {
+        String path = BASE + "/managedClusters/oidc?api-version=2024-04-01";
+        given().contentType("application/json").body("{}").put(path).then().statusCode(201)
+                .body("properties.oidcIssuerProfile.enabled", is(false))
+                .body("properties", not(hasKey("securityProfile")));
+        String issuer = given().contentType("application/json").body("""
+                {"location":"eastus","properties":{
+                  "oidcIssuerProfile":{"enabled":true,"issuerURL":"ignored"},
+                  "securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true))
+                .body("properties.oidcIssuerProfile.enabled", is(true))
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        URI uri = URI.create(issuer);
+        org.junit.jupiter.api.Assertions.assertEquals("eastus.oic.prod-aks.azure.com", uri.getHost());
+        given().contentType("application/json").body("{}").put(path).then().statusCode(200);
+        given().get(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(issuer))
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        String discovery = uri.getPath() + ".well-known/openid-configuration";
+        given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(200)
+                .body("issuer", is(issuer)).body("jwks_uri", is(issuer + "openid/v1/jwks"))
+                .body("id_token_signing_alg_values_supported", contains("RS256"));
+        given().header("Host", uri.getAuthority()).get(uri.getPath() + "openid/v1/jwks").then()
+                .statusCode(200).body("keys[0].kty", is("RSA")).body("keys[0].n", not(emptyOrNullString()));
+        given().contentType("application/json").body("""
+                {"properties":{"oidcIssuerProfile":{"enabled":false}}}
+                """).put(path).then().statusCode(200).body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
+        given().header("Host", uri.getAuthority()).get(discovery).then().statusCode(404);
+    }
+
+    @Test
+    void emptyWorkloadIdentityObjectKeepsStoredMembers() {
+        String path = BASE + "/managedClusters/wi-merge?api-version=2024-04-01";
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(201)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"securityProfile":{"workloadIdentity":{"enabled":false}}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.securityProfile.workloadIdentity.enabled", is(false));
+    }
+
+    @Test
+    void nullOidcAndSecurityProfilesKeepStoredProfiles() {
+        String path = BASE + "/managedClusters/oidc-null?api-version=2024-04-01";
+        String issuer = given().contentType("application/json").body("""
+                {"location":"eastus","properties":{
+                  "oidcIssuerProfile":{"enabled":true},
+                  "securityProfile":{"workloadIdentity":{"enabled":true}}}}
+                """).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        for (String props : List.of("\"oidcIssuerProfile\":null,\"securityProfile\":null",
+                "\"securityProfile\":{\"workloadIdentity\":null}")) {
+            given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{" + props + "}}")
+                    .put(path).then().statusCode(200);
+            given().get(path).then().statusCode(200)
+                    .body("properties.oidcIssuerProfile.enabled", is(true))
+                    .body("properties.oidcIssuerProfile.issuerURL", is(issuer))
+                    .body("properties.securityProfile.workloadIdentity.enabled", is(true));
+        }
+    }
+
+    @Test
+    void recreatedClusterGetsANewOidcIssuer() {
+        String path = BASE + "/managedClusters/issuer-id?api-version=2024-04-01";
+        String body = """
+                {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":true}}}
+                """;
+        String first = given().contentType("application/json").body(body).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        given().contentType("application/json").body(body).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(first));
+        given().contentType("application/json").body("""
+                {"location":"eastus","properties":{"oidcIssuerProfile":{"enabled":false}}}
+                """).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile", not(hasKey("issuerURL")));
+        given().contentType("application/json").body(body).put(path).then().statusCode(200)
+                .body("properties.oidcIssuerProfile.issuerURL", is(first));
+        given().delete(path).then().statusCode(202);
+        String second = given().contentType("application/json").body(body).put(path).then().statusCode(201)
+                .extract().path("properties.oidcIssuerProfile.issuerURL");
+        assertNotEquals(first, second);
+    }
+
+    @Test
+    void malformedWorkloadIdentityProfilesAreRejected() {
+        for (String member : List.of("\"oidcIssuerProfile\":[]", "\"oidcIssuerProfile\":{\"enabled\":1}",
+                "\"securityProfile\":true", "\"securityProfile\":{\"workloadIdentity\":false}",
+                "\"securityProfile\":{\"workloadIdentity\":{\"enabled\":\"yes\"}}")) {
+            given().contentType("application/json").body("{\"properties\":{" + member + "}}")
+                    .put(BASE + "/managedClusters/invalid?api-version=2024-04-01").then().statusCode(400);
+        }
+    }
 
     @BeforeEach
     void reset() {
@@ -217,6 +323,124 @@ class AksHandlerTest {
             .then().statusCode(201)
             .body("properties.agentPoolProfiles[0].osDiskSizeGB", nullValue())
             .body("properties.agentPoolProfiles[0].upgradeSettings", nullValue());
+    }
+
+    @Test
+    @DisplayName("Pool tags are returned on the cluster and the agent pool, apart from the cluster's own tags")
+    void poolTagsAreReturnedOnBothReads() {
+        putCluster("pool-tags", """
+                {"location":"eastus","tags":{"scope":"cluster"},"properties":{"dnsPrefix":"pool-tags",
+                 "agentPoolProfiles":[{"name":"system","count":1,"mode":"System","tags":{"scope":"pool"}},
+                   {"name":"plain","count":1,"mode":"User"}]}}
+                """, 201);
+
+        given()
+            .when().get(BASE + "/managedClusters/pool-tags?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("tags", equalTo(Map.of("scope", "cluster")))
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("scope", "pool")))
+            .body("properties.agentPoolProfiles[1]", not(hasKey("tags")));
+        agentPool("pool-tags", "system").body("properties.tags", equalTo(Map.of("scope", "pool")));
+        agentPool("pool-tags", "plain").body("properties", not(hasKey("tags")));
+    }
+
+    @Test
+    @DisplayName("A cluster PUT keeps the pool tags it omits or sends as null, replaces those it sends, clears on {}")
+    void clusterPutUpdatesPoolTags() {
+        String body = """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-cluster",
+                 "agentPoolProfiles":[{"name":"system","count":1,"mode":"System"%s}]}}
+                """;
+        putCluster("tags-cluster", body.formatted(",\"tags\":{\"a\":\"1\",\"b\":\"2\"}"), 201);
+
+        putCluster("tags-cluster", body.formatted(""), 200)
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("a", "1", "b", "2")));
+        putCluster("tags-cluster", body.formatted(",\"tags\":null"), 200)
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("a", "1", "b", "2")));
+        putCluster("tags-cluster", body.formatted(",\"tags\":{\"a\":\"3\"}"), 200)
+            .body("properties.agentPoolProfiles[0].tags", equalTo(Map.of("a", "3")));
+        putCluster("tags-cluster", body.formatted(",\"tags\":{}"), 200)
+            .body("properties.agentPoolProfiles[0]", not(hasKey("tags")));
+        agentPool("tags-cluster", "system").body("properties", not(hasKey("tags")));
+    }
+
+    @Test
+    @DisplayName("An agent-pool PUT keeps the tags it omits or sends as null, replaces those it sends, clears on {}")
+    void agentPoolPutUpdatesTags() {
+        putCluster("tags-pool", """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-pool"}}
+                """, 201);
+
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":1,\"tags\":{\"a\":\"1\",\"b\":\"2\"}}}")
+            .body("properties.tags", equalTo(Map.of("a", "1", "b", "2")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2}}")
+            .body("properties.tags", equalTo(Map.of("a", "1", "b", "2")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2,\"tags\":null}}")
+            .body("properties.tags", equalTo(Map.of("a", "1", "b", "2")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2,\"tags\":{\"a\":\"3\"}}}")
+            .body("properties.tags", equalTo(Map.of("a", "3")));
+        given()
+            .when().get(BASE + "/managedClusters/tags-pool?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles.find { it.name == 'extra' }.tags", equalTo(Map.of("a", "3")));
+        putAgentPool("tags-pool", "{\"properties\":{\"count\":2,\"tags\":{}}}")
+            .body("properties", not(hasKey("tags")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"a\"", "[]", "1", "{\"a\":1}", "{\"a\":\"9\",\"b\":null}"})
+    @DisplayName("Malformed pool tags are refused on both PUT routes and leave the stored pool as it was")
+    void malformedPoolTagsAreRefused(String tags) {
+        putCluster("tags-bad", """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-bad",
+                 "agentPoolProfiles":[{"name":"first","count":1,"mode":"System"},
+                   {"name":"extra","count":1,"mode":"User","tags":{"a":"1"}}]}}
+                """, 201);
+
+        putCluster("tags-bad", """
+                {"location":"eastus","properties":{"dnsPrefix":"tags-bad",
+                 "agentPoolProfiles":[{"name":"first","count":1,"mode":"System"},
+                   {"name":"extra","count":5,"mode":"User","tags":%s}]}}
+                """.formatted(tags), 400)
+            .body("error.message", containsString("properties.agentPoolProfiles[1].tags"));
+        putAgentPool("tags-bad", "extra", "{\"properties\":{\"count\":5,\"tags\":" + tags + "}}", 400)
+            .body("error.message", containsString("'properties.tags'"));
+        agentPool("tags-bad", "extra")
+            .body("properties.count", equalTo(1))
+            .body("properties.tags", equalTo(Map.of("a", "1")));
+
+        // A refused create must not leave a pool behind.
+        putAgentPool("tags-bad", "fresh", "{\"properties\":{\"count\":1,\"tags\":" + tags + "}}", 400);
+        given()
+            .when().get(BASE + "/managedClusters/tags-bad?api-version=2025-07-01")
+            .then().statusCode(200)
+            .body("properties.agentPoolProfiles.name", contains("first", "extra"));
+    }
+
+    private static ValidatableResponse putCluster(String cluster, String body, int status) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+            .when().put(BASE + "/managedClusters/" + cluster + "?api-version=2025-07-01")
+            .then().statusCode(status);
+    }
+
+    private static ValidatableResponse putAgentPool(String cluster, String body) {
+        return putAgentPool(cluster, "extra", body, 200);
+    }
+
+    private static ValidatableResponse putAgentPool(String cluster, String pool, String body, int status) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+            .when().put(BASE + "/managedClusters/" + cluster + "/agentPools/" + pool + "?api-version=2025-07-01")
+            .then().statusCode(status);
+    }
+
+    private static ValidatableResponse agentPool(String cluster, String pool) {
+        return given()
+            .when().get(BASE + "/managedClusters/" + cluster + "/agentPools/" + pool + "?api-version=2025-07-01")
+            .then().statusCode(200);
     }
 
     // ── GET cluster after create ───────────────────────────────────────────────

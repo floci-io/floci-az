@@ -99,6 +99,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private static final String NS_PREFIX  = "__ns__:";
     private static final String BLK_PREFIX = "__blk__:";
+    /** Account-level service properties kept in the blob store; {@code __} keeps them out of container and blob listings. */
+    private static final String SERVICE_PROPS_PREFIX = "__svcprops__:";
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
     private static final String USER_METADATA_PREFIX = "UserMeta:";
     private static final String CREATION_TIME_KEY = "CreationTime";
@@ -231,7 +233,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Optional<Response> refusal = accessGate.refusal(request, gatedPath,
                 container -> publicAccessLevel(request.accountName(), container));
         Response response;
-        if (request.authContext() != null && !request.authContext().isValid()) {
+        if (resolvedPath != null && isPlainRootHead(request, gatedPath)) {
+            response = new AzureErrorResponse("InvalidUri", "The request URI is invalid.")
+                    .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        } else if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (refusal.isPresent()) {
             response = refusal.get();
@@ -248,9 +253,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 response = submitBatch(request, null);
             } else if ("service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
                 if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                    response = getBlobServiceProperties();
+                    response = getBlobServiceProperties(request.accountName());
                 } else if ("PUT".equalsIgnoreCase(method)) {
-                    response = Response.accepted().build();
+                    response = setBlobServiceProperties(request);
                 } else {
                     response = notImplemented();
                 }
@@ -561,6 +566,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
             return leaseService.handleLeaseOp(request, objKey(request.accountName(), containerName, blobName),
+                    isHierarchicalNamespaceEnabled(request.accountName()),
                     object.get().etag(), RFC1123_DATE_TIME.format(object.get().lastModified()));
         });
     }
@@ -608,8 +614,50 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && request.headers().getHeaderString("x-ms-rename-source") == null;
     }
 
-    private Response getBlobServiceProperties() {
-        String xml = new XmlBuilder()
+    /**
+     * Set Blob Service Properties keeps only the {@code <Cors>} group: a body without one leaves the stored rules
+     * alone, an empty one removes them, and a malformed one changes nothing.
+     */
+    private Response setBlobServiceProperties(AzureRequest request) {
+        Optional<List<BlobCorsRules.CorsRule>> rules;
+        try {
+            String body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
+            // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
+            rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
+        } catch (BlobCorsRules.InvalidValueException e) {
+            LOGGER.debugv("Rejecting CORS rule for {0}: {1}", request.accountName(), e.getMessage());
+            return new AzureErrorResponse("InvalidXmlNodeValue",
+                    "The value for one of the XML nodes is not in the correct format.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        } catch (IOException | XMLStreamException e) {
+            LOGGER.debugv("Rejecting service properties body for {0}: {1}", request.accountName(), e.getMessage());
+            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (rules.isEmpty()) {
+            return Response.accepted().build();
+        }
+        String key = corsKey(request.accountName());
+        byte[] data = BlobCorsRules.toXml(rules.get()).getBytes(StandardCharsets.UTF_8);
+        StoredObject rulesObject = new StoredObject(key, data, Map.of(), Instant.now(), etags.next());
+        leaseService.exclusively(() -> store.put(key, rulesObject));
+        return Response.accepted().build();
+    }
+
+    private List<BlobCorsRules.CorsRule> storedCorsRules(String accountName) {
+        Optional<StoredObject> stored = store.get(corsKey(accountName));
+        if (stored.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return BlobCorsRules.fromXml(new String(stored.get().data(), StandardCharsets.UTF_8));
+        } catch (XMLStreamException e) {
+            LOGGER.debugv("Ignoring unreadable stored CORS rules for {0}: {1}", accountName, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private Response getBlobServiceProperties(String accountName) {
+        XmlBuilder builder = new XmlBuilder()
             .start("StorageServiceProperties")
                 .start("Logging")
                     .elem("Version", "1.0")
@@ -627,7 +675,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .elem("Version", "1.0")
                     .elem("Enabled", "false")
                     .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
-                .end("MinuteMetrics")
+                .end("MinuteMetrics");
+        BlobCorsRules.write(builder, storedCorsRules(accountName));
+        String xml = builder
                 .start("StaticWebsite").elem("Enabled", "false").end("StaticWebsite")
             .end("StorageServiceProperties")
             .build();
@@ -697,7 +747,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return conditionFailure;
             }
             return leaseService.handleLeaseOp(request, BlobLeaseService.containerKey(request.accountName(), containerName),
-                    effectiveEtag(container.get(), key),
+                    isHierarchicalNamespaceEnabled(request.accountName()), effectiveEtag(container.get(), key),
                     RFC1123_DATE_TIME.format(effectiveLastModified(container.get())));
         });
     }
@@ -2467,6 +2517,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             StoredObject object = materializeIfImplicitDirectory(request.accountName(), filesystem, path, state);
             return leaseService.handleDataLakeLeaseOp(request,
                     objKey(request.accountName(), filesystem, path),
+                    isHierarchicalNamespaceEnabled(request.accountName()),
                     object.etag(), RFC1123_DATE_TIME.format(object.lastModified()));
         });
     }
@@ -3956,7 +4007,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (leaseFailure != null) {
                 return leaseFailure;
             }
-            String snapshot = Instant.now().toString();
+            Instant snapshotInstant = Instant.now();
+            String snapshot = snapshotInstant.toString();
+            while (store.get(snapshotKey(request.accountName(), containerName, blobName, snapshot)).isPresent()) {
+                snapshotInstant = snapshotInstant.plusNanos(1_000);
+                snapshot = snapshotInstant.toString();
+            }
             StoredObject blob = existing.get();
             store.put(snapshotKey(request.accountName(), containerName, blobName, snapshot),
                     new StoredObject(blob.key(), Arrays.copyOf(blob.data(), blob.data().length),
@@ -4417,6 +4473,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         String marker = request.queryParams().getOrDefault("marker", "");
         String startFrom = request.queryParams().getOrDefault("startFrom", "");
         int maxResults = parseMaxResults(request.queryParams().get("maxresults"));
+        boolean includeMetadata = includes(request, "metadata");
+        boolean includeSnapshots = includes(request, "snapshots");
+        String apiVersion = request.headers().getHeaderString("x-ms-version");
+        if (includeSnapshots && !delimiter.isEmpty()
+                && apiVersion != null && apiVersion.compareTo("2021-06-08") < 0) {
+            return new AzureErrorResponse("InvalidQueryParameterValue",
+                    "Snapshots cannot be listed with a delimiter in service versions prior to 2021-06-08.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
 
         List<BlobModels.BlobPrefix> blobPrefixes = new ArrayList<>();
         List<BlobModels.BlobItem> blobs = new ArrayList<>();
@@ -4434,43 +4499,46 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     return;
                 }
             }
-            blobs.add(new BlobModels.BlobItem(name, new BlobModels.BlobProperties(
-                    RFC1123_DATE_TIME.format(so.lastModified()),
-                    unquote(so.etag()),
-                    (long) so.data().length,
-                    usableContentType(so.metadata().get("Content-Type")),
-                    so.metadata().getOrDefault("BlobType", "BlockBlob"),
-                    "BlockBlob".equalsIgnoreCase(so.metadata().getOrDefault("BlobType", "BlockBlob"))
-                            ? so.metadata().getOrDefault(ACCESS_TIER_KEY, accountAccessTier(request.accountName()))
-                            : null,
-                    "BlockBlob".equalsIgnoreCase(so.metadata().getOrDefault("BlobType", "BlockBlob"))
-                            && !so.metadata().containsKey(ACCESS_TIER_KEY) ? true : null,
-                    so.metadata().containsKey(ACCESS_TIER_CHANGE_TIME_KEY)
-                            ? RFC1123_DATE_TIME.format(Instant.parse(so.metadata().get(ACCESS_TIER_CHANGE_TIME_KEY)))
-                            : null
-            ), includes(request.queryParams().get("include"), "metadata") ? userMetadata(so.metadata()) : null));
+            blobs.add(toBlobItem(request.accountName(), name, null, so, includeMetadata));
         });
-        blobs.sort(Comparator.comparing(BlobModels.BlobItem::Name));
-        blobPrefixes.sort(Comparator.comparing(BlobModels.BlobPrefix::Name));
-        List<String> itemNames = new ArrayList<>();
-        blobPrefixes.forEach(blobPrefix -> itemNames.add(blobPrefix.Name()));
-        blobs.forEach(blob -> itemNames.add(blob.Name()));
-        itemNames.sort(Comparator.naturalOrder());
-
-        int start = 0;
-        String lowerBound = marker.compareTo(startFrom) >= 0 ? marker : startFrom;
-        if (!lowerBound.isEmpty()) {
-            while (start < itemNames.size() && itemNames.get(start).compareTo(lowerBound) < 0) {
-                start++;
+        if (includeSnapshots) {
+            String snapKeyPrefix = SNAPSHOT_PREFIX + objKey(request.accountName(), containerName, prefix);
+            for (String storeKey : store.keys()) {
+                if (!storeKey.startsWith(snapKeyPrefix)) {
+                    continue;
+                }
+                Optional<StoredObject> stored = store.get(storeKey);
+                if (stored.isEmpty()) {
+                    continue;
+                }
+                StoredObject so = stored.get();
+                String name = so.metadata().getOrDefault("Name", so.key());
+                String expectedPrefix = snapshotPrefix(request.accountName(), containerName, name);
+                if (!name.startsWith(prefix) || !storeKey.startsWith(expectedPrefix)) {
+                    continue;
+                }
+                if (!delimiter.isEmpty()) {
+                    int delimiterIndex = name.substring(prefix.length()).indexOf(delimiter);
+                    if (delimiterIndex >= 0) {
+                        String blobPrefix = name.substring(0, prefix.length() + delimiterIndex + delimiter.length());
+                        if (seenPrefixes.add(blobPrefix)) {
+                            blobPrefixes.add(new BlobModels.BlobPrefix(blobPrefix));
+                        }
+                        continue;
+                    }
+                }
+                blobs.add(toBlobItem(request.accountName(), name, storeKey.substring(expectedPrefix.length()), so,
+                        includeMetadata));
             }
         }
-        int end = Math.min(start + maxResults, itemNames.size());
-        String nextMarker = end < itemNames.size() ? itemNames.get(end) : "";
-        Set<String> blobPrefixNames = blobPrefixes.stream()
-                .map(BlobModels.BlobPrefix::Name)
-                .collect(Collectors.toSet());
-        Map<String, BlobModels.BlobItem> blobsByName = blobs.stream()
-                .collect(Collectors.toMap(BlobModels.BlobItem::Name, blob -> blob));
+        List<Object> items = new ArrayList<>(blobPrefixes.size() + blobs.size());
+        items.addAll(blobPrefixes);
+        items.addAll(blobs);
+        items.sort(BlobServiceHandler::compareListItems);
+
+        int start = findListStart(items, marker, startFrom, includeSnapshots);
+        int end = Math.min(start + maxResults, items.size());
+        String nextMarker = end < items.size() ? encodeNextMarker(items, end, includeSnapshots) : "";
 
         XmlBuilder xml = new XmlBuilder()
                 .startAttr("EnumerationResults",
@@ -4483,13 +4551,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         xml.elem("Marker", marker)
                 .elem("MaxResults", maxResults)
                 .start("Blobs");
-        for (String name : itemNames.subList(start, end)) {
-            if (blobPrefixNames.contains(name)) {
+        for (Object item : items.subList(start, end)) {
+            if (item instanceof BlobModels.BlobPrefix blobPrefix) {
                 xml.start("BlobPrefix")
-                        .elem("Name", name)
+                        .elem("Name", blobPrefix.Name())
                         .end("BlobPrefix");
-            } else {
-                appendBlobListItem(xml, blobsByName.get(name));
+            } else if (item instanceof BlobModels.BlobItem blob) {
+                appendBlobListItem(xml, blob);
             }
         }
         String response = xml.end("Blobs")
@@ -4500,10 +4568,118 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return Response.ok(response).type(MediaType.APPLICATION_XML).build();
     }
 
+    private BlobModels.BlobItem toBlobItem(
+            String accountName, String name, String snapshot, StoredObject so, boolean includeMetadata) {
+        String blobType = so.metadata().getOrDefault("BlobType", "BlockBlob");
+        boolean blockBlob = "BlockBlob".equalsIgnoreCase(blobType);
+        return new BlobModels.BlobItem(name, snapshot, new BlobModels.BlobProperties(
+                RFC1123_DATE_TIME.format(so.lastModified()),
+                unquote(so.etag()),
+                (long) so.data().length,
+                usableContentType(so.metadata().get("Content-Type")),
+                blobType,
+                blockBlob ? so.metadata().getOrDefault(ACCESS_TIER_KEY, accountAccessTier(accountName)) : null,
+                blockBlob && !so.metadata().containsKey(ACCESS_TIER_KEY) ? true : null,
+                so.metadata().containsKey(ACCESS_TIER_CHANGE_TIME_KEY)
+                        ? RFC1123_DATE_TIME.format(Instant.parse(so.metadata().get(ACCESS_TIER_CHANGE_TIME_KEY)))
+                        : null
+        ), includeMetadata ? userMetadata(so.metadata()) : null);
+    }
+
+    private static String listItemName(Object item) {
+        return item instanceof BlobModels.BlobPrefix blobPrefix
+                ? blobPrefix.Name()
+                : ((BlobModels.BlobItem) item).Name();
+    }
+
+    private static int compareListItems(Object a, Object b) {
+        int nameCmp = listItemName(a).compareTo(listItemName(b));
+        if (nameCmp != 0) {
+            return nameCmp;
+        }
+        if (a instanceof BlobModels.BlobItem blobA && b instanceof BlobModels.BlobItem blobB) {
+            return compareSnapshotOrder(blobA.Snapshot(), blobB.Snapshot());
+        }
+        return Boolean.compare(a instanceof BlobModels.BlobItem, b instanceof BlobModels.BlobItem);
+    }
+
+    private static int compareSnapshotOrder(String snapA, String snapB) {
+        if (Objects.equals(snapA, snapB)) {
+            return 0;
+        }
+        if (snapA == null) {
+            return 1;
+        }
+        if (snapB == null) {
+            return -1;
+        }
+        try {
+            return Instant.parse(snapA).compareTo(Instant.parse(snapB));
+        } catch (DateTimeException ignored) {
+            // Fall back to lexical order for non-ISO snapshot ids loaded from storage.
+            return snapA.compareTo(snapB);
+        }
+    }
+
+    private static int findListStart(List<Object> items, String marker, String startFrom, boolean includeSnapshots) {
+        String markerName = marker;
+        String markerSnapshot = null;
+        boolean hasSnapshotCursor = false;
+        if (includeSnapshots && marker.startsWith("2!")) {
+            try {
+                String decoded = new String(Base64.getDecoder().decode(marker.substring(2)), StandardCharsets.UTF_8);
+                int sep = decoded.indexOf('\0');
+                if (sep >= 0) {
+                    markerName = decoded.substring(0, sep);
+                    markerSnapshot = sep + 1 == decoded.length() ? null : decoded.substring(sep + 1);
+                    hasSnapshotCursor = true;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Not an encoded snapshot cursor; treat as a plain blob name marker.
+            }
+        }
+        int start = 0;
+        while (start < items.size()) {
+            Object item = items.get(start);
+            String name = listItemName(item);
+            if (!startFrom.isEmpty() && name.compareTo(startFrom) < 0) {
+                start++;
+                continue;
+            }
+            if (!markerName.isEmpty()) {
+                int nameCmp = name.compareTo(markerName);
+                if (nameCmp < 0 || (nameCmp == 0 && hasSnapshotCursor
+                        && (item instanceof BlobModels.BlobItem blob
+                                ? compareSnapshotOrder(blob.Snapshot(), markerSnapshot) < 0
+                                : markerSnapshot != null))) {
+                    start++;
+                    continue;
+                }
+            }
+            break;
+        }
+        return start;
+    }
+
+    private static String encodeNextMarker(List<Object> items, int nextIndex, boolean includeSnapshots) {
+        Object next = items.get(nextIndex);
+        if (includeSnapshots) {
+            String name = listItemName(next);
+            String snapshot = next instanceof BlobModels.BlobItem blob ? blob.Snapshot() : null;
+            boolean sameNameAsPrevious = nextIndex > 0 && listItemName(items.get(nextIndex - 1)).equals(name);
+            if (snapshot != null || sameNameAsPrevious || name.startsWith("2!")) {
+                String raw = name + "\0" + (snapshot == null ? "" : snapshot);
+                return "2!" + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return listItemName(next);
+    }
+
     private static void appendBlobListItem(XmlBuilder xml, BlobModels.BlobItem blob) {
         BlobModels.BlobProperties properties = blob.Properties();
         xml.start("Blob")
                 .elem("Name", blob.Name())
+                .elem("Snapshot", blob.Snapshot())
                 .start("Properties")
                 .elem("Last-Modified", properties.LastModified())
                 .elem("Etag", properties.Etag())
@@ -5327,6 +5503,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * filter uses to send the host here, covers both {@code .dfs.core.windows.net} and emulator hostnames
      * such as {@code {account}.dfs.localhost.floci.io}.
      */
+    /**
+     * A plain {@code HEAD /{filesystem}/} on the Data Lake host. It is decided ahead of authentication
+     * because Azure answers an anonymous one with 400 InvalidUri at every public access level.
+     */
+    private static boolean isPlainRootHead(AzureRequest request, String gatedPath) {
+        Map<String, String> query = request.queryParams();
+        int slash = gatedPath.indexOf('/');
+        return "HEAD".equalsIgnoreCase(request.method())
+                && slash > 0 && slash == gatedPath.length() - 1
+                && !query.containsKey("action") && !query.containsKey("resource") && !query.containsKey("comp")
+                && isDataLakeRequest(request);
+    }
+
     static boolean isDataLakeRequest(AzureRequest request) {
         String host = request.host();
         if (host == null || host.isBlank()) {
@@ -5604,6 +5793,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         accountAccessTiers.remove(accountName.toLowerCase(Locale.ROOT));
     }
 
+    /** Drops the account's blob service properties (its CORS rules): they are the account's data, gone with it. */
+    public void removeServiceProperties(String accountName) {
+        leaseService.exclusively(() -> store.delete(corsKey(accountName)));
+    }
+
     /**
      * The account's ARM {@code allowBlobPublicAccess}, its default applied by the caller: {@code false} turns public
      * access off. An account with no ARM resource keeps it on.
@@ -5633,6 +5827,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     static String nsKey(String accountName, String containerName) {
         return NS_PREFIX + accountName + "/" + containerName;
+    }
+
+    private static String corsKey(String accountName) {
+        return SERVICE_PROPS_PREFIX + accountName + "/cors";
     }
 
     private static String objKey(String accountName, String containerName, String blobName) {
@@ -5697,6 +5895,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private static void addUserMetadataHeaders(Response.ResponseBuilder rb, Map<String, String> storedMetadata) {
         userMetadata(storedMetadata).forEach((key, value) -> rb.header("x-ms-meta-" + key, value));
+    }
+
+    private static boolean includes(AzureRequest request, String value) {
+        List<String> multi = request.queryParamsMulti().get("include");
+        if (multi != null && !multi.isEmpty()) {
+            return multi.stream().anyMatch(entry -> includes(entry, value));
+        }
+        return includes(request.queryParams().get("include"), value);
     }
 
     private static boolean includes(String include, String value) {

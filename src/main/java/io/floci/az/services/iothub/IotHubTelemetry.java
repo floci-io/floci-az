@@ -1,4 +1,4 @@
-package io.floci.az.services.iothub.mqtt;
+package io.floci.az.services.iothub;
 
 import java.time.Instant;
 import java.util.Map;

@@ -67,6 +67,7 @@ public class AzureRoutingFilter {
             this::routeByHostServiceMarker,
             this::routeImds,
             this::routeAppServiceManagedIdentity,
+            this::routeBotConnector,
             this::routeEntra,
             armRouter::routeArmMetadataEndpoints,
             this::routeMicrosoftGraph,
@@ -123,7 +124,7 @@ public class AzureRoutingFilter {
      * ARM base URL stages declare theirs in {@link ArmRouter#LITERAL_ROUTE_SERVICE_TYPES}.
      */
     private static final Set<String> LITERAL_ROUTE_SERVICE_TYPES = Set.of(
-        "managedidentity", "entra", "graph", "servicebus", "cosmos",
+        "managedidentity", "entra", "graph", "bot-service", "servicebus", "cosmos",
         "blob", "queue" // the storage fallback in resolveStorageServiceType
     );
 
@@ -484,8 +485,8 @@ public class AzureRoutingFilter {
 
     /**
      * Microsoft Entra ID (OpenID Connect provider) — tenant-rooted paths at the ARM base URL:
-     * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/v2.0/token},
-     * {@code {tenant}/oauth2/token}, {@code {tenant}/discovery/v2.0/keys},
+     * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/authorize},
+     * {@code {tenant}/oauth2/v2.0/token}, {@code {tenant}/oauth2/token}, {@code {tenant}/discovery/v2.0/keys},
      * {@code {tenant}[/v2.0]/.well-known/openid-configuration}, {@code common/userrealm/{username}},
      * {@code common/discovery/instance},
      * where {@code {tenant}} is a tenant id or common/organizations/consumers.
@@ -507,6 +508,15 @@ public class AzureRoutingFilter {
             return Fallthrough.TO_NEXT_STAGE;
         }
         return dispatchOrServiceDisabled(ctx, "graph", "graph", ctx.path());
+    }
+
+    private RouteOutcome routeBotConnector(RoutingContext ctx) {
+        if (!ctx.path().equals("v3/conversations") && !ctx.path().startsWith("v3/conversations/")
+                && !ctx.path().equals("v3/.well-known/openid-configuration")
+                && !ctx.path().equals("v3/keys")) {
+            return Fallthrough.TO_NEXT_STAGE;
+        }
+        return dispatchOrServiceDisabled(ctx, "bot-service", "bot-service", ctx.path());
     }
 
     /** Service Bus root-level spec paths (e.g. {@code $namespaceinfo}, {@code $Resources/...}) or AtomPub XML. */

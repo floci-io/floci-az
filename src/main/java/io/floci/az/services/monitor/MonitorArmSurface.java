@@ -18,6 +18,7 @@ public class MonitorArmSurface implements ArmSurfaceProvider {
 
     private static final String INSIGHTS = "Microsoft.Insights";
     private static final String OPERATIONAL_INSIGHTS = "Microsoft.OperationalInsights";
+    private static final String OPERATIONS_MANAGEMENT = MonitorSolutions.NAMESPACE;
 
     /**
      * The {@code workspaceName} parameter of {@code Workspaces_CreateOrUpdate} (the same at 2022-10-01, 2023-09-01
@@ -61,7 +62,9 @@ public class MonitorArmSurface implements ArmSurfaceProvider {
             new ArmResourceType(INSIGHTS, "diagnosticSettings", ArmScopeKind.EXTENSION, LocationPolicy.OPTIONAL))),
         new ArmSurface(OPERATIONAL_INSIGHTS, ArmLane.PROVIDER_SERVICE, List.of(
             ArmResourceType.resourceGroup(OPERATIONAL_INSIGHTS, "workspaces", LocationPolicy.REQUIRED)
-                .withName(WORKSPACE_NAME))));
+                .withName(WORKSPACE_NAME))),
+        new ArmSurface(OPERATIONS_MANAGEMENT, ArmLane.PROVIDER_SERVICE, List.of(
+            ArmResourceType.resourceGroup(OPERATIONS_MANAGEMENT, "solutions", LocationPolicy.REQUIRED))));
 
     @Override
     public List<ArmSurface> armSurfaces() {

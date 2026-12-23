@@ -3,7 +3,7 @@
         run-cosmos-mongo run-cosmos-postgresql run-cosmos-cassandra run-cosmos-gremlin run-cosmos-table run-cosmos-nosql run-sql \
         test test-python-compat test-python-compat-local test-java-compat test-python-strict-compat test-java-published-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
         test-blob test-blob-local test-blob-python test-blob-python-local test-blob-java test-blob-java-local test-blob-node test-blob-node-local \
-        test-entra-node test-entra-node-local \
+        test-entra-node test-entra-node-local test-teams-node \
         test-search-python test-search-java test-search-node test-search-dotnet \
         test-apim-java \
         test-cosmos test-cosmos-mongo test-cosmos-postgresql test-cosmos-cassandra test-cosmos-gremlin test-cosmos-table test-cosmos-nosql test-cosmos-all \
@@ -332,6 +332,12 @@ test-java-published-compat:
 test-node-compat:
 	@echo "==> Node.js SDK compatibility tests (Docker)"
 	$(call COMPAT_SESSION,node,node,$(SUITE_ENV_NODE),,,$(SERVICEBUS_EMULATOR_ENV))
+
+test-teams-node: compat-build compat-node-image
+	@mkdir -p "$(CURDIR)/$(COMPAT_RESULTS)/teams-node"
+	@touch "$(CURDIR)/$(COMPAT_RESULTS)/teams-node/.run-started"
+	FLOCI_AZ_PARITY="$(PARITY)" bash .github/ci/teams-compat.sh "$(FLOCI_AZ_IMAGE)" "$(NODE_IMAGE)" "$(CURDIR)/$(COMPAT_RESULTS)/teams-node" jvm
+	$(COMPAT_TEST_COUNT_CHECK) --min 1 --newer-than "$(CURDIR)/$(COMPAT_RESULTS)/teams-node/.run-started" "$(CURDIR)/$(COMPAT_RESULTS)/teams-node"
 
 test-dotnet-compat:
 	@echo "==> .NET Service Bus SDK compatibility tests (Docker)"

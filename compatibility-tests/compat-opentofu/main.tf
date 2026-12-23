@@ -4,6 +4,12 @@ variable "storage_tags" {
   default     = { env = "floci-test" }
 }
 
+variable "data_disk_size_gb" {
+  description = "The attached data disk's size; a test applies a larger one to exercise the resize of an attached disk."
+  type        = number
+  default     = 4
+}
+
 variable "location" {
   type    = string
   default = "eastus"
@@ -246,7 +252,7 @@ resource "azurerm_managed_disk" "data" {
   location             = azurerm_resource_group.rg.location
   storage_account_type = "Standard_LRS"
   create_option        = "Empty"
-  disk_size_gb         = 4
+  disk_size_gb         = var.data_disk_size_gb
 
   tags = {
     purpose = "compat"
@@ -258,6 +264,41 @@ resource "azurerm_virtual_machine_data_disk_attachment" "data" {
   virtual_machine_id = azurerm_linux_virtual_machine.vm.id
   lun                = 0
   caching            = "ReadWrite"
+}
+
+# A disk encryption set over a key in the vault, and a disk that names it. azurerm creates the set with the key's
+# versioned URL, and reads the set back for its encryption type before it creates the disk.
+resource "azurerm_key_vault_key" "des" {
+  name         = "floci-test-des-key"
+  key_vault_id = azurerm_key_vault.kv.id
+  key_type     = "RSA"
+  key_size     = 2048
+  key_opts     = ["wrapKey", "unwrapKey"]
+}
+
+resource "azurerm_disk_encryption_set" "des" {
+  name                = "floci-test-des"
+  resource_group_name = azurerm_resource_group.rg.name
+  location            = azurerm_resource_group.rg.location
+  key_vault_key_id    = azurerm_key_vault_key.des.id
+
+  identity {
+    type = "SystemAssigned"
+  }
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
+resource "azurerm_managed_disk" "encrypted" {
+  name                   = "floci-test-encrypted-disk"
+  resource_group_name    = azurerm_resource_group.rg.name
+  location               = azurerm_resource_group.rg.location
+  storage_account_type   = "Standard_LRS"
+  create_option          = "Empty"
+  disk_size_gb           = 4
+  disk_encryption_set_id = azurerm_disk_encryption_set.des.id
 }
 
 resource "azurerm_redis_cache" "redis" {
@@ -1059,5 +1100,33 @@ resource "azurerm_eventgrid_system_topic_event_subscription" "sts" {
 
   subject_filter {
     subject_begins_with = "/blobServices/default/containers/uploads/"
+  }
+}
+
+# A Log Analytics workspace and a gallery solution on it. azurerm sends the solution's plan named after the solution
+# type, and Azure answers it renamed after the type and the workspace; azurerm reads the type and the workspace name
+# back from the solution's name, so a plan after apply checks both read back as sent.
+resource "azurerm_log_analytics_workspace" "law" {
+  name                = "floci-test-law"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+}
+
+resource "azurerm_log_analytics_solution" "containers" {
+  solution_name         = "ContainerInsights"
+  location              = azurerm_resource_group.rg.location
+  resource_group_name   = azurerm_resource_group.rg.name
+  workspace_resource_id = azurerm_log_analytics_workspace.law.id
+  workspace_name        = azurerm_log_analytics_workspace.law.name
+
+  plan {
+    publisher = "Microsoft"
+    product   = "OMSGallery/ContainerInsights"
+  }
+
+  tags = {
+    purpose = "compat"
   }
 }

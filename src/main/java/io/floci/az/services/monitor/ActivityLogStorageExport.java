@@ -66,8 +66,14 @@ public class ActivityLogStorageExport {
             .map(id -> id.name().toLowerCase(Locale.ROOT));
     }
 
-    /** Appends {@code exported}'s record to its hourly blob in the storage account {@code storageAccountId}. */
+    /**
+     * Appends {@code exported}'s record to its hourly blob in the storage account {@code storageAccountId}; nothing
+     * while Blob Storage is disabled, whose data no client could read.
+     */
     synchronized void deliver(String storageAccountId, ActivityLogExport.Exported exported) {
+        if (!blobs.enabled("blob")) {
+            return;
+        }
         Optional<String> account = accountName(storageAccountId);
         if (account.isEmpty() || exported.event().subscriptionId() == null) {
             return;

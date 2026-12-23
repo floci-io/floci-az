@@ -53,6 +53,9 @@ public class BannerLogger {
         if (config.services().appConfig().enabled()) {
             sb.append(serviceStatus("appconfig", true, getStorageMode("appconfig")));
         }
+        if (config.services().botService().enabled()) {
+            sb.append(serviceStatus("bot-service", true, getStorageMode("bot-service") + " (ARM and Teams Connector)"));
+        }
         if (config.services().signalr().enabled()) {
             sb.append(serviceStatus("signalr", true, "live WebSocket connections"));
         }
@@ -356,6 +359,7 @@ public class BannerLogger {
             case "iothub"    -> config.storage().services().iothub().mode().orElse(config.storage().mode());
             case "cognitiveservices" -> config.storage().services().cognitiveServices().mode()
                     .orElse(config.storage().mode());
+            case "bot-service" -> config.storage().services().botService().mode().orElse(config.storage().mode());
             case "directory" -> config.storage().services().directory().mode().orElse(config.storage().mode());
             default          -> config.storage().mode();
         };

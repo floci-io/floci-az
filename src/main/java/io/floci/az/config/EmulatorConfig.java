@@ -380,6 +380,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         ServiceStorageConfig iothub();
         ServiceStorageConfig cognitiveServices();
         ServiceStorageConfig directory();
+        ServiceStorageConfig botService();
     }
 
     interface ServiceStorageConfig {
@@ -403,7 +404,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
     }
 
-    /** Azure IoT Hub: Microsoft.Devices/IotHubs on ARM. */
+    /**
+     * Azure IoT Hub: Microsoft.Devices/IotHubs on ARM, and on each hub's host name its device identity registry,
+     * device telemetry over HTTPS and message routing.
+     */
     interface IotHubServiceConfig {
         @WithDefault("true")
         boolean enabled();
@@ -433,6 +437,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
+
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
 
         /**
          * How many bytes of telemetry a hub's broker holds before floci-az has taken them. A device that publishes
@@ -534,6 +541,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         MonitorConfig          monitor();
         EntraConfig            entra();
         GraphConfig            graph();
+        BotServiceConfig       botService();
         ArmConfig              arm();
         NetworkConfig          network();
         EventGridConfig        eventGrid();
@@ -714,6 +722,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface ManagementGroupsConfig {
         @WithDefault("true")
         boolean enabled();
+    }
+
+    interface BotServiceConfig {
+        @WithDefault("false")
+        boolean enabled();
+
+        @WithDefault("false")
+        boolean testApiEnabled();
+
+        Optional<String> serviceUrl();
+
+        Optional<List<String>> callbackEndpoints();
     }
 
     /** Microsoft Entra ID (Azure AD) emulation — local OpenID Connect provider. */
@@ -990,6 +1010,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
+
         @WithDefault("10")
         int maxDeliveryCount();
 
@@ -1030,6 +1053,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
+
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
 
         @WithDefault("redpandadata/redpanda:v26.3.1")
         String redpandaImage();
@@ -1405,7 +1431,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /** The console image. A {@code floci/floci-ui} image gets the built-in profile for its pre-v2 releases. */
-        @WithDefault("floci/floci-ui:0.11.0")
+        @WithDefault("floci/floci-ui:0.12.0")
         String image();
 
         /** The host port the console is published on. floci-aws's console defaults to the same port. */

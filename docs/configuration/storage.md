@@ -17,6 +17,10 @@ environment:
   FLOCI_AZ_STORAGE_MODE: hybrid
 ```
 
+## WAL recovery archives
+
+When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
+
 ## Per-service overrides
 
 You can set a different mode for each service independently:

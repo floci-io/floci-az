@@ -14,7 +14,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 
 - **Containers**: Create, Get properties, Delete, List (`?comp=list`); duplicate create returns
   `409 ContainerAlreadyExists`. A container `comp` the Blob service does not have is `400 InvalidQueryParameterValue`
-  naming it, for any credential (live probe, 2026-12-13); `rename` and `undelete`, which it has, answer
+  naming it, for any credential (live probe, 2026-12-13; [capture](#live-captures));
+  `rename` and `undelete`, which it has, answer
   `501 NotImplemented`. List Containers reports each container's public access level as
   `<Properties><PublicAccess>blob|container</PublicAccess>`, left out for a private container, and each
   container's `LeaseStatus`/`LeaseState` (plus `LeaseDuration` while leased); Get Container Properties
@@ -207,6 +208,19 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, delete retention, CORS and
   the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
+- **Blob service properties (data plane)**: Set Blob Service Properties keeps the `<Cors>` rules per account, and
+  Get Blob Service Properties returns them after `<MinuteMetrics>`, in the order sent; with no rules it returns an empty
+  `<Cors/>`. A Set without `<Cors>` keeps the rules already stored, an empty `<Cors/>` clears them, a Set with
+  an empty body is accepted (`202`) and changes nothing. A refused Set stores nothing. As on Azure, an unknown
+  or misplaced element, a second `<Cors>`, a rule with a missing, repeated or nested field, and a sixth rule are
+  `400 InvalidXmlDocument`; an empty `AllowedOrigins`, an unknown method and a `MaxAgeInSeconds` that is not an
+  integer are `400 InvalidXmlNodeValue`. Origins and headers are otherwise kept as sent, and the content of the
+  other sections is not checked. Deleting the storage account removes its rules.
+  These rules are separate from the ARM `blobServices/default` `properties.cors`: setting one
+  does not change the other. The rules are stored, not enforced: every
+  origin is still allowed, because the Quarkus CORS filter (`quarkus.http.cors` in `application.yml`) answers
+  browser preflights before the blob handler runs. The other sections (logging, metrics, static website and the
+  rest) are still fixed. `/_floci/state/reset` clears the rules
 - **Not-found semantics**: missing blob/container returns the Azure `404 BlobNotFound` /
   `ContainerNotFound` XML error shape
 
@@ -354,13 +368,16 @@ runs:
 <a id="bearer-challenge"></a>The `WWW-Authenticate` challenge on these `401`s is
 `Bearer authorization_uri={base URL}/{tenant}/oauth2/authorize resource_id=https://storage.azure.com`.
 Azure names the cloud's login host in `authorization_uri`; floci-az names itself, so the base URL is the
-one the request addressed (on a sovereign cloud host, that storage host). The tenant is the request's, else
+one the request addressed. A host-style request (`{account}.blob...`, on any cloud's storage host) gets
+the emulator's own base URL instead, because that storage host would route the sign-in back to storage.
+The tenant is the request's, else
 `floci-az.services.entra.default-tenant-id`. The Queue and Table services send the same challenge.
 
 A SAS signed for HTTPS only (`spr=https`) is refused over plain HTTP with `403 AuthorizationProtocolMismatch`;
 a request a TLS-terminating proxy forwards with `X-Forwarded-Proto: https` counts as HTTPS. `spr` takes `https`
 or `https,http` (the default), the only values Learn permits; any other value, `http` included, gets
-`403 AuthenticationFailed` (live probe of the Queue service, 2026-12-13). The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
+`403 AuthenticationFailed` (live probe of the Queue service, 2026-12-13, and of the Queue and Blob services, 2026-12-17;
+[captures](#live-captures)). The check also covers the SAS a Data Lake rename's `x-ms-rename-source` carries (the rename
 request's scheme) and a copy source's SAS (`403 CannotVerifyCopySource`; the scheme of the source URL, or of the
 copy request when the source is a path) for Put Block From URL and asynchronous Copy Blob. A live probe on
 2026-12-14, with source and destination in the same account (containers `src` and `dst`, one northeurope
@@ -368,7 +385,9 @@ account, so a cross-account copy was not probed), refused Put Block From URL wit
 `AuthorizationProtocolMismatch`, while Put Blob From URL and Copy Blob From URL copied from an `http://` source
 with an HTTPS-only SAS. Asynchronous Copy Blob was not probed and keeps the check. A copy source SAS whose `spr` is
 not a permitted value is refused by every copy operation with source error code `AuthenticationFailed`, as a
-direct read is (the copy case was not probed). A Blob Batch sub-request has the batch's scheme, and an
+direct read is (live probe, 2026-12-17, for Put Blob From URL, Put Block From URL and Copy Blob From URL, each
+`403 CannotVerifyCopySource`; asynchronous Copy Blob was not probed).
+A Blob Batch sub-request has the batch's scheme, and an
 `X-Forwarded-Proto` inside a sub-request is not read.
 
 A Blob Batch parent request with a SAS needs Write (`w`), as Learn's Blob Batch page lists it: a service or user
@@ -387,7 +406,7 @@ back what either plane set, whether or not the switch is on; only the refusals d
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
 | none (private) | nothing |
-| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included, and the root path's `action=getStatus` and `action=getAccessControl`. `action=checkAccess` and the root path's plain `HEAD` are refused at every level |
+| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included, and the root path's `action=getStatus` and `action=getAccessControl`. `action=checkAccess` is refused at every level, and the root path's plain `HEAD` answers `400 InvalidUri` |
 | `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL); on the Data Lake host, also List Paths (`GET ?resource=filesystem`) and filesystem properties (`HEAD ?resource=filesystem`) |
 
 Learn is silent on anonymous Data Lake requests. Public hierarchical-namespace accounts on Azure were probed on
@@ -396,9 +415,9 @@ refused with `401 NoAuthenticationInformation` at both levels. A path's status, 
 included) and the root path's `getStatus` and `getAccessControl` were served at both levels. List Paths and the
 filesystem `HEAD` were served at `container` and refused with `401` at `blob`; the filesystem `HEAD` returns
 `x-ms-properties` to an anonymous caller, unlike Get Container Properties on the blob host, which omits
-`x-ms-meta-*`. The root path's plain `HEAD` (`HEAD /{filesystem}/`) answered `400 InvalidUri` at both levels, which
-the gate cannot produce, so floci-az refuses it anonymously (`401`) instead of serving it; the
-`400` itself is tracked in [floci-az#955](https://github.com/floci-io/floci-az/issues/955). A path's ACL has no effect
+`x-ms-meta-*`. The root path's plain `HEAD` (`HEAD /{filesystem}/`) answered `400 InvalidUri` at both levels, and
+floci-az answers the same ahead of authentication, so an authenticated request gets it too (only anonymous requests
+were probed). A path's ACL has no effect
 on these anonymous reads, as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
 page says of anonymous read access to a container.
 
@@ -587,20 +606,1369 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
   is read like any other request; with it, see [Access checks](#access-checks). Append Block From URL (`?comp=appendblock` with
   `x-ms-copy-source`) answers `501`, as does a copy source with any `x-ms-blob-type` other than `BlockBlob`.
 - **Blob snapshots are modeled.** They capture immutable blob state and support creation, reads,
-  and deletion. Listing snapshots with `include=snapshots` on List Blobs is not modeled. Deleting a
-  base blob with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
+  listing with `include=snapshots` on List Blobs (ordered oldest to newest before the base blob,
+  with snapshot metadata when `include=metadata` is also set), and deletion. Deleting a base blob
+  with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
   deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
   versioning is not modeled.
 - **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
   and support acquire/renew/change/release/break. Acquire needs `x-ms-lease-duration` (15-60, or `-1`
   for infinite), else `400 MissingRequiredHeader`. A change to the ID the lease already has answers `200`, so a
-  retried change is safe. A blob's lease answers a few cases differently from a container's (live probe,
-  2026-12-13): a breaking blob lease refuses every acquire, its own ID included, as `409 LeaseAlreadyPresent`, and
-  a breaking or broken one every renew, another ID included, as `409 LeaseIsBrokenAndCannotBeRenewed`; a renew
-  where no lease is held is `412 LeaseNotPresentWithBlobOperation`. A release where none is held is
-  `409 LeaseIdMismatchWithLeaseOperation`, as on a container. ADLS Path leases follow the blob rules, unprobed. Deleting a container drops its own lease and its
-  blobs' leases, so a container created again under the same name starts unleased. Lease state is
-  intentionally process-local and is lost when the emulator restarts.
+  retried change is safe. On an account without a hierarchical namespace a blob's lease answers as a container's
+  does. On an account with one it answers three cases differently (live probes of both kinds, 2026-12-13 and
+  2026-12-17; see [Live captures](#live-captures)):
+
+    | Case | Container, or blob without a hierarchical namespace | Blob with a hierarchical namespace |
+    |---|---|---|
+    | Acquire on a breaking lease with its own ID | `409 LeaseIsBreakingAndCannotBeAcquired` | `409 LeaseAlreadyPresent` |
+    | Renew a breaking or broken lease with another ID | `409 LeaseIdMismatchWithLeaseOperation` | `409 LeaseIsBrokenAndCannotBeRenewed` |
+    | Renew where no lease is held, never taken or released | `409 LeaseIdMismatchWithLeaseOperation` | `412 LeaseNotPresentWithBlobOperation` |
+
+    Elsewhere both kinds agree: an acquire on a breaking lease with another ID is `409 LeaseAlreadyPresent`, a renew
+    of a breaking or broken lease with its own ID is `409 LeaseIsBrokenAndCannotBeRenewed`, and a release where none
+    is held is `409 LeaseIdMismatchWithLeaseOperation`. The first column is what Azurite answers.
+    `devstoreaccount1` has a hierarchical namespace unless `hierarchical-namespace-accounts`
+    ([Configuration](#configuration)) leaves it out. ADLS Path leases follow the blob rules of their account,
+    unprobed. Deleting a container drops its own lease and its blobs' leases, so a container created again under
+    the same name starts unleased. Lease state is intentionally process-local and is lost when the emulator
+    restarts.
+
 - **`x-ms-server-encrypted: true` is reported although no encryption is performed**: blob data is
   stored as-is by the configured storage backend. The header mirrors the
   `x-ms-request-server-encrypted` already returned on upload and exists for SDK compatibility.
+
+## Live captures
+
+These are raw exchanges with Azure for the answers above that differ from Azurite, and for the
+plain-account lease answers they are compared with. They were recorded on 2026-12-17 (UTC) against a StorageV2, Standard_LRS account in northeurope with secure transfer off (so plain
+HTTP reaches it) and Shared Key access on, with `x-ms-version: 2025-11-05`. The lease captures labelled "with a
+hierarchical namespace" come from a second account, identical except for that setting. The account name is
+replaced with `myaccount`, and every SAS `sig` and Shared Key signature with `REDACTED`. The comp and
+`spr` groups start with controls that must succeed, so a refusal in them cannot come from the account's setup or
+a bad signature. The renew captures show no control: the script created the container and uploaded the blob
+before the first renew, acquired and released a lease before the second, and stopped if any step failed.
+
+### Renew Lease where no lease is held
+
+??? note "Renew Lease on a blob that never held a lease, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:12 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 1fa1ae2f-d866-4776-b3b5-9b19681e5676
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: bd6a4be1-c01e-0068-5882-8e173d000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Thu, 17 Dec 2026 23:57:11 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:bd6a4be1-c01e-0068-5882-8e173d000000
+    Time:2026-12-17T23:57:12.1757736Z</Message></Error>
+    ```
+
+??? note "Renew Lease with the released lease's ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:13 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 5477f259-5a70-46fa-b9b8-9fe54501b541
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: e6e422d2-f01e-005c-0f82-8e24f5000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Thu, 17 Dec 2026 23:57:11 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:e6e422d2-f01e-005c-0f82-8e24f5000000
+    Time:2026-12-17T23:57:12.7797101Z</Message></Error>
+    ```
+
+??? note "Renew Lease on a blob that never held a lease, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:14 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: e4093189-861e-4881-af6b-e55fada77541
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 412 There is currently no lease on the blob.
+    Content-Length: 241
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 61b56da6-901e-0086-1b82-8e7f9b000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseNotPresentWithBlobOperation
+    Date: Thu, 17 Dec 2026 23:57:13 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseNotPresentWithBlobOperation</Code><Message>There is currently no lease on the blob.
+    RequestId:61b56da6-901e-0086-1b82-8e7f9b000000
+    Time:2026-12-17T23:57:13.7413512Z</Message></Error>
+    ```
+
+??? note "Renew Lease with the released lease's ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:57:14 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 0913e4a0-192d-4166-a354-02a619bd4afa
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 412 There is currently no lease on the blob.
+    Content-Length: 241
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 69ce5851-601e-00dc-4a82-8e791a000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseNotPresentWithBlobOperation
+    Date: Thu, 17 Dec 2026 23:57:13 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseNotPresentWithBlobOperation</Code><Message>There is currently no lease on the blob.
+    RequestId:69ce5851-601e-00dc-4a82-8e791a000000
+    Time:2026-12-17T23:57:14.3818593Z</Message></Error>
+    ```
+
+### Breaking, broken and released blob leases
+
+Each case uses a fresh blob. Its control is a Get Blob Properties right after the break, showing
+`x-ms-lease-state` as `breaking` or `broken`.
+
+??? note "Control: lease state of breaking0, account without a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking0
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:24 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:22 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B2B87B071"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 7b7f3cfc-201e-0061-4084-8e2b23000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:22 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Fri, 18 Dec 2026 00:09:22 GMT
+    ```
+
+??? note "Acquire on a breaking lease, its own ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking0?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:24 GMT
+    x-ms-lease-action: acquire
+    x-ms-lease-duration: -1
+    x-ms-proposed-lease-id: 86225735-983b-425d-a29d-cd2ad5824516
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease is currently in breaking state and cannot be acquired until it is broken.
+    Content-Length: 312
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: c565f064-f01e-005d-1484-8e02e4000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBreakingAndCannotBeAcquired
+    Date: Fri, 18 Dec 2026 00:09:23 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBreakingAndCannotBeAcquired</Code><Message>The lease ID matched, but the lease is currently in breaking state and cannot be acquired until it is broken.
+    RequestId:c565f064-f01e-005d-1484-8e02e4000000
+    Time:2026-12-18T00:09:23.9227956Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking1, account without a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking1
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:25 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:24 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B2C34C1E9"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 5ce7cde5-c01e-0024-4884-8efec0000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:24 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Fri, 18 Dec 2026 00:09:23 GMT
+    ```
+
+??? note "Acquire on a breaking lease, another ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking1?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:25 GMT
+    x-ms-lease-action: acquire
+    x-ms-lease-duration: -1
+    x-ms-proposed-lease-id: 31efe189-26f0-4696-a172-e202d60961ad
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 There is already a lease present.
+    Content-Length: 221
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 9f86c5d3-401e-0058-7784-8ed03f000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseAlreadyPresent
+    Date: Fri, 18 Dec 2026 00:09:24 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseAlreadyPresent</Code><Message>There is already a lease present.
+    RequestId:9f86c5d3-401e-0058-7784-8ed03f000000
+    Time:2026-12-18T00:09:24.9935361Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking2, account without a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking2
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:26 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:25 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B2CDE207A"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 2a491d30-f01e-004d-7e84-8ec78c000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:25 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Fri, 18 Dec 2026 00:09:25 GMT
+    ```
+
+??? note "Renew a breaking lease, its own ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking2?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:26 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: da6e9ab4-8a78-45a1-b98a-59ff23ef750d
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    Content-Length: 285
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 54c789c1-501e-0026-4284-8e4078000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBrokenAndCannotBeRenewed
+    Date: Fri, 18 Dec 2026 00:09:25 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBrokenAndCannotBeRenewed</Code><Message>The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    RequestId:54c789c1-501e-0026-4284-8e4078000000
+    Time:2026-12-18T00:09:26.0884336Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking3, account without a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking3
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:27 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:26 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B2D7FD2D5"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 6ddb4d20-501e-0044-7384-8e825f000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:26 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Fri, 18 Dec 2026 00:09:26 GMT
+    ```
+
+??? note "Renew a breaking lease, another ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/breaking3?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:27 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 2575430b-509a-40ff-a69d-64cacf33f773
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: ccaf1029-901e-0029-2684-8e3614000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Fri, 18 Dec 2026 00:09:26 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:ccaf1029-901e-0029-2684-8e3614000000
+    Time:2026-12-18T00:09:27.1735105Z</Message></Error>
+    ```
+
+??? note "Control: lease state of broken0, account without a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/capleased5bfa6bf/broken0
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:28 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:27 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B2E2785C2"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 7d6708e6-401e-003a-2184-8e1218000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:27 GMT
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: broken
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Fri, 18 Dec 2026 00:09:27 GMT
+    ```
+
+??? note "Renew a broken lease, its own ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/broken0?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:28 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: a8487d8e-235a-4206-833f-f06ff16695ea
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    Content-Length: 285
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: e5937ae2-b01e-005c-6d84-8e5d38000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBrokenAndCannotBeRenewed
+    Date: Fri, 18 Dec 2026 00:09:28 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBrokenAndCannotBeRenewed</Code><Message>The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    RequestId:e5937ae2-b01e-005c-6d84-8e5d38000000
+    Time:2026-12-18T00:09:28.3277383Z</Message></Error>
+    ```
+
+??? note "Control: lease state of broken1, account without a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/capleased5bfa6bf/broken1
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:29 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:28 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B2ED54356"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: f60af72e-b01e-004c-0184-8e9850000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:28 GMT
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: broken
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Fri, 18 Dec 2026 00:09:28 GMT
+    ```
+
+??? note "Renew a broken lease, another ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/broken1?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:29 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 2b8fa2fd-2d2f-4d70-acec-a3dd8ad7edad
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: a7b27391-901e-005b-7684-8e315b000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Fri, 18 Dec 2026 00:09:28 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:a7b27391-901e-005b-7684-8e315b000000
+    Time:2026-12-18T00:09:29.3959068Z</Message></Error>
+    ```
+
+??? note "Release on a blob that never held a lease, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:30 GMT
+    x-ms-lease-action: release
+    x-ms-lease-id: ca17576e-a9b6-43d9-8ffa-5a2b2e10bbd5
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: faf972fb-501e-0054-7284-8e4737000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Fri, 18 Dec 2026 00:09:29 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:faf972fb-501e-0054-7284-8e4737000000
+    Time:2026-12-18T00:09:29.8492695Z</Message></Error>
+    ```
+
+??? note "Release again with the released lease's ID, account without a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/capleased5bfa6bf/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:30 GMT
+    x-ms-lease-action: release
+    x-ms-lease-id: 0e5ecfc1-773e-4968-aaa8-fde57c9b07a0
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 2c68afc6-c01e-001b-0d84-8e3663000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Fri, 18 Dec 2026 00:09:30 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:2c68afc6-c01e-001b-0d84-8e3663000000
+    Time:2026-12-18T00:09:30.5122042Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking0, account with a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/caplease06fe4378/breaking0
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:32 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:31 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B307D6FA0"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 414d6571-901e-004a-2484-8e1b2e000000
+    x-ms-version: 2025-11-05
+    x-ms-resource-type: file
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:31 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    x-ms-owner: $superuser
+    x-ms-group: $superuser
+    x-ms-permissions: rw-r-----
+    x-ms-acl: user::rw-,group::r--,other::---
+    Date: Fri, 18 Dec 2026 00:09:31 GMT
+    ```
+
+??? note "Acquire on a breaking lease, its own ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/breaking0?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:32 GMT
+    x-ms-lease-action: acquire
+    x-ms-lease-duration: -1
+    x-ms-proposed-lease-id: bdf4faca-01b6-4073-85ab-491b9d17a78a
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 There is already a lease present.
+    Content-Length: 221
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: d297f08d-901e-0101-6184-8e6ce1000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseAlreadyPresent
+    Date: Fri, 18 Dec 2026 00:09:31 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseAlreadyPresent</Code><Message>There is already a lease present.
+    RequestId:d297f08d-901e-0101-6184-8e6ce1000000
+    Time:2026-12-18T00:09:32.2388846Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking1, account with a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/caplease06fe4378/breaking1
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:33 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:32 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B312D2CF0"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 4c731d0a-101e-0097-1184-8e4880000000
+    x-ms-version: 2025-11-05
+    x-ms-resource-type: file
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:32 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    x-ms-owner: $superuser
+    x-ms-group: $superuser
+    x-ms-permissions: rw-r-----
+    x-ms-acl: user::rw-,group::r--,other::---
+    Date: Fri, 18 Dec 2026 00:09:32 GMT
+    ```
+
+??? note "Acquire on a breaking lease, another ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/breaking1?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:33 GMT
+    x-ms-lease-action: acquire
+    x-ms-lease-duration: -1
+    x-ms-proposed-lease-id: d6460edc-cd26-4a86-a7a4-1e166e5da3dc
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 There is already a lease present.
+    Content-Length: 221
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 686d6828-a01e-00ac-0184-8e0ade000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseAlreadyPresent
+    Date: Fri, 18 Dec 2026 00:09:33 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseAlreadyPresent</Code><Message>There is already a lease present.
+    RequestId:686d6828-a01e-00ac-0184-8e0ade000000
+    Time:2026-12-18T00:09:33.3427572Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking2, account with a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/caplease06fe4378/breaking2
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:34 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:33 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B31D63298"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 6211b726-401e-0048-4f84-8e19d4000000
+    x-ms-version: 2025-11-05
+    x-ms-resource-type: file
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:33 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    x-ms-owner: $superuser
+    x-ms-group: $superuser
+    x-ms-permissions: rw-r-----
+    x-ms-acl: user::rw-,group::r--,other::---
+    Date: Fri, 18 Dec 2026 00:09:33 GMT
+    ```
+
+??? note "Renew a breaking lease, its own ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/breaking2?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:34 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 5d07c3ba-b7e6-43ab-9322-22e7a2d40266
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    Content-Length: 285
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: f4db51a2-601e-00b1-7a84-8ed334000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBrokenAndCannotBeRenewed
+    Date: Fri, 18 Dec 2026 00:09:34 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBrokenAndCannotBeRenewed</Code><Message>The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    RequestId:f4db51a2-601e-00b1-7a84-8ed334000000
+    Time:2026-12-18T00:09:34.4812094Z</Message></Error>
+    ```
+
+??? note "Control: lease state of breaking3, account with a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/caplease06fe4378/breaking3
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:35 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:34 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B32838104"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 89401bfb-001e-00ee-7f84-8e21ca000000
+    x-ms-version: 2025-11-05
+    x-ms-resource-type: file
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:34 GMT
+    x-ms-lease-status: locked
+    x-ms-lease-state: breaking
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    x-ms-owner: $superuser
+    x-ms-group: $superuser
+    x-ms-permissions: rw-r-----
+    x-ms-acl: user::rw-,group::r--,other::---
+    Date: Fri, 18 Dec 2026 00:09:34 GMT
+    ```
+
+??? note "Renew a breaking lease, another ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/breaking3?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:35 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 0e5a6462-27bd-43aa-8341-acd05883b01b
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    Content-Length: 285
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 5d91779e-501e-00df-5084-8e7a1d000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBrokenAndCannotBeRenewed
+    Date: Fri, 18 Dec 2026 00:09:34 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBrokenAndCannotBeRenewed</Code><Message>The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    RequestId:5d91779e-501e-00df-5084-8e7a1d000000
+    Time:2026-12-18T00:09:35.5612044Z</Message></Error>
+    ```
+
+??? note "Control: lease state of broken0, account with a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/caplease06fe4378/broken0
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:36 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:35 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B3327FD40"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 038917dd-301e-0003-5a84-8e284e000000
+    x-ms-version: 2025-11-05
+    x-ms-resource-type: file
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:35 GMT
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: broken
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    x-ms-owner: $superuser
+    x-ms-group: $superuser
+    x-ms-permissions: rw-r-----
+    x-ms-acl: user::rw-,group::r--,other::---
+    Date: Fri, 18 Dec 2026 00:09:35 GMT
+    ```
+
+??? note "Renew a broken lease, its own ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/broken0?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:37 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: 40400eb0-fd2a-4b34-8d19-a40563dba51d
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    Content-Length: 285
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 2d2f2e9d-401e-0084-6084-8e7d61000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBrokenAndCannotBeRenewed
+    Date: Fri, 18 Dec 2026 00:09:36 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBrokenAndCannotBeRenewed</Code><Message>The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    RequestId:2d2f2e9d-401e-0084-6084-8e7d61000000
+    Time:2026-12-18T00:09:36.7129980Z</Message></Error>
+    ```
+
+??? note "Control: lease state of broken1, account with a hierarchical namespace"
+
+    ```http
+    HEAD https://myaccount.blob.core.windows.net/caplease06fe4378/broken1
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:37 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Fri, 18 Dec 2026 00:09:36 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C9B33D7C94C"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 8c43419b-101e-00f1-6784-8efada000000
+    x-ms-version: 2025-11-05
+    x-ms-resource-type: file
+    x-ms-creation-time: Fri, 18 Dec 2026 00:09:36 GMT
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: broken
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    x-ms-owner: $superuser
+    x-ms-group: $superuser
+    x-ms-permissions: rw-r-----
+    x-ms-acl: user::rw-,group::r--,other::---
+    Date: Fri, 18 Dec 2026 00:09:37 GMT
+    ```
+
+??? note "Renew a broken lease, another ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/broken1?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:38 GMT
+    x-ms-lease-action: renew
+    x-ms-lease-id: f464a05e-a241-4c28-b640-bfaf734c9571
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    Content-Length: 285
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 06e99616-b01e-009a-3b84-8ea78c000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIsBrokenAndCannotBeRenewed
+    Date: Fri, 18 Dec 2026 00:09:37 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIsBrokenAndCannotBeRenewed</Code><Message>The lease ID matched, but the lease has been broken explicitly and cannot be renewed.
+    RequestId:06e99616-b01e-009a-3b84-8ea78c000000
+    Time:2026-12-18T00:09:37.7931139Z</Message></Error>
+    ```
+
+??? note "Release on a blob that never held a lease, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:38 GMT
+    x-ms-lease-action: release
+    x-ms-lease-id: 2a9c9d61-5e3a-44de-8e9b-e1925006f4fe
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 19a20c40-a01e-00e8-4784-8ed6b2000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Fri, 18 Dec 2026 00:09:37 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:19a20c40-a01e-00e8-4784-8ed6b2000000
+    Time:2026-12-18T00:09:38.3223411Z</Message></Error>
+    ```
+
+??? note "Release again with the released lease's ID, account with a hierarchical namespace"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/caplease06fe4378/unleased?comp=lease
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Fri, 18 Dec 2026 00:09:39 GMT
+    x-ms-lease-action: release
+    x-ms-lease-id: 162b3b7c-b29d-4b05-9523-d8e580551478
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 409 The lease ID specified did not match the lease ID for the blob.
+    Content-Length: 265
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 951e4c07-b01e-00b3-2284-8ed1ce000000
+    x-ms-version: 2025-11-05
+    x-ms-error-code: LeaseIdMismatchWithLeaseOperation
+    Date: Fri, 18 Dec 2026 00:09:38 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>LeaseIdMismatchWithLeaseOperation</Code><Message>The lease ID specified did not match the lease ID for the blob.
+    RequestId:951e4c07-b01e-00b3-2284-8ed1ce000000
+    Time:2026-12-18T00:09:38.9867995Z</Message></Error>
+    ```
+
+### Unknown container `comp`
+
+??? note "Control: Get Container Properties (Shared Key)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:46 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 200 OK
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:45 GMT
+    ETag: "0x8DF5C99442D0D1C"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3436d24b-d01e-0039-1682-8e8ab1000000
+    x-ms-version: 2025-11-05
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: available
+    x-ms-has-immutability-policy: false
+    x-ms-has-legal-hold: false
+    x-ms-immutable-storage-with-versioning-enabled: false
+    x-ms-default-encryption-scope: $account-encryption-key
+    x-ms-deny-encryption-scope-override: false
+    Date: Thu, 17 Dec 2026 23:55:45 GMT
+    ```
+
+??? note "Control: Get Container Properties (account SAS)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container&sv=2019-02-02&ss=b&srt=sco&sp=rwdlacup&se=2026-12-18T01%3A55%3A46Z&sig=REDACTED
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    HTTP/1.1 200 OK
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:45 GMT
+    ETag: "0x8DF5C99442D0D1C"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 068d8122-d01e-0074-2982-8e455d000000
+    x-ms-version: 2025-11-05
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: available
+    x-ms-has-immutability-policy: false
+    x-ms-has-legal-hold: false
+    x-ms-immutable-storage-with-versioning-enabled: false
+    x-ms-default-encryption-scope: $account-encryption-key
+    x-ms-deny-encryption-scope-override: false
+    Date: Thu, 17 Dec 2026 23:55:46 GMT
+    ```
+
+??? note "Container request with an unknown comp (Shared Key)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container&comp=foo
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+    Authorization: SharedKey myaccount:REDACTED
+
+    HTTP/1.1 400 Value for one of the query parameters specified in the request URI is invalid.
+    Content-Length: 274
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: b542130a-901e-0065-3582-8edfe9000000
+    Date: Thu, 17 Dec 2026 23:55:45 GMT
+
+    <?xml version="1.0" encoding="utf-8"?>
+    <Error><Code>InvalidQueryParameterValue</Code><Message>Value for one of the query parameters specified in the request URI is invalid.
+    RequestId:b542130a-901e-0065-3582-8edfe9000000
+    Time:2026-12-17T23:55:46.8275947Z</Message></Error>
+    ```
+
+??? note "Container request with an unknown comp (account SAS)"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984?restype=container&comp=foo&sv=2019-02-02&ss=b&srt=sco&sp=rwdlacup&se=2026-12-18T01%3A55%3A46Z&sig=REDACTED
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:47 GMT
+
+    HTTP/1.1 400 Value for one of the query parameters specified in the request URI is invalid.
+    Content-Length: 274
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: befae8ba-a01e-006e-7c82-8e2482000000
+    Date: Thu, 17 Dec 2026 23:55:46 GMT
+
+    <?xml version="1.0" encoding="utf-8"?>
+    <Error><Code>InvalidQueryParameterValue</Code><Message>Value for one of the query parameters specified in the request URI is invalid.
+    RequestId:befae8ba-a01e-006e-7c82-8e2482000000
+    Time:2026-12-17T23:55:47.0283213Z</Message></Error>
+    ```
+
+### Signed protocol (`spr`)
+
+The direct reads cover the Queue and Blob services. The copy captures use an `http://` source URL in the same
+account. `spr=http` is not a value Learn permits, so it shows the refusal of a malformed `spr`.
+
+??? note "Control: Get Blob over http, container SAS without spr"
+
+    ```http
+    GET http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A50Z&sig=REDACTED
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 200 OK
+    Content-Length: 7
+    Content-Type: application/octet-stream
+    Content-MD5: 17qbv9pCuWV/FO4373YVCw==
+    Last-Modified: Thu, 17 Dec 2026 23:55:45 GMT
+    Accept-Ranges: bytes
+    ETag: "0x8DF5C99446DBCFA"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 0eeeb31e-101e-0044-2482-8efb92000000
+    x-ms-version: 2025-11-05
+    x-ms-creation-time: Thu, 17 Dec 2026 23:55:45 GMT
+    x-ms-lease-status: unlocked
+    x-ms-lease-state: available
+    x-ms-blob-type: BlockBlob
+    x-ms-server-encrypted: true
+    x-ms-access-tier: Hot
+    x-ms-access-tier-inferred: true
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    capture
+    ```
+
+??? note "Control: Peek Messages over http, queue SAS without spr"
+
+    ```http
+    GET http://myaccount.queue.core.windows.net/cap984q/messages?peekonly=true&sv=2019-02-02&sp=r&sig=REDACTED&se=2026-12-18T01%3A55%3A50Z
+    Host: myaccount.queue.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 200 OK
+    Cache-Control: no-cache
+    Transfer-Encoding: chunked
+    Content-Type: application/xml
+    Server: Windows-Azure-Queue/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: a40b9a98-9003-0075-0e82-8e1a81000000
+    x-ms-version: 2025-11-05
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><QueueMessagesList />
+    ```
+
+??? note "Peek Messages, queue SAS spr=https over http"
+
+    ```http
+    GET http://myaccount.queue.core.windows.net/cap984q/messages?peekonly=true&sv=2019-02-02&sp=r&sig=REDACTED&se=2026-12-18T01%3A55%3A50Z&spr=https
+    Host: myaccount.queue.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 This request is not authorized to perform this operation using this protocol.
+    Content-Length: 300
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: af582ecb-8003-0056-5682-8e8042000000
+    x-ms-error-code: AuthorizationProtocolMismatch
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthorizationProtocolMismatch</Code><Message>This request is not authorized to perform this operation using this protocol.
+    RequestId:af582ecb-8003-0056-5682-8e8042000000
+    Time:2026-12-17T23:55:49.9496568Z</Message><Protocol>http</Protocol></Error>
+    ```
+
+??? note "Get Blob, container SAS spr=https over http"
+
+    ```http
+    GET http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A50Z&sig=REDACTED&spr=https
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 This request is not authorized to perform this operation using this protocol.
+    Content-Length: 300
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: cf512bb6-001e-0048-6c82-8e6c9a000000
+    x-ms-error-code: AuthorizationProtocolMismatch
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthorizationProtocolMismatch</Code><Message>This request is not authorized to perform this operation using this protocol.
+    RequestId:cf512bb6-001e-0048-6c82-8e6c9a000000
+    Time:2026-12-17T23:55:50.0457765Z</Message><Protocol>http</Protocol></Error>
+    ```
+
+??? note "Peek Messages, queue SAS spr=http over https"
+
+    ```http
+    GET https://myaccount.queue.core.windows.net/cap984q/messages?peekonly=true&sv=2019-02-02&sp=r&sig=REDACTED&se=2026-12-18T01%3A55%3A50Z&spr=http
+    Host: myaccount.queue.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 408
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3853d26e-5003-0045-3282-8ea44e000000
+    x-ms-error-code: AuthenticationFailed
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:3853d26e-5003-0045-3282-8ea44e000000
+    Time:2026-12-17T23:55:50.2511023Z</Message><AuthenticationErrorDetail>Signature fields not well formed.</AuthenticationErrorDetail></Error>
+    ```
+
+??? note "Get Blob, container SAS spr=http over https"
+
+    ```http
+    GET https://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A50Z&sig=REDACTED&spr=http
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 408
+    Content-Type: application/xml
+    Server: Microsoft-HTTPAPI/2.0
+    x-ms-request-id: c0070cb4-b01e-0062-3c82-8eb38a000000
+    x-ms-error-code: AuthenticationFailed
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:c0070cb4-b01e-0062-3c82-8eb38a000000
+    Time:2026-12-17T23:55:50.4576860Z</Message><AuthenticationErrorDetail>Signature fields not well formed.</AuthenticationErrorDetail></Error>
+    ```
+
+??? note "Control: Put Block From URL, http source, SAS without spr"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblock-control?comp=block&blockid=YmxvY2stMDAwMQ%3D%3D
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 201 Created
+    Content-Length: 0
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 0259e0c3-501e-0055-7c82-8e6126000000
+    x-ms-version: 2025-11-05
+    x-ms-content-crc64: cz+1rlQ9gsg=
+    x-ms-request-server-encrypted: true
+    Date: Thu, 17 Dec 2026 23:55:49 GMT
+    ```
+
+??? note "Put Blob From URL, http source with spr=https"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblob-https
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-blob-type: BlockBlob
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=https
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 201 Created
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:50 GMT
+    ETag: "0x8DF5C99477D22F5"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3fc3cef1-c01e-0078-5e82-8ed255000000
+    x-ms-version: 2025-11-05
+    x-ms-content-crc64: cz+1rlQ9gsg=
+    x-ms-request-server-encrypted: true
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+    ```
+
+??? note "Put Block From URL, http source with spr=https"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblock-https?comp=block&blockid=YmxvY2stMDAwMQ%3D%3D
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=https
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 This request is not authorized to perform this operation using this protocol.
+    Content-Length: 514
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 6792bc75-401e-0014-0282-8e39c2000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthorizationProtocolMismatch
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>This request is not authorized to perform this operation using this protocol.
+    RequestId:6792bc75-401e-0014-0282-8e39c2000000
+    Time:2026-12-17T23:55:51.1240023Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthorizationProtocolMismatch</CopySourceErrorCode><CopySourceErrorMessage>This request is not authorized to perform this operation using this protocol.</CopySourceErrorMessage></Error>
+    ```
+
+??? note "Copy Blob From URL, http source with spr=https"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-copy-https
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=https
+    x-ms-requires-sync: true
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 202 Accepted
+    Content-Length: 0
+    Last-Modified: Thu, 17 Dec 2026 23:55:51 GMT
+    ETag: "0x8DF5C9947C11266"
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: d804df5e-c01e-0025-7f82-8ed8d1000000
+    x-ms-version: 2025-11-05
+    x-ms-content-crc64: cz+1rlQ9gsg=
+    x-ms-copy-id: 111eea2f-e159-4a5c-b641-17e212fbaf11
+    x-ms-copy-status: success
+    x-ms-request-server-encrypted: true
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+    ```
+
+??? note "Put Blob From URL, http source with spr=http"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblob-http
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:51 GMT
+    x-ms-blob-type: BlockBlob
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=http
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 613
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 18970129-701e-0042-0682-8ec82d000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthenticationFailed
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:50 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:18970129-701e-0042-0682-8ec82d000000
+    Time:2026-12-17T23:55:51.5817655Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthenticationFailed</CopySourceErrorCode><CopySourceErrorMessage>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.</CopySourceErrorMessage></Error>
+    ```
+
+??? note "Put Block From URL, http source with spr=http"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-putblock-http?comp=block&blockid=YmxvY2stMDAwMQ%3D%3D
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:52 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=http
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 613
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 502192b6-401e-002b-4082-8ef161000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthenticationFailed
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:51 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:502192b6-401e-002b-4082-8ef161000000
+    Time:2026-12-17T23:55:51.8007373Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthenticationFailed</CopySourceErrorCode><CopySourceErrorMessage>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.</CopySourceErrorMessage></Error>
+    ```
+
+??? note "Copy Blob From URL, http source with spr=http"
+
+    ```http
+    PUT https://myaccount.blob.core.windows.net/cap984/dst-copy-http
+    Host: myaccount.blob.core.windows.net
+    x-ms-version: 2025-11-05
+    x-ms-date: Thu, 17 Dec 2026 23:55:52 GMT
+    x-ms-copy-source: http://myaccount.blob.core.windows.net/cap984/src?sv=2019-02-02&sr=c&sp=r&se=2026-12-18T01%3A55%3A51Z&sig=REDACTED&spr=http
+    x-ms-requires-sync: true
+    Authorization: SharedKey myaccount:REDACTED
+    Content-Length: 0
+
+    HTTP/1.1 403 Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    Content-Length: 613
+    Content-Type: application/xml
+    Server: Windows-Azure-Blob/1.0 Microsoft-HTTPAPI/2.0
+    x-ms-request-id: 3aa6d71b-301e-0031-0b82-8e90be000000
+    x-ms-version: 2025-11-05
+    x-ms-copy-source-status-code: 403
+    x-ms-copy-source-error-code: AuthenticationFailed
+    x-ms-error-code: CannotVerifyCopySource
+    Date: Thu, 17 Dec 2026 23:55:51 GMT
+
+    <?xml version="1.0" encoding="utf-8"?><Error><Code>CannotVerifyCopySource</Code><Message>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.
+    RequestId:3aa6d71b-301e-0031-0b82-8e90be000000
+    Time:2026-12-17T23:55:52.0281235Z</Message><CopySourceStatusCode>403</CopySourceStatusCode><CopySourceErrorCode>AuthenticationFailed</CopySourceErrorCode><CopySourceErrorMessage>Server failed to authenticate the request. Make sure the value of Authorization header is formed correctly including the signature.</CopySourceErrorMessage></Error>
+    ```

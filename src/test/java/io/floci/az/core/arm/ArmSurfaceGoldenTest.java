@@ -41,12 +41,15 @@ class ArmSurfaceGoldenTest {
         Microsoft.Authorization/policySetDefinitions                                   SUBSCRIPTION    NONE      FILTER
         Microsoft.Authorization/roleAssignments                                        EXTENSION       NONE      FILTER
         Microsoft.Authorization/roleDefinitions                                        EXTENSION       NONE      FILTER
+        Microsoft.BotService/botServices                                                RESOURCE_GROUP  GLOBAL    FILTER
+        Microsoft.BotService/botServices/channels                                       RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Cache/redis                                                          RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.CognitiveServices/accounts                                           RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.CognitiveServices/accounts/deployments                               RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Communication/communicationServices                                  RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Communication/emailServices                                          RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Communication/emailServices/domains                                  RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.Compute/diskEncryptionSets                                           RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Compute/disks                                                        RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Compute/virtualMachines                                              RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Compute/virtualMachines/extensions                                   RESOURCE_GROUP  OPTIONAL  FILTER
@@ -130,6 +133,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Network/virtualNetworks                                              RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/virtualNetworks/subnets                                      RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.OperationalInsights/workspaces                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.OperationsManagement/solutions                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.PolicyInsights/policyMetadata                                        TENANT          NONE      FILTER
         Microsoft.ResourceGraph/queries                                                RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Resources/deployments                                                RESOURCE_GROUP  OPTIONAL  ARM_HANDLER

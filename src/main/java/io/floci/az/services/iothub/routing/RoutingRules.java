@@ -1,5 +1,7 @@
 package io.floci.az.services.iothub.routing;
 
+import io.floci.az.services.iothub.IotHubModels;
+
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.HashSet;
@@ -9,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The checks a hub's {@code properties.routing} must pass before it is stored, from the {@code Microsoft.Devices}
@@ -43,11 +46,16 @@ import java.util.regex.Pattern;
  */
 public final class RoutingRules {
 
-    public static final String EVENTS_ENDPOINT = "events";
+    /** The only routing source the router delivers, and the fallback route's. */
+    public static final String DEVICE_MESSAGES = "DeviceMessages";
+
+    /** The custom endpoint lists a hub has, empty, before any routing is configured. */
+    public static final List<String> DEFAULT_ENDPOINT_TYPES = List.of("serviceBusQueues", "serviceBusTopics",
+            "eventHubs", "storageContainers", "cosmosDBSqlContainers");
 
     /** The custom endpoint lists of {@code RoutingEndpoints}. */
-    public static final List<String> ENDPOINT_TYPES = List.of("serviceBusQueues", "serviceBusTopics", "eventHubs",
-            "storageContainers", "cosmosDBSqlContainers", "cosmosDBSqlCollections");
+    public static final List<String> ENDPOINT_TYPES = Stream.concat(DEFAULT_ENDPOINT_TYPES.stream(),
+            Stream.of("cosmosDBSqlCollections")).toList();
 
     /**
      * The Cosmos DB endpoint lists: {@code cosmosDBSqlContainers} with {@code containerName} (2023-06-30-preview and
@@ -61,12 +69,12 @@ public final class RoutingRules {
      * values plus {@code DigitalTwinChangeEvents} and {@code MqttBrokerMessages}, which the preview versions (azurerm's
      * 2022-04-30-preview among them) add. Accepted at any {@code api-version}.
      */
-    public static final List<String> SOURCES = List.of("DeviceMessages", "TwinChangeEvents",
+    public static final List<String> SOURCES = List.of(DEVICE_MESSAGES, "TwinChangeEvents",
             "DeviceLifecycleEvents", "DeviceJobLifecycleEvents", "DigitalTwinChangeEvents",
             "DeviceConnectionStateEvents", "MqttBrokerMessages");
 
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9-._]{1,64}$");
-    private static final Set<String> RESERVED = Set.of("events", "filenotifications", "$default");
+    private static final Set<String> RESERVED = Set.of(IotHubModels.EVENTS_ENDPOINT, "filenotifications", "$default");
     private static final Map<String, List<String>> REQUIRED_FIELDS = Map.of(
             "cosmosDBSqlContainers", List.of("endpointUri", "databaseName", "containerName"),
             "cosmosDBSqlCollections", List.of("endpointUri", "databaseName", "collectionName"),
@@ -301,7 +309,7 @@ public final class RoutingRules {
         if (!(sent instanceof Map<?, ?> route)) {
             return Optional.of("The 'routing.fallbackRoute' of an IoT hub must be an object.");
         }
-        return routeProblem("fallback route", route, List.of("DeviceMessages"), endpoints);
+        return routeProblem("fallback route", route, List.of(DEVICE_MESSAGES), endpoints);
     }
 
     private static Optional<String> routeProblem(String what, Map<?, ?> route, List<String> sources,
@@ -327,10 +335,10 @@ public final class RoutingRules {
         } catch (RouteCondition.InvalidCondition e) {
             return Optional.of("The " + what + " cannot be saved. " + e.getMessage());
         }
-        if (enabled && !EVENTS_ENDPOINT.equalsIgnoreCase(endpoint)
+        if (enabled && !IotHubModels.EVENTS_ENDPOINT.equalsIgnoreCase(endpoint)
                 && !endpoints.contains(endpoint.toLowerCase(Locale.ROOT))) {
             return Optional.of("The " + what + " names the endpoint '" + endpoint + "', which the hub does not have:"
-                    + " name a custom endpoint in 'routing.endpoints' or the built-in '" + EVENTS_ENDPOINT + "'.");
+                    + " name a custom endpoint in 'routing.endpoints' or the built-in '" + IotHubModels.EVENTS_ENDPOINT + "'.");
         }
         return Optional.empty();
     }
