@@ -101,9 +101,11 @@ public class EventHubNamespaceManager {
      * A broker whose hubs can change.
      *
      * @param management where its Jolokia endpoint answers
+     * @param configured the hubs its configuration names, which are on it unless one of the same name replaces them
      * @param hubs       the hubs it holds now, which the management responder reads too
      */
-    private record RunningBroker(ArtemisManagement management, Map<String, EntitySpec> hubs) {
+    private record RunningBroker(ArtemisManagement management, Map<String, EntitySpec> configured,
+                                 Map<String, EntitySpec> hubs) {
     }
 
     private final EmulatorConfig config;
@@ -125,13 +127,22 @@ public class EventHubNamespaceManager {
         this.tlsGenerator = tlsGenerator;
     }
 
+    /** Starts a namespace that holds only the hubs its configuration names. */
+    public NamespaceState startNamespace(String namespaceName, Map<String, EntitySpec> configured,
+                                         int amqpHostPort, int amqpsHostPort) {
+        return startNamespace(namespaceName, configured, Map.of(), amqpHostPort, amqpsHostPort);
+    }
+
     /**
      * Starts an Artemis container for the given namespace and registers it.
      * Host ports of {@code 0} mean "allocate dynamically".
+     *
+     * @param configured the hubs its configuration names
+     * @param created    the hubs created through ARM, each in place of a configured one of the same name
      */
-    public synchronized NamespaceState startNamespace(String namespaceName,
-                                          Map<String, ArtemisConfigGenerator.EntitySpec> entities,
-                                          int amqpHostPort, int amqpsHostPort) {
+    public synchronized NamespaceState startNamespace(String namespaceName, Map<String, EntitySpec> configured,
+                                                      Map<String, EntitySpec> created,
+                                                      int amqpHostPort, int amqpsHostPort) {
         // Synchronized, and re-checking inside the lock, as the Service Bus manager does:
         // the handler's own existence check is not atomic with this call, so two
         // overlapping creates would otherwise each start a broker and a responder, and
@@ -142,6 +153,7 @@ public class EventHubNamespaceManager {
             return existing;
         }
         String containerName = containerName(namespaceName);
+        Map<String, EntitySpec> entities = withCreated(configured, created);
 
         LOG.infov("Starting Artemis broker for Event Hubs namespace ''{0}'' (plain:{1}, TLS:{2})",
                 namespaceName, amqpHostPort == 0 ? "dynamic" : amqpHostPort,
@@ -221,8 +233,7 @@ public class EventHubNamespaceManager {
         // the broker starts; Jolokia only changes it afterwards (applyHub). The two must agree on
         // every name, since a divert under another name over the same route delivers every message
         // twice, so both take it from ArtemisConfigGenerator.topology.
-        runningBrokers.put(namespaceName,
-                new RunningBroker(new ArtemisManagement(info.getEndpoint(JOLOKIA_PORT)), hubs));
+        registerBroker(namespaceName, new ArtemisManagement(info.getEndpoint(JOLOKIA_PORT)), configured, hubs);
 
         NamespaceState state = new NamespaceState(
                 containerId, amqpEndpoint.host(), clientHost(),
@@ -275,46 +286,123 @@ public class EventHubNamespaceManager {
         return true;
     }
 
+    /** Makes a broker known whose {@code hubs}, a map the caller shares with it, can change from here on. */
+    void registerBroker(String namespaceName, ArtemisManagement management, Map<String, EntitySpec> configured,
+                        Map<String, EntitySpec> hubs) {
+        runningBrokers.put(namespaceName, new RunningBroker(management, Map.copyOf(configured), hubs));
+    }
+
+    /** The configured hubs with the created ones, which replace a configured one of the same name in any casing. */
+    static Map<String, EntitySpec> withCreated(Map<String, EntitySpec> configured, Map<String, EntitySpec> created) {
+        Map<String, EntitySpec> hubs = new LinkedHashMap<>(configured);
+        created.forEach((name, spec) -> {
+            hubs.keySet().removeIf(name::equalsIgnoreCase);
+            hubs.put(name, spec);
+        });
+        return hubs;
+    }
+
     /**
      * Makes a hub of a running broker what {@code spec} says: creates it, changes it, or, when {@code spec} is null,
      * removes it. Only the objects that differ are touched, so the events and the receivers of the partitions and
-     * consumer groups that stay are kept. A mocked namespace has no broker, and nothing happens.
+     * consumer groups that stay are kept.
      *
-     * @throws IllegalStateException if the broker refused a change or did not answer; the hub is then put back as it
-     *                               was, as far as the broker takes that
+     * <p>ARM reads hub names in any casing and the broker does not, so a hub the broker holds under another casing is
+     * replaced by this one. A configured hub that was replaced comes back, without events, when the hub that replaced
+     * it is removed. A mocked namespace has no broker, and nothing happens.
+     *
+     * @throws IllegalStateException if the broker is not running, refused a change or did not answer; the hub is then
+     *                               put back as it was, as far as the broker takes that
      */
     public void applyHub(String namespaceName, String hub, EntitySpec spec) {
         RunningBroker broker = runningBrokers.get(namespaceName);
         if (broker == null) {
-            return;
-        }
-        synchronized (broker) {
-            EntitySpec current = broker.hubs().get(hub);
-            if (Objects.equals(current, spec)) {
+            NamespaceState state = namespaces.get(namespaceName);
+            if (state != null && state.mocked()) {
                 return;
             }
-            try {
-                broker.management().execute(hubChange(namespaceName, hub, current, spec));
-            } catch (RuntimeException e) {
+            throw new IllegalStateException("The broker is not running");
+        }
+        synchronized (broker) {
+            String held = spelling(broker.hubs(), hub);
+            if (spec == null) {
+                removeHub(namespaceName, broker, held, spelling(broker.configured(), hub));
+                return;
+            }
+            EntitySpec before = broker.hubs().get(hub);
+            changeHub(namespaceName, broker, hub, before, spec);
+            if (held != null && !held.equals(hub)) {
                 try {
-                    broker.management().execute(hubChange(namespaceName, hub, spec, current));
-                } catch (RuntimeException undo) {
-                    e.addSuppressed(undo);
+                    changeHub(namespaceName, broker, held, broker.hubs().get(held), null);
+                } catch (RuntimeException e) {
+                    putBack(namespaceName, broker, hub, spec, before, e);
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** Removes the hub {@code held}, null for none, and gives the broker the configured one it replaced, if any. */
+    private void removeHub(String namespaceName, RunningBroker broker, String held, String configured) {
+        EntitySpec before = held == null ? null : broker.hubs().get(held);
+        if (held != null) {
+            changeHub(namespaceName, broker, held, before, null);
+        }
+        if (configured != null) {
+            try {
+                changeHub(namespaceName, broker, configured, null, broker.configured().get(configured));
+            } catch (RuntimeException e) {
+                if (held != null) {
+                    putBack(namespaceName, broker, held, null, before, e);
                 }
                 throw e;
             }
-            if (spec == null) {
-                broker.hubs().remove(hub);
-            } else {
-                broker.hubs().put(hub, spec);
+        }
+    }
+
+    /** The name in {@code hubs} that is {@code hub} in some casing, or null. */
+    private static String spelling(Map<String, EntitySpec> hubs, String hub) {
+        return hubs.containsKey(hub) ? hub
+                : hubs.keySet().stream().filter(hub::equalsIgnoreCase).findFirst().orElse(null);
+    }
+
+    /** Turns a hub from {@code from} into {@code to}, or leaves it as it was when the broker does not take that. */
+    private void changeHub(String namespaceName, RunningBroker broker, String hub, EntitySpec from, EntitySpec to) {
+        if (Objects.equals(from, to)) {
+            return;
+        }
+        try {
+            broker.management().execute(hubChange(namespaceName, hub, from, to));
+        } catch (RuntimeException e) {
+            try {
+                broker.management().execute(hubChange(namespaceName, hub, to, from));
+            } catch (RuntimeException undo) {
+                e.addSuppressed(undo);
             }
+            throw e;
+        }
+        if (to == null) {
+            broker.hubs().remove(hub);
+        } else {
+            broker.hubs().put(hub, to);
+        }
+    }
+
+    /** Undoes a change that was made, after {@code failure} in one that belongs with it. */
+    private void putBack(String namespaceName, RunningBroker broker, String hub, EntitySpec from, EntitySpec to,
+                         RuntimeException failure) {
+        try {
+            changeHub(namespaceName, broker, hub, from, to);
+        } catch (RuntimeException undo) {
+            failure.addSuppressed(undo);
         }
     }
 
     /**
      * The management calls that turn a hub from {@code from} into {@code to}, either null for a hub that is not there.
      * New queues and diverts come before the partition count that sends events to them, and the old ones go after it,
-     * so an event is never given a partition that has no queue.
+     * so an event is never given a partition that has no queue. A hub that goes is forgotten last, because that also
+     * forgets its sequence numbers: when a call before it fails, the events still there are followed by higher ones.
      */
     List<Call> hubChange(String namespaceName, String hub, EntitySpec from, EntitySpec to) {
         HubTopology before = topology(namespaceName, hub, from);
@@ -346,9 +434,10 @@ public class EventHubNamespaceManager {
                             divert.filter(), null), null));
         }
 
-        calls.add(to == null ? new Call(PARTITIONS_MBEAN, "remove(java.lang.String)", List.of(hub), null)
-                : new Call(PARTITIONS_MBEAN, "configure(java.lang.String)",
-                        List.of(ArtemisConfigGenerator.partitionSpec(hub, to)), null));
+        if (to != null) {
+            calls.add(new Call(PARTITIONS_MBEAN, "configure(java.lang.String)",
+                    List.of(ArtemisConfigGenerator.partitionSpec(hub, to)), null));
+        }
 
         for (Divert divert : removed.diverts()) {
             calls.add(new Call(BROKER_MBEAN, "destroyDivert(java.lang.String)", List.of(divert.name()),
@@ -368,6 +457,9 @@ public class EventHubNamespaceManager {
                 calls.add(new Call(BROKER_MBEAN, "deleteAddress(java.lang.String,boolean)", List.of(address, true),
                         ArtemisManagement.NOT_FOUND));
             }
+        }
+        if (to == null) {
+            calls.add(new Call(PARTITIONS_MBEAN, "remove(java.lang.String)", List.of(hub), null));
         }
         return calls;
     }

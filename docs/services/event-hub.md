@@ -179,7 +179,8 @@ through ARM. The shapes follow the 2024-01-01 resource-manager spec, which azure
   once. A change keeps the events of the partitions and consumer groups that stay. A consumer group added later
   receives the events sent from then on; in Azure it can also read the ones the hub still retains.
 - The hubs `entities` configures stay on the broker but ARM does not list them. A hub created through ARM replaces a
-  configured one of the same name.
+  configured one of the same name, in any casing. Once the ARM hub is deleted, the configured one is back, without
+  events.
 - An empty `PUT` creates 4 partitions and 7 days of retention (1 day on `Basic`), with the consumer group `$Default`,
   which cannot be deleted. `messageRetentionInDays` is the retention in hours rounded up to days.
 - The tier bounds a hub: 32 partitions on `Basic` and `Standard` and 100 on `Premium`; 1, 7 and 90 days of retention;

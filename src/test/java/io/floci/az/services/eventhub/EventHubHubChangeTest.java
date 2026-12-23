@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -46,6 +47,8 @@ class EventHubHubChangeTest {
     /** Jolokia as far as the client uses it, answering each operation with {@link #failure} or success. */
     private final List<JsonNode> requests = new CopyOnWriteArrayList<>();
     private volatile String failure;
+    /** The operation {@link #failure} is the answer to, with its first argument, or null for the first of a request. */
+    private volatile String failing;
     private HttpServer jolokia;
 
     @BeforeEach
@@ -58,7 +61,7 @@ class EventHubHubChangeTest {
                 JsonNode sent = mapper.readTree(exchange.getRequestBody().readAllBytes());
                 requests.add(sent);
                 answer = IntStream.range(0, sent.size())
-                        .mapToObj(i -> failure == null || i > 0 ? "{\"status\":200}"
+                        .mapToObj(i -> !fails(sent.get(i), i) ? "{\"status\":200}"
                                 : "{\"status\":500,\"error\":\"" + failure + "\"}")
                         .collect(Collectors.joining(",", "[", "]"));
             }
@@ -68,6 +71,31 @@ class EventHubHubChangeTest {
             exchange.close();
         });
         jolokia.start();
+    }
+
+    private boolean fails(JsonNode call, int index) {
+        return failure != null && (failing == null ? index == 0 : failing.equals(described(call)));
+    }
+
+    /** An operation and its first argument, as {@code destroyQueue hub}. */
+    private static String described(JsonNode call) {
+        String operation = call.path("operation").asString();
+        return operation.substring(0, operation.indexOf('(')) + " " + call.path("arguments").get(0).asString();
+    }
+
+    /** The partition plugin's operations the broker was sent, in order. */
+    private List<String> partitionCalls() {
+        return requests.stream().flatMap(request -> IntStream.range(0, request.size()).mapToObj(request::get))
+                .filter(call -> call.path("mbean").asString().endsWith("EventHubPartitions"))
+                .map(EventHubHubChangeTest::described).toList();
+    }
+
+    /** Runs the namespace {@code ns} with these hubs on the fake broker, and returns the hubs it holds from then on. */
+    private Map<String, EntitySpec> running(Map<String, EntitySpec> configured, Map<String, EntitySpec> created) {
+        Map<String, EntitySpec> hubs =
+                new ConcurrentHashMap<>(EventHubNamespaceManager.withCreated(configured, created));
+        manager.registerBroker("ns", management(), configured, hubs);
+        return hubs;
     }
 
     @AfterEach
@@ -109,7 +137,7 @@ class EventHubHubChangeTest {
     }
 
     @Test
-    @DisplayName("the partition count changes after the new queues and diverts, and before the old ones go")
+    @DisplayName("the partition count changes after the new queues and diverts, and a hub that goes is forgotten last")
     void eventsAreNeverGivenAPartitionWithoutAQueue() {
         List<String> growing = operations(manager.hubChange("ns", "hub", TWO, new EntitySpec(3, List.of("$Default"))));
         assertTrue(growing.lastIndexOf("createDivert") < growing.lastIndexOf("configure"), growing.toString());
@@ -117,9 +145,12 @@ class EventHubHubChangeTest {
         assertFalse(growing.contains("destroyQueue"), growing.toString());
 
         List<String> deleting = operations(manager.hubChange("ns", "hub", TWO, null));
-        assertTrue(deleting.indexOf("remove") < deleting.indexOf("destroyDivert"), deleting.toString());
         assertTrue(deleting.lastIndexOf("destroyDivert") < deleting.indexOf("destroyQueue"), deleting.toString());
         assertTrue(deleting.lastIndexOf("destroyQueue") < deleting.indexOf("deleteAddress"), deleting.toString());
+        // Forgetting the hub forgets its sequence numbers, so nothing may fail after it while events remain.
+        Call last = manager.hubChange("ns", "hub", TWO, null).getLast();
+        assertEquals("remove(java.lang.String)", last.operation());
+        assertEquals(List.of("hub"), last.arguments());
     }
 
     private static List<String> operations(List<Call> calls) {
@@ -150,6 +181,85 @@ class EventHubHubChangeTest {
         assertEquals(List.of("configure", "configure"), operations(calls));
         assertTrue(String.valueOf(calls.getFirst().arguments().getFirst())
                 .contains("hub/ConsumerGroups/$Default/Partitions/0=18000000"));
+    }
+
+    private static final EntitySpec THREE = new EntitySpec(3, List.of("$Default"));
+
+    @Test
+    @DisplayName("a hub that could not be deleted keeps its sequence numbers")
+    void aFailedDeleteDoesNotForgetTheHub() {
+        // Enough partitions for several requests: the broker goes on after a failure, but only within its request.
+        EntitySpec large = new EntitySpec(100, List.of("$Default"));
+        Map<String, EntitySpec> hubs = running(Map.of(), Map.of("hub", large));
+        failure = "AMQ229000: other";
+        failing = "destroyQueue " + generator.topology("ns", "hub", large, List.of()).queues().getFirst().name();
+
+        assertThrows(IllegalStateException.class, () -> manager.applyHub("ns", "hub", null));
+
+        assertEquals(List.of("configure hub:100"), partitionCalls());
+        assertEquals(large, hubs.get("hub"));
+    }
+
+    @Test
+    @DisplayName("a hub replaces a configured one named in another casing")
+    void aHubReplacesTheConfiguredOneInAnyCasing() {
+        assertEquals(Map.of("hub", THREE),
+                EventHubNamespaceManager.withCreated(Map.of("Hub", TWO), Map.of("hub", THREE)));
+
+        Map<String, EntitySpec> hubs = running(Map.of("Hub", TWO), Map.of());
+        manager.applyHub("ns", "hub", THREE);
+        assertEquals(Map.of("hub", THREE), hubs);
+        assertEquals(List.of("configure hub:3", "remove Hub"), partitionCalls());
+    }
+
+    @Test
+    @DisplayName("the configured hub stays when the one that replaces it in another casing cannot")
+    void aFailedReplacementKeepsTheConfiguredHub() {
+        Map<String, EntitySpec> hubs = running(Map.of("Hub", TWO), Map.of());
+        failure = "refused";
+        failing = "remove Hub";
+
+        assertThrows(IllegalStateException.class, () -> manager.applyHub("ns", "hub", THREE));
+
+        assertEquals(Map.of("Hub", TWO), hubs);
+        assertEquals(List.of("configure hub:3", "remove Hub", "configure Hub:2", "remove hub"), partitionCalls());
+    }
+
+    @Test
+    @DisplayName("the configured hub is back, empty, once the hub that replaced it is deleted")
+    void aDeletedHubGivesTheConfiguredOneBack() {
+        Map<String, EntitySpec> hubs = running(Map.of("Hub", TWO), Map.of("hub", THREE));
+        manager.applyHub("ns", "hub", null);
+        assertEquals(Map.of("Hub", TWO), hubs);
+        assertEquals(List.of("remove hub", "configure Hub:2"), partitionCalls());
+
+        // Also when the two are alike: the events go with the hub that is deleted.
+        requests.clear();
+        hubs = running(Map.of("hub", TWO), Map.of("hub", TWO));
+        manager.applyHub("ns", "hub", null);
+        assertEquals(Map.of("hub", TWO), hubs);
+        assertEquals(List.of("remove hub", "configure hub:2"), partitionCalls());
+    }
+
+    @Test
+    @DisplayName("a deleted hub is put back when the configured one cannot take its place")
+    void aHubStaysWhenTheConfiguredOneCannotComeBack() {
+        Map<String, EntitySpec> hubs = running(Map.of("Hub", TWO), Map.of("hub", THREE));
+        failure = "refused";
+        failing = "configure Hub:2";
+
+        assertThrows(IllegalStateException.class, () -> manager.applyHub("ns", "hub", null));
+
+        assertEquals(Map.of("hub", THREE), hubs);
+    }
+
+    @Test
+    @DisplayName("a change to a namespace whose broker was stopped fails, and one to a mocked namespace does nothing")
+    void aHubNeedsARunningBroker() {
+        assertThrows(IllegalStateException.class, () -> manager.applyHub("stopped", "hub", TWO));
+        manager.registerMockedNamespace("mocked");
+        manager.applyHub("mocked", "hub", TWO);
+        assertTrue(requests.isEmpty(), requests.toString());
     }
 
     @Test

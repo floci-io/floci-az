@@ -509,6 +509,29 @@ class EventHubArmServiceTest {
     }
 
     @Test
+    void onlyARuleHasKeyActions() {
+        createNamespace("ehns-actions");
+        putHub("ehns-actions", "hub", "").then().statusCode(200);
+        String hub = hub("ehns-actions", "hub");
+        String group = hub + "/consumergroups/app";
+        put(group, "{}").then().statusCode(200);
+        for (String resource : List.of(hub, group, ns("ehns-actions") + "/networkRuleSets/default")) {
+            for (String action : List.of("/listKeys", "/regenerateKeys")) {
+                given().delete(resource + action + API).then().statusCode(404);
+                put(resource + action, "{}").then().statusCode(404);
+                given().post(resource + action + API).then().statusCode(404);
+            }
+            given().get(resource + API).then().statusCode(200);
+        }
+        // The names are free for a hub and for a rule.
+        putHub("ehns-actions", "listKeys", "").then().statusCode(200).body("name", equalTo("listKeys"));
+        put(hub + "/authorizationRules/listKeys", "{\"properties\": {\"rights\": [\"Send\"]}}").then()
+                .statusCode(200);
+        given().post(hub + "/authorizationRules/listKeys/listKeys" + API).then().statusCode(200)
+                .body("keyName", equalTo("listKeys"));
+    }
+
+    @Test
     void otherChildTypesAreStillNotServed() {
         createNamespace("ehns-other");
         given().get(ns("ehns-other") + "/schemagroups/group" + API).then().statusCode(404);

@@ -74,7 +74,8 @@ import java.util.stream.IntStream;
  *   <li>An ARM namespace is the broker namespace of the same name, as {@code PUT /{account}-eventhub/namespaces/{ns}}
  *       starts it: the PUT starts its broker (a mocked one when Event Hubs is mocked). The broker holds the event hubs
  *       {@code floci-az.services.event-hub.entities} configures, which ARM does not list, and the ones created here,
- *       which replace a configured one of the same name.</li>
+ *       which replace a configured one of the same name in any casing. The configured one is back, without events, once
+ *       the ARM one is deleted.</li>
  *   <li>A write to an event hub or a consumer group changes the running broker before it is stored, so a client can use
  *       the hub as soon as the PUT answers, and a write the broker refused leaves nothing behind.</li>
  *   <li>A hub's {@code status} and {@code captureDescription} are stored and answered; the broker takes and delivers
@@ -156,6 +157,11 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
      * stored and what the broker holds are two writes, and another request between them would leave them different.
      */
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
+    /**
+     * By namespace id, the broker that was given the stored event hubs. A broker started since then, which has another
+     * state, was not; while it is the running one a request need not take the lock, or wait for a write that holds it.
+     */
+    private final ConcurrentHashMap<String, NamespaceState> supplied = new ConcurrentHashMap<>();
     /** Per instance, not static: a static one would be built into the native image with a fixed seed. */
     private final SecureRandom random = new SecureRandom();
 
@@ -216,7 +222,10 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         String action = null;
         String resourcePath = path;
         String last = tail.getLast();
-        if (tail.size() >= 4 && (last.equalsIgnoreCase("listKeys") || last.equalsIgnoreCase("regenerateKeys"))) {
+        // Only an authorization rule has these actions: .../authorizationRules/{rule}/{action}. Under any other
+        // resource the segment stays in the path, which then names a type that is not served.
+        if (tail.size() >= 5 && tail.get(tail.size() - 3).equalsIgnoreCase("authorizationRules")
+                && (last.equalsIgnoreCase("listKeys") || last.equalsIgnoreCase("regenerateKeys"))) {
             action = last.toLowerCase(Locale.ROOT);
             resourcePath = path.substring(0, path.length() - last.length() - 1);
         }
@@ -256,9 +265,11 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         }
         // After a restart with persistent storage the namespace is stored but its broker is not running; start it
         // here, as the namespace PUT does.
-        Optional<Response> started = startBroker(namespace.get());
-        if (started.isPresent()) {
-            return started.get();
+        if (!holdsStoredHubs(namespace.get())) {
+            Optional<Response> started = startBroker(namespace.get());
+            if (started.isPresent()) {
+                return started.get();
+            }
         }
         Scope scope = new Scope(req, namespace.get(), id, collection, method);
         return switch (kind) {
@@ -365,6 +376,7 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
             }
             Namespace namespace = found.get().value();
             brokers.stopNamespace(namespace.name());
+            supplied.remove(id.canonicalKey());
             deleteUnder(ArmResourceId.parse(namespace.id()).orElseThrow(),
                     List.of(namespaceRules, networkRuleSets, eventHubs, consumerGroups, eventHubRules));
             namespaces.delete(id);
@@ -478,34 +490,43 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         }
     }
 
+    /** Whether the namespace's broker runs and was given the stored event hubs; every later write reaches it too. */
+    private boolean holdsStoredHubs(Namespace namespace) {
+        NamespaceState running = brokers.getNamespace(namespace.name()).orElse(null);
+        return running != null
+                && running == supplied.get(ArmResourceId.parse(namespace.id()).orElseThrow().canonicalKey());
+    }
+
     private Optional<Response> startBroker(ArmResourceId namespaceId, String name) {
         EmulatorConfig.EventHubConfig eh = config.services().eventHub();
-        if (brokers.getNamespace(name).isPresent()) {
-            for (EventHub hub : hubs(namespaceId)) {
-                Optional<Response> failed = applyToBroker(name, hub.name(), brokerSpec(hub, groupNames(hub)));
-                if (failed.isPresent()) {
-                    return failed;
-                }
+        Map<String, EntitySpec> stored = new LinkedHashMap<>();
+        hubs(namespaceId).forEach(hub -> stored.put(hub.name(), brokerSpec(hub, groupNames(hub))));
+
+        NamespaceState running = brokers.getNamespace(name).orElse(null);
+        if (running == null && eh.mocked()) {
+            running = brokers.registerMockedNamespace(name);
+        } else if (running == null) {
+            boolean first = brokers.listNamespaces().isEmpty();
+            try {
+                running = brokers.startNamespace(name,
+                        ArtemisConfigGenerator.parseEntities(eh.entities(), eh.consumerGroups()), stored,
+                        first ? eh.amqpPort() : 0, first ? eh.amqpTlsPort() : 0);
+            } catch (RuntimeException e) {
+                LOG.errorf(e, "Failed to start the broker of Event Hubs namespace '%s'", name);
+                return Optional.of(ArmErrors.error(500, "InternalServerError",
+                        "The broker of Event Hubs namespace '" + name + "' could not be started: " + e.getMessage()));
             }
-            return Optional.empty();
         }
-        if (eh.mocked()) {
-            brokers.registerMockedNamespace(name);
-            return Optional.empty();
+        // Nothing changes on a broker that started with them. One that ran already, or that another request started
+        // in the meantime, may not have them.
+        for (Map.Entry<String, EntitySpec> hub : stored.entrySet()) {
+            Optional<Response> failed = applyToBroker(name, hub.getKey(), hub.getValue());
+            if (failed.isPresent()) {
+                return failed;
+            }
         }
-        boolean first = brokers.listNamespaces().isEmpty();
-        try {
-            Map<String, EntitySpec> entities = new LinkedHashMap<>(
-                    ArtemisConfigGenerator.parseEntities(eh.entities(), eh.consumerGroups()));
-            hubs(namespaceId).forEach(hub -> entities.put(hub.name(), brokerSpec(hub, groupNames(hub))));
-            brokers.startNamespace(name, entities,
-                    first ? eh.amqpPort() : 0, first ? eh.amqpTlsPort() : 0);
-            return Optional.empty();
-        } catch (RuntimeException e) {
-            LOG.errorf(e, "Failed to start the broker of Event Hubs namespace '%s'", name);
-            return Optional.of(ArmErrors.error(500, "InternalServerError",
-                    "The broker of Event Hubs namespace '" + name + "' could not be started: " + e.getMessage()));
-        }
+        supplied.put(namespaceId.canonicalKey(), running);
+        return Optional.empty();
     }
 
     private Map<String, Object> namespaceBody(AzureRequest req, Namespace namespace) {
@@ -894,7 +915,7 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
                 .orElseThrow(() -> new Refused(parentNotFound(id, namespaceId)));
     }
 
-    /** The hub of the consumer group {@code id} as it is stored now, read under the namespace's lock. */
+    /** The hub of the consumer group or rule {@code id} as it is stored now, read under the namespace's lock. */
     private EventHub currentHub(ArmResourceId id) {
         ArmResourceId hubId = ArmResourceId.parse(namespaceId(id).id() + "/eventhubs/" + id.names().get(1))
                 .orElseThrow();
@@ -936,28 +957,43 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
             if (rule.isEmpty()) {
                 return ruleNotFound(id);
             }
-            AuthorizationRule keys = action.equals("regeneratekeys")
-                    ? regenerate(store, id, ArmJson.parseBodyStrict(scope.req())) : rule.get();
-            return ok(accessKeys(scope, keys, entityPath));
+            if (!action.equals("regeneratekeys")) {
+                return ok(accessKeys(scope, rule.get(), entityPath));
+            }
+            Map<String, Object> body = ArmJson.parseBodyStrict(scope.req());
+            synchronized (lock(namespaceId(id))) {
+                return regenerate(store, id, body).map(keys -> ok(accessKeys(scope, keys, entityPath)))
+                        .orElseGet(() -> ruleNotFound(id));
+            }
         }
         return switch (scope.method()) {
             case "GET" -> store.get(id).map(stored -> ok(ruleBody(stored.value(), type)))
                     .orElseGet(() -> ruleNotFound(id));
             case "PUT" -> {
                 List<String> rights = rights(ArmJson.cast(ArmJson.parseBodyStrict(scope.req()).get("properties")));
-                AuthorizationRule rule = store.createOrUpdate(id, existing -> existing
-                        .map(stored -> new AuthorizationRule(stored.id(), stored.name(), rights, stored.primaryKey(),
-                                stored.secondaryKey()))
-                        .orElseGet(() -> new AuthorizationRule(id.id(), id.name(), rights, newKey(), newKey())))
-                        .stored().value();
-                yield ok(ruleBody(rule, type));
+                // Under the lock a delete of the parent holds, and with the parent read again: a rule stored after that
+                // delete would come back, keys included, with the next parent of the name.
+                synchronized (lock(namespaceId(id))) {
+                    if (entityPath == null) {
+                        currentNamespace(id);
+                    } else {
+                        currentHub(id);
+                    }
+                    AuthorizationRule rule = store.createOrUpdate(id, existing -> existing
+                            .map(stored -> new AuthorizationRule(stored.id(), stored.name(), rights,
+                                    stored.primaryKey(), stored.secondaryKey()))
+                            .orElseGet(() -> new AuthorizationRule(id.id(), id.name(), rights, newKey(), newKey())))
+                            .stored().value();
+                    yield ok(ruleBody(rule, type));
+                }
             }
             case "DELETE" -> store.delete(id).isPresent() ? Response.ok().build() : Response.noContent().build();
             default -> methodNotAllowed();
         };
     }
 
-    private AuthorizationRule regenerate(ArmResourceStore<AuthorizationRule> store, ArmResourceId id,
+    /** The rule with a new key, or empty when it was deleted in the meantime. */
+    private Optional<AuthorizationRule> regenerate(ArmResourceStore<AuthorizationRule> store, ArmResourceId id,
                                          Map<String, Object> body) {
         String keyType = ArmJson.string(body, "keyType", "");
         if (!keyType.equalsIgnoreCase("PrimaryKey") && !keyType.equalsIgnoreCase("SecondaryKey")) {
@@ -968,7 +1004,7 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         boolean primary = keyType.equalsIgnoreCase("PrimaryKey");
         return store.update(id, rule -> primary ? rule.withKeys(key, rule.secondaryKey())
                         : rule.withKeys(rule.primaryKey(), key))
-                .orElseThrow().value();
+                .map(ArmResourceStore.Stored::value);
     }
 
     private static List<String> rights(Map<String, Object> properties) {
@@ -1072,6 +1108,7 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
                 consumerGroups, eventHubRules)) {
             store.clear();
         }
+        supplied.clear();
     }
 
     // ── Request reading ──────────────────────────────────────────────────────
