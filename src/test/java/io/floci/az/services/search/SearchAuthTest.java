@@ -155,6 +155,14 @@ class SearchAuthTest {
     }
 
     @Test
+    void aPathStyleChallengeOnAHostNamedAfterTheServiceSignsInAtThatHost() {
+        String header = given().header("Host", SERVICE + ".proxy.example")
+            .when().get(INDEXES).then().statusCode(401).extract().header("WWW-Authenticate");
+
+        assertEquals("http://" + SERVICE + ".proxy.example", signInUrl(header));
+    }
+
+    @Test
     void aHostStyleChallengeSignsInAtTheEmulatorNotAtTheSearchHost() {
         // {service}.search.windows.net routes to search, so a sign-in link on that host never reaches Entra.
         String header = given().header("Host", SERVICE + ".search.windows.net")

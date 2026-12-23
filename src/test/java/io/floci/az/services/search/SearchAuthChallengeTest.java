@@ -32,6 +32,13 @@ class SearchAuthChallengeTest {
                 null, null, "indexes", null, authority);
     }
 
+    /** A request the routing filter took by path, {@code /svc-search/...}: it marks those with the account suffix. */
+    private static AzureRequest pathStyleRequest(String authority, boolean secure) {
+        AzureRequest request = request(authority, secure, null);
+        when(request.headers().getHeaderString("x-floci-account-suffix")).thenReturn("-search");
+        return request;
+    }
+
     private static String challenge(String baseUrl, AzureRequest request) {
         return new SearchAuth(config(baseUrl)).challenge(request);
     }
@@ -39,7 +46,13 @@ class SearchAuthChallengeTest {
     @Test
     void aPathStyleRequestSignsInAtTheAuthorityItReached() {
         assertEquals("Bearer authorization=\"https://floci.local:8443" + SUFFIX,
-                challenge("http://localhost:4577", request("floci.local:8443", true, null)));
+                challenge("http://localhost:4577", pathStyleRequest("floci.local:8443", true)));
+    }
+
+    @Test
+    void aPathStyleRequestOnAHostNamedAfterTheServiceSignsInAtThatHost() {
+        assertEquals("Bearer authorization=\"https://svc.proxy.example" + SUFFIX,
+                challenge("http://localhost:4577", pathStyleRequest("svc.proxy.example", true)));
     }
 
     @Test

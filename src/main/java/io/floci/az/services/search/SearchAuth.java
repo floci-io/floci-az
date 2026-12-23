@@ -12,7 +12,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
-import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -108,16 +107,13 @@ public class SearchAuth {
 
     /**
      * The base URL the request reached, unless it addressed the service by host ({@code {service}.search...}): that
-     * host routes to search before Entra, so the sign-in link takes the emulator's own base URL instead. A caller
-     * that reached search over HTTPS, directly or through a proxy that sends {@code X-Forwarded-Proto}, gets its
-     * HTTPS form, so it is not sent to sign in over HTTP; an HTTPS base URL is never downgraded.
+     * host routes to search before Entra, so the sign-in link takes the emulator's own base URL instead. The routing
+     * filter marks a path-style request, so a host that merely starts with the service name is not mistaken for one. A
+     * caller that reached search over HTTPS, directly or through a proxy that sends {@code X-Forwarded-Proto}, gets
+     * its HTTPS form, so it is not sent to sign in over HTTP; an HTTPS base URL is never downgraded.
      */
     private String authority(AzureRequest req) {
-        String authority = RequestUrls.resolveAuthority(req);
-        if (authority == null || req.accountName() == null) {
-            return RequestUrls.resolveBaseUrl(req, config);
-        }
-        if (!authority.toLowerCase(Locale.ROOT).startsWith(req.accountName().toLowerCase(Locale.ROOT) + ".")) {
+        if (req.headers().getHeaderString(SearchDataPlane.ACCOUNT_SUFFIX_HEADER) != null) {
             return RequestUrls.resolveBaseUrl(req, config);
         }
         if ("https".equals(RequestUrls.resolveScheme(req))) {
