@@ -32,7 +32,7 @@ class StorageChallengeTest {
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getHeaderString("X-Forwarded-Proto")).thenReturn(forwardedProto);
         return new AzureRequest("GET", "acct", "blob", "c", headers, null, Map.of(), Map.of(), null, secure,
-                null, null, "c", null, "acct.blob.core.windows.net");
+                null, null, "c", null, "acct.blob.core.windows.net").withHostAddressed(true);
     }
 
     @Test
@@ -65,6 +65,16 @@ class StorageChallengeTest {
         assertEquals("Bearer authorization_uri=https://floci.example/default-tenant/oauth2/authorize "
                         + "resource_id=https://storage.azure.com",
                 StorageChallenge.header(hostStyle(false, null), config));
+    }
+
+    @Test
+    void aPathStyleRequestOnAHostStartingWithTheAccountKeepsThatHost() {
+        AzureRequest request = new AzureRequest("GET", "acct", "blob", "c", null, null, Map.of(), Map.of(), null, true,
+                null, null, "acct/c", null, "acct.proxy.example");
+
+        assertEquals("Bearer authorization_uri=https://acct.proxy.example/default-tenant/oauth2/authorize "
+                        + "resource_id=https://storage.azure.com",
+                StorageChallenge.header(request, config()));
     }
 
     @Test

@@ -3925,7 +3925,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 new SyntheticHttpHeaders(withoutForwardedProto(subRequest.headers())), InputStream.nullInputStream(),
                 subRequest.singleQuery(), subRequest.query(), null, secure,
                 request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority())
-                .withScope(request.scope());
+                .withScope(request.scope()).withHostAddressed(request.hostAddressed());
         AzureRequest subRequestScope = unauthenticated.withAuthContext(subRequestAuth(request, unauthenticated));
         Response deleted = subRequestRefusal(subRequestScope, path)
                 .orElseGet(() -> deleteBlob(subRequestScope, subRequest.container(), subRequest.blob()));

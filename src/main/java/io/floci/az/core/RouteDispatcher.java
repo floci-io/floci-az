@@ -32,6 +32,10 @@ public class RouteDispatcher {
     /** Calls the handler with the request as built. */
     static final Invocation DIRECT = AzureServiceHandler::handle;
 
+    /** Calls the handler with a request marked as routed by its host. */
+    static final Invocation HOST_ADDRESSED =
+        (handler, request) -> handler.handle(request.withHostAddressed(true));
+
     private final AuthPipeline authPipeline;
     private final AzureServiceRegistry serviceRegistry;
 
