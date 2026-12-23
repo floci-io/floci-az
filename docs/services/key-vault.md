@@ -223,7 +223,7 @@ on) every Key Vault and Managed HSM request needs a token the data plane would a
 | Token | With `parity-overrides.strict-keyvault-access` |
 |---|---|
 | No `Authorization` header, or one that is not a Bearer token | `401 Unauthorized` with the Bearer challenge |
-| Not signed by this emulator's Entra, malformed, or outside its lifetime | `401 Unauthorized` with the Bearer challenge |
+| Not signed by this emulator's Entra, malformed, or outside its lifetime (with five minutes of clock skew) | `401 Unauthorized` with the Bearer challenge |
 | Issued for another audience | `401 Unauthorized`, message `AKV10022: Invalid audience. Expected {resource}, found: {aud}.`, where `{resource}` is the vault resource of the request's cloud (`https://vault.azure.net` in the public cloud) or, on a Managed HSM route, its Managed HSM resource (`https://managedhsm.azure.net` in the public cloud); a sovereign cloud uses its own suffix |
 | Issued by a tenant other than the vault's | `401 Unauthorized`, message `AKV10032: Invalid issuer. Expected one of https://sts.windows.net/{tenant}/, found {iss}.` |
 | Signed by this Entra, in its lifetime, for the vault's audience and tenant | Served |
@@ -236,6 +236,9 @@ The accepted audience is `https://vault.azure.net` for a vault and `https://mana
 HSM in the public cloud, and the Key Vault or Managed HSM suffix of the request's cloud elsewhere (for example
 `https://vault.azure.cn` under `AzureChinaCloud`). Case and one trailing slash are ignored. The vault's
 tenant is the `tenantId` of its ARM resource, or the default tenant for a vault that was never created through ARM.
+
+A template deployment's Key Vault parameter reference keeps working: floci-az reads the secret with a vault token of
+its own, whatever token the deployment request carried.
 
 Get a token that passes from the emulator's own Entra with a client credentials request, for the vault resource:
 

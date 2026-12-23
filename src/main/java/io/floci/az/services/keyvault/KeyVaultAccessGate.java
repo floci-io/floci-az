@@ -5,6 +5,8 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.MediaTypes;
 import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.services.entra.IssuerFactory;
+import io.floci.az.services.entra.TokenIssuer;
 import io.floci.az.services.entra.TokenValidator;
 import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,17 +35,37 @@ public class KeyVaultAccessGate {
     private static final Logger LOG = Logger.getLogger(KeyVaultAccessGate.class);
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String LOGIN_AUTHORITY = "https://login.microsoftonline.com/";
-    private static final String ISSUER_AUTHORITY = "https://sts.windows.net/";
+    private static final String ISSUER_BASE = "https://sts.windows.net";
+    private static final String ISSUER_AUTHORITY = ISSUER_BASE + "/";
+    private static final String INTERNAL_APP_ID = TokenIssuer.deterministicGuid("floci-az-internal-key-vault-reader");
+    private static final long INTERNAL_TOKEN_SECONDS = 300;
 
     private final EmulatorConfig config;
     private final TokenValidator tokenValidator;
     private final KeyVaultArmService armService;
+    private final TokenIssuer tokenIssuer;
+    private final IssuerFactory issuerFactory;
 
     @Inject
-    public KeyVaultAccessGate(EmulatorConfig config, TokenValidator tokenValidator, KeyVaultArmService armService) {
+    public KeyVaultAccessGate(EmulatorConfig config, TokenValidator tokenValidator, KeyVaultArmService armService,
+                              TokenIssuer tokenIssuer, IssuerFactory issuerFactory) {
         this.config = config;
         this.tokenValidator = tokenValidator;
         this.armService = armService;
+        this.tokenIssuer = tokenIssuer;
+        this.issuerFactory = issuerFactory;
+    }
+
+    /**
+     * The {@code Authorization} value of a read floci-az makes itself from {@code vault} in {@code cloud}, such as a
+     * template deployment's parameter reference: a token of the vault's own tenant and audience, so it passes the same
+     * check as a client's. The ARM token of the caller it reads for is never a vault token.
+     */
+    public String internalAuthorization(CloudProfile cloud, String vault) {
+        String tenant = armService.dataPlaneTenant(vault, false);
+        return "Bearer " + tokenIssuer.issue(new TokenIssuer.TokenSpec(tenant,
+                issuerFactory.issuer(ISSUER_BASE, tenant, false), KeyVaultAudiences.resource(cloud, false),
+                INTERNAL_APP_ID, INTERNAL_APP_ID, INTERNAL_APP_ID, null, "1.0", "app", INTERNAL_TOKEN_SECONDS));
     }
 
     /**

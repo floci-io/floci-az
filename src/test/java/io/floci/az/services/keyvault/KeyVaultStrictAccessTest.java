@@ -10,10 +10,14 @@ import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+import java.util.UUID;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -22,6 +26,7 @@ import static org.hamcrest.Matchers.startsWith;
 class KeyVaultStrictAccessTest {
 
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
+    private static final String SUBSCRIPTION = "00000000-0000-0000-0000-000000000001";
     private static final String SECRET = "/devstoreaccount1-keyvault/secrets/s1?api-version=7.4";
     private static final String HSM_KEYS = "/devstoreaccount1-managedhsm/keys?api-version=7.4";
     private static final String VAULT_RESOURCE = "https://vault.azure.net";
@@ -139,5 +144,73 @@ class KeyVaultStrictAccessTest {
                 .then().statusCode(401)
                 .header("WWW-Authenticate", equalTo(VAULT_CHALLENGE))
                 .body(emptyString());
+    }
+
+    /** Creates {@code vault} in its own resource group of {@code subscription} and returns its ARM id. */
+    private static String createVault(String subscription, String tenant, String location, String vault) {
+        String group = "/subscriptions/" + subscription + "/resourceGroups/rg-" + vault;
+        given().contentType("application/json").body("{\"location\": \"" + location + "\"}")
+                .when().put(group + "?api-version=2021-04-01")
+                .then().statusCode(lessThan(300));
+        String id = group + "/providers/Microsoft.KeyVault/vaults/" + vault;
+        given().contentType("application/json").body("""
+                {"location": "%s", "properties": {"tenantId": "%s", "sku": {"family": "A", "name": "standard"},
+                  "accessPolicies": [], "enabledForTemplateDeployment": true}}
+                """.formatted(location, tenant))
+                .when().put(id + "?api-version=2023-07-01")
+                .then().statusCode(lessThan(300));
+        return id;
+    }
+
+    private static void deployReadingSecret(String vaultId, String name, Map<String, String> headers) {
+        String deployment = "/subscriptions/" + SUBSCRIPTION
+                + "/providers/Microsoft.Resources/deployments/" + name + "?api-version=2021-04-01";
+        given().headers(headers).contentType("application/json").body("""
+                {"location": "westeurope", "properties": {"mode": "Incremental",
+                  "parameters": {"secret": {"reference": {"keyVault": {"id": "%s"}, "secretName": "app-secret"}}},
+                  "template": {"parameters": {"secret": {"type": "securestring"}}, "resources": [],
+                    "outputs": {"secret": {"type": "string", "value": "[parameters('secret')]"}}}}}
+                """.formatted(vaultId))
+                .when().put(deployment)
+                .then().statusCode(201);
+        given().headers(headers).when().get(deployment)
+                .then().statusCode(200)
+                .body("properties.outputs.secret.value", equalTo("s3cr3t"));
+    }
+
+    @Test
+    void aTemplateDeploymentStillReadsItsKeyVaultReference() {
+        String vault = "kvtpl" + UUID.randomUUID().toString().substring(0, 8);
+        String vaultId = createVault(SUBSCRIPTION, StrictKeyVaultAccessProfile.OTHER_TENANT, "westeurope", vault);
+        given().header("Authorization", "Bearer " + tokenFor(StrictKeyVaultAccessProfile.OTHER_TENANT, VAULT_RESOURCE))
+                .contentType("application/json").body("{\"value\":\"s3cr3t\"}")
+                .when().put("/" + vault + "-keyvault/secrets/app-secret?api-version=7.4")
+                .then().statusCode(200);
+
+        deployReadingSecret(vaultId, vault + "-anonymous", Map.of());
+        deployReadingSecret(vaultId, vault + "-arm",
+                Map.of("Authorization", "Bearer " + tokenFor(TENANT, "https://management.azure.com")));
+    }
+
+    @Test
+    void aSovereignCloudVaultIsCheckedAgainstItsOwnTenant() {
+        String vault = "kvcn" + UUID.randomUUID().toString().substring(0, 8);
+        createVault(StrictKeyVaultAccessProfile.CHINA_SUBSCRIPTION, StrictKeyVaultAccessProfile.CHINA_TENANT,
+                "chinaeast2", vault);
+        String host = vault + ".vault.azure.cn";
+        String resource = "https://vault.azure.cn";
+
+        given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(StrictKeyVaultAccessProfile.CHINA_TENANT, resource))
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(200);
+        given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, resource))
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + StrictKeyVaultAccessProfile.CHINA_TENANT + "\", resource=\"" + resource + "\""))
+                .body("error.message", startsWith("AKV10032: Invalid issuer. Expected one of https://sts.windows.net/"
+                        + StrictKeyVaultAccessProfile.CHINA_TENANT + "/, found "));
     }
 }
