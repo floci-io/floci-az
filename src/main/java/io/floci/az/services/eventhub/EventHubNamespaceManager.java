@@ -372,10 +372,10 @@ public class EventHubNamespaceManager {
             return;
         }
         try {
-            broker.management().execute(hubChange(namespaceName, hub, from, to));
+            execute(namespaceName, broker, hub, from, to);
         } catch (RuntimeException e) {
             try {
-                broker.management().execute(hubChange(namespaceName, hub, to, from));
+                execute(namespaceName, broker, hub, to, from);
             } catch (RuntimeException undo) {
                 e.addSuppressed(undo);
             }
@@ -385,6 +385,19 @@ public class EventHubNamespaceManager {
             broker.hubs().remove(hub);
         } else {
             broker.hubs().put(hub, to);
+        }
+    }
+
+    /**
+     * Runs the calls of a change. A hub that goes is forgotten in a request of its own, sent once every other call has
+     * succeeded: that forgets its sequence numbers too, and the broker runs the rest of a request after a call in it
+     * failed, so in one request the events of a queue that stayed would be followed by numbers from 0.
+     */
+    private void execute(String namespaceName, RunningBroker broker, String hub, EntitySpec from, EntitySpec to) {
+        broker.management().execute(hubChange(namespaceName, hub, from, to));
+        if (to == null) {
+            broker.management().execute(
+                    List.of(new Call(PARTITIONS_MBEAN, "remove(java.lang.String)", List.of(hub), null)));
         }
     }
 
@@ -401,8 +414,8 @@ public class EventHubNamespaceManager {
     /**
      * The management calls that turn a hub from {@code from} into {@code to}, either null for a hub that is not there.
      * New queues and diverts come before the partition count that sends events to them, and the old ones go after it,
-     * so an event is never given a partition that has no queue. A hub that goes is forgotten last, because that also
-     * forgets its sequence numbers: when a call before it fails, the events still there are followed by higher ones.
+     * so an event is never given a partition that has no queue. The partition plugin still knows a hub that goes;
+     * {@link #execute} has it forgotten afterwards.
      */
     List<Call> hubChange(String namespaceName, String hub, EntitySpec from, EntitySpec to) {
         HubTopology before = topology(namespaceName, hub, from);
@@ -457,9 +470,6 @@ public class EventHubNamespaceManager {
                 calls.add(new Call(BROKER_MBEAN, "deleteAddress(java.lang.String,boolean)", List.of(address, true),
                         ArtemisManagement.NOT_FOUND));
             }
-        }
-        if (to == null) {
-            calls.add(new Call(PARTITIONS_MBEAN, "remove(java.lang.String)", List.of(hub), null));
         }
         return calls;
     }

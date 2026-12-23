@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -137,7 +139,7 @@ class EventHubHubChangeTest {
     }
 
     @Test
-    @DisplayName("the partition count changes after the new queues and diverts, and a hub that goes is forgotten last")
+    @DisplayName("the partition count changes after the new queues and diverts, and old diverts go before their queues")
     void eventsAreNeverGivenAPartitionWithoutAQueue() {
         List<String> growing = operations(manager.hubChange("ns", "hub", TWO, new EntitySpec(3, List.of("$Default"))));
         assertTrue(growing.lastIndexOf("createDivert") < growing.lastIndexOf("configure"), growing.toString());
@@ -147,10 +149,6 @@ class EventHubHubChangeTest {
         List<String> deleting = operations(manager.hubChange("ns", "hub", TWO, null));
         assertTrue(deleting.lastIndexOf("destroyDivert") < deleting.indexOf("destroyQueue"), deleting.toString());
         assertTrue(deleting.lastIndexOf("destroyQueue") < deleting.indexOf("deleteAddress"), deleting.toString());
-        // Forgetting the hub forgets its sequence numbers, so nothing may fail after it while events remain.
-        Call last = manager.hubChange("ns", "hub", TWO, null).getLast();
-        assertEquals("remove(java.lang.String)", last.operation());
-        assertEquals(List.of("hub"), last.arguments());
     }
 
     private static List<String> operations(List<Call> calls) {
@@ -185,19 +183,26 @@ class EventHubHubChangeTest {
 
     private static final EntitySpec THREE = new EntitySpec(3, List.of("$Default"));
 
-    @Test
+    /** The broker goes on after a failure within a request, so a delete of one request and of several differ. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4, 100})
     @DisplayName("a hub that could not be deleted keeps its sequence numbers")
-    void aFailedDeleteDoesNotForgetTheHub() {
-        // Enough partitions for several requests: the broker goes on after a failure, but only within its request.
-        EntitySpec large = new EntitySpec(100, List.of("$Default"));
-        Map<String, EntitySpec> hubs = running(Map.of(), Map.of("hub", large));
+    void aFailedDeleteDoesNotForgetTheHub(int partitions) {
+        EntitySpec spec = new EntitySpec(partitions, List.of("$Default"));
+        Map<String, EntitySpec> hubs = running(Map.of(), Map.of("hub", spec));
         failure = "AMQ229000: other";
-        failing = "destroyQueue " + generator.topology("ns", "hub", large, List.of()).queues().getFirst().name();
+        failing = "destroyQueue " + generator.topology("ns", "hub", spec, List.of()).queues().getFirst().name();
 
         assertThrows(IllegalStateException.class, () -> manager.applyHub("ns", "hub", null));
 
-        assertEquals(List.of("configure hub:100"), partitionCalls());
-        assertEquals(large, hubs.get("hub"));
+        assertEquals(List.of("configure hub:" + partitions), partitionCalls());
+        assertEquals(spec, hubs.get("hub"));
+
+        failure = null;
+        requests.clear();
+        manager.applyHub("ns", "hub", null);
+        assertEquals(List.of("remove hub"), partitionCalls());
+        assertEquals(Map.of(), hubs);
     }
 
     @Test
