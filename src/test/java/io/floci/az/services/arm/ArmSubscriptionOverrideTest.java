@@ -1,5 +1,6 @@
 package io.floci.az.services.arm;
 
+import io.floci.az.services.entra.TokenIssuer;
 import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -17,8 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Overriding the default subscription and tenant must move every surface that reports them: the ARM
- * tenant and subscription listings, and the IMDS system-assigned identity, whose scope follows the
- * subscription through the {@code system-assigned-scope} property expression.
+ * tenant and subscription listings, and the IMDS system-assigned identity attached to a VM in the
+ * configured subscription.
  */
 @QuarkusTest
 @TestProfile(ArmSubscriptionOverrideTest.OverrideProfile.class)
@@ -33,7 +34,8 @@ class ArmSubscriptionOverrideTest {
         public Map<String, String> getConfigOverrides() {
             return Map.of(
                     "floci-az.services.arm.default-subscription-id", SUB,
-                    "floci-az.services.entra.default-tenant-id", TENANT);
+                    "floci-az.services.entra.default-tenant-id", TENANT,
+                    "floci-az.services.managed-identity.system-assigned-scope", "subscriptions/" + SUB);
         }
     }
 
@@ -50,13 +52,7 @@ class ArmSubscriptionOverrideTest {
     }
 
     @Test
-    void systemAssignedIdentityScopeFollowsTheSubscription() throws Exception {
-        Map<String, String> armProps = given()
-                .when().get("/subscriptions/" + SUB
-                        + "/providers/Microsoft.ManagedIdentity/identities/default?api-version=2023-01-31")
-                .then().statusCode(200)
-                .extract().path("properties");
-
+    void systemAssignedIdentityTokenUsesConfiguredScopeAndSubscriptionTenant() throws Exception {
         Map<String, Object> token = given().header("Metadata", "true")
                 .when().get("/metadata/identity/oauth2/token?resource=https://management.azure.com/&api-version=2018-02-01")
                 .then().statusCode(200)
@@ -64,8 +60,8 @@ class ArmSubscriptionOverrideTest {
 
         Map<?, ?> claims = CoreJackson.jsonMapper().readValue(
                 Base64.getUrlDecoder().decode(((String) token.get("access_token")).split("\\.")[1]), Map.class);
-        assertEquals(armProps.get("principalId"), claims.get("oid"));
+        assertEquals(TokenIssuer.deterministicGuid("msi-principal:subscriptions/" + SUB.toLowerCase()),
+                claims.get("oid"));
         assertEquals(TENANT, claims.get("tid"));
-        assertEquals(TENANT, armProps.get("tenantId"));
     }
 }

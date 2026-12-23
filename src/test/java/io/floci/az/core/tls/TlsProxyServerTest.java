@@ -1,11 +1,13 @@
 package io.floci.az.core.tls;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.TrustedImdsPeerRegistry;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.PemKeyCertOptions;
+import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -120,6 +123,49 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
+    void proxyBindsTransportPeerToBackendSocketAndPreservesRequestBytes() throws Exception {
+        int httpBe = freePort();
+        int publicPort = freePort();
+        CompletableFuture<String> observed = new CompletableFuture<>();
+        AtomicReference<String> verifiedPeer = new AtomicReference<>();
+        AtomicReference<SocketAddress> backendAddress = new AtomicReference<>();
+        TrustedImdsPeerRegistry peerRegistry = new TrustedImdsPeerRegistry();
+        httpBackend = vertx.createNetServer();
+        httpBackend.connectHandler(socket -> {
+            backendAddress.set(socket.remoteAddress());
+            Buffer request = Buffer.buffer();
+            socket.handler(chunk -> {
+                request.appendBuffer(chunk);
+                String text = request.toString(StandardCharsets.ISO_8859_1);
+                if (text.contains("\r\n\r\n")) {
+                    verifiedPeer.set(peerRegistry.peerFor(socket.remoteAddress()).orElse(null));
+                    observed.complete(text);
+                    socket.end(request);
+                }
+            });
+        });
+        httpBackend.listen(httpBe, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), httpBe, freePort(), null, peerRegistry);
+        awaitListening(publicPort);
+
+        String request = "GET /metadata/identity/oauth2/token?resource=x HTTP/1.1\r\n"
+                + "Host: localhost\r\nContent-Length: 4\r\n"
+                + "X-Floci-Imds-Peer: 192.0.2.44\r\n\r\nbody";
+        try (Socket socket = new Socket("127.0.0.1", publicPort)) {
+            socket.setSoTimeout(5_000);
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            socket.getInputStream().readAllBytes();
+        }
+        String forwarded = observed.get(5, TimeUnit.SECONDS);
+        assertTrue(forwarded.contains("X-Floci-Imds-Peer: 192.0.2.44"), forwarded);
+        assertTrue(forwarded.endsWith("body"), forwarded);
+        assertEquals("127.0.0.1", verifiedPeer.get());
+        assertTrue(peerRegistry.peerFor(backendAddress.get()).isEmpty(), "closed backend connection releases its binding");
+    }
+
+    @Test
+    @Timeout(20)
     void tlsDisabled_bindsNothing() throws Exception {
         int publicPort = freePort();
         proxy = new TlsProxyServer(vertx, configWith(false, publicPort, 443), 4570, 4571);
@@ -163,27 +209,34 @@ class TlsProxyServerTest {
         }
 
         assertThrows(TimeoutException.class, () -> reported.get(1, TimeUnit.SECONDS));
+        assertEquals("127.0.0.1", tlsObservedPeer.get());
     }
 
     // ---- helpers ----
 
     private CertificateGenerator.GeneratedCertificate tlsBackendCertificate;
     private int tlsProxyPort;
+    private AtomicReference<String> tlsObservedPeer;
 
     /** A TLS echo server behind the proxy; the future completes with the first rejection reported. */
     private CompletableFuture<TlsHandshakeObserver.Rejection> proxyToTlsEcho() throws Exception {
         tlsBackendCertificate = new CertificateGenerator().generateCertificate(List.of("localhost", "127.0.0.1"));
         int httpsBe = freePort();
+        TrustedImdsPeerRegistry peerRegistry = new TrustedImdsPeerRegistry();
+        tlsObservedPeer = new AtomicReference<>();
         httpsBackend = vertx.createNetServer(new NetServerOptions().setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
                 .setCertValue(Buffer.buffer(tlsBackendCertificate.chainPem()))
                 .setKeyValue(Buffer.buffer(tlsBackendCertificate.privateKeyPem()))));
-        httpsBackend.connectHandler(sock -> sock.handler(sock::write));
+        httpsBackend.connectHandler(sock -> {
+            tlsObservedPeer.set(peerRegistry.peerFor(sock.remoteAddress()).orElse(null));
+            sock.handler(sock::write);
+        });
         httpsBackend.listen(httpsBe, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         CompletableFuture<TlsHandshakeObserver.Rejection> reported = new CompletableFuture<>();
         tlsProxyPort = freePort();
         proxy = new TlsProxyServer(vertx, configWith(true, tlsProxyPort, 0), freePort(), httpsBe,
-                (address, rejection) -> reported.complete(rejection));
+                (address, rejection) -> reported.complete(rejection), peerRegistry);
         awaitListening(tlsProxyPort);
         return reported;
     }
@@ -231,7 +284,12 @@ class TlsProxyServerTest {
     private String roundTrip(int proxyPort, byte firstByte) throws Exception {
         awaitListening(proxyPort);
         try (Socket sock = new Socket("127.0.0.1", proxyPort)) {
-            sock.getOutputStream().write(new byte[]{firstByte});
+            if (firstByte == 'G') {
+                sock.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                        .getBytes(StandardCharsets.US_ASCII));
+            } else {
+                sock.getOutputStream().write(new byte[]{firstByte});
+            }
             sock.getOutputStream().flush();
             byte[] buf = new byte[64];
             int n = sock.getInputStream().read(buf);

@@ -13,6 +13,7 @@ import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudDefaults;
+import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.az.services.vm.VmModels.PowerState;
 import io.floci.az.services.vm.VmModels.VirtualMachine;
 import io.floci.core.json.CoreJackson;
@@ -132,6 +133,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         return t;
     });
 
+    private final ArmIdentities identities;
     private final CloudDefaults defaults;
 
     @Inject
@@ -140,7 +142,9 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                      StorageFactory storageFactory,
                      CloudDefaults defaults,
                      VmDisks disks,
-                     VmDiskEncryptionSets encryptionSets) {
+                     VmDiskEncryptionSets encryptionSets,
+                     ArmIdentities identities) {
+        this.identities = identities;
         this.defaults = defaults;
         this.config = config;
         this.containerManager = containerManager;
@@ -309,10 +313,17 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             Map<String, String> tags = parseTags(body.path("tags"));
             Map<String, Object> properties = objectToMap(body.path("properties"));
             dropEmptyAdditionalCapabilities(properties);
+            Map<String, Object> identity = objectToMap(body.path("identity"));
+            Optional<String> malformed = ArmIdentities.malformed(identity, "a virtual machine");
+            if (malformed.isPresent()) {
+                return badRequest(malformed.get());
+            }
 
             ArmResourceId id = vmId(sub, rg, vmName);
             synchronized (lockFor(id)) {
-                return createOrUpdate(id, sub, rg, vmName, location, tags, properties);
+                Map<String, Object> previous = getVm(id).map(VirtualMachine::getIdentity).orElse(null);
+                Map<String, Object> resolved = identities.resolve(identity, previous, req.scope());
+                return createOrUpdate(id, sub, rg, vmName, location, tags, properties, resolved);
             }
         } catch (Exception e) {
             LOG.errorf(e, "Error creating/updating VM %s", vmName);
@@ -326,8 +337,9 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
      * container the VM needs is started after that, so a slow start holds up no other VM's or disk's write.
      */
     private Response createOrUpdate(ArmResourceId id, String sub, String rg, String vmName, String location,
-                                    Map<String, String> tags, Map<String, Object> properties) {
-        VmWrite write = disks.exclusively(() -> record(id, sub, rg, vmName, location, tags, properties));
+                                    Map<String, String> tags, Map<String, Object> properties,
+                                    Map<String, Object> identity) {
+        VmWrite write = disks.exclusively(() -> record(id, sub, rg, vmName, location, tags, properties, identity));
         if (write.refused() != null) {
             return write.refused();
         }
@@ -353,7 +365,8 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
     /** Checks the disks the VM attaches and stores it; a VM whose container is to start is stored {@code Creating}. */
     private VmWrite record(ArmResourceId id, String sub, String rg, String vmName, String location,
-                           Map<String, String> tags, Map<String, Object> properties) {
+                           Map<String, String> tags, Map<String, Object> properties,
+                           Map<String, Object> identity) {
         Response refused = refusedDataDisk(id, location, properties);
         if (refused != null) {
             return VmWrite.refusedWith(refused);
@@ -371,6 +384,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         }
         vm.setLocation(location);
         vm.setTags(tags.isEmpty() ? null : tags);
+        vm.setIdentity(identity);
         vm.setProperties(properties);
 
         boolean provision = false;
@@ -727,6 +741,9 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         out.put("name", vm.getName());
         out.put("type", TYPE);
         out.put("location", vm.getLocation());
+        if (vm.getIdentity() != null) {
+            out.put("identity", vm.getIdentity());
+        }
         if (vm.getTags() != null && !vm.getTags().isEmpty()) {
             out.put("tags", vm.getTags());
         }
@@ -956,6 +973,32 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
 
     private List<VirtualMachine> scanAll() {
         return store.all().stream().map(ArmResourceStore.Stored::value).toList();
+    }
+
+    /** Resolves a transport peer to its backing VM. Forwarded headers are deliberately not consulted. */
+    public Optional<VirtualMachine> vmForImdsPeer(String peerAddress) {
+        if (peerAddress == null || peerAddress.isBlank()) {
+            return Optional.empty();
+        }
+        String peer = normalizePeerAddress(peerAddress);
+        List<VirtualMachine> matches = scanAll().stream()
+                .filter(containerManager::isRunning)
+                .filter(vm -> containerManager.addresses(vm).stream()
+                        .map(VmHandler::normalizePeerAddress).anyMatch(peer::equals))
+                .toList();
+        return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
+    }
+
+    private static String normalizePeerAddress(String address) {
+        String value = address.trim().replaceFirst("^/", "");
+        if (value.startsWith("[")) {
+            int end = value.indexOf(']');
+            if (end > 0) value = value.substring(1, end);
+        } else if (value.indexOf(':') >= 0 && value.indexOf(':') == value.lastIndexOf(':')) {
+            int colon = value.lastIndexOf(':');
+            if (value.substring(colon + 1).matches("\\d+")) value = value.substring(0, colon);
+        }
+        return value.replaceFirst("%.*$", "");
     }
 
     private static ArmResourceId vmId(String sub, String rg, String vmName) {

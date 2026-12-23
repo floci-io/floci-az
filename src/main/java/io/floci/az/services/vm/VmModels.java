@@ -30,6 +30,7 @@ public class VmModels {
         private String powerState;
         private Instant timeCreated;
         private Map<String, String> tags;
+        private Map<String, Object> identity;
         private Map<String, Object> properties;
         /** Docker container id when running in non-mocked mode (phase 2). */
         private String containerId;
@@ -60,6 +61,9 @@ public class VmModels {
 
         public Map<String, String> getTags() { return tags; }
         public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+        public Map<String, Object> getIdentity() { return identity; }
+        public void setIdentity(Map<String, Object> identity) { this.identity = identity; }
 
         public Map<String, Object> getProperties() { return properties; }
         public void setProperties(Map<String, Object> properties) { this.properties = properties; }

@@ -319,6 +319,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_VM_ENABLED` | `true` | Enable/disable the service |
 | `FLOCI_AZ_SERVICES_VM_MOCKED` | `true` | Mocked mode (no Docker) |
 | `FLOCI_AZ_SERVICES_VM_DEFAULT_IMAGE` | `ubuntu:22.04` | Fallback Docker image for unresolved image references |
+| `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_IMDS_VM_SCOPING` | `false` | Restrict IMDS token selection to a uniquely matched, running backing VM |
 
 ---
 
@@ -332,3 +333,22 @@ floci-az:
   and `osProfile.customData` / SSH key injection are not applied.
 - Network dependency shells echo submitted properties with `provisioningState = "Succeeded"`;
   NIC private IPs and public IPs are synthesized, not allocated from a real address pool.
+
+## Managed identity on VM records
+
+VM PUT accepts the top-level `identity` block. For a user-assigned identity,
+create the managed identity first and pass its ARM resource ID as a key in
+`identity.userAssignedIdentities`. VM GET returns the stored client and
+principal IDs. A subsequent PUT with `identity.type` set to `None` removes
+the assignment. PATCH remains limited to tags.
+
+When `FLOCI_AZ_SERVICES_MANAGED_IDENTITY_IMDS_VM_SCOPING=true`, token selection
+is scoped to the VM whose live backing container owns the request's trusted
+transport peer. The proxy binds each accepted client peer to its backend
+socket; the request cannot choose that peer with an HTTP header. The VM must be
+running, its container address must match the transport peer, and exactly one
+VM must match. A mocked VM or a VM with only a declared NIC IP cannot establish
+caller ownership, so VM-scoped token requests for it fail with `Identity not
+found`. Direct backend requests without a trusted proxy binding also fail
+closed. The setting defaults to `false` to preserve the emulator's existing
+unscoped IMDS behavior for non-VM clients.

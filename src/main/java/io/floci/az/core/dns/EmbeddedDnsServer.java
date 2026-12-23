@@ -3,6 +3,7 @@ package io.floci.az.core.dns;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.tls.TlsConfigSource;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.az.services.network.NetworkService;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -67,13 +68,18 @@ public class EmbeddedDnsServer {
     private final SequencedSet<String> suffixes = new LinkedHashSet<>();
     private volatile List<String> upstreamDnsServers = List.of();
 
+    private final NetworkService network;
+
     EmbeddedDnsServer(List<String> suffixes) {
+        this.network = null;
         this.suffixes.addAll(BUILTIN_SUFFIXES);
         this.suffixes.addAll(suffixes);
     }
 
     @Inject
-    public EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx) {
+    public EmbeddedDnsServer(EmulatorConfig config, ContainerDetector containerDetector, Vertx vertx,
+                             NetworkService network) {
+        this.network = config.dns().storagePrivateLinks() ? network : null;
         if (!containerDetector.isRunningInContainer()) {
             return;
         }
@@ -123,14 +129,25 @@ public class EmbeddedDnsServer {
                 return; // not a standard query
             }
 
-            Optional<byte[]> answer = localAnswer(data, myIp);
-            if (answer.isPresent()) {
-                socket.send(Buffer.buffer(answer.get()), senderPort, senderHost);
+            if (network != null) {
+                // A persistent ARM store may perform blocking I/O.
+                vertx.executeBlocking(() -> localAnswer(data, myIp), false)
+                        .onSuccess(answer -> reply(vertx, socket, data, senderHost, senderPort, answer))
+                        .onFailure(error -> LOG.debugv("DNS lookup failed: {0}", error.getMessage()));
             } else {
-                forwardAsync(vertx, socket, data, senderHost, senderPort);
+                reply(vertx, socket, data, senderHost, senderPort, localAnswer(data, myIp));
             }
         } catch (Exception e) {
             LOG.debugv("DNS packet error: {0}", e.getMessage());
+        }
+    }
+
+    private void reply(Vertx vertx, DatagramSocket socket, byte[] data, String senderHost, int senderPort,
+                       Optional<byte[]> answer) {
+        if (answer.isPresent()) {
+            socket.send(Buffer.buffer(answer.get()), senderPort, senderHost);
+        } else {
+            forwardAsync(vertx, socket, data, senderHost, senderPort);
         }
     }
 
@@ -149,7 +166,7 @@ public class EmbeddedDnsServer {
         if (resolvedAddress.isPresent()) {
             return Optional.of(buildAResponse(data, txId, questionOffset, questionEnd, resolvedAddress.get()));
         }
-        if (qtype == TYPE_AAAA && matchesSuffix(qname)) {
+        if (qtype == TYPE_AAAA && resolveARecord(qname, myIp).isPresent()) {
             // A name this server answers has no IPv6 address: forwarding the AAAA query would hand a dual-stack
             // client the real host's address (Azure's own, under public-hosts) instead of floci-az's.
             return Optional.of(buildEmptyResponse(txId, data, questionOffset, questionEnd));
@@ -174,6 +191,12 @@ public class EmbeddedDnsServer {
     }
 
     Optional<String> resolveARecord(String name, String myIp) {
+        if (network != null && name != null) {
+            Optional<String> address = network.storageAddress(name);
+            if (address.isPresent()) {
+                return address;
+            }
+        }
         if (matchesSuffix(name)) {
             return Optional.of(myIp);
         }

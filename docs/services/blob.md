@@ -362,8 +362,26 @@ runs:
 |---|---|
 | Shared Key, Shared Key Lite, account SAS | Accepted when one of the account's current keys signed it, else `403 AuthenticationFailed`. An account SAS must also grant the Blob service (`ss`), the level (`srt`) and the operation's permission (`sp`) as Azure's account SAS table lists it, else `403 AuthorizationServiceMismatch`, `AuthorizationResourceTypeMismatch` or `AuthorizationPermissionMismatch` |
 | Service SAS, user delegation SAS | Its signature is checked on every operation, not only those that check SAS permissions, else `403 AuthenticationFailed`. A service SAS on the service itself (no container), or on a container's creation, deletion, lease, properties or metadata, is `403 AuthorizationFailure` |
-| Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.{suffix}` or `https://{account}.dfs.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo` carrying the `WWW-Authenticate: Bearer` challenge. Role assignments are not checked |
+| Bearer token | Accepted when the emulator's Entra issued it, it is in its lifetime and its audience is `https://storage.azure.com`, `https://{account}.blob.{suffix}` or `https://{account}.dfs.{suffix}`, where the suffix is that of the cloud the request addresses (`floci-az.cloud.default` unless the request host is another cloud's storage host): `core.windows.net`, `core.usgovcloudapi.net` or `core.chinacloudapi.cn`, else `401 InvalidAuthenticationInfo` carrying the `WWW-Authenticate: Bearer` challenge. Role assignments are checked only with storage RBAC enabled |
 | None (anonymous) | Allowed only for `GET`/`HEAD` the container's public access level allows, else `401 NoAuthenticationInformation` carrying the `WWW-Authenticate: Bearer` challenge. When the account's `allowBlobPublicAccess` is `false` no level allows anything, and the refusal is the same `401` |
+
+Under strict storage access, an account with `supportsHttpsTrafficOnly` set to true rejects
+plaintext Blob and DFS requests with `400 AccountRequiresHttps`. TLS must reach the emulator.
+
+Set `FLOCI_AZ_SERVICES_AUTHORIZATION_STORAGE_RBAC=true` to check direct bearer grants on Blob
+and DFS requests. This option enables the Blob credential gate. Use it with strict storage
+access for HTTPS enforcement. Create the storage account through ARM, then assign Storage
+Blob Data Reader or Storage Blob Data Contributor to the token's object ID at the subscription,
+resource group, account or container. The token must belong to the account's tenant.
+Readers can read and list data. Contributors can also write and delete it.
+Missing permissions return `403 AuthorizationPermissionMismatch`. Removing a grant takes
+effect on the next request.
+
+Copy Blob checks read access to a private source when using the destination bearer identity.
+Put Blob From URL checks the separate source bearer token. A DFS rename requires contributor
+access at both ends. Public reads, account keys and SAS follow their own credential rules.
+This initial implementation covers common data operations. It excludes service-level
+bearer requests, custom roles, group membership, conditional grants and ACL evaluation.
 
 <a id="bearer-challenge"></a>The `WWW-Authenticate` challenge on these `401`s is
 `Bearer authorization_uri={base URL}/{tenant}/oauth2/authorize resource_id=https://storage.azure.com`.

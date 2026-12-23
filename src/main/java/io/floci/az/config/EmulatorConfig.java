@@ -635,6 +635,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
+        /** Restricts IMDS token selection to identities on the caller's live backing VM. */
+        @WithDefault("false")
+        boolean imdsVmScoping();
+
         /**
          * ARM scope that seeds the system-assigned IMDS identity's principalId/clientId.
          * The emulator is not attached to a real Azure resource, so the "own" identity
@@ -688,9 +692,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
     /**
      * Azure role-based access control under {@code Microsoft.Authorization}: Azure's built-in role definitions and
-     * the role assignments clients create. Assignments are stored and answered as Azure does; nothing enforces them.
+     * the role assignments clients create. Blob bearer authorization is opt-in.
      */
     interface AuthorizationConfig {
+        @WithDefault("false")
+        boolean storageRbac();
+
+        /** Enforce signed bearer tokens and direct role grants on vault secrets. */
+        @WithDefault("false")
+        boolean vaultRbac();
+
         @WithDefault("true")
         boolean enabled();
     }
@@ -1071,6 +1082,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
     /** Core's DNS keys; floci-az adds none. */
     interface DnsConfig extends CoreDnsConfig {
+        /** Resolve storage private endpoints linked to their VNet on the shared lab resolver. */
+        @WithDefault("false")
+        boolean storagePrivateLinks();
     }
 
     interface AuthConfig {

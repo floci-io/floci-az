@@ -1,6 +1,7 @@
 package io.floci.az.services.keyvault;
 
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -15,6 +16,25 @@ import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class KeyVaultServiceTest {
+
+    @Test
+    void disablingPreviousVersionDeniesDirectReadAndKeepsCurrentVersionAvailable() {
+        String path = "/kv" + UUID.randomUUID().toString().replace("-", "") + "-keyvault/secrets/rpc";
+        String api = "?api-version=7.4";
+        String id = given().header("Authorization", "Bearer test-token").contentType("application/json").body(Map.of("value", "old"))
+                .when().put(path + api).then().statusCode(200).extract().path("id");
+        String previous = path + id.substring(id.lastIndexOf('/')) + api;
+        given().header("Authorization", "Bearer test-token").contentType("application/json").body(Map.of("value", "new"))
+                .when().put(path + api).then().statusCode(200);
+        given().header("Authorization", "Bearer test-token")
+                .when().get(previous).then().statusCode(200).body("value", equalTo("old"));
+        given().header("Authorization", "Bearer test-token").contentType("application/json").body(Map.of("attributes", Map.of("enabled", false)))
+                .when().patch(previous).then().statusCode(200);
+        given().header("Authorization", "Bearer test-token")
+                .when().get(previous).then().statusCode(403).body("value", nullValue());
+        given().header("Authorization", "Bearer test-token")
+                .when().get(path + api).then().statusCode(200).body("value", equalTo("new"));
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"secrets", "secrets/"})

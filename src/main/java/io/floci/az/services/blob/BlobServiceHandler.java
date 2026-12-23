@@ -170,6 +170,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final Map<String, String> accountAccessTiers = new ConcurrentHashMap<>();
     /** Accounts whose ARM {@code allowBlobPublicAccess} is {@code false}, lowercased: no container there is public. */
     private final Set<String> publicAccessDisallowedAccounts = ConcurrentHashMap.newKeySet();
+    private final Set<String> httpsOnlyAccounts = ConcurrentHashMap.newKeySet();
 
     private final UserDelegationKeyService userDelegationKeyService;
     private final StorageSasAuthorization sasAuthorization;
@@ -225,6 +226,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Map<String, String> query = request.queryParams();
 
         LOGGER.infof("BlobService handling: %s %s", method, path);
+        if (!request.secure() && requiresHttps(request.accountName())) {
+            return new AzureErrorResponse("AccountRequiresHttps", "The account being accessed does not support http.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
 
         // The gate and the operation must see the same blob: a %2F-encoded "..", which the HTTP layer does not
         // resolve, would otherwise pass a directory SAS check on one path and act on another.
@@ -1735,6 +1740,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response authorizeCopySource(AzureRequest request, CopySource source, boolean fromUrl,
                                          boolean checksSourceProtocol) {
+        if (checksSourceProtocol && "http".equals(source.scheme()) && requiresHttps(source.account())) {
+            return cannotVerifyCopySource(Response.Status.BAD_REQUEST.getStatusCode(),
+                    "The account being accessed does not support http.");
+        }
         Map<String, String> query = source.singleQuery();
         Optional<StorageSasToken> token = StorageSasToken.from(query);
         if (token.isEmpty()) {
@@ -1898,7 +1907,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * identity when that is the account key (Shared Key) or a Bearer token and the source is in the same account.
      */
     private Response authorizeCopySourceWithoutSas(AzureRequest request, CopySource source, boolean fromUrl) {
-        if (!config.strictStorageAccess()) {
+        if (!config.strictStorageAccess() && !config.services().authorization().storageRbac()) {
             return null;
         }
         if (publicAccessLevel(source.account(), source.container()).isPresent()) {
@@ -1913,7 +1922,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return null;
         }
         if (sameAccount && auth != null && auth.type() == AuthType.BEARER) {
-            return null;
+            return accessGate.permitsSource(request, source.account(), source.container(), false, false)
+                    ? null : StorageAccessRefusal.permissionMismatch().toXml();
         }
         return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
     }
@@ -1962,7 +1972,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     "InvalidAuthenticationInfo", COPY_SOURCE_MALFORMED_MESSAGE);
         }
         if (accessGate.acceptsCopySourceBearer(request, source.account())) {
-            return null;
+            return accessGate.permitsSource(request, source.account(), source.container(), false, true)
+                    ? null : StorageAccessRefusal.permissionMismatch().toXml();
         }
         return copySourceRefused(request, Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
                 COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
@@ -2801,6 +2812,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (source == null) {
             return new AzureErrorResponse("InvalidSourceUri", "The source URI is invalid.")
                     .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+
+        if (request.authContext() != null && request.authContext().type() == AuthType.BEARER
+                && !accessGate.permitsSource(request, request.accountName(), source.filesystem(), true, false)) {
+            return new AzureErrorResponse("AuthorizationPermissionMismatch",
+                    "This request is not authorized to perform this operation using this permission.")
+                    .toDataLakeJsonResponse(Response.Status.FORBIDDEN.getStatusCode());
         }
 
         String renameMode = request.queryParams().get("mode");
@@ -5542,6 +5560,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             hierarchicalNamespaceOverrides.clear();
             accountAccessTiers.clear();
             publicAccessDisallowedAccounts.clear();
+            httpsOnlyAccounts.clear();
         });
     }
 
@@ -5814,6 +5833,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /** Whether a container of this account may have a public access level and serve anonymous reads with it. */
     public boolean publicAccessAllowed(String accountName) {
         return !publicAccessDisallowedAccounts.contains(accountName.toLowerCase(Locale.ROOT));
+    }
+
+    public void setHttpsOnly(String accountName, boolean enabled) {
+        String account = accountName.toLowerCase(Locale.ROOT);
+        if (enabled) {
+            httpsOnlyAccounts.add(account);
+        } else {
+            httpsOnlyAccounts.remove(account);
+        }
+    }
+
+    private boolean requiresHttps(String account) {
+        return config.strictStorageAccess() && httpsOnlyAccounts.contains(account.toLowerCase(Locale.ROOT));
     }
 
     private String accountAccessTier(String accountName) {

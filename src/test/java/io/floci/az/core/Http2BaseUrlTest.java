@@ -1,5 +1,6 @@
 package io.floci.az.core;
 
+import io.floci.az.testing.ImdsVmFixture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Future;
@@ -77,7 +78,8 @@ class Http2BaseUrlTest {
 
     @Test
     void managedIdentityUrlsCarryTheHttp2Authority() throws Exception {
-        String scope = "/subscriptions/00000000-0000-0000-0000-0000000000a2";
+        String vm = ImdsVmFixture.attachSystemAssigned("00000000-0000-0000-0000-0000000000a2", "h2", "identity-vm");
+        String scope = vm;
         H2Response identity = send(HttpMethod.GET,
                 scope + "/providers/Microsoft.ManagedIdentity/identities/default?api-version=2024-11-30",
                 Map.of(), null);

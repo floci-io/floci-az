@@ -73,6 +73,26 @@ class VmHandlerTest {
     }
 
     @Test
+    void userAssignedIdentityUsesStoredIdsAndCanBeRemoved() {
+        String identity = BASE.replace("Microsoft.Compute", "Microsoft.ManagedIdentity/userAssignedIdentities/lab");
+        Response created = given().contentType("application/json").body(Map.of("location", "eastus"))
+                .put(identity + "?api-version=2023-01-31").then().statusCode(201).extract().response();
+        String vm = BASE + "/virtualMachines/withidentity" + API;
+        given().contentType("application/json").body(Map.of("location", "eastus", "identity",
+                Map.of("type", "UserAssigned", "userAssignedIdentities", Map.of(identity, Map.of("clientId", "ignored")))))
+                .put(vm).then().statusCode(201);
+        Map<String, Map<String, String>> assignments = given().get(vm).then().statusCode(200)
+                .extract().path("identity.userAssignedIdentities");
+        org.junit.jupiter.api.Assertions.assertEquals(created.getBody().jsonPath().getString("properties.clientId"),
+                assignments.get(identity).get("clientId"));
+        org.junit.jupiter.api.Assertions.assertEquals(created.getBody().jsonPath().getString("properties.principalId"),
+                assignments.get(identity).get("principalId"));
+        given().contentType("application/json").body(Map.of("identity", Map.of("type", "None")))
+                .put(vm).then().statusCode(200);
+        given().get(vm).then().statusCode(200).body("identity", nullValue());
+    }
+
+    @Test
     @DisplayName("GET unknown VM returns 404 ResourceNotFound")
     void getUnknownVmReturns404() {
         given().when().get(BASE + "/virtualMachines/no-such-vm" + API)

@@ -18,6 +18,24 @@ Self-signed certificate issuance also supports the Key Vault Certificates SDK.
 - **Backup**: backup a secret (base64-encoded blob)
 - **32-char hex version IDs**: matches Azure's version ID format
 
+### Optional secret authorization
+
+Set `FLOCI_AZ_SERVICES_AUTHORIZATION_VAULT_RBAC=true` to enforce direct secret grants.
+Create a vault through ARM with `enableRbacAuthorization` set to true. Use a token
+issued by this emulator for `https://vault.azure.net` in the vault tenant.
+The default keeps the existing permissive behavior.
+
+Key Vault Secrets User can read and list active secrets and versions. Key Vault
+Secrets Officer can also write, delete, recover and purge secrets. Assign either
+built-in role directly to the token principal at vault, resource group or subscription
+scope. Each request consults current assignments. Invalid tokens return 401 and
+missing grants return 403.
+
+This mode denies unknown vaults, key and certificate operations, and grants that
+require conditions, group expansion, custom roles or individual secret scopes.
+Managed HSM is separate. This local test mode does not secure the ARM or token
+issuance endpoints. Use synthetic data on an isolated network.
+
 ### Keys & Cryptography
 
 - **Keys CRUD**: create/import RSA (`RSA`, `RSA-HSM`), EC (`EC`, `EC-HSM`, P-256/P-384/P-521), and

@@ -6,6 +6,7 @@ import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageChallenge;
@@ -39,7 +40,7 @@ import java.util.function.Supplier;
  * service or user delegation SAS, and a Blob Batch parent request for any SAS. A SAS's signed protocol
  * ({@code spr}) is checked here too, the rename source's own SAS included. A service or user delegation SAS never
  * reaches a container's creation, deletion, lease, properties or metadata.
- * Without the switch every request passes, as before.
+ * Storage RBAC also enables this gate and checks direct grants after bearer validation.
  */
 @ApplicationScoped
 public class BlobAccessGate {
@@ -50,13 +51,15 @@ public class BlobAccessGate {
     private final EmulatorConfig config;
     private final StorageSasAuthorization sasAuthorization;
     private final TokenValidator tokenValidator;
+    private final BlobRoleAccess roles;
 
     @Inject
     public BlobAccessGate(EmulatorConfig config, StorageSasAuthorization sasAuthorization,
-                          TokenValidator tokenValidator) {
+                          TokenValidator tokenValidator, BlobRoleAccess roles) {
         this.config = config;
         this.sasAuthorization = sasAuthorization;
         this.tokenValidator = tokenValidator;
+        this.roles = roles;
     }
 
     /**
@@ -71,7 +74,8 @@ public class BlobAccessGate {
      */
     public Optional<Response> refusal(AzureRequest request, String path,
                                       Function<String, Optional<String>> publicLevel) {
-        if (!config.strictStorageAccess()) {
+        boolean rbac = config.services().authorization().storageRbac();
+        if (!config.strictStorageAccess() && !rbac) {
             return Optional.empty();
         }
         AuthContext auth = request.authContext();
@@ -89,9 +93,24 @@ public class BlobAccessGate {
             return sasRefusal(request, auth, container, blob);
         }
         if (auth.type() == AuthType.BEARER) {
-            return bearerRefusal(request);
+            return bearerRefusal(request).or(() -> {
+                if (rbac && !roles.permits(request, container)) {
+                    return Optional.of(StorageAccessRefusal.permissionMismatch().toXml());
+                }
+                return Optional.empty();
+            });
         }
         return anonymousRefusal(request, container, blob, publicLevel, () -> noAuthenticationInformation(request));
+    }
+
+    boolean permitsSource(AzureRequest request, String account, String container, boolean rename, boolean explicit) {
+        if (!config.services().authorization().storageRbac()) {
+            return true;
+        }
+        BearerClaims caller = explicit
+                ? BearerClaims.parse(request.headers().getHeaderString("x-ms-copy-source-authorization"))
+                : BearerClaims.of(request);
+        return roles.permitsSource(request, caller, account, container, rename ? "DELETE" : "GET");
     }
 
     private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob) {

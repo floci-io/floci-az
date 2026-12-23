@@ -2,6 +2,7 @@ package io.floci.az.services.managedidentity;
 
 import io.floci.az.core.StoredObject;
 import io.floci.az.services.managedidentity.ManagedIdentityModels.UserAssignedIdentity;
+import io.floci.az.testing.ImdsVmFixture;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -73,6 +74,7 @@ class ManagedIdentityResourceStoreTest {
         StorageBackend<String, StoredObject> backend = storageFactory.create("managedidentity");
         backend.put(id.toLowerCase(), new StoredObject(id.toLowerCase(),
             CoreJackson.jsonMapper().writeValueAsBytes(stored), Map.of(), Instant.now(), "etag"));
+        ImdsVmFixture.attachUserAssigned("sub-stored", "rg-stored", "stored-vm", id);
 
         given().when().get(identity("sub-stored", "rg-stored", "STORED-IDENTITY") + API).then().statusCode(200)
             .body("id", equalTo(id))
@@ -97,6 +99,8 @@ class ManagedIdentityResourceStoreTest {
         String clientId = given().contentType("application/json").body("{\"location\":\"eastus\"}")
             .when().put(identity("sub-del", "rg-del", "gone") + API)
             .then().statusCode(201).extract().path("properties.clientId");
+        ImdsVmFixture.attachUserAssigned("sub-del", "rg-del", "deleted-vm",
+            identity("sub-del", "rg-del", "gone"));
         given().header("Metadata", "true").when().get(imdsByClientId(clientId)).then().statusCode(200);
         given().contentType("application/json")
             .body("{\"properties\":{\"issuer\":\"https://issuer\",\"subject\":\"s\",\"audiences\":[\"a\"]}}")

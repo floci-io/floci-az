@@ -1,5 +1,6 @@
 package io.floci.az.services.policy;
 
+import io.floci.az.testing.ImdsVmFixture;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
@@ -627,6 +628,7 @@ class PolicyTest {
                 .body("systemData.lastModifiedByType", equalTo("Application"));
 
         // A managed identity token: the identity's client id, the type is ManagedIdentity.
+        ImdsVmFixture.attachSystemAssigned(SUB, RG, "policy-identity-vm");
         String miBody = given().header("Metadata", "true")
                 .when().get("/metadata/identity/oauth2/token?resource=https://management.azure.com/&api-version=2018-02-01")
                 .then().statusCode(200).extract().asString();

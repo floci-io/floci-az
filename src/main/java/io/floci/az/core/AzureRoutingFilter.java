@@ -43,6 +43,7 @@ public class AzureRoutingFilter {
     private final ScopeResolver scopeResolver;
     private final Vertx vertx;
     private final EmulatorConfig config;
+    private final TrustedImdsPeerRegistry trustedImdsPeers;
 
     /**
      * The routing chain, in priority order. Each stage either handles the request, hands it to
@@ -55,13 +56,15 @@ public class AzureRoutingFilter {
 
     @Inject
     public AzureRoutingFilter(AzureServiceRegistry serviceRegistry, RouteDispatcher dispatcher, ArmRouter armRouter,
-            ScopeResolver scopeResolver, Vertx vertx, EmulatorConfig config) {
+            ScopeResolver scopeResolver, Vertx vertx, EmulatorConfig config,
+            TrustedImdsPeerRegistry trustedImdsPeers) {
         this.serviceRegistry = serviceRegistry;
         this.dispatcher = dispatcher;
         this.armRouter = armRouter;
         this.scopeResolver = scopeResolver;
         this.vertx = vertx;
         this.config = config;
+        this.trustedImdsPeers = trustedImdsPeers;
         this.stages = List.of(
             this::routeByHostSuffix,
             this::routeByHostServiceMarker,
@@ -269,13 +272,17 @@ public class AzureRoutingFilter {
         final String capturedHost = h;
         String remoteAddress = serverRequest.remoteAddress() == null
                 ? null : serverRequest.remoteAddress().hostAddress();
+        if (isImdsTokenPath(path0)) {
+            remoteAddress = trustedImdsPeers.peerFor(serverRequest.remoteAddress()).orElse(remoteAddress);
+        }
+        final String capturedRemoteAddress = remoteAddress;
 
         // Unordered: an ordered executeBlocking runs one task at a time per event-loop context, so requests
         // sharing an event loop queued behind each other, and a request that calls back into floci-az (a
         // deployment downloading a linked template from floci's own blob storage) waited on itself.
         return Uni.createFrom().completionStage(
             vertx.executeBlocking(() -> doFilter(
-                    requestContext, path0, rawPath0, rawQuery0, headers, capturedHost, remoteAddress,
+                    requestContext, path0, rawPath0, rawQuery0, headers, capturedHost, capturedRemoteAddress,
                     authority), false)
                  .toCompletionStage()
         );
@@ -287,7 +294,8 @@ public class AzureRoutingFilter {
         // Never trust a client-supplied account-suffix header: only dispatchByAccountSuffix may set it.
         // Header names are case-insensitive on the wire, so match keys case-insensitively.
         for (String header : new ArrayList<>(requestContext.getHeaders().keySet())) {
-            if ("x-floci-account-suffix".equalsIgnoreCase(header)) {
+            if ("x-floci-account-suffix".equalsIgnoreCase(header)
+                    || "x-floci-imds-peer".equalsIgnoreCase(header)) {
                 requestContext.getHeaders().remove(header);
             }
         }
@@ -316,6 +324,11 @@ public class AzureRoutingFilter {
         }
 
         return dispatchByAccountSuffix(ctx);
+    }
+
+    private static boolean isImdsTokenPath(String path) {
+        return path != null && path.replaceFirst("^/+", "").toLowerCase(Locale.ROOT)
+                .startsWith("metadata/identity/oauth2/token");
     }
 
     /** Where a browser opening the emulator's root is served from: the dashboard, which starts nothing. */
