@@ -4,6 +4,12 @@ variable "storage_tags" {
   default     = { env = "floci-test" }
 }
 
+variable "data_disk_size_gb" {
+  description = "The attached data disk's size; a test applies a larger one to exercise the resize of an attached disk."
+  type        = number
+  default     = 4
+}
+
 variable "location" {
   type    = string
   default = "eastus"
@@ -246,7 +252,7 @@ resource "azurerm_managed_disk" "data" {
   location             = azurerm_resource_group.rg.location
   storage_account_type = "Standard_LRS"
   create_option        = "Empty"
-  disk_size_gb         = 4
+  disk_size_gb         = var.data_disk_size_gb
 
   tags = {
     purpose = "compat"
@@ -1094,5 +1100,33 @@ resource "azurerm_eventgrid_system_topic_event_subscription" "sts" {
 
   subject_filter {
     subject_begins_with = "/blobServices/default/containers/uploads/"
+  }
+}
+
+# A Log Analytics workspace and a gallery solution on it. azurerm sends the solution's plan named after the solution
+# type, and Azure answers it renamed after the type and the workspace; azurerm reads the type and the workspace name
+# back from the solution's name, so a plan after apply checks both read back as sent.
+resource "azurerm_log_analytics_workspace" "law" {
+  name                = "floci-test-law"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+}
+
+resource "azurerm_log_analytics_solution" "containers" {
+  solution_name         = "ContainerInsights"
+  location              = azurerm_resource_group.rg.location
+  resource_group_name   = azurerm_resource_group.rg.name
+  workspace_resource_id = azurerm_log_analytics_workspace.law.id
+  workspace_name        = azurerm_log_analytics_workspace.law.name
+
+  plan {
+    publisher = "Microsoft"
+    product   = "OMSGallery/ContainerInsights"
+  }
+
+  tags = {
+    purpose = "compat"
   }
 }

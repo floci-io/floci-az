@@ -15,13 +15,14 @@ import jakarta.ws.rs.core.Response;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The Providers API of a subscription, for every namespace floci-az serves: {@code Providers_List},
  * {@code Providers_Get}, {@code Providers_Register} and {@code Providers_Unregister}.
  *
  * <p>The namespaces and their resource types come from the {@link ArmTypeRegistry}, so a namespace is listed
- * exactly when a service declares it, with Azure's api-versions for each type, newest first. A namespace
+ * when a service advertises it, with Azure's api-versions for each type, newest first. A namespace
  * floci-az does not serve is left out of the list, which azurerm reads as nothing to register, and any other
  * request for it is {@code 404 InvalidResourceNamespace}.
  *
@@ -51,19 +52,20 @@ public class ProviderService {
     /** {@code GET subscriptions/{sub}/providers}. */
     public Response list(CloudProfile cloud, String subscriptionId) {
         return Response.ok(Map.of("value", types.surfaces().stream()
+            .filter(ArmSurface::advertised)
             .map(surface -> body(cloud, subscriptionId, surface)).toList())).build();
     }
 
     /** {@code GET subscriptions/{sub}/providers/{namespace}}. */
     public Response get(CloudProfile cloud, String subscriptionId, String namespace) {
-        return types.surface(namespace)
+        return advertisedSurface(namespace)
             .map(surface -> Response.ok(body(cloud, subscriptionId, surface)).build())
             .orElseGet(() -> ArmErrors.invalidResourceNamespace(namespace));
     }
 
     /** {@code POST subscriptions/{sub}/providers/{namespace}/register}. */
     public Response register(CloudProfile cloud, String subscriptionId, String namespace) {
-        return types.surface(namespace).map(surface -> {
+        return advertisedSurface(namespace).map(surface -> {
             registrations.register(subscriptionId, surface.namespace());
             return Response.ok(body(cloud, subscriptionId, surface)).build();
         }).orElseGet(() -> ArmErrors.invalidResourceNamespace(namespace));
@@ -71,12 +73,16 @@ public class ProviderService {
 
     /** {@code POST subscriptions/{sub}/providers/{namespace}/unregister}. */
     public Response unregister(CloudProfile cloud, String subscriptionId, String namespace) {
-        return types.surface(namespace).map(surface -> {
+        return advertisedSurface(namespace).map(surface -> {
             if (!ProviderRegistrations.isRegistrationFree(surface.namespace())) {
                 registrations.unregister(subscriptionId, surface.namespace());
             }
             return Response.ok(body(cloud, subscriptionId, surface)).build();
         }).orElseGet(() -> ArmErrors.invalidResourceNamespace(namespace));
+    }
+
+    private Optional<ArmSurface> advertisedSurface(String namespace) {
+        return types.surface(namespace).filter(ArmSurface::advertised);
     }
 
     /** The {@code Provider} body, in the key order Azure records it. */

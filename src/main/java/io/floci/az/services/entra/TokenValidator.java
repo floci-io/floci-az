@@ -52,6 +52,10 @@ public class TokenValidator {
     private final String configuredIssuer;
     private final Clock clock;
 
+    public record ApplicationIdentity(String tenantId, String appId) {}
+
+    private record Validation(JsonNode claims, Optional<Rejection> rejection) {}
+
     @Inject
     public TokenValidator(SigningKeyProvider keys, EmulatorConfig config) {
         this(keys::publicKey, keys::kid, config.services().entra().issuer().orElse(null), Clock.systemUTC());
@@ -72,34 +76,50 @@ public class TokenValidator {
      * @return why the token is refused, or empty when it is accepted
      */
     public Optional<Rejection> validate(String authorization, Predicate<String> acceptedAudience) {
+        return inspect(authorization, acceptedAudience, CLOCK_SKEW).rejection();
+    }
+
+    /** App-only authentication with exact token lifetimes for the Connector data plane. */
+    public Optional<ApplicationIdentity> authenticateApplication(String authorization, String audience) {
+        Validation validation = inspect(authorization, audience::equals, Duration.ZERO);
+        if (validation.rejection().isPresent() || !"app".equals(validation.claims().path("idtyp").asString())) {
+            return Optional.empty();
+        }
+        JsonNode claims = validation.claims();
+        String appId = claims.path("2.0".equals(claims.path("ver").asString()) ? "azp" : "appid").asString("");
+        return appId.isBlank() ? Optional.empty()
+            : Optional.of(new ApplicationIdentity(claims.path("tid").asString(), appId));
+    }
+
+    private Validation inspect(String authorization, Predicate<String> acceptedAudience, Duration clockSkew) {
         if (authorization == null || authorization.isBlank()) {
-            return rejected(Reason.MISSING, "The authentication failed because of missing 'Authorization' header.");
+            return new Validation(null, rejected(Reason.MISSING, "The authentication failed because of missing 'Authorization' header."));
         }
         if (!authorization.regionMatches(true, 0, BEARER, 0, BEARER.length())) {
-            return invalid("The 'Authorization' header does not carry a Bearer token.");
+            return new Validation(null, invalid("The 'Authorization' header does not carry a Bearer token."));
         }
         String[] parts = authorization.substring(BEARER.length()).trim().split("\\.", -1);
         if (parts.length != 3) {
-            return invalid("The access token is not a JSON Web Token.");
+            return new Validation(null, invalid("The access token is not a JSON Web Token."));
         }
         try {
             JsonNode header = decode(parts[0]);
             JsonNode claims = decode(parts[1]);
             if (!ALGORITHM.equals(header.path("alg").asString()) || !kid.get().equals(header.path("kid").asString())) {
-                return invalid("The access token was not signed by this emulator's signing key.");
+                return new Validation(null, invalid("The access token was not signed by this emulator's signing key."));
             }
             if (!signatureMatches(parts)) {
-                return invalid("The access token signature could not be verified.");
+                return new Validation(null, invalid("The access token signature could not be verified."));
             }
-            return lifetimeRejection(claims)
+            return new Validation(claims, lifetimeRejection(claims, clockSkew)
                 .or(() -> issuerRejection(claims))
-                .or(() -> audienceRejection(claims, acceptedAudience));
+                .or(() -> audienceRejection(claims, acceptedAudience)));
         } catch (IllegalArgumentException | IOException | JacksonException expected) {
             // Not base64url or not JSON: what any client-supplied garbage looks like, so it is an answer, not a fault.
-            return invalid("The access token is not a JSON Web Token.");
+            return new Validation(null, invalid("The access token is not a JSON Web Token."));
         } catch (GeneralSecurityException expected) {
             // A signature of the wrong length lands here rather than in a false verify.
-            return invalid("The access token signature could not be verified.");
+            return new Validation(null, invalid("The access token signature could not be verified."));
         }
     }
 
@@ -114,18 +134,18 @@ public class TokenValidator {
         return signature.verify(Base64.getUrlDecoder().decode(parts[2]));
     }
 
-    private Optional<Rejection> lifetimeRejection(JsonNode claims) {
+    private Optional<Rejection> lifetimeRejection(JsonNode claims, Duration clockSkew) {
         Instant now = clock.instant();
         if (!claims.path("exp").isNumber()) {
             return invalid("The access token has no expiry.");
         }
         Instant expires = Instant.ofEpochSecond(claims.path("exp").asLong());
-        if (now.isAfter(expires.plus(CLOCK_SKEW))) {
+        if (!now.isBefore(expires.plus(clockSkew))) {
             return invalid("The access token expired at " + expires + ".");
         }
         if (claims.path("nbf").isNumber()) {
             Instant notBefore = Instant.ofEpochSecond(claims.path("nbf").asLong());
-            if (now.plus(CLOCK_SKEW).isBefore(notBefore)) {
+            if (now.plus(clockSkew).isBefore(notBefore)) {
                 return invalid("The access token is not valid before " + notBefore + ".");
             }
         }

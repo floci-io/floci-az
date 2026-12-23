@@ -1,6 +1,7 @@
 package io.floci.az.services.eventhub;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.docker.ArtemisJavaArgs;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
@@ -137,7 +138,7 @@ public class EventHubNamespaceManager {
 
         lifecycleManager.removeIfExists(containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(config.services().eventHub().artemisImage())
+        ContainerBuilder.Builder broker = containerBuilder.newContainer(config.services().eventHub().artemisImage())
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "eventhub", namespaceName, null, null, null))
@@ -148,8 +149,10 @@ public class EventHubNamespaceManager {
                 .withPortBinding(AMQPS_PORT, amqpsHostPort)
                 .withDynamicPort(JOLOKIA_PORT)
                 .withDockerNetwork(config.docker().network())
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        config.services().eventHub().artemisHeap()
+                .ifPresent(heap -> broker.withEnv("JAVA_ARGS", ArtemisJavaArgs.withHeap(heap)));
+        ContainerSpec spec = broker.build();
 
         String containerId = lifecycleManager.create(spec);
         // One upload, not one per file: the instance directory is the image's volume, and Podman
