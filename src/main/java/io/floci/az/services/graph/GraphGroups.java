@@ -223,7 +223,7 @@ final class GraphGroups {
     // ── Shape ────────────────────────────────────────────────────────────────────
 
     /** The Graph {@code group} resource with its default properties, as a create answers it. */
-    private Map<String, Object> group(DirectoryObject group) {
+    Map<String, Object> group(DirectoryObject group) {
         JsonNode props = group.props();
         String created = group.created() == null ? null : group.created().truncatedTo(ChronoUnit.SECONDS).toString();
         Map<String, Object> body = new LinkedHashMap<>();

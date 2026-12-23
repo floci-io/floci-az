@@ -77,7 +77,7 @@ final class GraphUsers {
     }
 
     /** The Graph {@code user} resource with the default properties a collection answers. */
-    private Map<String, Object> user(DirectoryObject user) {
+    Map<String, Object> user(DirectoryObject user) {
         JsonNode props = user.props();
         Map<String, Object> body = new LinkedHashMap<>();
         Object phones = value(props, "businessPhones");
