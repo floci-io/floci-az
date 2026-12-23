@@ -207,6 +207,19 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, delete retention, CORS and
   the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
+- **Blob service properties (data plane)**: Set Blob Service Properties keeps the `<Cors>` rules per account, and
+  Get Blob Service Properties returns them after `<MinuteMetrics>`, in the order sent; with no rules it returns an empty
+  `<Cors/>`. A Set without `<Cors>` keeps the rules already stored, an empty `<Cors/>` clears them, a Set with
+  an empty body is accepted (`202`) and changes nothing. A refused Set stores nothing. As on Azure, an unknown
+  or misplaced element, a second `<Cors>`, a rule with a missing, repeated or nested field, and a sixth rule are
+  `400 InvalidXmlDocument`; an empty `AllowedOrigins`, an unknown method and a `MaxAgeInSeconds` that is not an
+  integer are `400 InvalidXmlNodeValue`. Origins and headers are otherwise kept as sent, and the content of the
+  other sections is not checked. Deleting the storage account removes its rules.
+  These rules are separate from the ARM `blobServices/default` `properties.cors`: setting one
+  does not change the other. The rules are stored, not enforced: every
+  origin is still allowed, because the Quarkus CORS filter (`quarkus.http.cors` in `application.yml`) answers
+  browser preflights before the blob handler runs. The other sections (logging, metrics, static website and the
+  rest) are still fixed. `/_floci/state/reset` clears the rules
 - **Not-found semantics**: missing blob/container returns the Azure `404 BlobNotFound` /
   `ContainerNotFound` XML error shape
 

@@ -86,6 +86,196 @@ public class BlobServiceTest {
             .statusCode(202);
     }
 
+    private static final String ONE_RULE = "<Cors><CorsRule><AllowedOrigins>http://app.test</AllowedOrigins>"
+            + "<AllowedMethods>GET,PUT</AllowedMethods><AllowedHeaders>x-ms-*</AllowedHeaders>"
+            + "<ExposedHeaders>x-ms-meta-*</ExposedHeaders><MaxAgeInSeconds>500</MaxAgeInSeconds></CorsRule></Cors>";
+
+    private void setCors(String account, String corsXml) {
+        given()
+            .contentType("application/xml")
+            .body("<StorageServiceProperties>" + corsXml + "</StorageServiceProperties>")
+            .when().put("/{account}?restype=service&comp=properties", account)
+            .then()
+            .statusCode(202);
+    }
+
+    private void setCors(String corsXml) {
+        setCors(ACCOUNT, corsXml);
+    }
+
+    @Test
+    void getBlobServicePropertiesHasEmptyCorsByDefault() {
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body(containsString("<Cors/>"))
+            .body(matchesPattern("(?s).*</MinuteMetrics><Cors/><StaticWebsite>.*"));
+    }
+
+    @Test
+    void setCorsRulesAreReturned() {
+        setCors(ONE_RULE);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"))
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedMethods", equalTo("GET,PUT"))
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedHeaders", equalTo("x-ms-*"))
+            .body("StorageServiceProperties.Cors.CorsRule.ExposedHeaders", equalTo("x-ms-meta-*"))
+            .body("StorageServiceProperties.Cors.CorsRule.MaxAgeInSeconds", equalTo("500"))
+            .body(matchesPattern("(?s).*</MinuteMetrics><Cors>.*</Cors><StaticWebsite>.*"));
+    }
+
+    @Test
+    void twoCorsRulesKeepTheirOrder() {
+        setCors("<Cors>"
+            + "<CorsRule><AllowedOrigins>http://first.test</AllowedOrigins><AllowedMethods>GET</AllowedMethods>"
+            + "<AllowedHeaders>*</AllowedHeaders><ExposedHeaders>*</ExposedHeaders>"
+            + "<MaxAgeInSeconds>1</MaxAgeInSeconds></CorsRule>"
+            + "<CorsRule><AllowedOrigins>http://second.test</AllowedOrigins><AllowedMethods>PUT</AllowedMethods>"
+            + "<AllowedHeaders>*</AllowedHeaders><ExposedHeaders>*</ExposedHeaders>"
+            + "<MaxAgeInSeconds>2</MaxAgeInSeconds></CorsRule></Cors>");
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.size()", equalTo(2))
+            .body("StorageServiceProperties.Cors.CorsRule[0].AllowedOrigins", equalTo("http://first.test"))
+            .body("StorageServiceProperties.Cors.CorsRule[1].AllowedOrigins", equalTo("http://second.test"));
+    }
+
+    @Test
+    void setWithoutCorsKeepsRules() {
+        setCors(ONE_RULE);
+        given()
+            .contentType("application/xml")
+            .body("<StorageServiceProperties><Logging><Version>1.0</Version></Logging></StorageServiceProperties>")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(202);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+    }
+
+    @Test
+    void emptyCorsClearsRules() {
+        setCors(ONE_RULE);
+        setCors("<Cors/>");
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body(containsString("<Cors/>"))
+            .body(not(containsString("CorsRule")));
+    }
+
+    @Test
+    void aCorsRuleInAnUnrelatedElementIsRejectedAndKeepsRules() {
+        setCors(ONE_RULE);
+        assertSetRejectedAndRulesKept("<Cors/><Other>" + ONE_RULE + "</Other>", "InvalidXmlDocument");
+    }
+
+    @Test
+    void aRepeatedCorsFieldIsRejectedAndKeepsRules() {
+        setCors(ONE_RULE);
+        assertSetRejectedAndRulesKept(ONE_RULE.replace("<AllowedMethods>",
+            "<AllowedOrigins>http://other.test</AllowedOrigins><AllowedMethods>"), "InvalidXmlDocument");
+    }
+
+    /** Azure answers a bad rule with a 400 and leaves the stored rules as they were. */
+    private void assertSetRejectedAndRulesKept(String groups, String errorCode) {
+        given()
+            .contentType("application/xml")
+            .body("<StorageServiceProperties>" + groups + "</StorageServiceProperties>")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", errorCode);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+    }
+
+    @Test
+    void malformedSetKeepsRules() {
+        setCors(ONE_RULE);
+        given()
+            .contentType("application/xml")
+            .body("<StorageServiceProperties><Cors>")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidXmlDocument");
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+    }
+
+    @Test
+    void corsRulesBelongToOneAccount() {
+        setCors(ONE_RULE);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", "flataccount")
+            .then()
+            .statusCode(200)
+            .body(containsString("<Cors/>"));
+    }
+
+    @Test
+    void corsRulesDoNotShowAsContainers() {
+        given().when().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+        setCors(ONE_RULE);
+        given()
+            .when().get("/{account}?comp=list", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("EnumerationResults.Containers.Container.size()", equalTo(1))
+            .body(not(containsString("svcprops")));
+    }
+
+    @Test
+    void aSetWithABadMaxAgeIsRejectedAndKeepsRules() {
+        setCors(ONE_RULE);
+        assertSetRejectedAndRulesKept(ONE_RULE.replace(">500<", ">abc<"), "InvalidXmlNodeValue");
+    }
+
+    @Test
+    void resetClearsCorsRules() {
+        setCors(ONE_RULE);
+        given().post("/_floci/state/reset").then().statusCode(200);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body(containsString("<Cors/>"))
+            .body(not(containsString("CorsRule")));
+    }
+
+    @Test
+    void blankSetBodyIsAcceptedAndKeepsRules() {
+        setCors(ONE_RULE);
+        given()
+            .contentType("application/xml")
+            .body("")
+            .when().put("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(202);
+        given()
+            .when().get("/{account}?restype=service&comp=properties", ACCOUNT)
+            .then()
+            .statusCode(200)
+            .body("StorageServiceProperties.Cors.CorsRule.AllowedOrigins", equalTo("http://app.test"));
+    }
+
     @Test
     void postBlobServicePropertiesIsNotImplemented() {
         given()
