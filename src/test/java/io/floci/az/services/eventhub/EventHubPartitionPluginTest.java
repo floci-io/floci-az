@@ -292,6 +292,29 @@ class EventHubPartitionPluginTest {
         }
     }
 
+    @Test
+    @DisplayName("a hub configured while the broker runs gets its partitions, and one removed starts its streams again")
+    void hubsChangeWhileTheBrokerRuns() throws Exception {
+        ActiveMQServerPlugin running = newPlugin(IOCallback::done);
+        change(running, "configure", "late:3");
+        Set<Object> partitions = Set.of(stampedPartition(running), stampedPartition(running), stampedPartition(running));
+        assertEquals(Set.of("0", "1", "2"), partitions);
+        long first = sequenceNumber(send(running, "late/Partitions/0"));
+        assertEquals(first + 1, sequenceNumber(send(running, "late/Partitions/0")));
+
+        change(running, "remove", "late");
+        change(running, "configure", "late:1");
+        assertEquals(0, sequenceNumber(send(running, "late/Partitions/0")));
+    }
+
+    private static Object stampedPartition(ActiveMQServerPlugin running) throws Exception {
+        return brokerProperty(send(running, "late"), "floci_partition");
+    }
+
+    private static void change(ActiveMQServerPlugin running, String operation, String argument) throws Exception {
+        running.getClass().getMethod(operation, String.class).invoke(running, argument);
+    }
+
     /** A send whose thread is interrupted while it waits fails as well, and keeps the interrupt. */
     @Test
     @DisplayName("a send interrupted while it waits for the partition's turn fails as busy and takes no number")

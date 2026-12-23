@@ -17,7 +17,10 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.services.eventhub.ArtemisConfigGenerator.EntitySpec;
 import io.floci.az.services.eventhub.EventHubArmModels.AuthorizationRule;
+import io.floci.az.services.eventhub.EventHubArmModels.ConsumerGroup;
+import io.floci.az.services.eventhub.EventHubArmModels.EventHub;
 import io.floci.az.services.eventhub.EventHubArmModels.Namespace;
 import io.floci.az.services.eventhub.EventHubArmModels.NetworkRuleSet;
 import io.floci.az.services.eventhub.EventHubNamespaceManager.NamespaceState;
@@ -31,27 +34,34 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
- * The {@code Microsoft.EventHub} management plane: namespaces, their shared access authorization rules and their
- * network rule set.
+ * The {@code Microsoft.EventHub} management plane: namespaces with their network rule set, event hubs with their
+ * consumer groups, and the shared access authorization rules of both.
  *
  * <pre>
  *   PUT/GET/PATCH/DELETE .../namespaces/{ns}                    GET .../namespaces (resource group or subscription)
  *   PUT/GET/DELETE       .../namespaces/{ns}/authorizationRules/{rule}   GET .../authorizationRules
  *   POST                 .../authorizationRules/{rule}/listKeys | regenerateKeys
  *   PUT/GET              .../namespaces/{ns}/networkRuleSets/default     GET .../networkRuleSets
+ *   PUT/GET/DELETE       .../namespaces/{ns}/eventhubs/{hub}             GET .../eventhubs
+ *   PUT/GET/DELETE       .../eventhubs/{hub}/consumergroups/{group}      GET .../consumergroups
+ *   PUT/GET/DELETE       .../eventhubs/{hub}/authorizationRules/{rule}   GET .../authorizationRules, POST as above
  *   POST                 /subscriptions/{sub}/providers/Microsoft.EventHub/checkNameAvailability
  * </pre>
  *
@@ -62,9 +72,13 @@ import java.util.function.Function;
  *   <li>A namespace PUT and DELETE are long-running in Azure. floci-az finishes the write before answering, so the
  *       body already reads {@code Succeeded} and no polling header is sent.</li>
  *   <li>An ARM namespace is the broker namespace of the same name, as {@code PUT /{account}-eventhub/namespaces/{ns}}
- *       starts it: the PUT starts its broker (a mocked one when Event Hubs is mocked), with the event hubs and
- *       consumer groups {@code floci-az.services.event-hub.entities} and {@code consumer-groups} configure. Event hubs
- *       and consumer groups are not served through ARM yet.</li>
+ *       starts it: the PUT starts its broker (a mocked one when Event Hubs is mocked). The broker holds the event hubs
+ *       {@code floci-az.services.event-hub.entities} configures, which ARM does not list, and the ones created here,
+ *       which replace a configured one of the same name.</li>
+ *   <li>A write to an event hub or a consumer group changes the running broker before it is stored, so a client can use
+ *       the hub as soon as the PUT answers, and a write the broker refused leaves nothing behind.</li>
+ *   <li>A hub's {@code status} and {@code captureDescription} are stored and answered; the broker takes and delivers
+ *       events whatever the status, and captures none. A compacted hub keeps every event.</li>
  *   <li>The connection strings name the broker's AMQP endpoint, not {@code {ns}.servicebus.windows.net}, and carry
  *       {@code UseDevelopmentEmulator=true}, which is how the SDKs connect to floci-az. Keys are not checked.</li>
  *   <li>{@code properties.encryption} (customer-managed keys) is stored and answered as sent; no key is used.</li>
@@ -82,6 +96,9 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
     private static final String NAMESPACE_TYPE = PROVIDER + "Namespaces";
     private static final String NAMESPACE_RULE_TYPE = NAMESPACE_TYPE + "/AuthorizationRules";
     private static final String NETWORK_RULE_SET_TYPE = NAMESPACE_TYPE + "/NetworkRuleSets";
+    private static final String EVENT_HUB_TYPE = PROVIDER + "namespaces/eventhubs";
+    private static final String CONSUMER_GROUP_TYPE = EVENT_HUB_TYPE + "/consumergroups";
+    private static final String EVENT_HUB_RULE_TYPE = EVENT_HUB_TYPE + "/authorizationrules";
 
     private static final String ROOT_RULE = "RootManageSharedAccessKey";
     private static final String NETWORK_RULE_SET = "default";
@@ -92,6 +109,38 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
             "updatedAt", "serviceBusEndpoint", "metricId");
     private static final int KEY_BYTES = 32;
 
+    /** The kinds served under a namespace, lower case. */
+    private static final Set<String> CHILD_KINDS = Set.of("namespaces/authorizationrules", "namespaces/networkrulesets",
+            "namespaces/eventhubs", "namespaces/eventhubs/consumergroups", "namespaces/eventhubs/authorizationrules");
+
+    /** The consumer group every event hub is created with. */
+    private static final String DEFAULT_CONSUMER_GROUP = "$Default";
+    private static final String DELETE_POLICY = "Delete";
+    private static final String COMPACT_POLICY = "Compact";
+    /** What a PUT with an empty body creates, as Azure answers it. */
+    private static final int DEFAULT_PARTITIONS = 4;
+    private static final long DEFAULT_RETENTION_HOURS = 168;
+    private static final long HOURS_PER_DAY = 24;
+    /** How long the broker keeps the events of a compacted hub, which has no retention time: a century. */
+    private static final Duration COMPACTED_RETENTION = Duration.ofDays(36_500);
+    /** The {@code EntityStatus} values a client sets; the others describe a transition Azure is making. */
+    private static final List<String> STATUSES = List.of("Active", "Disabled", "SendDisabled", "ReceiveDisabled");
+
+    /**
+     * What an event hub may have in a namespace of a tier, from the quotas Azure documents for Event Hubs.
+     *
+     * @param partitions     the most partitions
+     * @param retentionHours the longest retention
+     * @param consumerGroups the most consumer groups, {@code $Default} counted
+     */
+    private record Quota(int partitions, long retentionHours, int consumerGroups) {
+    }
+
+    private static final Map<String, Quota> QUOTAS = Map.of(
+            "Basic", new Quota(32, 24, 1),
+            "Standard", new Quota(32, 7 * HOURS_PER_DAY, 20),
+            "Premium", new Quota(100, 90 * HOURS_PER_DAY, 100));
+
     private final EmulatorConfig config;
     private final GlobalNameRegistry names;
     private final CloudDefaults defaults;
@@ -99,6 +148,14 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
     private final ArmResourceStore<Namespace> namespaces;
     private final ArmResourceStore<AuthorizationRule> namespaceRules;
     private final ArmResourceStore<NetworkRuleSet> networkRuleSets;
+    private final ArmResourceStore<EventHub> eventHubs;
+    private final ArmResourceStore<ConsumerGroup> consumerGroups;
+    private final ArmResourceStore<AuthorizationRule> eventHubRules;
+    /**
+     * One lock per namespace id, held while the namespace's event hubs, consumer groups or broker change: what is
+     * stored and what the broker holds are two writes, and another request between them would leave them different.
+     */
+    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
     /** Per instance, not static: a static one would be built into the native image with a fixed seed. */
     private final SecureRandom random = new SecureRandom();
 
@@ -117,6 +174,11 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
                 AuthorizationRule::id);
         this.networkRuleSets = store(storageFactory, EventHubArmSurface.NETWORK_RULE_SETS, NetworkRuleSet.class,
                 NetworkRuleSet::id);
+        this.eventHubs = store(storageFactory, EventHubArmSurface.EVENT_HUBS, EventHub.class, EventHub::id);
+        this.consumerGroups = store(storageFactory, EventHubArmSurface.CONSUMER_GROUPS, ConsumerGroup.class,
+                ConsumerGroup::id);
+        this.eventHubRules = store(storageFactory, EventHubArmSurface.EVENT_HUB_RULES, AuthorizationRule.class,
+                AuthorizationRule::id);
     }
 
     private static <T> ArmResourceStore<T> store(StorageFactory factory, String typePath, Class<T> type,
@@ -132,6 +194,8 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
             return invalid("The request content was invalid and could not be deserialized.");
         } catch (Invalid e) {
             return invalid(e.getMessage());
+        } catch (Refused refusal) {
+            return refusal.response();
         }
     }
 
@@ -186,13 +250,13 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         if (namespace.isEmpty()) {
             return parentNotFound(id, namespaceId);
         }
-        if (!kind.equals("namespaces/authorizationrules") && !kind.equals("namespaces/networkrulesets")) {
+        if (!CHILD_KINDS.contains(kind)) {
             return ArmErrors.notFound("The Microsoft.EventHub resource type '" + id.typePath()
                     + "' is not served by floci-az yet.");
         }
         // After a restart with persistent storage the namespace is stored but its broker is not running; start it
         // here, as the namespace PUT does.
-        Optional<Response> started = startBroker(namespace.get().name());
+        Optional<Response> started = startBroker(namespace.get());
         if (started.isPresent()) {
             return started.get();
         }
@@ -200,7 +264,16 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         return switch (kind) {
             case "namespaces/authorizationrules" -> authorizationRules(scope, namespaceRules, NAMESPACE_RULE_TYPE, null,
                     action);
-            default -> networkRuleSets(scope);
+            case "namespaces/networkrulesets" -> networkRuleSets(scope);
+            case "namespaces/eventhubs" -> eventHubs(scope);
+            default -> {
+                EventHub hub = eventHubs.get(hubId(scope)).map(ArmResourceStore.Stored::value).orElse(null);
+                if (hub == null) {
+                    yield parentNotFound(id, hubId(scope));
+                }
+                yield kind.equals("namespaces/eventhubs/consumergroups") ? consumerGroups(scope, hub)
+                        : authorizationRules(scope, eventHubRules, EVENT_HUB_RULE_TYPE, hub.name(), action);
+            }
         };
     }
 
@@ -244,7 +317,7 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         Namespace namespace = written.stored().value();
         // The broker starts only once the store has accepted the PUT, under the stored name: a refused PUT, or a PUT
         // spelling an existing namespace in another casing, must not start a broker nothing would ever stop.
-        Optional<Response> started = startBroker(namespace.name());
+        Optional<Response> started = startBroker(namespace);
         if (started.isPresent()) {
             if (written.created()) {
                 namespaces.delete(ArmResourceId.parse(namespace.id()).orElseThrow());
@@ -282,23 +355,32 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
     }
 
     /**
-     * {@code Namespaces_Delete}: removes the namespace with its authorization rules and network rule set, and stops
-     * its broker. {@code 200} for a namespace that existed, {@code 204} for one that did not.
+     * {@code Namespaces_Delete}: removes the namespace with everything under it, and stops its broker. {@code 200} for a namespace that existed, {@code 204} for one that did not.
      */
     private Response deleteNamespace(ArmResourceId id) {
-        Optional<ArmResourceStore.Stored<Namespace>> found = namespaces.get(id);
-        if (found.isEmpty()) {
-            return Response.noContent().build();
+        synchronized (lock(id)) {
+            Optional<ArmResourceStore.Stored<Namespace>> found = namespaces.get(id);
+            if (found.isEmpty()) {
+                return Response.noContent().build();
+            }
+            Namespace namespace = found.get().value();
+            brokers.stopNamespace(namespace.name());
+            deleteUnder(ArmResourceId.parse(namespace.id()).orElseThrow(),
+                    List.of(namespaceRules, networkRuleSets, eventHubs, consumerGroups, eventHubRules));
+            namespaces.delete(id);
+            LOG.infov("ARM: deleted Event Hubs namespace {0}", namespace.id());
+            return Response.ok().build();
         }
-        Namespace namespace = found.get().value();
-        brokers.stopNamespace(namespace.name());
-        ArmResourceId stored = ArmResourceId.parse(namespace.id()).orElseThrow();
-        for (ArmResourceStore<?> children : List.of(namespaceRules, networkRuleSets)) {
-            children.under(stored).forEach(child -> children.delete(child.id()));
+    }
+
+    private static void deleteUnder(ArmResourceId parent, List<ArmResourceStore<?>> stores) {
+        for (ArmResourceStore<?> children : stores) {
+            children.under(parent).forEach(child -> children.delete(child.id()));
         }
-        namespaces.delete(id);
-        LOG.infov("ARM: deleted Event Hubs namespace {0}", namespace.id());
-        return Response.ok().build();
+    }
+
+    private Object lock(ArmResourceId namespaceId) {
+        return locks.computeIfAbsent(namespaceId.canonicalKey(), key -> new Object());
     }
 
     /** The namespaces of the request's subscription, or of its resource group when it names one. */
@@ -382,22 +464,41 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
     }
 
     /**
-     * Starts the namespace's broker unless it runs: a mocked one when Event Hubs is mocked. The first broker binds
-     * the configured AMQP host ports; later ones get dynamic ports so they do not collide. Empty when the broker
-     * runs; the ARM error otherwise.
+     * Starts the namespace's broker unless it runs: a mocked one when Event Hubs is mocked. It starts with the
+     * configured event hubs and the stored ones; a broker that runs already, which
+     * {@code PUT /{account}-eventhub/namespaces/{ns}} can have started without the stored ones, is given them. The
+     * first broker binds the configured AMQP host ports; later ones get dynamic ports so they do not collide. Empty
+     * when the broker runs; the ARM error otherwise.
      */
-    private Optional<Response> startBroker(String name) {
+    private Optional<Response> startBroker(Namespace namespace) {
+        ArmResourceId id = ArmResourceId.parse(namespace.id()).orElseThrow();
+        synchronized (lock(id)) {
+            // Read again under the lock: a delete that came between must not have its broker started again.
+            return namespaces.get(id).isEmpty() ? Optional.of(notFound(id)) : startBroker(id, namespace.name());
+        }
+    }
+
+    private Optional<Response> startBroker(ArmResourceId namespaceId, String name) {
+        EmulatorConfig.EventHubConfig eh = config.services().eventHub();
         if (brokers.getNamespace(name).isPresent()) {
+            for (EventHub hub : hubs(namespaceId)) {
+                Optional<Response> failed = applyToBroker(name, hub.name(), brokerSpec(hub, groupNames(hub)));
+                if (failed.isPresent()) {
+                    return failed;
+                }
+            }
             return Optional.empty();
         }
-        EmulatorConfig.EventHubConfig eh = config.services().eventHub();
         if (eh.mocked()) {
             brokers.registerMockedNamespace(name);
             return Optional.empty();
         }
         boolean first = brokers.listNamespaces().isEmpty();
         try {
-            brokers.startNamespace(name, ArtemisConfigGenerator.parseEntities(eh.entities(), eh.consumerGroups()),
+            Map<String, EntitySpec> entities = new LinkedHashMap<>(
+                    ArtemisConfigGenerator.parseEntities(eh.entities(), eh.consumerGroups()));
+            hubs(namespaceId).forEach(hub -> entities.put(hub.name(), brokerSpec(hub, groupNames(hub))));
+            brokers.startNamespace(name, entities,
                     first ? eh.amqpPort() : 0, first ? eh.amqpTlsPort() : 0);
             return Optional.empty();
         } catch (RuntimeException e) {
@@ -478,14 +579,341 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         return resource(id, NETWORK_RULE_SET, NETWORK_RULE_SET_TYPE, properties);
     }
 
+    // ── Event hubs ───────────────────────────────────────────────────────────
+
+    private Response eventHubs(Scope scope) {
+        ArmResourceId namespaceId = ArmResourceId.parse(scope.namespace().id()).orElseThrow();
+        if (scope.collection()) {
+            return "GET".equals(scope.method())
+                    ? ok(Map.of("value", hubs(namespaceId).stream().map(hub -> hubBody(scope, hub)).toList()))
+                    : methodNotAllowed();
+        }
+        ArmResourceId id = hubId(scope);
+        return switch (scope.method()) {
+            case "GET" -> eventHubs.get(id).map(stored -> ok(hubBody(scope, stored.value())))
+                    .orElseGet(() -> ArmErrors.notFound("The event hub '" + id.name() + "' could not be found."));
+            case "PUT" -> putEventHub(scope, id);
+            case "DELETE" -> deleteEventHub(scope, id);
+            default -> methodNotAllowed();
+        };
+    }
+
+    /** {@code EventHubs_CreateOrUpdate}: {@code 200} for a create too, as Azure answers. */
+    private Response putEventHub(Scope scope, ArmResourceId id) {
+        Map<String, Object> sent = ArmJson.cast(ArmJson.parseBodyStrict(scope.req()).get("properties"));
+        synchronized (lock(namespaceId(id))) {
+            Namespace namespace = currentNamespace(id);
+            EventHub existing = eventHubs.get(id).map(ArmResourceStore.Stored::value).orElse(null);
+            EventHub hub = eventHub(id, sent, existing, String.valueOf(namespace.sku().get("tier")));
+            List<String> groups = existing == null ? List.of(DEFAULT_CONSUMER_GROUP) : groupNames(existing);
+            Optional<Response> failed = applyToBroker(namespace.name(), hub.name(), brokerSpec(hub, groups));
+            if (failed.isPresent()) {
+                return failed.get();
+            }
+            eventHubs.put(hub);
+            if (existing == null) {
+                consumerGroups.put(new ConsumerGroup(hub.id() + "/consumergroups/" + DEFAULT_CONSUMER_GROUP,
+                        DEFAULT_CONSUMER_GROUP, null, hub.createdAt(), hub.updatedAt()));
+            }
+            LOG.infov("ARM: {0} event hub {1}", existing == null ? "created" : "updated", hub.id());
+            return ok(hubBody(scope, hub));
+        }
+    }
+
+    /** {@code EventHubs_Delete}: removes the hub with its events, consumer groups and authorization rules. */
+    private Response deleteEventHub(Scope scope, ArmResourceId id) {
+        synchronized (lock(namespaceId(id))) {
+            Optional<EventHub> hub = eventHubs.get(id).map(ArmResourceStore.Stored::value);
+            if (hub.isEmpty()) {
+                return Response.noContent().build();
+            }
+            Optional<Response> failed = applyToBroker(scope.namespace().name(), hub.get().name(), null);
+            if (failed.isPresent()) {
+                return failed.get();
+            }
+            deleteUnder(id, List.of(consumerGroups, eventHubRules));
+            eventHubs.delete(id);
+            LOG.infov("ARM: deleted event hub {0}", hub.get().id());
+            return Response.ok().build();
+        }
+    }
+
+    /**
+     * The hub a PUT leaves. The partition count and the retention it does not send stay as they are; the status, the
+     * user metadata and the capture settings are replaced.
+     */
+    private static EventHub eventHub(ArmResourceId id, Map<String, Object> sent, EventHub existing, String tier) {
+        Quota quota = QUOTAS.get(tier);
+        Long count = wholeNumber(sent, "partitionCount");
+        int partitions = existing == null ? DEFAULT_PARTITIONS : existing.partitionCount();
+        if (count != null && (existing == null || count != partitions)) {
+            if (count < 1 || count > quota.partitions()) {
+                throw new Invalid("The partition count " + count + " is invalid: an event hub in a " + tier
+                        + " namespace has 1 to " + quota.partitions() + " partitions.");
+            }
+            if (existing != null && !tier.equals("Premium")) {
+                throw new Invalid("The partition count of an event hub in a " + tier
+                        + " namespace cannot be changed after it is created.");
+            }
+            if (existing != null && count < partitions) {
+                throw new Invalid("The partition count of an event hub cannot be decreased: it is " + partitions + ".");
+            }
+            partitions = count.intValue();
+        }
+        String now = now();
+        String metadata = ArmJson.string(sent, "userMetadata", null);
+        Map<String, Object> capture = sent.get("captureDescription") == null ? null
+                : new LinkedHashMap<>(ArmJson.cast(sent.get("captureDescription")));
+        Retention retention = retention(sent, existing, tier, quota);
+        return new EventHub(existing == null ? id.id() : existing.id(), existing == null ? id.name() : existing.name(),
+                partitions, retention.policy(), retention.hours(), retention.tombstoneHours(),
+                status(ArmJson.string(sent, "status", "Active")), metadata, capture,
+                existing == null ? now : existing.createdAt(), now);
+    }
+
+    private record Retention(String policy, Long hours, Long tombstoneHours) {
+    }
+
+    /**
+     * What the PUT makes of the retention. {@code retentionDescription} decides when it is sent. The older
+     * {@code messageRetentionInDays} counts only when it differs from what the hub answers, because azurerm sends it
+     * back on every update, rounded up from the hours; on a compacted hub it says nothing.
+     */
+    private static Retention retention(Map<String, Object> sent, EventHub existing, String tier, Quota quota) {
+        Map<String, Object> description = ArmJson.cast(sent.get("retentionDescription"));
+        String storedPolicy = existing == null ? DELETE_POLICY : existing.cleanupPolicy();
+        String requested = ArmJson.string(description, "cleanupPolicy", storedPolicy);
+        String policy = List.of(DELETE_POLICY, COMPACT_POLICY).stream().filter(requested::equalsIgnoreCase).findFirst()
+                .orElseThrow(() -> new Invalid("The cleanup policy '" + requested + "' is invalid: it must be "
+                        + DELETE_POLICY + " or " + COMPACT_POLICY + "."));
+        if (policy.equals(COMPACT_POLICY)) {
+            if (tier.equals("Basic")) {
+                throw new Invalid("The cleanup policy Compact is not available in a Basic namespace.");
+            }
+            Long tombstone = wholeNumber(description, "tombstoneRetentionTimeInHours");
+            return new Retention(policy, null, tombstone != null || existing == null ? tombstone
+                    : existing.tombstoneRetentionHours());
+        }
+        Long stored = existing == null ? null : existing.retentionHours();
+        Long days = wholeNumber(sent, "messageRetentionInDays");
+        Long hours = wholeNumber(description, "retentionTimeInHours");
+        if (hours == null && days != null && (stored == null || days != days(stored))) {
+            if (days < 1 || days > quota.retentionHours() / HOURS_PER_DAY) {
+                throw retentionOutOfRange(days + " days", tier, quota);
+            }
+            hours = days * HOURS_PER_DAY;
+        }
+        if (hours == null) {
+            hours = stored != null ? stored : Math.min(DEFAULT_RETENTION_HOURS, quota.retentionHours());
+        } else if (!hours.equals(stored) && (hours < 1 || hours > quota.retentionHours())) {
+            throw retentionOutOfRange(hours + " hours", tier, quota);
+        }
+        return new Retention(policy, hours, null);
+    }
+
+    private static Invalid retentionOutOfRange(String sent, String tier, Quota quota) {
+        return new Invalid("The message retention of " + sent + " is invalid: an event hub in a " + tier
+                + " namespace keeps events for 1 to " + quota.retentionHours() + " hours.");
+    }
+
+    /** The hours as the whole days Azure answers in {@code messageRetentionInDays}: rounded up. */
+    private static long days(long hours) {
+        return Math.ceilDiv(hours, HOURS_PER_DAY);
+    }
+
+    private static String status(String sent) {
+        return STATUSES.stream().filter(sent::equalsIgnoreCase).findFirst()
+                .orElseThrow(() -> new Invalid("The status '" + sent + "' is invalid: it must be one of "
+                        + String.join(", ", STATUSES) + "."));
+    }
+
+    /** A whole number property, or null when it is absent. */
+    private static Long wholeNumber(Map<String, Object> properties, String name) {
+        Object value = properties.get(name);
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Integer || value instanceof Long) {
+            return ((Number) value).longValue();
+        }
+        throw new Invalid("The property '" + name + "' must be a whole number.");
+    }
+
+    private static Map<String, Object> hubBody(Scope scope, EventHub hub) {
+        boolean compacted = COMPACT_POLICY.equals(hub.cleanupPolicy());
+        Map<String, Object> retention = new LinkedHashMap<>();
+        retention.put("cleanupPolicy", hub.cleanupPolicy());
+        if (!compacted) {
+            retention.put("retentionTimeInHours", hub.retentionHours());
+        } else if (hub.tombstoneRetentionHours() != null) {
+            retention.put("tombstoneRetentionTimeInHours", hub.tombstoneRetentionHours());
+        }
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("retentionDescription", retention);
+        properties.put("messageRetentionInDays", compacted ? Long.MAX_VALUE : days(hub.retentionHours()));
+        properties.put("partitionCount", hub.partitionCount());
+        properties.put("status", hub.status());
+        if (hub.userMetadata() != null) {
+            properties.put("userMetadata", hub.userMetadata());
+        }
+        if (hub.captureDescription() != null) {
+            properties.put("captureDescription", hub.captureDescription());
+        }
+        properties.put("createdAt", hub.createdAt());
+        properties.put("updatedAt", hub.updatedAt());
+        properties.put("partitionIds", IntStream.range(0, hub.partitionCount()).mapToObj(String::valueOf).toList());
+        return located(scope, resource(hub.id(), hub.name(), EVENT_HUB_TYPE, properties));
+    }
+
+    /** {@code body} with the namespace's location, which Azure answers on a hub and its consumer groups. */
+    private static Map<String, Object> located(Scope scope, Map<String, Object> body) {
+        body.put("location", scope.namespace().location());
+        return body;
+    }
+
+    // ── Consumer groups ──────────────────────────────────────────────────────
+
+    private Response consumerGroups(Scope scope, EventHub hub) {
+        if (scope.collection()) {
+            return "GET".equals(scope.method())
+                    ? ok(Map.of("value", groups(hub).stream().map(group -> groupBody(scope, group)).toList()))
+                    : methodNotAllowed();
+        }
+        ArmResourceId id = ArmResourceId.parse(hub.id() + "/consumergroups/" + scope.id().name()).orElseThrow();
+        return switch (scope.method()) {
+            case "GET" -> consumerGroups.get(id).map(stored -> ok(groupBody(scope, stored.value())))
+                    .orElseGet(() -> ArmErrors.notFound("The consumer group '" + id.name() + "' could not be found."));
+            case "PUT" -> putConsumerGroup(scope, id);
+            case "DELETE" -> deleteConsumerGroup(id);
+            default -> methodNotAllowed();
+        };
+    }
+
+    /** {@code ConsumerGroups_CreateOrUpdate}: {@code 200} for a create too, as Azure answers. */
+    private Response putConsumerGroup(Scope scope, ArmResourceId id) {
+        Map<String, Object> sent = ArmJson.cast(ArmJson.parseBodyStrict(scope.req()).get("properties"));
+        synchronized (lock(namespaceId(id))) {
+            Namespace namespace = currentNamespace(id);
+            EventHub hub = currentHub(id);
+            Optional<ConsumerGroup> existing = consumerGroups.get(id).map(ArmResourceStore.Stored::value);
+            if (existing.isEmpty()) {
+                List<String> groups = new ArrayList<>(groupNames(hub));
+                String tier = String.valueOf(namespace.sku().get("tier"));
+                int most = QUOTAS.get(tier).consumerGroups();
+                if (groups.size() >= most) {
+                    throw new Invalid("The consumer group '" + id.name() + "' cannot be created: an event hub in a "
+                            + tier + " namespace has at most " + most + ", " + DEFAULT_CONSUMER_GROUP + " included.");
+                }
+                groups.add(id.name());
+                Optional<Response> failed = applyToBroker(namespace.name(), hub.name(), brokerSpec(hub, groups));
+                if (failed.isPresent()) {
+                    return failed.get();
+                }
+            }
+            String now = now();
+            ConsumerGroup group = new ConsumerGroup(existing.map(ConsumerGroup::id).orElse(id.id()),
+                    existing.map(ConsumerGroup::name).orElse(id.name()), ArmJson.string(sent, "userMetadata", null),
+                    existing.map(ConsumerGroup::createdAt).orElse(now), now);
+            consumerGroups.put(group);
+            return ok(groupBody(scope, group));
+        }
+    }
+
+    private Response deleteConsumerGroup(ArmResourceId id) {
+        if (DEFAULT_CONSUMER_GROUP.equalsIgnoreCase(id.name())) {
+            throw new Invalid("The consumer group '" + DEFAULT_CONSUMER_GROUP + "' cannot be deleted.");
+        }
+        synchronized (lock(namespaceId(id))) {
+            Optional<ConsumerGroup> group = consumerGroups.get(id).map(ArmResourceStore.Stored::value);
+            if (group.isEmpty()) {
+                return Response.noContent().build();
+            }
+            EventHub hub = currentHub(id);
+            List<String> kept = groupNames(hub).stream().filter(name -> !name.equals(group.get().name())).toList();
+            Optional<Response> failed = applyToBroker(currentNamespace(id).name(), hub.name(), brokerSpec(hub, kept));
+            if (failed.isPresent()) {
+                return failed.get();
+            }
+            consumerGroups.delete(id);
+            return Response.ok().build();
+        }
+    }
+
+    private static Map<String, Object> groupBody(Scope scope, ConsumerGroup group) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        if (group.userMetadata() != null) {
+            properties.put("userMetadata", group.userMetadata());
+        }
+        properties.put("createdAt", group.createdAt());
+        properties.put("updatedAt", group.updatedAt());
+        return located(scope, resource(group.id(), group.name(), CONSUMER_GROUP_TYPE, properties));
+    }
+
+    // ── Event hubs on the broker ─────────────────────────────────────────────
+
+    /** The stored hubs of a namespace, oldest first. */
+    private List<EventHub> hubs(ArmResourceId namespaceId) {
+        return eventHubs.under(namespaceId).stream().map(ArmResourceStore.Stored::value)
+                .sorted(Comparator.comparing(EventHub::createdAt).thenComparing(EventHub::name)).toList();
+    }
+
+    /** The consumer groups of a hub: {@code $Default}, then oldest first. */
+    private List<ConsumerGroup> groups(EventHub hub) {
+        return consumerGroups.under(ArmResourceId.parse(hub.id()).orElseThrow()).stream()
+                .map(ArmResourceStore.Stored::value)
+                .sorted(Comparator.comparing((ConsumerGroup group) -> !DEFAULT_CONSUMER_GROUP.equals(group.name()))
+                        .thenComparing(ConsumerGroup::createdAt).thenComparing(ConsumerGroup::name))
+                .toList();
+    }
+
+    private List<String> groupNames(EventHub hub) {
+        return groups(hub).stream().map(ConsumerGroup::name).toList();
+    }
+
+    private static EntitySpec brokerSpec(EventHub hub, List<String> groups) {
+        return new EntitySpec(hub.partitionCount(), groups,
+                hub.retentionHours() == null ? COMPACTED_RETENTION : Duration.ofHours(hub.retentionHours()));
+    }
+
+    /** Gives the broker the hub, or removes it for a null {@code spec}; the ARM error if the broker did not take it. */
+    private Optional<Response> applyToBroker(String namespace, String hub, EntitySpec spec) {
+        try {
+            brokers.applyHub(namespace, hub, spec);
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Failed to change event hub '%s' on the broker of namespace '%s'", hub, namespace);
+            return Optional.of(ArmErrors.error(500, "InternalServerError", "The broker of Event Hubs namespace '"
+                    + namespace + "' could not change event hub '" + hub + "': " + e.getMessage()));
+        }
+    }
+
+    /** The namespace of {@code id} as it is stored now, read under its lock. */
+    private Namespace currentNamespace(ArmResourceId id) {
+        ArmResourceId namespaceId = namespaceId(id);
+        return namespaces.get(namespaceId).map(ArmResourceStore.Stored::value)
+                .orElseThrow(() -> new Refused(parentNotFound(id, namespaceId)));
+    }
+
+    /** The hub of the consumer group {@code id} as it is stored now, read under the namespace's lock. */
+    private EventHub currentHub(ArmResourceId id) {
+        ArmResourceId hubId = ArmResourceId.parse(namespaceId(id).id() + "/eventhubs/" + id.names().get(1))
+                .orElseThrow();
+        return eventHubs.get(hubId).map(ArmResourceStore.Stored::value)
+                .orElseThrow(() -> new Refused(parentNotFound(id, hubId)));
+    }
+
+    /** The id of the event hub a request names, under the stored namespace's casing. */
+    private static ArmResourceId hubId(Scope scope) {
+        return ArmResourceId.parse(scope.childId("eventhubs", scope.id().names().get(1))).orElseThrow();
+    }
+
     // ── Authorization rules ──────────────────────────────────────────────────
 
     /**
      * The shared access authorization rules of the namespace ({@code entityPath} null) or of the event hub
      * {@code entityPath}, kept in {@code store} and answered with {@code type}: create, read, list, delete, and the
      * {@code listKeys} and {@code regenerateKeys} actions. {@code RootManageSharedAccessKey} is created with the
-     * namespace. Only the namespace's are served yet; an event hub's take the same path, as Service Bus's queue and
-     * topic rules do.
+     * namespace; an event hub is created with none.
      */
     private Response authorizationRules(Scope scope, ArmResourceStore<AuthorizationRule> store, String type,
                                         String entityPath, String action) {
@@ -640,7 +1068,8 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
     /** Forgets every ARM resource: {@code POST /_floci/state/reset}. The brokers stop with the handler's own reset. */
     @Override
     public void clear() {
-        for (ArmResourceStore<?> store : List.of(namespaces, namespaceRules, networkRuleSets)) {
+        for (ArmResourceStore<?> store : List.of(namespaces, namespaceRules, networkRuleSets, eventHubs,
+                consumerGroups, eventHubRules)) {
             store.clear();
         }
     }
@@ -725,7 +1154,7 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         }
     }
 
-    /** A write refused by a check that reads the stored namespace, thrown from inside a store change. */
+    /** A write refused by a check that reads what is stored, thrown from inside a store change or a lock. */
     private static final class Refused extends RuntimeException {
         private final transient Response response;
 
@@ -762,9 +1191,9 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
                 + "' was not found. For more details please go to https://aka.ms/ARMResourceNotFoundFix");
     }
 
-    private static Response parentNotFound(ArmResourceId id, ArmResourceId namespaceId) {
+    private static Response parentNotFound(ArmResourceId id, ArmResourceId parentId) {
         return ArmErrors.error(404, "ParentResourceNotFound", "Failed to perform the operation on resource(s) of"
-                + " type '" + id.typePath() + "', because the parent resource '" + namespaceId.id()
+                + " type '" + id.typePath() + "', because the parent resource '" + parentId.id()
                 + "' could not be found.");
     }
 

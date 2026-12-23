@@ -14,9 +14,9 @@ import org.apache.activemq.artemis.protocol.amqp.exceptions.ActiveMQAMQPExceptio
 import org.apache.activemq.artemis.utils.collections.TypedProperties;
 import org.apache.qpid.proton.amqp.Symbol;
 
+import javax.management.JMException;
 import java.time.Duration;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -58,7 +58,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * the client retries it. The failed send takes no sequence number, so the partition's sequence has
  * no gap and its events stay in order.
  */
-public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
+public final class EventHubPartitionPlugin implements ActiveMQServerPlugin, EventHubPartitionPluginMBean {
+
+    /** The MBean floci-az changes the hubs through. */
+    public static final String OBJECT_NAME = "io.floci.az.artemis:type=EventHubPartitions";
 
     /** Property the generated partition diverts filter on. */
     public static final String PARTITION_PROPERTY = "floci_partition";
@@ -95,7 +98,7 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     private static final System.Logger LOG =
             System.getLogger(EventHubPartitionPlugin.class.getName());
 
-    private final Map<String, Integer> partitionCounts = new HashMap<>();
+    private final Map<String, Integer> partitionCounts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicInteger> roundRobin = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, PartitionStream> streams = new ConcurrentHashMap<>();
     /** The turn the send on this thread holds, from {@code beforeSend} to {@code afterSend}. */
@@ -125,9 +128,13 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     @Override
     public void init(Map<String, String> properties) {
         String entities = properties.get(ENTITIES_PROPERTY);
-        if (entities == null || entities.isBlank()) {
-            return;
+        if (entities != null && !entities.isBlank()) {
+            configure(entities);
         }
+    }
+
+    @Override
+    public void configure(String entities) {
         for (String token : entities.split(",")) {
             String[] parts = token.trim().split(":", 2);
             if (parts.length != 2 || parts[0].isBlank()) {
@@ -143,8 +150,30 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     }
 
     @Override
+    public void remove(String hub) {
+        partitionCounts.remove(hub);
+        // A send to a namespace-carrying address counts under that address, whose last segment is the hub.
+        streams.keySet().removeIf(stream -> names(stream.substring(0, stream.lastIndexOf('#')), hub));
+        roundRobin.keySet().removeIf(address -> names(address, hub));
+    }
+
+    private static boolean names(String address, String hub) {
+        return address.equals(hub) || address.endsWith("/" + hub);
+    }
+
+    @Override
     public void registered(ActiveMQServer registeredWith) {
         server = registeredWith;
+        PluginMBeans.register(registeredWith, this, OBJECT_NAME);
+    }
+
+    @Override
+    public void unregistered(ActiveMQServer registeredWith) {
+        try {
+            PluginMBeans.unregister(registeredWith, OBJECT_NAME);
+        } catch (JMException e) {
+            LOG.log(System.Logger.Level.WARNING, "Could not unregister " + OBJECT_NAME + " during broker shutdown", e);
+        }
     }
 
     /**

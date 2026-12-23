@@ -8,9 +8,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * What floci-az stores for the {@code Microsoft.EventHub} management plane: namespaces, their shared access
- * authorization rules and their network rule set. The event hubs and consumer groups of a namespace are not served
- * through ARM yet; its broker keeps the ones {@code floci-az.services.event-hub.entities} configures.
+ * What floci-az stores for the {@code Microsoft.EventHub} management plane: namespaces with their network rule set,
+ * event hubs with their consumer groups, and the shared access authorization rules of both.
  */
 public final class EventHubArmModels {
 
@@ -47,7 +46,55 @@ public final class EventHubArmModels {
     }
 
     /**
-     * A shared access authorization rule of a namespace ({@code AuthorizationRule}).
+     * A {@code Microsoft.EventHub/namespaces/eventhubs} resource.
+     *
+     * @param id                      the resource id, in the casing of the PUT that created it
+     * @param name                    the hub name, which is also its name on the broker
+     * @param partitionCount          how many partitions it has
+     * @param cleanupPolicy           {@code Delete} or {@code Compact}
+     * @param retentionHours          how long it keeps events, or null for a compacted hub
+     * @param tombstoneRetentionHours how long a compacted hub keeps tombstones, or null when never sent
+     * @param status                  the status as last sent
+     * @param userMetadata            the user metadata, or null
+     * @param captureDescription      the capture settings as sent, or null
+     * @param createdAt               when it was created
+     * @param updatedAt               when it was last written
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record EventHub(
+            String id,
+            String name,
+            int partitionCount,
+            String cleanupPolicy,
+            Long retentionHours,
+            Long tombstoneRetentionHours,
+            String status,
+            String userMetadata,
+            Map<String, Object> captureDescription,
+            String createdAt,
+            String updatedAt
+    ) {
+    }
+
+    /**
+     * A {@code Microsoft.EventHub/namespaces/eventhubs/consumergroups} resource.
+     *
+     * @param id           the resource id, in the casing of the PUT that created it
+     * @param name         the consumer group name
+     * @param userMetadata the user metadata, or null
+     * @param createdAt    when it was created
+     * @param updatedAt    when it was last written
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ConsumerGroup(String id, String name, String userMetadata, String createdAt, String updatedAt) {
+    }
+
+    /**
+     * A shared access authorization rule of a namespace or of an event hub ({@code AuthorizationRule}).
      *
      * @param id           the resource id, in the casing of the PUT that created it
      * @param name         the rule name

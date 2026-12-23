@@ -552,6 +552,8 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.Network/virtualNetworks/subnets` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/virtualNetworks` | 2 to 64 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.EventHub/namespaces` | 6 to 50 letters, digits and hyphens, starting with a letter, ending with a letter or digit |
+| `Microsoft.EventHub/namespaces/eventhubs` | 1 to 256 letters, digits, periods, hyphens and underscores, starting and ending with a letter or digit; checked with or without `strict-names` |
+| `Microsoft.EventHub/namespaces/eventhubs/consumergroups` | the same up to 50, or `$Default`; checked with or without `strict-names` |
 | `Microsoft.OperationalInsights/workspaces` | 4 to 63 letters, digits and hyphens, starting and ending with a letter or digit |
 | `Microsoft.Search/searchServices` | 2 to 60 lowercase letters, digits and hyphens, starting with two letters or digits, not ending with a hyphen, no consecutive hyphens |
 | `Microsoft.ServiceBus/namespaces` | 6 to 50 letters, digits and hyphens, starting with a letter, ending with a letter or digit, not ending in `-sb` or `-mgmt` |
