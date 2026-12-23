@@ -523,8 +523,16 @@ class EventHubArmServiceTest {
             }
             given().get(resource + API).then().statusCode(200);
         }
-        // The names are free for a hub and for a rule.
+        // The names are free for a hub, a consumer group and a rule.
         putHub("ehns-actions", "listKeys", "").then().statusCode(200).body("name", equalTo("listKeys"));
+        for (String name : List.of("listKeys", "regenerateKeys")) {
+            put(hub + "/consumergroups/" + name, "{}").then().statusCode(200).body("name", equalTo(name));
+            given().get(hub + "/consumergroups/" + name + API).then().statusCode(200).body("name", equalTo(name));
+        }
+        // Also where the hub has the name of the type the actions belong to.
+        String odd = hub("ehns-actions", "authorizationRules");
+        putHub("ehns-actions", "authorizationRules", "").then().statusCode(200);
+        put(odd + "/consumergroups/listKeys", "{}").then().statusCode(200).body("name", equalTo("listKeys"));
         put(hub + "/authorizationRules/listKeys", "{\"properties\": {\"rights\": [\"Send\"]}}").then()
                 .statusCode(200);
         given().post(hub + "/authorizationRules/listKeys/listKeys" + API).then().statusCode(200)

@@ -224,7 +224,9 @@ public class EventHubArmService implements StoreIndexSource, GlobalNameSource, R
         String last = tail.getLast();
         // Only an authorization rule has these actions: .../authorizationRules/{rule}/{action}. Under any other
         // resource the segment stays in the path, which then names a type that is not served.
-        if (tail.size() >= 5 && tail.get(tail.size() - 3).equalsIgnoreCase("authorizationRules")
+        // Types and names alternate from the first segment, so the types are at the even positions.
+        if (tail.size() >= 5 && tail.size() % 2 == 1
+                && tail.get(tail.size() - 3).equalsIgnoreCase("authorizationRules")
                 && (last.equalsIgnoreCase("listKeys") || last.equalsIgnoreCase("regenerateKeys"))) {
             action = last.toLowerCase(Locale.ROOT);
             resourcePath = path.substring(0, path.length() - last.length() - 1);
