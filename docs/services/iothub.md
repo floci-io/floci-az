@@ -330,6 +330,7 @@ floci-az:
 | `FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED` | `false` | Serve device telemetry over MQTT, with a broker per hub (needs Docker and TLS) |
 | `FLOCI_AZ_SERVICES_IOTHUB_MQTT_PORT` | `8883` | The TLS port devices connect to |
 | `FLOCI_AZ_SERVICES_IOTHUB_MQTT_ARTEMIS_IMAGE` | `apache/artemis:2.57.0` | The broker image |
+| `FLOCI_AZ_SERVICES_IOTHUB_MQTT_ARTEMIS_HEAP` | unset | Broker JVM heap, initial and maximum, such as `384m`; unset keeps the image's `-Xms512M -Xmx2G`. A set value also passes the other default JVM arguments of Artemis 2.57.0, replacing those of the image |
 | `FLOCI_AZ_SERVICES_IOTHUB_MQTT_MAX_PENDING_BYTES` | `10485760` | Telemetry a hub's broker holds before floci-az takes it |
 | `FLOCI_AZ_STORAGE_SERVICES_IOTHUB_MODE` | global mode | Storage mode for hubs, their keys and their devices |
 

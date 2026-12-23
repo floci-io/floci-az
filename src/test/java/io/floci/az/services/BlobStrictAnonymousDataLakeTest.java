@@ -17,9 +17,8 @@ import static org.hamcrest.Matchers.notNullValue;
  * hierarchical-namespace accounts on 2026-12-12, at levels {@code blob} and {@code container}: Azure refuses an
  * anonymous {@code checkAccess} on a public path and on the root, serves {@code getAccessControl} and
  * {@code getStatus} on a path and on the root at both levels, serves List Paths and the filesystem HEAD at
- * {@code container} only, and answers the root plain HEAD with 400 InvalidUri at both levels (floci-io/floci-az#955),
- * which the gate cannot produce, so it refuses it. The refusal of the other filesystem requests is an emulator
- * choice that was not probed.
+ * {@code container} only, and answers the root plain HEAD with 400 InvalidUri at both levels (floci-io/floci-az#955).
+ * The refusal of the other filesystem requests is an emulator choice that was not probed.
  */
 @QuarkusTest
 @TestProfile(StrictStorageAccessProfile.class)
@@ -88,9 +87,11 @@ class BlobStrictAnonymousDataLakeTest {
     }
 
     @Test
-    void theRootPlainHeadIsRefusedToAnAnonymousCallerAtBothLevels() {
-        given().header("Host", DFS_HOST).head("/" + CONTAINER_LEVEL + "/").then().statusCode(401);
-        given().header("Host", DFS_HOST).head("/" + BLOB_LEVEL + "/").then().statusCode(401);
+    void theRootPlainHeadIsAnInvalidUriToAnAnonymousCallerAtBothLevels() {
+        for (String container : new String[] {CONTAINER_LEVEL, BLOB_LEVEL}) {
+            given().header("Host", DFS_HOST).head("/" + container + "/")
+                    .then().statusCode(400).header("x-ms-error-code", "InvalidUri");
+        }
     }
 
     @Test

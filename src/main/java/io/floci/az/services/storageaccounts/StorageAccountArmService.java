@@ -711,6 +711,7 @@ public class StorageAccountArmService
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
             blobHandler.deleteContainers(account);
+            blobHandler.removeServiceProperties(account);
             queueHandler.deleteQueues(account);
             tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);

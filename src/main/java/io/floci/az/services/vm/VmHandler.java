@@ -69,6 +69,7 @@ import java.util.stream.Stream;
  *   PUT    .../diskEncryptionSets/{set}        create/update; also GET, PATCH, DELETE
  *   GET    .../diskEncryptionSets/{set}/associatedResources                                      (the disks that name it)
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/operations/{opId}   (LRO status; &amp;monitor=true for the Location form)
+ *   GET    subscriptions/{sub}/providers/Microsoft.Compute/skus                                  (Resource SKUs: always empty)
  * </pre>
  *
  * <h2>Mocked mode</h2>
@@ -100,6 +101,12 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     private static final Pattern DISK_ENCRYPTION_SETS = Pattern.compile(
             "(?i:diskEncryptionSets)(?:/([^/?]+)(/(?i:associatedResources))?)?/?(?:[?].*)?");
     private static final String ATTACH = "Attach";
+    /**
+     * The subscription's Resource SKUs ({@code ResourceSkus_List}). Azure's list is thousands of entries that differ by
+     * region and subscription, with no public source, so none is listed: the answer Azure gives a location that offers
+     * no SKUs. A filter on the location or any other field therefore answers the same empty list.
+     */
+    private static final String SKUS = "(?i:skus)/?(?:[?].*)?";
 
     private final VmOperations operations = new VmOperations();
     private final VmExtensions extensions;
@@ -235,6 +242,12 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             }
             return encryptionSets.handle(req, method, scope, set.group(1), set.group(2) != null,
                     disks::encryptedWith, disks::exclusively);
+        }
+
+        // ── Resource SKUs: listed empty, as Azure lists a location that offers none ──
+        if (tail.matches(SKUS) && "GET".equals(method)
+                && !ArmPaths.containsIgnoreCase(fullPath, "/resourceGroups/")) {
+            return Response.ok(Map.of("value", List.of())).type("application/json").build();
         }
 
         // ── List in subscription ───────────────────────────────────────────────
