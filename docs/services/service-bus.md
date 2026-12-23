@@ -41,6 +41,10 @@ match names the same way: a `GET`, update or delete of `ORDERS` reaches `orders`
 answers `409` instead of adding a second queue, and responses carry the created spelling. Rule names
 follow the same rule.
 
+Names are limited in length as in Azure: 260 characters for a queue or topic, 50 for a subscription or rule.
+Creating an entity with a longer name answers `400` from the Atom management API, the ARM plane and the AMQP
+add-rule operation, and a topology file entry that has one is skipped.
+
 ## Management plane
 
 Entity CRUD is served over HTTP at `/{account}-servicebus/`:

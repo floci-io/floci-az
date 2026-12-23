@@ -255,6 +255,7 @@ public class ServiceBusTopologyLoader {
                 }
                 String path = topicName + "/" + subscription.name() + "/" + rule.name();
                 try {
+                    ServiceBusEntityXml.checkSubscriptionOrRuleName(rule.name());
                     ServiceBusModels.RuleEntity entity = toRuleEntity(
                             topicName, subscription.name(), rule);
                     ServiceBusRuleSelector.forRule(entity);

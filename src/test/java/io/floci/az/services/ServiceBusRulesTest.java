@@ -309,6 +309,29 @@ public class ServiceBusRulesTest {
     }
 
     @Test
+    void ruleNameLongerThanAzureAllowsIsRejected() {
+        createTopicAndSubscription("rules-topic-longname", "sub1");
+        String rules = rulesPath("rules-topic-longname", "sub1");
+        String longest = "r".repeat(50);
+
+        given().body(correlationRuleBody(longest, "red"))
+                .when().put(rules + "/" + longest)
+                .then().statusCode(201);
+        given().body(correlationRuleBody(longest + "r", "red"))
+                .when().put(rules + "/" + longest + "r")
+                .then().statusCode(400)
+                .body(containsString("the limit is 50"));
+        given().when().get(rules + "/" + longest + "r").then().statusCode(404);
+
+        given().body(entry("<SubscriptionDescription xmlns:i=\"" + XSI_NS + "\" xmlns=\"" + SB_NS + "\">"
+                        + "<DefaultRuleDescription><Filter i:type=\"TrueFilter\"/>"
+                        + "<Name>" + longest + "r</Name></DefaultRuleDescription></SubscriptionDescription>"))
+                .when().put(BASE + "/rules-topic-longname/subscriptions/sub2")
+                .then().statusCode(400);
+        given().when().get(BASE + "/rules-topic-longname/subscriptions/sub2").then().statusCode(404);
+    }
+
+    @Test
     void recreatingExistingSubscriptionKeepsItsRules() {
         createTopicAndSubscription("rules-topic-recreate", "sub1");
         String rules = rulesPath("rules-topic-recreate", "sub1");
