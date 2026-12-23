@@ -289,6 +289,7 @@ floci-az:
       kafka-enabled: false
       kafka-port: 9093
       artemis-image: "apache/artemis:2.57.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
+      # artemis-heap: 384m     # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
       redpanda-image: "redpandadata/redpanda:v26.3.1"
       consumer-groups: "$Default,my-consumer-group"
     sql:
@@ -332,6 +333,7 @@ floci-az:
       amqp-port: 5673
       amqp-tls-port: 5674
       artemis-image: "apache/artemis:2.57.0"
+      # artemis-heap: 384m     # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
       max-delivery-count: 10
       lock-duration-seconds: 60
     monitor:
@@ -417,6 +419,7 @@ floci-az:
         enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
         port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)
         artemis-image: "apache/artemis:2.57.0"
+        # artemis-heap: 384m          # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
         max-pending-bytes: 10485760   # telemetry a hub's broker holds before floci-az takes it; a full backlog disconnects the publisher
     cognitive-services:
       enabled: true       # Microsoft.CognitiveServices: Azure AI services and Azure OpenAI accounts, keys and model deployments (management plane)

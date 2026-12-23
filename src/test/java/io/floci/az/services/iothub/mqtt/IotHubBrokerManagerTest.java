@@ -1,6 +1,7 @@
 package io.floci.az.services.iothub.mqtt;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.docker.ArtemisJavaArgs;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
@@ -19,6 +20,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -33,7 +35,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,13 +52,19 @@ class IotHubBrokerManagerTest {
     private final ContainerSpec spec = new ContainerSpec("artemis");
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
 
-    /** A manager whose every container is {@code container-id}; each test stubs how its start goes. */
+    private final ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+
     private IotHubBrokerManager manager() {
+        return manager(Optional.empty());
+    }
+
+    /** A manager whose every container is {@code container-id}; each test stubs how its start goes. */
+    private IotHubBrokerManager manager(Optional<String> heap) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iothub().enabled()).thenReturn(true);
         when(config.services().iothub().mqtt().enabled()).thenReturn(true);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
-        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(config.services().iothub().mqtt().artemisHeap()).thenReturn(heap);
         when(containerBuilder.newContainer(any())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         when(lifecycle.create(spec)).thenReturn("container-id");
@@ -110,6 +120,27 @@ class IotHubBrokerManagerTest {
         thread.setDaemon(true);
         thread.start();
         return server;
+    }
+
+    @Test
+    void theBrokerGetsJavaArgsOnlyWhenAHeapIsSet() throws Exception {
+        try (ServerSocket broker = fakeBroker()) {
+            stubStartedBroker(broker, new AtomicBoolean(true));
+            IotHubBrokerManager defaults = manager();
+            try {
+                defaults.hubWritten(new IotHubRef("AzureCloud", "hub1", 1)).get(10, TimeUnit.SECONDS);
+                verify(builder, never()).withEnv(eq("JAVA_ARGS"), anyString());
+            } finally {
+                defaults.shutdown();
+            }
+            IotHubBrokerManager sized = manager(Optional.of("384m"));
+            try {
+                sized.hubWritten(new IotHubRef("AzureCloud", "hub1", 1)).get(10, TimeUnit.SECONDS);
+                verify(builder).withEnv("JAVA_ARGS", ArtemisJavaArgs.withHeap("384m"));
+            } finally {
+                sized.shutdown();
+            }
+        }
     }
 
     @Test

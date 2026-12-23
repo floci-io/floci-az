@@ -2,6 +2,7 @@ package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ServiceHealth;
+import io.floci.az.core.docker.ArtemisJavaArgs;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
@@ -232,7 +233,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             }
 
             String brokerXml = configGenerator.generate(namespaceName);
-            ContainerSpec spec = containerBuilder.newContainer(
+            ContainerBuilder.Builder broker = containerBuilder.newContainer(
                             config.services().serviceBus().artemisImage())
                     .withName(containerName)
                     .withEnv("ANONYMOUS_LOGIN", "true")
@@ -243,8 +244,10 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     .withPortBinding(AMQPS_PORT, amqpsHostPort)
                     .withDynamicPort(JOLOKIA_PORT)
                     .withDockerNetwork(config.docker().network())
-                    .withLogRotation()
-                    .build();
+                    .withLogRotation();
+            config.services().serviceBus().artemisHeap()
+                    .ifPresent(heap -> broker.withEnv("JAVA_ARGS", ArtemisJavaArgs.withHeap(heap)));
+            ContainerSpec spec = broker.build();
 
             createAttempted = true;
             containerId = lifecycleManager.create(spec);
