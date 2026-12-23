@@ -1,6 +1,6 @@
 # Shared Core Settings
 
-This emulator uses floci-core 0.4.0. Shared settings live under `floci-az.*` and use the same environment-variable prefix as the emulator's other settings.
+This emulator uses floci-core 0.4.1. Shared settings live under `floci-az.*` and use the same environment-variable prefix as the emulator's other settings.
 
 ## Canonical settings
 
@@ -27,7 +27,7 @@ With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an exi
 
 ## WAL recovery archives
 
-Core 0.4.0 can retain `<name>.wal.recovery-<id>` diagnostic archives while recovering pending removals after a failed WAL append. These files can contain old or deleted data and are not replay inputs. See [WAL recovery archives](storage.md#wal-recovery-archives) for retention and cleanup guidance.
+floci-core can retain `<name>.wal.recovery-<id>` diagnostic archives while recovering pending removals after a failed WAL append. These files can contain old or deleted data and are not replay inputs. See [WAL recovery archives](storage.md#wal-recovery-archives) for retention and cleanup guidance.
 
 ## Jackson string length
 
