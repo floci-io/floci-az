@@ -859,6 +859,35 @@
       ]
     },
     {
+      "namespace": "Microsoft.BotService",
+      "resourceTypes": [
+        {
+          "resourceType": "botServices",
+          "apiVersions": ["2023-09-15-preview", "2022-09-15", "2022-06-15-preview", "2021-05-01-preview", "2021-03-01", "2020-06-02", "2018-07-12", "2017-12-01"]
+        },
+        {
+          "resourceType": "botServices/channels",
+          "apiVersions": ["2023-09-15-preview", "2022-09-15", "2022-06-15-preview", "2021-05-01-preview", "2021-03-01", "2020-06-02", "2018-07-12", "2017-12-01"]
+        },
+        {
+          "resourceType": "botServices/connections",
+          "apiVersions": ["2023-09-15-preview", "2022-09-15", "2022-06-15-preview", "2021-05-01-preview", "2021-03-01", "2020-06-02", "2018-07-12", "2017-12-01"]
+        },
+        {
+          "resourceType": "botServices/networkSecurityPerimeterConfigurations",
+          "apiVersions": ["2023-09-15-preview"]
+        },
+        {
+          "resourceType": "botServices/privateEndpointConnections",
+          "apiVersions": ["2023-09-15-preview", "2022-09-15", "2022-06-15-preview", "2021-05-01-preview"]
+        },
+        {
+          "resourceType": "enterpriseChannels",
+          "apiVersions": ["2018-07-12"]
+        }
+      ]
+    },
+    {
       "namespace": "Microsoft.Cache",
       "resourceTypes": [
         {

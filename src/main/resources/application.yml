@@ -395,6 +395,11 @@ floci-az:
       validate-user-credentials: false     # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_USER_CREDENTIALS: true = validate directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
       # seed-file:                  # FLOCI_AZ_SERVICES_ENTRA_SEED_FILE: optional startup directory JSON
+    bot-service:
+      enabled: false
+      test-api-enabled: false
+      # service-url: https://localhost:4577
+      # callback-endpoints: https://127.0.0.1:8443/api/messages
     graph:
       enabled: true                 # Microsoft Graph slice at /v1.0/...: servicePrincipals discovery + group membership
     email:

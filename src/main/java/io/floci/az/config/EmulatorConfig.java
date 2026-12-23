@@ -366,6 +366,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         ServiceStorageConfig iothub();
         ServiceStorageConfig cognitiveServices();
         ServiceStorageConfig directory();
+        ServiceStorageConfig botService();
     }
 
     interface ServiceStorageConfig {
@@ -526,6 +527,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         MonitorConfig          monitor();
         EntraConfig            entra();
         GraphConfig            graph();
+        BotServiceConfig       botService();
         ArmConfig              arm();
         NetworkConfig          network();
         EventGridConfig        eventGrid();
@@ -706,6 +708,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface ManagementGroupsConfig {
         @WithDefault("true")
         boolean enabled();
+    }
+
+    interface BotServiceConfig {
+        @WithDefault("false")
+        boolean enabled();
+
+        @WithDefault("false")
+        boolean testApiEnabled();
+
+        Optional<String> serviceUrl();
+
+        Optional<List<String>> callbackEndpoints();
     }
 
     /** Microsoft Entra ID (Azure AD) emulation — local OpenID Connect provider. */
