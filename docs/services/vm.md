@@ -24,6 +24,8 @@ Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azur
 - **instanceView**: reports `ProvisioningState/*` and `PowerState/*` statuses
 - **Extensions** (`virtualMachines/extensions`): CreateOrUpdate, Get, Update, Delete and List, stored as ARM
   documents under their VM; see [Extensions](#extensions)
+- **Extension images** (`locations/publishers`, extension types and versions): List and Get; see
+  [Extension images](#extension-images)
 - **Managed disks** (`disks`): CreateOrUpdate, Get, Update, Delete and List (by subscription and by resource group),
   attached to a VM through its `storageProfile.dataDisks`; see [Managed disks](#managed-disks)
 - **Disk encryption sets** (`diskEncryptionSets`): CreateOrUpdate, Get, Update, Delete, List (by subscription and by
@@ -65,6 +67,10 @@ GET    .../virtualMachines/{name}/extensions/{extension}
 PATCH  .../virtualMachines/{name}/extensions/{extension}
 DELETE .../virtualMachines/{name}/extensions/{extension}
 GET    .../virtualMachines/{name}/extensions
+GET    /subscriptions/{sub}/providers/Microsoft.Compute/locations/{location}/publishers
+GET    .../publishers/{publisher}/artifacttypes/vmextension/types
+GET    .../publishers/{publisher}/artifacttypes/vmextension/types/{type}/versions
+GET    .../publishers/{publisher}/artifacttypes/vmextension/types/{type}/versions/{version}
 PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
 PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disks/{disk}
@@ -159,6 +165,22 @@ mode, and every extension is `provisioningState: Succeeded`.
 - `400 InvalidParameter` for a `protectedSettingsFromKeyVault` without its required `secretUrl` or `sourceVault.id`,
   and for an extension that would carry both `protectedSettings` and `protectedSettingsFromKeyVault`.
 - `$expand=instanceView` is not applied, and extensions are not listed in the VM's `resources`.
+
+### Extension images
+
+`az vm extension set` without `--version` looks up the newest version of the extension: it lists the location's
+publishers, the publisher's extension types and the type's versions. `az vm extension image list`, `list-names`,
+`list-versions` and `show` read the same paths, as do the SDKs' extension image clients.
+
+- The answers are a snapshot of Azure's catalogue for `eastus`, read on 2026-12-23 at Compute 2024-11-01, and are the
+  same for every location. A version Azure published later is not listed; an extension can still be created with any
+  `typeHandlerVersion`, listed or not.
+- The snapshot has the 24 Microsoft publishers of common extensions, with every type and version each had. Azure lists
+  over 2,600 publishers, nearly all of them VM image publishers, which are not listed here. The VM image paths
+  below a publisher (`artifacttypes/vmimage`) are not served.
+- Names match in any casing. `404 NotFound` for an unknown publisher, type or version.
+- `versions` applies `$top`, `$orderby=name [asc|desc]`, and `$filter` as `startswith(name,'...')` or `name eq '...'`.
+  Any other expression answers `400 BadRequest`. Versions are in text order (`2.1.10` before `2.1.2`), as on Azure.
 
 ---
 
