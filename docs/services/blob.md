@@ -406,7 +406,7 @@ back what either plane set, whether or not the switch is on; only the refusals d
 | Level | Anonymous `GET`/`HEAD` allowed |
 |---|---|
 | none (private) | nothing |
-| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included, and the root path's `action=getStatus` and `action=getAccessControl`. `action=checkAccess` and the root path's plain `HEAD` are refused at every level |
+| `blob` | a blob's content and properties (no `comp`), its metadata (`comp=metadata`) and its committed block list (`comp=blocklist`, no `blocklisttype` or `committed`; Learn's Get Block List page lets an anonymous request return the committed list only); on the Data Lake host (`dfs`), also a path's status and access control (`action=getStatus`, `action=getAccessControl`, or no `action`), owner, group, permissions and ACL included, and the root path's `action=getStatus` and `action=getAccessControl`. `action=checkAccess` is refused at every level, and the root path's plain `HEAD` answers `400 InvalidUri` |
 | `container` | as `blob`, plus the container's properties (without its `x-ms-meta-*` metadata) and List Blobs (not Get Container Metadata or the ACL); on the Data Lake host, also List Paths (`GET ?resource=filesystem`) and filesystem properties (`HEAD ?resource=filesystem`) |
 
 Learn is silent on anonymous Data Lake requests. Public hierarchical-namespace accounts on Azure were probed on
@@ -415,9 +415,9 @@ refused with `401 NoAuthenticationInformation` at both levels. A path's status, 
 included) and the root path's `getStatus` and `getAccessControl` were served at both levels. List Paths and the
 filesystem `HEAD` were served at `container` and refused with `401` at `blob`; the filesystem `HEAD` returns
 `x-ms-properties` to an anonymous caller, unlike Get Container Properties on the blob host, which omits
-`x-ms-meta-*`. The root path's plain `HEAD` (`HEAD /{filesystem}/`) answered `400 InvalidUri` at both levels, which
-the gate cannot produce, so floci-az refuses it anonymously (`401`) instead of serving it; the
-`400` itself is tracked in [floci-az#955](https://github.com/floci-io/floci-az/issues/955). A path's ACL has no effect
+`x-ms-meta-*`. The root path's plain `HEAD` (`HEAD /{filesystem}/`) answered `400 InvalidUri` at both levels, and
+floci-az answers the same ahead of authentication, so an authenticated request gets it too (only anonymous requests
+were probed). A path's ACL has no effect
 on these anonymous reads, as Learn's [known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-known-issues)
 page says of anonymous read access to a container.
 

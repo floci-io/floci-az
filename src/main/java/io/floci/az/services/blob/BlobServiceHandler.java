@@ -233,7 +233,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Optional<Response> refusal = accessGate.refusal(request, gatedPath,
                 container -> publicAccessLevel(request.accountName(), container));
         Response response;
-        if (request.authContext() != null && !request.authContext().isValid()) {
+        if (resolvedPath != null && isPlainRootHead(request, gatedPath)) {
+            response = new AzureErrorResponse("InvalidUri", "The request URI is invalid.")
+                    .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        } else if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (refusal.isPresent()) {
             response = refusal.get();
@@ -5500,6 +5503,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * filter uses to send the host here, covers both {@code .dfs.core.windows.net} and emulator hostnames
      * such as {@code {account}.dfs.localhost.floci.io}.
      */
+    /**
+     * A plain {@code HEAD /{filesystem}/} on the Data Lake host. It is decided ahead of authentication
+     * because Azure answers an anonymous one with 400 InvalidUri at every public access level.
+     */
+    private static boolean isPlainRootHead(AzureRequest request, String gatedPath) {
+        Map<String, String> query = request.queryParams();
+        int slash = gatedPath.indexOf('/');
+        return "HEAD".equalsIgnoreCase(request.method())
+                && slash > 0 && slash == gatedPath.length() - 1
+                && !query.containsKey("action") && !query.containsKey("resource") && !query.containsKey("comp")
+                && isDataLakeRequest(request);
+    }
+
     static boolean isDataLakeRequest(AzureRequest request) {
         String host = request.host();
         if (host == null || host.isBlank()) {

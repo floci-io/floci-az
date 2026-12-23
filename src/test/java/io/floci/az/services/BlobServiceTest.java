@@ -2872,6 +2872,26 @@ public class BlobServiceTest {
     }
 
     @Test
+    void dataLakePlainHeadOnFilesystemRootWithTrailingSlashIsInvalidUri() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .when().head("/{container}/", CONTAINER)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidUri");
+
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .queryParam("action", "getStatus")
+            .when().head("/{container}/", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("x-ms-resource-type", "directory");
+    }
+
+    @Test
     void dataLakeRootAccessControlSupportsHnsDetectionAndRootStatus() {
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
 
