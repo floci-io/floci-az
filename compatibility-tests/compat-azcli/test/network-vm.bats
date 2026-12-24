@@ -54,11 +54,14 @@ setup() {
 }
 
 @test "az vm extension set: finds the newest version when --version is left out" {
-    if ! az vm show -g "$RG_NAME" -n "$VM_NAME" -o none; then
-        skip "az vm create not supported by emulator"
-    fi
+    # Created through ARM, not `az vm create`, so this runs whether or not the emulator can satisfy that command.
+    local vm="floci-test-ext-vm"
+    run az rest --method put -o none \
+        --url "/subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${vm}?api-version=2024-03-01" \
+        --body '{"location":"'"$LOCATION"'","properties":{"hardwareProfile":{"vmSize":"Standard_B1s"},"storageProfile":{"osDisk":{"createOption":"FromImage","osType":"Linux"}}}}'
+    assert_success
 
-    run az_json vm extension set -g "$RG_NAME" --vm-name "$VM_NAME" -n CustomScript \
+    run az_json vm extension set -g "$RG_NAME" --vm-name "$vm" -n CustomScript \
         --publisher Microsoft.Azure.Extensions --settings '{"commandToExecute":"echo hello"}'
     assert_success
     assert_equal "$(echo "$output" | jq -r '.typeHandlerVersion')" "2.1"
