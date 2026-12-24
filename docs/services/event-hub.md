@@ -148,8 +148,9 @@ floci-az:
 
 ## ARM management plane (Microsoft.EventHub)
 
-`azurerm_eventhub_namespace`, the az CLI and the management SDKs create namespaces through ARM. The shapes follow
-the 2024-01-01 resource-manager spec, which azurerm 4.x calls.
+`azurerm_eventhub_namespace`, `azurerm_eventhub`, `azurerm_eventhub_consumer_group`,
+`azurerm_eventhub_authorization_rule`, the az CLI and the management SDKs create namespaces and what is in them
+through ARM. The shapes follow the 2024-01-01 resource-manager spec, which azurerm 4.x and 5.x call.
 
 | Method | Path under `/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.EventHub/` | Operation |
 |---|---|---|
@@ -158,6 +159,9 @@ the 2024-01-01 resource-manager spec, which azurerm 4.x calls.
 | `PUT` / `GET` / `DELETE` | `namespaces/{ns}/authorizationRules/{rule}`, `GET` `namespaces/{ns}/authorizationRules` | Shared access authorization rules |
 | `POST` | `namespaces/{ns}/authorizationRules/{rule}/listKeys`, `.../regenerateKeys` | Keys and connection strings |
 | `PUT` / `GET` | `namespaces/{ns}/networkRuleSets/default`, `GET` `namespaces/{ns}/networkRuleSets` | Network rule set |
+| `PUT` / `GET` / `DELETE` | `namespaces/{ns}/eventhubs/{hub}`, `GET` `namespaces/{ns}/eventhubs` | Event hubs: create or update (200), read, list, delete |
+| `PUT` / `GET` / `DELETE` | `namespaces/{ns}/eventhubs/{hub}/consumergroups/{group}`, `GET` `.../consumergroups` | Consumer groups |
+| `PUT` / `GET` / `DELETE` | `namespaces/{ns}/eventhubs/{hub}/authorizationRules/{rule}`, `GET` `.../authorizationRules` | Authorization rules of an event hub, with `listKeys` and `regenerateKeys` as above |
 | `POST` | `/subscriptions/{sub}/providers/Microsoft.EventHub/checkNameAvailability` | Check a namespace name |
 
 - An ARM namespace is the broker namespace of the same name: the `PUT` starts it as
@@ -171,7 +175,19 @@ the 2024-01-01 resource-manager spec, which azurerm 4.x calls.
   rule set answers Azure's defaults (`Allow`, no rules, trusted services off) until a `PUT` stores one.
 - A namespace name is a DNS label under `servicebus.windows.net`, shared with Service Bus: a name either holds is
   taken for both (`409 Conflict`).
-- Event hubs (`namespaces/{ns}/eventhubs`) and consumer groups are not served through ARM yet (`404`).
+- An event hub or consumer group is created on the running broker before the `PUT` answers, so a client can use it at
+  once. A change keeps the events of the partitions and consumer groups that stay. A consumer group added later
+  receives the events sent from then on; in Azure it can also read the ones the hub still retains.
+- The hubs `entities` configures stay on the broker but ARM does not list them. A hub created through ARM replaces a
+  configured one of the same name, in any casing. Once the ARM hub is deleted, the configured one is back, without
+  events.
+- An empty `PUT` creates 4 partitions and 7 days of retention (1 day on `Basic`), with the consumer group `$Default`,
+  which cannot be deleted. `messageRetentionInDays` is the retention in hours rounded up to days.
+- The tier bounds a hub: 32 partitions on `Basic` and `Standard` and 100 on `Premium`; 1, 7 and 90 days of retention;
+  1, 20 and 100 consumer groups. Only a `Premium` hub changes its partition count, and only upwards. The limits are
+  the ones Azure documents; the text of the errors is floci-az's.
+- `status` and `captureDescription` are stored and answered, but a disabled hub still takes and delivers events and
+  nothing is captured. A hub with the cleanup policy `Compact` keeps every event, not only the last of each key.
 - `properties.encryption` (customer-managed keys) is stored and answered as sent; no key is used.
 
 ## Multi-Namespace Support

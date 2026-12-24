@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
+import io.floci.az.services.servicebus.ArtemisManagementAccess;
 import io.floci.az.services.servicebus.ArtemisPatchVersions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -80,6 +81,7 @@ class EventHubNamespaceManagerUploadTest {
         verify(lifecycleManager, never()).copyFileToContainer(anyString(), anyString(), anyString());
         assertEquals(Set.of(
                 "/var/lib/artemis-instance/etc-override/broker.xml",
+                ArtemisManagementAccess.CONTAINER_PATH,
                 "/var/lib/artemis-instance/etc-override/artemis.p12",
                 "/var/lib/artemis-instance/lib/floci-az-artemis-extension.jar",
                 ArtemisPatchVersions.PROTON_J_CONTAINER_PATH,

@@ -326,12 +326,17 @@ public final class EmulatorConfig {
      * verification for the Artemis self-signed cert.
      */
     static EventHubClientBuilder eventHubClientBuilder() {
+        return eventHubClientBuilder(EVENTHUB_NAME);
+    }
+
+    /** The same for the event hub {@code eventHubName} of the namespace. */
+    static EventHubClientBuilder eventHubClientBuilder(String eventHubName) {
         String connStr = String.format(
                 "Endpoint=sb://%s;SharedAccessKeyName=RootManageSharedAccessKey;"
                 + "SharedAccessKey=devkey;",
                 eventHubFullyQualifiedNamespace());
         EventHubClientBuilder builder = new EventHubClientBuilder()
-                .connectionString(connStr, EVENTHUB_NAME)
+                .connectionString(connStr, eventHubName)
                 .customEndpointAddress("https://" + EVENTHUB_HOST + ":" + eventHubAmqpsPort)
                 .transportType(AmqpTransportType.AMQP);
         setAnonymousPeer(builder);

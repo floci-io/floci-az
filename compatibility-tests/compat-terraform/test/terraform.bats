@@ -851,6 +851,63 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "Terraform: event hubs created with their partitions and retention" {
+    local ns="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns"
+    run arm_get "${ns}/eventhubs/floci-test-hub?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -c '.properties.partitionIds')" '["0","1"]'
+    assert_equal "$(echo "$output" | jq -r '.properties.messageRetentionInDays')" "1"
+
+    run arm_get "${ns}/eventhubs/floci-test-hub-hours?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.retentionDescription.retentionTimeInHours')" "7"
+
+    run arm_get "${ns}/eventhubs/floci-test-hub/consumergroups?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -c '[.value[].name]')" '["$Default","floci-test-group"]'
+}
+
+@test "Terraform: the event hub rule's connection string names the hub" {
+    run terraform -chdir="$TF_DIR" output -raw eventhub_sender_connection_string
+    assert_success
+    assert_output --partial "SharedAccessKeyName=floci-test-sender"
+    assert_output --partial "EntityPath=floci-test-hub"
+}
+
+@test "Terraform: a plan after apply leaves the event hubs, consumer group and rule unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventhub.eh \
+        -target=azurerm_eventhub.eh_hours -target=azurerm_eventhub_consumer_group.eh \
+        -target=azurerm_eventhub_authorization_rule.eh
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "Terraform: changing the event hub's retention updates it in place" {
+    cd "$TF_DIR"
+    run terraform apply -input=false -auto-approve -no-color -target=azurerm_eventhub.eh -var eventhub_retention_days=3
+    assert_success
+    assert_output --partial "0 added, 1 changed, 0 destroyed"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns/eventhubs/floci-test-hub?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.retentionDescription.retentionTimeInHours')" "72"
+
+    run terraform apply -input=false -auto-approve -no-color -target=azurerm_eventhub.eh
+    assert_success
+}
+
+@test "Terraform: destroying the event hub removes it with its consumer group and rule, and keeps the other" {
+    cd "$TF_DIR"
+    run terraform destroy -input=false -auto-approve -no-color -target=azurerm_eventhub.eh
+    assert_success
+    assert_output --partial "3 destroyed"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns/eventhubs?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -c '[.value[].name]')" '["floci-test-hub-hours"]'
+}
+
 @test "Terraform: event subscription on the system topic stored with its storage queue destination" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic/eventSubscriptions/floci-test-systopic-sub?api-version=2025-02-15"
     assert_success
