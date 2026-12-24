@@ -319,6 +319,9 @@ endpoint up front; there is no dynamic port to discover. Two more pieces complet
   `amqpPort`/`amqpsPort` are the ports floci-az itself reaches the broker on: the same host ports
   when floci-az runs on the host or in published endpoint mode, but the broker's container ports
   (`5672`/`5671`) when floci-az runs in a container, for clients on the same Docker network.
+  For namespaces managed by Azure Resource Manager (ARM), the legacy list, get and create
+  responses include `"managementPlane": "arm"` and `armId`, the full resource ID returned by ARM.
+  Namespaces created only through the legacy API omit both fields.
 
 This is what hosting integrations (e.g. .NET Aspire) should rely on: pass
 `FLOCI_AZ_SERVICES_SERVICE_BUS_AMQP_PORT` (with `..._MOCKED=false` and `..._START_ON_BOOT=true`),
