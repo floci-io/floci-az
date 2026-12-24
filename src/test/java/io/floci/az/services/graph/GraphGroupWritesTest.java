@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -158,24 +159,37 @@ class GraphGroupWritesTest {
                 .body("mailEnabled", is(false))
                 .body("createdDateTime", is(createdAt));
         assertTrue(store.links(TENANT, id, GraphDirectoryStore.MEMBERS).contains(user));
+    }
 
-        given().contentType("application/json")
-                .body("{\"visibility\":\"HiddenMembership\",\"description\":\"42\"}")
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"Private", "Public"})
+    void patchVisibilityAcceptsSupportedValues(String visibility) {
+        Map<String, Object> body = securityGroup();
+        body.put("visibility", "Private");
+        String id = create(body);
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("visibility", visibility);
+        update.put("description", "42");
+        given().contentType("application/json").body(update)
                 .when().patch("/v1.0/groups/{id}", id).then().statusCode(204);
         given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
-                .body("visibility", is("HiddenMembership"))
+                .body("visibility", equalTo(visibility))
                 .body("description", is("42"));
     }
 
     @Test
     void patchInvalidPropertyIsRejected() {
-        String id = create(securityGroup());
+        Map<String, Object> body = securityGroup();
+        body.put("visibility", "Private");
+        String id = create(body);
         Map<String, Object> nullDisplayName = new LinkedHashMap<>();
         nullDisplayName.put("displayName", null);
         List<Map<String, Object>> updates = List.of(
                 nullDisplayName,
                 Map.of("displayName", "Would change", "securityEnabled", "true"),
                 Map.of("displayName", "Would change", "description", 42),
+                Map.of("displayName", "Would change", "visibility", "HiddenMembership"),
                 Map.of("mailNickname", "invalid alias"),
                 Map.of("id", "another-id"));
         for (Map<String, Object> update : updates) {
@@ -186,6 +200,7 @@ class GraphGroupWritesTest {
                     .body("displayName", is("Operations " + run))
                     .body("mailNickname", is("ops-" + run))
                     .body("description", nullValue())
+                    .body("visibility", is("Private"))
                     .body("securityEnabled", is(true));
         }
     }

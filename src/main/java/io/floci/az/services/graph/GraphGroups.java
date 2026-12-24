@@ -156,6 +156,10 @@ final class GraphGroups {
                 return Optional.of("Property '" + property + "' cannot be updated.");
             }
         }
+        Object visibility = body.get("visibility");
+        if (visibility != null && !visibility.equals("Public") && !visibility.equals("Private")) {
+            return Optional.of(invalidValue("visibility"));
+        }
         return invalidRequiredProperties(body, false);
     }
 
