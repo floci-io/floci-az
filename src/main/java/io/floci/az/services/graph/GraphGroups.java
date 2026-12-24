@@ -41,6 +41,9 @@ final class GraphGroups {
     /** Printable ASCII without the characters Graph refuses in a mail alias: {@code @ () \ [] " ; : <> ,} and space. */
     private static final Pattern MAIL_NICKNAME = Pattern.compile("[!#-'*-+\\--9=?A-Z^-~]+");
 
+    private static final Pattern GUID =
+            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+
     /** The properties a create may set; the rest are computed or need a later PATCH, and are not stored. */
     private static final Set<String> WRITABLE = Set.of("classification", "description", "displayName", "groupTypes",
             "isAssignableToRole", "mailEnabled", "mailNickname", "membershipRule", "membershipRuleProcessingState",
@@ -223,7 +226,7 @@ final class GraphGroups {
     // ── Shape ────────────────────────────────────────────────────────────────────
 
     /** The Graph {@code group} resource with its default properties, as a create answers it. */
-    private Map<String, Object> group(DirectoryObject group) {
+    Map<String, Object> group(DirectoryObject group) {
         JsonNode props = group.props();
         String created = group.created() == null ? null : group.created().truncatedTo(ChronoUnit.SECONDS).toString();
         Map<String, Object> body = new LinkedHashMap<>();
@@ -274,9 +277,13 @@ final class GraphGroups {
 
     /**
      * The {@code S-1-12-1-...} SID Entra derives from an object id: the GUID's 16 bytes, in their Windows
-     * order, read as four little-endian unsigned 32-bit integers.
+     * order, read as four little-endian unsigned 32-bit integers. Null for an id that is not a GUID, which a
+     * directory seed may use.
      */
     static String securityIdentifier(String objectId) {
+        if (!GUID.matcher(objectId).matches()) {
+            return null;
+        }
         String hex = objectId.replace("-", "");
         return "S-1-12-1-" + Long.parseLong(hex.substring(0, 8), 16)
                 + "-" + Long.parseLong(hex.substring(12, 16) + hex.substring(8, 12), 16)
