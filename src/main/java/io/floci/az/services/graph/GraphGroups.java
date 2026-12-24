@@ -189,6 +189,10 @@ final class GraphGroups {
                 }
             }
         }
+        Object description = body.get("description");
+        if (description != null && !(description instanceof String)) {
+            return Optional.of(invalidValue("description"));
+        }
         return Optional.empty();
     }
 

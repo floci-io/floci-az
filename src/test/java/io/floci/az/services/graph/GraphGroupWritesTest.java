@@ -160,11 +160,11 @@ class GraphGroupWritesTest {
         assertTrue(store.links(TENANT, id, GraphDirectoryStore.MEMBERS).contains(user));
 
         given().contentType("application/json")
-                .body("{\"visibility\":\"HiddenMembership\",\"description\":42}")
+                .body("{\"visibility\":\"HiddenMembership\",\"description\":\"42\"}")
                 .when().patch("/v1.0/groups/{id}", id).then().statusCode(204);
         given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
                 .body("visibility", is("HiddenMembership"))
-                .body("description", is(42));
+                .body("description", is("42"));
     }
 
     @Test
@@ -175,6 +175,7 @@ class GraphGroupWritesTest {
         List<Map<String, Object>> updates = List.of(
                 nullDisplayName,
                 Map.of("displayName", "Would change", "securityEnabled", "true"),
+                Map.of("displayName", "Would change", "description", 42),
                 Map.of("mailNickname", "invalid alias"),
                 Map.of("id", "another-id"));
         for (Map<String, Object> update : updates) {
@@ -184,6 +185,7 @@ class GraphGroupWritesTest {
             given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
                     .body("displayName", is("Operations " + run))
                     .body("mailNickname", is("ops-" + run))
+                    .body("description", nullValue())
                     .body("securityEnabled", is(true));
         }
     }
@@ -230,6 +232,16 @@ class GraphGroupWritesTest {
                 .when().post("/v1.0/groups").then().statusCode(400)
                 .body("error.code", is("Request_BadRequest"))
                 .body("error.message", is("A value is required for property '" + property + "' of resource 'Group'."));
+        assertNoGroupNamed("Operations " + run);
+    }
+
+    @Test
+    void creatingAGroupWithANonStringDescriptionIsRejected() {
+        Map<String, Object> body = securityGroup();
+        body.put("description", 42);
+        given().contentType("application/json").body(body)
+                .when().post("/v1.0/groups").then().statusCode(400)
+                .body("error.message", is("Invalid value specified for property 'description' of resource 'Group'."));
         assertNoGroupNamed("Operations " + run);
     }
 
