@@ -105,9 +105,10 @@ The `$select` query option is not implemented and is currently ignored.
 memberships are preserved; nullable properties can be cleared with `null`. A successful update returns
 `204 No Content`; a missing group returns `404 Request_ResourceNotFound`, and invalid or unsupported
 properties return `400 Request_BadRequest`. Other update properties, membership bindings and extensions
-are not implemented. Validation matches group creation: optional property types and visibility restrictions
-are not enforced, and mail nicknames may contain periods, unlike Graph's documented update rules. Graph's
-permissions and replication delays are not modeled.
+are not implemented. A non-null `description` must be a string on creation or update. On update,
+`visibility` must be `Private`, `Public` or `null`. Other optional property types and visibility restrictions
+are not enforced, and mail nicknames may contain periods. Graph's permissions and replication delays are
+not modeled.
 
 `DELETE /v1.0/groups/{id}` answers `204 No Content`, and `404 Request_ResourceNotFound` for a group
 that is not there. The group is removed at once, together with its own member and owner links and its
@@ -138,8 +139,9 @@ Social, local-account and federated identities are not modeled.
 
 `PATCH /v1.0/users/{id}` updates `accountEnabled`, `businessPhones`, `displayName`, `givenName`,
 `jobTitle`, `mail`, `mailNickname`, `mobilePhone`, `officeLocation`, `passwordProfile`, `preferredLanguage`,
-`surname` and `userPrincipalName`. Supplied values replace existing values, including entire objects;
-omitted top-level properties, memberships and ownerships are preserved. The response is `204 No Content`
+`surname` and `userPrincipalName`. Supplied values replace existing values, except that `passwordProfile`
+fields are merged and omitted fields are preserved. Omitted top-level properties, memberships and
+ownerships are preserved. The response is `204 No Content`
 on success, `400 Request_BadRequest` for an invalid request or unsupported property, and
 `404 Request_ResourceNotFound` for an unknown user. Principal names must be unique within the tenant,
 ignoring case. UPN format and domain validation, password policies, permissions, `proxyAddresses` updates,
