@@ -140,6 +140,26 @@ class AppRoleAssignmentsTest {
         assign(UUID.randomUUID().toString(), READ_ROLE).statusCode(404);
     }
 
+    @Test
+    void anAssignmentWithoutAResourceIdIsRefused() {
+        given().header("Authorization", "Bearer " + graphToken).contentType("application/json")
+                .body("{\"principalId\": \"" + EntraStore.DEV_USER_OBJECT_ID + "\", \"appRoleId\": \"" + READ_ROLE + "\"}")
+                .when().post("/v1.0/servicePrincipals/" + apiSpId + "/appRoleAssignedTo")
+                .then().statusCode(400).body("error.message", containsString("resourceId"));
+    }
+
+    @Test
+    void anAssignmentGoesWithItsDeletedPrincipal() {
+        String clientAppId = createApplication("{\"displayName\": \"deleted caller\"}");
+        assign(servicePrincipalId(clientAppId), READ_ROLE).statusCode(201);
+        given().header("Authorization", "Bearer " + graphToken)
+                .when().delete("/v1.0/applications(appId='" + clientAppId + "')").then().statusCode(204);
+
+        given().header("Authorization", "Bearer " + graphToken)
+                .when().get("/v1.0/servicePrincipals/" + apiSpId + "/appRoleAssignedTo")
+                .then().statusCode(200).body("value", empty());
+    }
+
     private ValidatableResponse assign(String principalId, String appRoleId) {
         return given().header("Authorization", "Bearer " + graphToken).contentType("application/json")
                 .body("{\"principalId\": \"" + principalId + "\", \"resourceId\": \"" + apiSpId + "\", \"appRoleId\": \"" + appRoleId + "\"}")

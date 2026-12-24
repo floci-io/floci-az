@@ -54,6 +54,8 @@ final class GraphApplications {
     private static final Set<String> READ_ONLY = Set.of("id", "appId", "createdDateTime", "deletedDateTime",
         "passwordCredentials", "publisherDomain", "applicationTemplateId", "disabledByMicrosoftStatus");
     /** The create body's binding of the {@code owners} navigation property: one {@code directoryObjects/{id}} URL per owner. */
+    private static final String IDENTIFIER_URI_TAKEN =
+            "Another object with the same value for property identifierUris already exists.";
     private static final String OWNERS_BIND = "owners@odata.bind";
     private static final String SECRET_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789~._-";
 
@@ -328,6 +330,9 @@ final class GraphApplications {
         DirectoryObject app = GraphDirectoryStore.application(tenantId, objectId, appId, name, List.of());
         writeProperties(app.props(), body);
         synchronized (store) {
+            if (identifierUriTaken(app.id(), body)) {
+                return responses.badRequest(IDENTIFIER_URI_TAKEN);
+            }
             store.put(app);
             store.put(GraphDirectoryStore.servicePrincipal(tenantId, TokenIssuer.deterministicGuid("sp:" + appId), appId, name));
             for (String owner : owners) {
@@ -350,8 +355,31 @@ final class GraphApplications {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
         // Graph semantics: the properties named are replaced, the rest of the object is kept.
-        Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
-        return updated.isEmpty() ? responses.notFound(app.id()) : responses.noContent();
+        synchronized (store) {
+            if (identifierUriTaken(app.id(), body)) {
+                return responses.badRequest(IDENTIFIER_URI_TAKEN);
+            }
+            Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
+            return updated.isEmpty() ? responses.notFound(app.id()) : responses.noContent();
+        }
+    }
+
+    /** Whether another application of the tenant holds one of the body's {@code identifierUris}: a token names one app. */
+    private boolean identifierUriTaken(String id, Map<String, Object> body) {
+        if (!(body.get("identifierUris") instanceof List<?> uris) || uris.isEmpty()) {
+            return false;
+        }
+        for (DirectoryObject other : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
+            if (other.id().equals(id)) {
+                continue;
+            }
+            for (JsonNode held : other.props().path("identifierUris")) {
+                if (uris.stream().anyMatch(uri -> uri instanceof String s && s.equalsIgnoreCase(held.asString("")))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private Response addPassword(AzureRequest request, DirectoryObject app) {

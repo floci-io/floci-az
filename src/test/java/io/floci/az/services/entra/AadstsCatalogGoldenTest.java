@@ -104,6 +104,13 @@ class AadstsCatalogGoldenTest {
         GOLDEN.put(AadstsError.ASSERTION_APP_ONLY,
                 new Entry(50013, "invalid_grant", 400,
                         "Assertion is an app-only token: on-behalf-of exchanges a user's token."));
+        GOLDEN.put(AadstsError.ASSERTION_NOT_ACCESS_TOKEN,
+                new Entry(50013, "invalid_grant", 400,
+                        "Assertion is not an access token: on-behalf-of exchanges the access token the API was called with."));
+        GOLDEN.put(AadstsError.ASSERTION_TENANT_MISMATCH,
+                new Entry(50013, "invalid_grant", 400, "Assertion was issued by another tenant."));
+        GOLDEN.put(AadstsError.ASSERTION_UNKNOWN_USER,
+                new Entry(50013, "invalid_grant", 400, "Assertion does not resolve to a known user."));
         GOLDEN.put(AadstsError.ASSERTION_EXPIRED,
                 new Entry(500133, "invalid_grant", 400, "Assertion is not within its valid time range."));
         GOLDEN.put(AadstsError.SERIALISATION_FAILED,

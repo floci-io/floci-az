@@ -61,6 +61,10 @@ public enum AadstsError {
             "Assertion audience does not match the Client app presenting the assertion."),
     ASSERTION_APP_ONLY(50013, "invalid_grant", 400,
             "Assertion is an app-only token: on-behalf-of exchanges a user's token."),
+    ASSERTION_NOT_ACCESS_TOKEN(50013, "invalid_grant", 400,
+            "Assertion is not an access token: on-behalf-of exchanges the access token the API was called with."),
+    ASSERTION_TENANT_MISMATCH(50013, "invalid_grant", 400, "Assertion was issued by another tenant."),
+    ASSERTION_UNKNOWN_USER(50013, "invalid_grant", 400, "Assertion does not resolve to a known user."),
     ASSERTION_EXPIRED(500133, "invalid_grant", 400, "Assertion is not within its valid time range."),
     SERIALISATION_FAILED(50000, "server_error", 500, "serialisation failed");
 

@@ -1,27 +1,23 @@
 package io.floci.az.services.entra;
 
+import io.floci.az.config.EmulatorConfig;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
 import io.floci.az.services.entra.EntraModels.RefreshToken;
 import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
-import org.jboss.logging.Logger;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.Base64;
-import java.util.Map;
 import java.util.Optional;
 
 /**
  * {@code grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer} with
  * {@code requested_token_use=on_behalf_of}: a middle-tier API exchanges the user token it was called
- * with for a token to a downstream API, keeping the user. The {@code assertion} must be a delegated
- * token this emulator signed, issued to the calling app (its {@code aud} is the app's id or one of
+ * with for a token to a downstream API, keeping the user. The {@code assertion} must be a delegated access
+ * token this emulator signed in the same tenant, issued to the calling app (its {@code aud} is the app's id or one of
  * its App ID URIs), and still valid. The new token keeps the user's {@code sub}, {@code oid},
  * {@code tid} and name, names the calling app as {@code azp}, and takes its {@code aud}, {@code scp}
  * and {@code roles} from the requested scope, as the other delegated grants do. {@code openid} adds an ID
@@ -32,11 +28,8 @@ public class OnBehalfOfGrant implements GrantHandler {
 
     static final String GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
-    private static final Logger LOG = Logger.getLogger(OnBehalfOfGrant.class);
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String ON_BEHALF_OF = "on_behalf_of";
-    /** The same allowance {@link TokenValidator} gives a token's expiry. */
-    private static final Duration CLOCK_SKEW = Duration.ofMinutes(5);
 
     private final TokenIssuer tokenIssuer;
     private final TokenValidator validator;
@@ -45,11 +38,12 @@ public class OnBehalfOfGrant implements GrantHandler {
     private final AppRoleAssignments appRoles;
     private final DirectoryReader directory;
     private final EntraStore store;
+    private final EmulatorConfig config;
 
     @Inject
     public OnBehalfOfGrant(TokenIssuer tokenIssuer, TokenValidator validator, EntraResponses responses,
                            DelegatedAccess delegatedAccess, AppRoleAssignments appRoles, DirectoryReader directory,
-                           EntraStore store) {
+                           EntraStore store, EmulatorConfig config) {
         this.tokenIssuer = tokenIssuer;
         this.validator = validator;
         this.responses = responses;
@@ -57,6 +51,7 @@ public class OnBehalfOfGrant implements GrantHandler {
         this.appRoles = appRoles;
         this.directory = directory;
         this.store = store;
+        this.config = config;
     }
 
     @Override
@@ -67,6 +62,11 @@ public class OnBehalfOfGrant implements GrantHandler {
     @Override
     public boolean requiresClientCredential() {
         return true;
+    }
+
+    @Override
+    public boolean servedAtV1() {
+        return false;
     }
 
     @Override
@@ -90,30 +90,47 @@ public class OnBehalfOfGrant implements GrantHandler {
             return responses.error(AadstsError.MISSING_REQUIRED_PARAMETER, "scope");
         }
 
-        Optional<JsonNode> claims = claimsOf(assertion);
-        if (claims.isEmpty()) {
-            return responses.error(AadstsError.ASSERTION_INVALID);
-        }
-        if (expired(claims.get())) {
-            return responses.error(AadstsError.ASSERTION_EXPIRED);
-        }
         Optional<TokenValidator.Rejection> rejection = validator.validate("Bearer " + assertion,
                 audience -> issuedToCaller(request, audience));
         if (rejection.isPresent()) {
-            return responses.error(rejection.get().reason() == TokenValidator.Reason.AUDIENCE
-                    ? AadstsError.ASSERTION_AUDIENCE_MISMATCH : AadstsError.ASSERTION_INVALID);
+            return responses.error(switch (rejection.get().reason()) {
+                case EXPIRED -> AadstsError.ASSERTION_EXPIRED;
+                case AUDIENCE -> AadstsError.ASSERTION_AUDIENCE_MISMATCH;
+                case MISSING, INVALID -> AadstsError.ASSERTION_INVALID;
+            });
+        }
+        JsonNode claims = claimsOf(assertion);
+        // An ID token has the client as its aud, so it would pass as a token issued to the caller.
+        if (!TokenIssuer.isAccessToken(claims)) {
+            return responses.error(AadstsError.ASSERTION_NOT_ACCESS_TOKEN);
+        }
+        if (!request.tenantId().equalsIgnoreCase(claims.path("tid").asString(""))) {
+            return responses.error(AadstsError.ASSERTION_TENANT_MISMATCH);
         }
         // App-only tokens carry idtyp=app; a delegated token may have no scp (a .default request).
-        if ("app".equals(claims.get().path("idtyp").asString(""))) {
+        if ("app".equals(claims.path("idtyp").asString(""))) {
             return responses.error(AadstsError.ASSERTION_APP_ONLY);
         }
 
-        return exchange(request, claims.get());
+        String userId = claims.path("oid").asString(claims.path("sub").asString(""));
+        DirectoryUser user = directory.user(request.directoryTenantId(), userId).orElse(null);
+        // Without the check, a user the password grant made up has no directory entry and is let through, as there.
+        if (config.services().entra().validateUserCredentials()) {
+            if (user == null) {
+                return responses.error(AadstsError.ASSERTION_UNKNOWN_USER);
+            }
+            if (!user.accountEnabled()) {
+                return responses.error(AadstsError.USER_DISABLED);
+            }
+            if (user.passwordChangeRequired()) {
+                return responses.error(AadstsError.PASSWORD_CHANGE_REQUIRED);
+            }
+        }
+        return exchange(request, claims, userId, user);
     }
 
-    private Response exchange(TokenRequest request, JsonNode assertion) {
+    private Response exchange(TokenRequest request, JsonNode assertion, String userId, DirectoryUser user) {
         String subject = assertion.path("sub").asString("");
-        String userId = assertion.path("oid").asString(subject);
         String principalName = assertion.path("preferred_username").asString(assertion.path("upn").asString(null));
         DelegatedAccess.Claims access = delegatedAccess.resolve(request.directoryTenantId(), request.scope(),
                 request.appId());
@@ -124,7 +141,6 @@ public class OnBehalfOfGrant implements GrantHandler {
                         appRoles.userRoles(request.directoryTenantId(), access.audience(), userId)));
 
         String scope = Scopes.normalize(request.scope());
-        DirectoryUser user = directory.user(request.directoryTenantId(), userId).orElse(null);
         String idToken = null;
         if (Scopes.values(request.scope()).contains("openid")) {
             idToken = tokenIssuer.issueIdToken(new TokenIssuer.TokenSpec(
@@ -141,7 +157,7 @@ public class OnBehalfOfGrant implements GrantHandler {
         }
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(userId, request.tenantId()) : null;
-        return responses.token(token, idToken, request.lifetimeSeconds(), scope, clientInfo, refreshToken);
+        return responses.token(token, idToken, request.lifetimeSeconds(), access.granted(), clientInfo, refreshToken);
     }
 
     /** The assertion was issued to the app presenting it: its {@code aud} is the app's id or one of its App ID URIs. */
@@ -153,24 +169,8 @@ public class OnBehalfOfGrant implements GrantHandler {
                 .map(application -> request.appId().equalsIgnoreCase(application.appId())).orElse(false);
     }
 
-    private static boolean expired(JsonNode claims) {
-        if (!claims.path("exp").isNumber()) {
-            return false;
-        }
-        return Instant.now().isAfter(Instant.ofEpochSecond(claims.path("exp").asLong()).plus(CLOCK_SKEW));
-    }
-
-    /** The assertion's claims, or empty when it is not a JWT at all; the signature is checked by the validator. */
-    private static Optional<JsonNode> claimsOf(String jwt) {
-        String[] parts = jwt.split("\\.", -1);
-        if (parts.length != 3) {
-            return Optional.empty();
-        }
-        try {
-            return Optional.of(MAPPER.readTree(Base64.getUrlDecoder().decode(parts[1])));
-        } catch (IllegalArgumentException | JacksonException expected) {
-            LOG.debugv("Entra: an on-behalf-of assertion is not a JWT: {0}", expected.getMessage());
-            return Optional.empty();
-        }
+    /** The claims of an assertion the validator accepted, so they are known to parse. */
+    private static JsonNode claimsOf(String jwt) {
+        return MAPPER.readTree(Base64.getUrlDecoder().decode(jwt.trim().split("\\.", -1)[1]));
     }
 }

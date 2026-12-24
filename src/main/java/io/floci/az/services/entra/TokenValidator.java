@@ -35,7 +35,7 @@ import java.util.function.Supplier;
 public class TokenValidator {
 
     /** Why a token was refused, which decides the code a service answers with. */
-    public enum Reason { MISSING, INVALID, AUDIENCE }
+    public enum Reason { MISSING, INVALID, EXPIRED, AUDIENCE }
 
     /** A refused token: the reason and a message for the response body. */
     public record Rejection(Reason reason, String message) {
@@ -141,7 +141,7 @@ public class TokenValidator {
         }
         Instant expires = Instant.ofEpochSecond(claims.path("exp").asLong());
         if (!now.isBefore(expires.plus(clockSkew))) {
-            return invalid("The access token expired at " + expires + ".");
+            return rejected(Reason.EXPIRED, "The access token expired at " + expires + ".");
         }
         if (claims.path("nbf").isNumber()) {
             Instant notBefore = Instant.ofEpochSecond(claims.path("nbf").asLong());

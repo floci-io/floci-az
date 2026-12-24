@@ -73,7 +73,7 @@ public class RefreshTokenGrant implements GrantHandler {
             return new Access(request.appId(), Scopes.delegatedScopes(scope), null, scope, null);
         }
         DelegatedAccess.Claims claims = delegatedAccess.resolve(grant.directoryTenantId(), scope, request.appId());
-        return new Access(claims.audience(), claims.scp(), Scopes.normalize(scope), scope, null);
+        return new Access(claims.audience(), claims.scp(), claims.granted(), scope, null);
     }
 
     /**

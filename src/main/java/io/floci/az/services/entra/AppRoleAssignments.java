@@ -51,12 +51,16 @@ public class AppRoleAssignments {
     public record Outcome(ObjectNode assignment, Refusal refusal, String detail) {
     }
 
-    /** The assignments held on {@code resourceId}, or empty when there is no such service principal. */
+    /**
+     * The assignments held on {@code resourceId}, or empty when there is no such service principal. One whose
+     * principal was deleted since is left out, as Graph removes it with the principal.
+     */
     public Optional<List<ObjectNode>> list(String tenantId, String resourceId) {
         return store.get(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, resourceId).map(sp -> {
             List<ObjectNode> out = new ArrayList<>();
             for (JsonNode node : sp.props().path(ASSIGNED_TO)) {
-                if (node instanceof ObjectNode assignment) {
+                if (node instanceof ObjectNode assignment
+                        && principal(tenantId, assignment.path("principalId").asString("")).isPresent()) {
                     out.add(assignment.deepCopy());
                 }
             }
@@ -68,16 +72,26 @@ public class AppRoleAssignments {
      * Grants {@code appRoleId} of the resource to {@code principalId} (a user, a group or a service
      * principal), as Graph's {@code POST /servicePrincipals/{id}/appRoleAssignedTo} does.
      */
-    public synchronized Outcome assign(String tenantId, String resourceId, String principalId,
-                                       String bodyResourceId, String appRoleId) {
+    public Outcome assign(String tenantId, String resourceId, String principalId, String bodyResourceId,
+                          String appRoleId) {
+        // Every directory write holds the store's lock, so one that overlaps this read and write is not lost.
+        synchronized (store) {
+            return assignLocked(tenantId, resourceId, principalId, bodyResourceId, appRoleId);
+        }
+    }
+
+    private Outcome assignLocked(String tenantId, String resourceId, String principalId, String bodyResourceId,
+                                 String appRoleId) {
         Optional<DirectoryObject> resource = store.get(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, resourceId);
         if (resource.isEmpty()) {
             return refused(Refusal.RESOURCE_NOT_FOUND, resourceId);
         }
-        if (principalId == null || principalId.isBlank() || appRoleId == null || appRoleId.isBlank()) {
-            return refused(Refusal.MISSING_FIELD, principalId == null || principalId.isBlank() ? "principalId" : "appRoleId");
+        String missing = isBlank(principalId) ? "principalId" : isBlank(bodyResourceId) ? "resourceId"
+                : isBlank(appRoleId) ? "appRoleId" : null;
+        if (missing != null) {
+            return refused(Refusal.MISSING_FIELD, missing);
         }
-        if (bodyResourceId != null && !bodyResourceId.equalsIgnoreCase(resourceId)) {
+        if (!bodyResourceId.equalsIgnoreCase(resourceId)) {
             return refused(Refusal.RESOURCE_MISMATCH, bodyResourceId);
         }
         String resourceAppId = resource.get().text("appId");
@@ -117,7 +131,13 @@ public class AppRoleAssignments {
     }
 
     /** Removes one assignment; false when the service principal or the assignment does not exist. */
-    public synchronized boolean remove(String tenantId, String resourceId, String assignmentId) {
+    public boolean remove(String tenantId, String resourceId, String assignmentId) {
+        synchronized (store) {
+            return removeLocked(tenantId, resourceId, assignmentId);
+        }
+    }
+
+    private boolean removeLocked(String tenantId, String resourceId, String assignmentId) {
         Optional<DirectoryObject> resource = store.get(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, resourceId);
         if (resource.isEmpty()) {
             return false;
@@ -220,6 +240,10 @@ public class AppRoleAssignments {
         }
         return directory.servicePrincipal(tenantId, id)
                 .map(sp -> new Principal(sp.id(), "ServicePrincipal", sp.displayName()));
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static Outcome refused(Refusal refusal, String detail) {

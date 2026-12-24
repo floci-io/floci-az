@@ -69,11 +69,13 @@ public class PasswordGrant implements GrantHandler {
         String scp = Scopes.normalize(request.scope());
         String audience;
         String accessScp;
+        String granted = null;
         if (request.v2()) {
             DelegatedAccess.Claims claims = delegatedAccess.resolve(request.directoryTenantId(), request.scope(),
                     request.appId());
             audience = claims.audience();
             accessScp = claims.scp();
+            granted = claims.granted();
         } else {
             audience = Scopes.firstScope(request.scope(), request.baseUrl());
             accessScp = Scopes.delegatedScopes(request.scope());
@@ -110,7 +112,7 @@ public class PasswordGrant implements GrantHandler {
             return responses.v1Token(new EntraResponses.V1Token(token, audience, scp, idToken, refreshToken,
                     clientInfo));
         }
-        return responses.token(token, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
+        return responses.token(token, idToken, request.lifetimeSeconds(), granted, clientInfo, refreshToken);
     }
 
     /**

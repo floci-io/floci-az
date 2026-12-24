@@ -156,7 +156,7 @@ final class GraphMe {
         String message = switch (rejection.reason()) {
             case MISSING -> "Access token is empty.";
             case AUDIENCE -> "Access token validation failure. Invalid audience.";
-            case INVALID -> rejection.message();
+            case INVALID, EXPIRED -> rejection.message();
         };
         Response error = responses.error(401, "InvalidAuthenticationToken", message);
         return Response.fromResponse(error).header(HttpHeaders.WWW_AUTHENTICATE, "Bearer").build();

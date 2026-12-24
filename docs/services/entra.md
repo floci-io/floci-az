@@ -62,7 +62,7 @@ early with a clear message instead of calling a route that does not exist:
 |---|---|
 | `issuer` | The configured `issuer`, or `{base}/{tenant}/v2.0` when unset (`common` stays `common`) |
 | `authorization_endpoint`, `token_endpoint`, `jwks_uri` | the routes in the table above |
-| `grant_types_supported` | `authorization_code`, `client_credentials`, `password`, `refresh_token`, `urn:ietf:params:oauth:grant-type:jwt-bearer` |
+| `grant_types_supported` | `authorization_code`, `client_credentials`, `password`, `refresh_token`; at v2.0 also `urn:ietf:params:oauth:grant-type:jwt-bearer` |
 | `response_types_supported` | `code` |
 | `response_modes_supported` | `query`, `fragment` |
 | `scopes_supported` | `openid`, `profile`, `email`, `offline_access` |
@@ -218,7 +218,8 @@ names.
 
 An application is named by its application id or by one of its `identifierUris`. `.default` stands for every
 enabled scope in its `api.oauth2PermissionScopes`, as consent is not modelled. Scopes for a second resource are
-left out. The response's `scope` field keeps the full scope URIs, and the ID token's `aud` is always the client
+left out. An application id on its own names that application, as `{id}/.default` does. The response's `scope`
+field lists the scopes the token covers, as they were requested, and the ID token's `aud` is always the client
 id.
 
 A v2.0 client credentials token for `{App ID URI}/.default` of a registered application also carries the
@@ -238,7 +239,7 @@ issued for that API then carry a `roles` claim with the assigned roles' values:
 
 A token with no assigned role has no `roles` claim. Disabled roles are left out, and the default-access
 assignment (`appRoleId` all zeros) adds nothing. Not modelled: `allowedMemberTypes` is stored but not checked,
-nested group membership, `roles` in ID tokens, and `appRoleAssignmentRequired`, so an unassigned caller still
+nested group membership, `roles` in ID tokens, assignments to a managed identity, and `appRoleAssignmentRequired`, so an unassigned caller still
 gets a token.
 
 ## On-behalf-of
@@ -256,8 +257,8 @@ curl -s http://localhost:4577/00000000-0000-0000-0000-000000000002/oauth2/v2.0/t
   --data-urlencode 'scope=api://downstream/access_as_user'
 ```
 
-The assertion must be a delegated token this emulator signed, issued to the calling app (its `aud` is the
-app's id or one of its App ID URIs), and not expired. The new token keeps the user's `sub`, `oid` and
+The assertion must be a delegated access token this emulator signed in the same tenant, issued to the calling
+app (its `aud` is the app's id or one of its App ID URIs), and not expired. The new token keeps the user's `sub`, `oid` and
 `preferred_username`, names the calling app as `azp`, and takes `aud`, `scp` and `roles` from `scope` as
 described in [Access token audience and scopes](#access-token-audience-and-scopes) and
 [App roles](#app-roles). `openid` adds an ID token and `offline_access` a refresh token.
@@ -268,9 +269,11 @@ described in [Access token audience and scopes](#access-token-audience-and-scope
 | not a JWT, not signed by the emulator, or another issuer | `400` `invalid_grant`, `AADSTS50013` |
 | issued to another application | `400` `invalid_grant`, `AADSTS50013` |
 | expired | `400` `invalid_grant`, `AADSTS500133` |
-| an app-only token (`idtyp: app`) | `400` `invalid_grant`, `AADSTS50013` |
+| an ID token, or an app-only token (`idtyp: app`) | `400` `invalid_grant`, `AADSTS50013` |
+| issued in another tenant | `400` `invalid_grant`, `AADSTS50013` |
+| with `validate-user-credentials`: a user who is unknown, disabled or must change password | `400` `invalid_grant`, `AADSTS50013`, `AADSTS50057` or `AADSTS50055` |
 
-Entra does not document the code for an app-only assertion, so that one is an approximation. A
+Entra does not document the code for an ID token or an app-only assertion, so those are approximations. A
 `requested_token_use` other than `on_behalf_of` and the v1.0 token endpoint answer `AADSTS70003`. Consent is
 not modelled, so an exchange is never refused for it.
 
@@ -571,7 +574,7 @@ resolver appropriately when seeding a directory other than the default.
 The whole file is parsed and validated before configured objects are written. Duplicate ids,
 alternate-key conflicts, unknown fields and unresolved members fail startup. No file is read
 when the setting is absent; the built-in dev seed remains available. Seeding creates missing
-objects and merges memberships; it does not overwrite existing profiles, rotate their secrets
+objects, with a service principal for each application, and merges memberships; it does not overwrite existing profiles, rotate their secrets
 or delete objects or memberships omitted on later starts. Repeat starts do not duplicate links.
 Explicit reset also reapplies the seed.
 

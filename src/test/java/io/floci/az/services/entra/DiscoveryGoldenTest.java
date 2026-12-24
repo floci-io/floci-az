@@ -95,6 +95,7 @@ class DiscoveryGoldenTest {
         doc.put("authorization_endpoint", tenantBase + "/oauth2/authorize");
         doc.put("token_endpoint", tenantBase + "/oauth2/token");
         doc.put("end_session_endpoint", tenantBase + "/oauth2/logout");
+        doc.put("grant_types_supported", List.of("authorization_code", "client_credentials", "password", "refresh_token"));
         return doc;
     }
 

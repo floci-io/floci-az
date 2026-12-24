@@ -120,6 +120,40 @@ class OnBehalfOfGrantTest {
     }
 
     @Test
+    void anIdTokenIsNotAnAssertion() {
+        String idToken = tokens.issueIdToken(new TokenIssuer.TokenSpec(TENANT, "http://localhost/" + TENANT + "/v2.0",
+                middleAppId, EntraStore.DEV_USER_OBJECT_ID, EntraStore.DEV_USER_OBJECT_ID, middleAppId, "openid",
+                "2.0", null, 3600), null, "user", EntraStore.DEV_USER_UPN, null);
+
+        obo(idToken, downstreamUri + "/access_as_user").post(TOKEN).then().statusCode(400)
+                .body("error", is("invalid_grant")).body("error_codes", contains(50013))
+                .body("error_description", containsString("not an access token"));
+    }
+
+    @Test
+    void anAssertionFromAnotherTenantIsRefused() {
+        String other = UUID.randomUUID().toString();
+        String foreign = tokens.issue(new TokenIssuer.TokenSpec(other, "http://localhost/" + other + "/v2.0",
+                middleAppId, EntraStore.DEV_USER_OBJECT_ID, EntraStore.DEV_USER_OBJECT_ID, EntraStore.DEV_CLIENT_ID,
+                "access_as_user", "2.0", null, 3600));
+
+        obo(foreign, downstreamUri + "/access_as_user").post(TOKEN).then().statusCode(400)
+                .body("error", is("invalid_grant")).body("error_codes", contains(50013))
+                .body("error_description", containsString("another tenant"));
+    }
+
+    @Test
+    void aForgedAssertionIsRefusedWhateverExpiryItClaims() {
+        Base64.Encoder url = Base64.getUrlEncoder().withoutPadding();
+        for (String exp : new String[]{"1", "9223372036854775807", "1e400"}) {
+            String forged = url.encodeToString("{\"alg\":\"RS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8)) + "."
+                    + url.encodeToString(("{\"exp\":" + exp + "}").getBytes(StandardCharsets.UTF_8)) + ".c2ln";
+            obo(forged, downstreamUri + "/access_as_user").post(TOKEN).then().statusCode(400)
+                    .body("error", is("invalid_grant")).body("error_codes", contains(50013));
+        }
+    }
+
+    @Test
     void anAssertionForAnotherAppIsRefused() {
         String forDownstream = signIn("openid " + downstreamUri + "/access_as_user");
 

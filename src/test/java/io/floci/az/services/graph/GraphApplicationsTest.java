@@ -240,4 +240,24 @@ class GraphApplicationsTest {
                 .body("displayName", equalTo("floci-az dev app"))
                 .body("passwordCredentials", hasSize(1));
     }
+
+    @Test
+    void anIdentifierUriBelongsToOneApplication() {
+        String uri = "api://taken-" + java.util.UUID.randomUUID();
+        String body = "{\"displayName\": \"%s\", \"identifierUris\": [\"" + uri + "\"]}";
+        String owner = given().contentType("application/json").body(body.formatted("owner"))
+                .post("/v1.0/applications").then().statusCode(201).extract().path("id");
+        given().contentType("application/json").body(body.formatted("second"))
+                .post("/v1.0/applications").then().statusCode(400);
+        String other = given().contentType("application/json").body("{\"displayName\": \"other\"}")
+                .post("/v1.0/applications").then().statusCode(201).extract().path("id");
+        given().contentType("application/json").body(body.formatted("other"))
+                .patch("/v1.0/applications/" + other).then().statusCode(400);
+        given().contentType("application/json").body(body.formatted("renamed"))
+                .patch("/v1.0/applications/" + owner).then().statusCode(204);
+        given().delete("/v1.0/applications/" + owner).then().statusCode(204);
+        given().contentType("application/json").body(body.formatted("other"))
+                .patch("/v1.0/applications/" + other).then().statusCode(204);
+        given().delete("/v1.0/applications/" + other).then().statusCode(204);
+    }
 }

@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -59,6 +60,37 @@ class DelegatedAccessTest {
             assertEquals(apiAppId, access.path("aud").asString(), scope);
             assertEquals("access_as_user", access.path("scp").asString(), scope);
         }
+    }
+
+    @Test
+    void oneApiNamedInSeveralWaysKeepsEveryScope() throws Exception {
+        String scope = apiUri + "/access_as_user " + apiAppId + "/read " + apiUri.toUpperCase(Locale.ROOT) + "/write";
+        Response response = password(scope);
+        JsonNode access = claims(response, "access_token");
+        assertEquals(apiAppId, access.path("aud").asString());
+        assertEquals("access_as_user read write", access.path("scp").asString());
+        assertEquals(scope, response.path("scope"));
+    }
+
+    @Test
+    void theResponseReportsOnlyTheScopesTheTokenCovers() {
+        String scope = "openid offline_access " + apiUri + "/access_as_user https://graph.microsoft.com/User.Read";
+        Response code = code(scope);
+        Response refreshed = client().formParam("grant_type", "refresh_token")
+                .formParam("refresh_token", code.<String>path("refresh_token")).formParam("scope", scope)
+                .post(TOKEN).then().statusCode(200).extract().response();
+        for (Response response : new Response[]{password(scope), code, refreshed}) {
+            assertEquals(apiUri + "/access_as_user", response.path("scope"));
+        }
+    }
+
+    @Test
+    void anApplicationIdAloneNamesThatApplication() throws Exception {
+        JsonNode own = claims(password("openid " + EntraStore.DEV_CLIENT_ID), "access_token");
+        assertEquals(EntraStore.DEV_CLIENT_ID, own.path("aud").asString());
+        JsonNode api = claims(password("openid " + apiAppId), "access_token");
+        assertEquals(apiAppId, api.path("aud").asString());
+        assertEquals("access_as_user", api.path("scp").asString());
     }
 
     @Test

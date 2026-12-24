@@ -166,7 +166,7 @@ public class AuthorizationCodeGrant implements GrantHandler {
         if (request.v2()) {
             DelegatedAccess.Claims claims = delegatedAccess.resolve(request.directoryTenantId(), authCode.scope(),
                     request.appId());
-            return new AccessGrant(claims.audience(), claims.scp(), Scopes.normalize(authCode.scope()), null);
+            return new AccessGrant(claims.audience(), claims.scp(), claims.granted(), null);
         }
         String scopedResource = Scopes.v1Resource(authCode.scope(), !authCode.v1Authorize());
         if (scopedResource == null) {
