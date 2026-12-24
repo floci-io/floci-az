@@ -1,7 +1,10 @@
 package io.floci.az.services;
 
+import io.floci.az.services.blob.BlobServiceHandler;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +24,9 @@ public class BlobLeaseTest {
     private static final String CONTAINER = "lease-container";
     private static final String BLOB = "lock-blob";
 
+    @Inject
+    BlobServiceHandler blobs;
+
     @BeforeEach
     void reset() {
         given().post("/_floci/state/reset").then().statusCode(200);
@@ -28,6 +34,12 @@ public class BlobLeaseTest {
             .then().statusCode(201);
         given().body("lock").put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, BLOB)
             .then().statusCode(201);
+    }
+
+    /** Later test classes share this app and expect devstoreaccount1 to keep its hierarchical namespace. */
+    @AfterEach
+    void restoreHierarchicalNamespace() {
+        blobs.removeHierarchicalNamespaceOverride(ACCOUNT);
     }
 
     private Response leaseOp(String action, String... headers) {
@@ -101,8 +113,30 @@ public class BlobLeaseTest {
     }
 
     /**
-     * Live probe 2026-12-13: on a blob, a renew where no lease is held (never leased, or released) is the blob
-     * operation's missing lease, 412, and a release there is a mismatch.
+     * Live probe 2026-12-17: on an account without a hierarchical namespace, a renew where no lease is held (never
+     * leased, or released) is a mismatch, as Azurite answers it.
+     */
+    @Test
+    void renewWithoutALeaseIsAMismatchOnAnAccountWithoutAHierarchicalNamespace() {
+        blobs.setHierarchicalNamespaceEnabled(ACCOUNT, false);
+        leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409)
+            .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"))
+            .body(containsString("The lease ID specified did not match the lease ID for the blob."));
+        leaseOp("release", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409)
+            .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
+        String id = acquire();
+        leaseOp("release", "x-ms-lease-id", id).then().statusCode(200);
+        leaseOp("renew", "x-ms-lease-id", id)
+            .then().statusCode(409)
+            .header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
+    }
+
+    /**
+     * Live probes 2026-12-13 and 2026-12-17: on an account with a hierarchical namespace (devstoreaccount1 has one),
+     * a renew where no lease is held (never leased, or released) is the blob operation's missing lease, 412, and a
+     * release there is a mismatch.
      */
     @Test
     void renewWithoutALeaseIsABlobOperationWithNoLeaseAndReleaseIsAMismatch() {
@@ -120,8 +154,34 @@ public class BlobLeaseTest {
     }
 
     /**
-     * Live probe 2026-12-13: a breaking blob lease answers every acquire LeaseAlreadyPresent, its own ID included, and
-     * every renew LeaseIsBrokenAndCannotBeRenewed, another ID included.
+     * Live probe 2026-12-17: on an account without a hierarchical namespace, a breaking or broken blob lease answers as
+     * a container's does. An acquire with its own ID learns it is breaking, another ID gets LeaseAlreadyPresent, and a
+     * renew with another ID is a mismatch.
+     */
+    @Test
+    void aBreakingBlobLeaseAnswersAsAContainerOnAnAccountWithoutAHierarchicalNamespace() {
+        blobs.setHierarchicalNamespaceEnabled(ACCOUNT, false);
+        String id = acquire();
+        leaseOp("break", "x-ms-lease-break-period", "60").then().statusCode(202);
+        leaseOp("acquire", "x-ms-lease-duration", "-1", "x-ms-proposed-lease-id", id)
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIsBreakingAndCannotBeAcquired"));
+        leaseOp("acquire", "x-ms-lease-duration", "-1")
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseAlreadyPresent"));
+        leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
+        leaseOp("renew", "x-ms-lease-id", id)
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIsBrokenAndCannotBeRenewed"));
+        leaseOp("break", "x-ms-lease-break-period", "0").then().statusCode(202);
+        leaseOp("renew", "x-ms-lease-id", "99999999-9999-9999-9999-999999999999")
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIdMismatchWithLeaseOperation"));
+        leaseOp("renew", "x-ms-lease-id", id)
+            .then().statusCode(409).header("x-ms-error-code", equalTo("LeaseIsBrokenAndCannotBeRenewed"));
+    }
+
+    /**
+     * Live probes 2026-12-13 and 2026-12-17: on an account with a hierarchical namespace (devstoreaccount1 has one), a
+     * breaking blob lease answers every acquire LeaseAlreadyPresent, its own ID included, and every renew
+     * LeaseIsBrokenAndCannotBeRenewed, another ID included.
      */
     @Test
     void aBreakingBlobLeaseRefusesEveryAcquireAndRenewAlike() {

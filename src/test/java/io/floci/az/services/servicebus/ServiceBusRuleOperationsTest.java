@@ -159,6 +159,10 @@ class ServiceBusRuleOperationsTest {
                 "rule-description", Map.of("correlation-filter", Map.of("to", "somewhere"))));
         assertEquals(400, status(unsupported));
         assertEquals(Symbol.valueOf("com.microsoft:argument-error"), condition(unsupported));
+
+        Message longName = add("r".repeat(51), "1=1");
+        assertEquals(400, status(longName));
+        assertEquals(Symbol.valueOf("com.microsoft:argument-error"), condition(longName));
         given().get(RULES + API).then().statusCode(200).body("value.name", containsInAnyOrder("$Default"));
     }
 

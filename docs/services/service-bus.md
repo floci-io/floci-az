@@ -41,6 +41,10 @@ match names the same way: a `GET`, update or delete of `ORDERS` reaches `orders`
 answers `409` instead of adding a second queue, and responses carry the created spelling. Rule names
 follow the same rule.
 
+Names are limited in length as in Azure: 260 characters for a queue or topic, 50 for a subscription or rule.
+Creating an entity with a longer name answers `400` from the Atom management API, the ARM plane and the AMQP
+add-rule operation, and a new topology file entry that has one is skipped.
+
 ## Management plane
 
 Entity CRUD is served over HTTP at `/{account}-servicebus/`:
@@ -320,6 +324,9 @@ endpoint up front; there is no dynamic port to discover. Two more pieces complet
   `amqpPort`/`amqpsPort` are the ports floci-az itself reaches the broker on: the same host ports
   when floci-az runs on the host or in published endpoint mode, but the broker's container ports
   (`5672`/`5671`) when floci-az runs in a container, for clients on the same Docker network.
+  For namespaces managed by Azure Resource Manager (ARM), the legacy list, get and create
+  responses include `"managementPlane": "arm"` and `armId`, the full resource ID returned by ARM.
+  Namespaces created only through the legacy API omit both fields.
 
 This is what hosting integrations (e.g. .NET Aspire) should rely on: pass
 `FLOCI_AZ_SERVICES_SERVICE_BUS_AMQP_PORT` (with `..._MOCKED=false` and `..._START_ON_BOOT=true`),
@@ -391,6 +398,7 @@ services:
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_AMQP_PORT` | `5673` | Host port for AMQP (Artemis) |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_AMQP_TLS_PORT` | `5674` | Host port for AMQPS |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_ARTEMIS_IMAGE` | `apache/artemis:2.57.0` | Artemis image; must match bundled protocol patches |
+| `FLOCI_AZ_SERVICES_SERVICE_BUS_ARTEMIS_HEAP` | unset | Broker JVM heap, initial and maximum, such as `384m`; unset keeps the image's `-Xms512M -Xmx2G`. A set value also passes the other default JVM arguments of Artemis 2.57.0, replacing those of the image |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_MAX_DELIVERY_COUNT` | `10` | Default max delivery attempts before dead-lettering, for entities that do not set `MaxDeliveryCount` |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_LOCK_DURATION_SECONDS` | `60` | Default peek-lock duration, for entities that do not set `LockDuration` |
 

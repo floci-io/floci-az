@@ -200,6 +200,8 @@ public class AksModels {
         private Integer osDiskSizeGB;
         /** The pool's rolling-upgrade settings as Azure echoes them, or null when unset. */
         private Map<String, Object> upgradeSettings;
+        /** The tags of the pool's scale set, separate from the cluster's, or null when never set. */
+        private Map<String, String> tags;
 
         public String getName() { return name; }
         public void setName(String name) { this.name = name; }
@@ -228,6 +230,9 @@ public class AksModels {
 
         public Map<String, Object> getUpgradeSettings() { return upgradeSettings; }
         public void setUpgradeSettings(Map<String, Object> upgradeSettings) { this.upgradeSettings = upgradeSettings; }
+
+        public Map<String, String> getTags() { return tags; }
+        public void setTags(Map<String, String> tags) { this.tags = tags; }
 
         /** The type Azure gives a pool whose request names none. */
         public static final String DEFAULT_TYPE = "VirtualMachineScaleSets";

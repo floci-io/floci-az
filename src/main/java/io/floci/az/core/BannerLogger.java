@@ -53,6 +53,9 @@ public class BannerLogger {
         if (config.services().appConfig().enabled()) {
             sb.append(serviceStatus("appconfig", true, getStorageMode("appconfig")));
         }
+        if (config.services().botService().enabled()) {
+            sb.append(serviceStatus("bot-service", true, getStorageMode("bot-service") + " (ARM and Teams Connector)"));
+        }
         if (config.services().signalr().enabled()) {
             sb.append(serviceStatus("signalr", true, "live WebSocket connections"));
         }
@@ -294,6 +297,7 @@ public class BannerLogger {
         overrides.put("strict-storage-keys", config.strictStorageKeys());
         overrides.put("strict-diagnostic-settings", config.strictDiagnosticSettings());
         overrides.put("strict-storage-access", config.strictStorageAccess());
+        overrides.put("strict-keyvault-access", config.strictKeyVaultAccess());
         Map<String, Boolean> levelDefaults = Map.ofEntries(
                 Map.entry("subscription-listing", level.includes(ParityLevel.AZURE)),
                 Map.entry("strict-subscriptions", level.includes(ParityLevel.STRICT)),
@@ -309,7 +313,8 @@ public class BannerLogger {
                 Map.entry("strict-search-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-storage-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-diagnostic-settings", level.includes(ParityLevel.STRICT)),
-                Map.entry("strict-storage-access", level.includes(ParityLevel.STRICT)));
+                Map.entry("strict-storage-access", level.includes(ParityLevel.STRICT)),
+                Map.entry("strict-keyvault-access", level.includes(ParityLevel.STRICT)));
         StringBuilder line = new StringBuilder("parity: ").append(level.name().toLowerCase(Locale.ROOT));
         overrides.forEach((name, value) -> {
             if (!value.equals(levelDefaults.get(name))) {
@@ -354,6 +359,7 @@ public class BannerLogger {
             case "iothub"    -> config.storage().services().iothub().mode().orElse(config.storage().mode());
             case "cognitiveservices" -> config.storage().services().cognitiveServices().mode()
                     .orElse(config.storage().mode());
+            case "bot-service" -> config.storage().services().botService().mode().orElse(config.storage().mode());
             case "directory" -> config.storage().services().directory().mode().orElse(config.storage().mode());
             default          -> config.storage().mode();
         };

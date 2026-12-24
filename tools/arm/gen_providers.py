@@ -44,6 +44,7 @@ NAMESPACES = [
     "Microsoft.ApiManagement",
     "Microsoft.App",
     "Microsoft.Authorization",
+    "Microsoft.BotService",
     "Microsoft.Cache",
     "Microsoft.CognitiveServices",
     "Microsoft.Communication",

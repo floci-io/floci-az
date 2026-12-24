@@ -101,6 +101,7 @@ class RoutingTableAssemblyTest {
         Map.entry("/providers/Microsoft.ManagedIdentity/", "managedidentity"),
         Map.entry("/providers/Microsoft.Authorization/", "policy"),
         Map.entry("/providers/Microsoft.Authorization/", "rbac"),
+        Map.entry("/providers/Microsoft.BotService/", "bot-service"),
         Map.entry("/providers/Microsoft.ResourceGraph/", "resourcegraph"),
         Map.entry("/providers/Microsoft.Management/", "managementgroups"),
         Map.entry("/providers/Microsoft.PolicyInsights/", "policyinsights"),

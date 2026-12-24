@@ -2,6 +2,7 @@ package io.floci.az.services.servicebus;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.ServiceHealth;
+import io.floci.az.core.docker.ArtemisJavaArgs;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
@@ -61,29 +62,6 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             "/var/lib/artemis-instance/lib/floci-az-servicebus-extension.jar";
     private static final String PROTON_J_PATH = ArtemisPatchVersions.PROTON_J_CONTAINER_PATH;
     private static final String ARTEMIS_AMQP_PATH = ArtemisPatchVersions.ARTEMIS_AMQP_CONTAINER_PATH;
-    private static final String MANAGEMENT_XML = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <management-context xmlns="http://activemq.apache.org/schema">
-              <authorisation>
-                <allowlist>
-                  <entry domain="hawtio"/>
-                </allowlist>
-                <default-access>
-                  <access method="list*" roles="amq"/>
-                  <access method="get*" roles="amq"/>
-                  <access method="is*" roles="amq"/>
-                </default-access>
-                <role-access>
-                  <match domain="org.apache.activemq.artemis">
-                    <access method="*" roles="amq"/>
-                  </match>
-                  <match domain="io.floci.az.artemis">
-                    <access method="*" roles="amq"/>
-                  </match>
-                </role-access>
-              </authorisation>
-            </management-context>
-            """;
     private static final int AMQP_PORT = 5672;
     private static final int AMQPS_PORT = 5671;
     private static final int READINESS_TIMEOUT_SECONDS = 60;
@@ -232,7 +210,7 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             }
 
             String brokerXml = configGenerator.generate(namespaceName);
-            ContainerSpec spec = containerBuilder.newContainer(
+            ContainerBuilder.Builder broker = containerBuilder.newContainer(
                             config.services().serviceBus().artemisImage())
                     .withName(containerName)
                     .withEnv("ANONYMOUS_LOGIN", "true")
@@ -243,8 +221,10 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     .withPortBinding(AMQPS_PORT, amqpsHostPort)
                     .withDynamicPort(JOLOKIA_PORT)
                     .withDockerNetwork(config.docker().network())
-                    .withLogRotation()
-                    .build();
+                    .withLogRotation();
+            config.services().serviceBus().artemisHeap()
+                    .ifPresent(heap -> broker.withEnv("JAVA_ARGS", ArtemisJavaArgs.withHeap(heap)));
+            ContainerSpec spec = broker.build();
 
             createAttempted = true;
             containerId = lifecycleManager.create(spec);
@@ -253,8 +233,8 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             Map<String, byte[]> files = new LinkedHashMap<>();
             files.put("/var/lib/artemis-instance/etc-override/broker.xml",
                     brokerXml.getBytes(StandardCharsets.UTF_8));
-            files.put("/var/lib/artemis-instance/etc-override/management.xml",
-                    MANAGEMENT_XML.getBytes(StandardCharsets.UTF_8));
+            files.put(ArtemisManagementAccess.CONTAINER_PATH,
+                    ArtemisManagementAccess.XML.getBytes(StandardCharsets.UTF_8));
             files.put("/var/lib/artemis-instance/etc-override/artemis.p12", tls.pkcs12Bytes());
             files.put(ARTEMIS_EXTENSION_PATH, loadArtemisExtension());
             files.put(PROTON_J_PATH, loadResource(PROTON_PATCH_RESOURCE));
