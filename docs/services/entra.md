@@ -21,7 +21,8 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 - **JWKS**: `/discovery/v2.0/keys` exposing the public signing key (`kty`, `use`, `alg`, `kid`,
   `n`, `e`) plus the self-signed cert chain (`x5c`, `x5t`)
 - **Grants**: `client_credentials`, `password` (ROPC), and `authorization_code` (auth code + PKCE),
-  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints
+  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints; the
+  [on-behalf-of](#on-behalf-of) `jwt-bearer` grant at the v2.0 token endpoint
 - **Azure-shaped errors**: token errors return `error`, `error_description` (with the `AADSTS`
   code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`, plus
   `suberror` (`consent_required`) on a refresh refused for a permission the session never held
@@ -61,7 +62,7 @@ early with a clear message instead of calling a route that does not exist:
 |---|---|
 | `issuer` | The configured `issuer`, or `{base}/{tenant}/v2.0` when unset (`common` stays `common`) |
 | `authorization_endpoint`, `token_endpoint`, `jwks_uri` | the routes in the table above |
-| `grant_types_supported` | `authorization_code`, `client_credentials`, `password`, `refresh_token` |
+| `grant_types_supported` | `authorization_code`, `client_credentials`, `password`, `refresh_token`, `urn:ietf:params:oauth:grant-type:jwt-bearer` |
 | `response_types_supported` | `code` |
 | `response_modes_supported` | `query`, `fragment` |
 | `scopes_supported` | `openid`, `profile`, `email`, `offline_access` |
@@ -239,6 +240,39 @@ A token with no assigned role has no `roles` claim. Disabled roles are left out,
 assignment (`appRoleId` all zeros) adds nothing. Not modelled: `allowedMemberTypes` is stored but not checked,
 nested group membership, `roles` in ID tokens, and `appRoleAssignmentRequired`, so an unassigned caller still
 gets a token.
+
+## On-behalf-of
+
+An API that was called with a user's token exchanges it for a token to another API, keeping the user, with the
+[on-behalf-of flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow):
+
+```bash
+curl -s http://localhost:4577/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+  -d requested_token_use=on_behalf_of \
+  -d client_id=<calling API's application id> \
+  -d client_secret=<calling API's secret> \
+  -d assertion=<the user token the calling API received> \
+  --data-urlencode 'scope=api://downstream/access_as_user'
+```
+
+The assertion must be a delegated token this emulator signed, issued to the calling app (its `aud` is the
+app's id or one of its App ID URIs), and not expired. The new token keeps the user's `sub`, `oid` and
+`preferred_username`, names the calling app as `azp`, and takes `aud`, `scp` and `roles` from `scope` as
+described in [Access token audience and scopes](#access-token-audience-and-scopes) and
+[App roles](#app-roles). `openid` adds an ID token and `offline_access` a refresh token.
+
+| Request | Response |
+|---|---|
+| missing `assertion`, `scope` or `requested_token_use` | `400` `invalid_request`, `AADSTS900144` |
+| not a JWT, not signed by the emulator, or another issuer | `400` `invalid_grant`, `AADSTS50013` |
+| issued to another application | `400` `invalid_grant`, `AADSTS50013` |
+| expired | `400` `invalid_grant`, `AADSTS500133` |
+| an app-only token (`idtyp: app`) | `400` `invalid_grant`, `AADSTS50013` |
+
+Entra does not document the code for an app-only assertion, so that one is an approximation. A
+`requested_token_use` other than `on_behalf_of` and the v1.0 token endpoint answer `AADSTS70003`. Consent is
+not modelled, so an exchange is never refused for it.
 
 ## Refreshing a session
 
