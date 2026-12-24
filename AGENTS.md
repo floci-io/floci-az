@@ -266,7 +266,7 @@ compatibility-tests/
   sdk-test-node/        : Azure SDK for JS (jest): blob, queue, table, cosmos, appconfig,
                           keyvault, eventhub, servicebus, managed identity, search (indexes)
   sdk-test-dotnet/      : Azure SDK for .NET (TUnit): blob service SAS, cosmos (+ bracket properties,
-                          point partition, transactional batch), keyvault (+ certificates, timestamps),
+                          point partition, transactional batch), keyvault (+ certificates, timestamps, remote wrap/unwrap),
                           servicebus (+ lock renewal, metadata, peek-lock, scheduling, rule manager), search (indexes), signalr. The only suite
                           covering SignalR
   sdk-test-cpp/         : Azure SDK for C++ (GoogleTest via vcpkg): blob, queue. Built from source, so ~6 min cold
