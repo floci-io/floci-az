@@ -129,6 +129,13 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
             return handleFirewallRuleList(method, request, segment(tail, 1));
         }
 
+        if (tail.matches("flexibleServers/[^/]+/administrators/[^/]+")) {
+            return handleAdministrator(method, request, segment(tail, 1), segment(tail, 3));
+        }
+        if (tail.matches("flexibleServers/[^/]+/administrators")) {
+            return handleAdministratorList(request, segment(tail, 1));
+        }
+
         if (tail.matches("flexibleServers/[^/]+/databases/[^/]+")) {
             return handleDatabase(method, request, segment(tail, 1), segment(tail, 3));
         }
@@ -913,6 +920,81 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                 .map(server -> ArmResources.indexEntry(server.armId(), server.serverName(), TYPE,
                         server.location(), server.tags()))
                 .toList();
+    }
+
+    // ── Microsoft Entra administrators ───────────────────────────────────────
+
+    /**
+     * {@code AzureADAdministrators_*} (2024-12-30): MySQL supports exactly one Entra administrator
+     * per server, always named {@code "ActiveDirectory"}. PUT answers 202 with the stored admin;
+     * GET 200; DELETE 204 whether or not one was set.
+     * Properties: login, sid, tenantId, identityResourceId (differs from PostgreSQL's principalName/objectId).
+     */
+    private Response handleAdministrator(String method, AzureRequest request,
+                                         String serverName, String adminName) {
+        Optional<MySqlState.ServerEntry> server = server(request, serverName);
+        if (server.isEmpty()) {
+            return notFound("Server '" + serverName + "' not found");
+        }
+        return switch (method) {
+            case "PUT" -> {
+                try {
+                    JsonNode props = readBody(request.bodyStream()).path("properties");
+                    MySqlState.AdministratorEntry admin = new MySqlState.AdministratorEntry(
+                        props.path("login").asString(null),
+                        props.path("sid").asString(null),
+                        props.path("tenantId").asString(null),
+                        props.path("identityResourceId").asString(null));
+                    state.putAdministrator(serverName, admin);
+                    yield Response.status(202)
+                        .entity(administratorResponse(server.get(), admin))
+                        .build();
+                } catch (Exception e) {
+                    yield badRequest("Invalid request body: " + e.getMessage());
+                }
+            }
+            case "GET" -> state.getAdministrator(serverName)
+                .map(admin -> Response.ok(administratorResponse(server.get(), admin)).build())
+                .orElse(notFound("No Entra administrator configured for server '" + serverName + "'"));
+            case "DELETE" -> {
+                state.removeAdministrator(serverName);
+                yield Response.status(204).build();
+            }
+            default -> methodNotAllowed();
+        };
+    }
+
+    private Response handleAdministratorList(AzureRequest request, String serverName) {
+        Optional<MySqlState.ServerEntry> server = server(request, serverName);
+        if (server.isEmpty()) {
+            return notFound("Server '" + serverName + "' not found");
+        }
+        List<Map<String, Object>> value = state.listAdministrator(serverName)
+            .map(admin -> administratorResponse(server.get(), admin))
+            .map(List::of)
+            .orElse(List.of());
+        return Response.ok(Map.of("value", value)).build();
+    }
+
+    private static String administratorId(MySqlState.ServerEntry server) {
+        return server.armId() + "/administrators/ActiveDirectory";
+    }
+
+    /** As the 2024-12-30 spec example: name is always "ActiveDirectory", properties use login+sid. */
+    private static Map<String, Object> administratorResponse(MySqlState.ServerEntry server,
+                                                              MySqlState.AdministratorEntry admin) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("administratorType", "ActiveDirectory");
+        if (admin.login() != null)               props.put("login", admin.login());
+        if (admin.sid() != null)                 props.put("sid", admin.sid());
+        if (admin.tenantId() != null)            props.put("tenantId", admin.tenantId());
+        if (admin.identityResourceId() != null)  props.put("identityResourceId", admin.identityResourceId());
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("id", administratorId(server));
+        resp.put("name", "ActiveDirectory");
+        resp.put("type", "Microsoft.DBforMySQL/flexibleServers/administrators");
+        resp.put("properties", props);
+        return resp;
     }
 
     // ── GlobalNameSource ────────────────────────────────────────────────────────
