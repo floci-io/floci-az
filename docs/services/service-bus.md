@@ -43,7 +43,7 @@ follow the same rule.
 
 Names are limited in length as in Azure: 260 characters for a queue or topic, 50 for a subscription or rule.
 Creating an entity with a longer name answers `400` from the Atom management API, the ARM plane and the AMQP
-add-rule operation, and a topology file entry that has one is skipped.
+add-rule operation, and a new topology file entry that has one is skipped.
 
 ## Management plane
 
