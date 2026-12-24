@@ -137,6 +137,31 @@ class KeyVaultStrictAccessTest {
     }
 
     @Test
+    void aVaultOnAnEmulatorHostAcceptsTheAudienceItsChallengeNames() {
+        String host = "kvlocal.vault.localhost:4577";
+        String resource = "https://vault.localhost:4577";
+
+        given().header("Host", host)
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(challenge(resource)));
+        given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, resource))
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(200);
+        given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, VAULT_RESOURCE))
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(200);
+        assertUnauthorized(given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, "https://management.azure.com"))
+                .when().get("/secrets?api-version=7.4")
+                .then(), challenge(resource))
+                .body("error.message", equalTo("AKV10022: Invalid audience. Expected " + resource
+                        + ", found: https://management.azure.com."));
+    }
+
+    @Test
     void theProbeWithoutATokenIsUnchanged() {
         given().contentType("application/json")
                 .body("{\"value\":\"v\"}")

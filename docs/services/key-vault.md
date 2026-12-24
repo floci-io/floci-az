@@ -86,6 +86,13 @@ self-signed certificate already carries the `*.vault.azure.net` and `*.managedhs
 SANs, so clients only need to trust the generated CA at
 `{persistent-path}/tls/floci-az-selfsigned-ca.crt`.
 
+`https://{vault}.vault.localhost:4577` and `https://{vault}.managedhsm.localhost:4577` work too, without a DNS entry
+where the system resolves names under `localhost` to the loopback address. The certificate names both. On such a host
+the [challenge](#access-checks) names the host's own parent domain, so the SDK's challenge resource verification can
+stay on. The path form above has no vault name in its host, so it still needs that verification turned off. For
+`{vault}.vault.{host}` on another host, [bring a certificate](../configuration/endpoints.md#tls-certificate) that
+names it.
+
 ## Management plane
 
 `Microsoft.KeyVault/vaults` and `Microsoft.KeyVault/managedHSMs` are ARM resources whose `vaultUri` and
@@ -215,7 +222,10 @@ By default Key Vault and Managed HSM serve any request that carries a Bearer tok
 gets the `401` challenge, which is how the SDK learns which resource to ask a token for. The challenge names the
 vault's own tenant as its authority and, as its `resource`, the audience of the cloud the request addresses
 (`https://vault.azure.net`, or `https://vault.azure.cn` under `floci-az.cloud.default: AzureChinaCloud`; the
-public cloud's value is unchanged from before).
+public cloud's value is unchanged from before). A vault called on an emulator host, `{vault}.vault.{host}`, gets
+`https://vault.{host}` with the port of the request, for example `https://vault.localhost:4577`, and a managed HSM on
+`{name}.managedhsm.{host}` gets `https://managedhsm.{host}`, because the SDKs refuse a resource that is not a parent
+of the host they called.
 
 With `parity-overrides.strict-keyvault-access` (on from `parity: strict`; `entra.validate-tokens` does not turn it
 on) every Key Vault and Managed HSM request needs a token the data plane would accept before the operation runs:
@@ -224,7 +234,7 @@ on) every Key Vault and Managed HSM request needs a token the data plane would a
 |---|---|
 | No `Authorization` header, or one that is not a Bearer token | `401 Unauthorized` with the Bearer challenge |
 | Not signed by this emulator's Entra, malformed, or outside its lifetime (with five minutes of clock skew) | `401 Unauthorized` with the Bearer challenge |
-| Issued for another audience | `401 Unauthorized`, message `AKV10022: Invalid audience. Expected {resource}, found: {aud}.`, where `{resource}` is the vault resource of the request's cloud (`https://vault.azure.net` in the public cloud) or, on a Managed HSM route, its Managed HSM resource (`https://managedhsm.azure.net` in the public cloud); a sovereign cloud uses its own suffix |
+| Issued for another audience | `401 Unauthorized`, message `AKV10022: Invalid audience. Expected {resource}, found: {aud}.`, where `{resource}` is the vault resource of the request's cloud (`https://vault.azure.net` in the public cloud) or, on a Managed HSM route, its Managed HSM resource (`https://managedhsm.azure.net` in the public cloud); a sovereign cloud uses its own suffix, and an emulator host the resource its challenge names |
 | Issued by a tenant other than the vault's | `401 Unauthorized`, message `AKV10032: Invalid issuer. Expected one of https://sts.windows.net/{tenant}/, found {iss}.` |
 | Signed by this Entra, in its lifetime, for the vault's audience and tenant | Served |
 
@@ -234,7 +244,8 @@ a token again, retries once, and then surfaces the failure. The error body is Ke
 
 The accepted audience is `https://vault.azure.net` for a vault and `https://managedhsm.azure.net` for a Managed
 HSM in the public cloud, and the Key Vault or Managed HSM suffix of the request's cloud elsewhere (for example
-`https://vault.azure.cn` under `AzureChinaCloud`). Case and one trailing slash are ignored. The vault's
+`https://vault.azure.cn` under `AzureChinaCloud`). A vault called on an emulator host accepts the resource its
+challenge names as well. Case and one trailing slash are ignored. The vault's
 tenant is the `tenantId` of its ARM resource, or the default tenant for a vault that was never created through ARM.
 
 A template deployment's Key Vault parameter reference keeps working: floci-az reads the secret with a vault token of
