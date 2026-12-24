@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -444,7 +445,7 @@ public final class ServiceBusDeferralSupport implements ActiveMQServerPlugin {
          case "suspended" -> {
             MessageReference reference = deferredReferences(queue, List.of(messageId), null).get(messageId);
             if (reference != null) {
-               Map<String, Object> properties = new HashMap<>();
+               Map<String, Object> properties = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
                if (body.get("properties-to-modify") instanceof Map<?, ?> modify) {
                   modify.forEach((name, value) -> properties.put(name.toString(), value));
                }
