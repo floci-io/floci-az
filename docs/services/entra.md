@@ -202,6 +202,27 @@ The v1.0 authorize path is matched only as `{tenant}/oauth2/authorize`, so a blo
 `oauth2/authorize` still reaches storage. The v1.0 token path is matched by suffix, so a blob whose
 name ends in `oauth2/token` reaches Entra instead.
 
+## Access token audience and scopes
+
+A v2.0 delegated access token (authorization code, refresh token and password grants) is issued for one
+resource: the one the first requested scope other than `openid`, `profile`, `email` and `offline_access`
+names.
+
+| Requested scopes | `aud` | `scp` |
+|---|---|---|
+| OIDC only, such as `openid profile` | Microsoft Graph, `00000003-0000-0000-c000-000000000000` | `openid profile` |
+| Graph, such as `openid User.Read` or `openid https://graph.microsoft.com/User.Read` | Microsoft Graph | `openid User.Read` |
+| A registered application, such as `openid api://my-api/access_as_user` | its application id | `access_as_user` |
+| Any other resource, such as `https://management.azure.com/.default` | the client id | the requested scopes, without `offline_access` |
+
+An application is named by its application id or by one of its `identifierUris`. `.default` stands for every
+enabled scope in its `api.oauth2PermissionScopes`, as consent is not modelled. Scopes for a second resource are
+left out. The response's `scope` field keeps the full scope URIs, and the ID token's `aud` is always the client
+id.
+
+A v2.0 client credentials token for `{App ID URI}/.default` of a registered application also carries the
+application id as `aud`. The v1.0 endpoint is unaffected.
+
 ## Refreshing a session
 
 Include `offline_access` in the original authorization request or directory-backed password
@@ -444,7 +465,7 @@ ID token and is not returned by UserInfo.
 
 The local authorization-code access token retains these OIDC scopes in `scp`; token response
 scope formatting is unchanged. UserInfo accepts the request cloud's Graph endpoint audience,
-Graph's application ID and the client audience used by existing local v2 delegated tokens.
+Graph's application ID and the client audience of local v2 delegated tokens for unregistered resources.
 App-only tokens and tokens for other API audiences are
 rejected. This endpoint serves directory-backed code-flow users; synthetic password-grant
 identities are not directory provisioning. Invalid tokens return a Bearer 401, and missing

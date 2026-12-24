@@ -10,11 +10,13 @@ public class ClientCredentialsGrant implements GrantHandler {
 
     private final TokenIssuer tokenIssuer;
     private final EntraResponses responses;
+    private final DirectoryReader directory;
 
     @Inject
-    public ClientCredentialsGrant(TokenIssuer tokenIssuer, EntraResponses responses) {
+    public ClientCredentialsGrant(TokenIssuer tokenIssuer, EntraResponses responses, DirectoryReader directory) {
         this.tokenIssuer = tokenIssuer;
         this.responses = responses;
+        this.directory = directory;
     }
 
     @Override
@@ -29,7 +31,12 @@ public class ClientCredentialsGrant implements GrantHandler {
 
     @Override
     public Response handle(TokenRequest request) {
-        String audience = Scopes.clientCredentialsAudience(request.scope(), request.baseUrl());
+        String resource = Scopes.clientCredentialsAudience(request.scope(), request.baseUrl());
+        // A v2.0 token names a registered API by its application id, even when the scope used its App ID URI.
+        String audience = request.v2() && resource.contains("://")
+                ? directory.resourceApplication(request.directoryTenantId(), resource)
+                        .map(DirectoryReader.ResourceApplication::appId).orElse(resource)
+                : resource;
         String token = tokenIssuer.issue(new TokenIssuer.TokenSpec(
                 request.tenantId(), request.issuer(), audience, request.clientObjectId(),
                 request.clientObjectId(), request.appId(), null, request.tokenVersion(), "app",

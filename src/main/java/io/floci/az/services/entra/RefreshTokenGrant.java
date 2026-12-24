@@ -22,16 +22,19 @@ public class RefreshTokenGrant implements GrantHandler {
     private final EntraResponses responses;
     private final ClientAuthenticator authenticator;
     private final EmulatorConfig config;
+    private final DelegatedAccess delegatedAccess;
 
     @Inject
     public RefreshTokenGrant(EntraStore store, DirectoryReader directory, TokenIssuer issuer,
-                             EntraResponses responses, ClientAuthenticator authenticator, EmulatorConfig config) {
+                             EntraResponses responses, ClientAuthenticator authenticator, EmulatorConfig config,
+                             DelegatedAccess delegatedAccess) {
         this.store = store;
         this.directory = directory;
         this.issuer = issuer;
         this.responses = responses;
         this.authenticator = authenticator;
         this.config = config;
+        this.delegatedAccess = delegatedAccess;
     }
 
     static Instant expiry(boolean spa) {
@@ -56,7 +59,7 @@ public class RefreshTokenGrant implements GrantHandler {
      * Any other grant mints a token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra
      * answered with no {@code resource} or {@code scope}.
      */
-    private static Access access(RefreshToken grant, TokenRequest request) {
+    private Access access(RefreshToken grant, TokenRequest request) {
         String resource = resource(grant, request);
         if (resource != null) {
             String scp = permissions(grant, resource);
@@ -67,7 +70,8 @@ public class RefreshTokenGrant implements GrantHandler {
         if (!request.v2()) {
             return new Access(request.appId(), Scopes.delegatedScopes(scope), null, scope, null);
         }
-        return new Access(request.appId(), Scopes.delegatedScopes(scope), Scopes.normalize(scope), scope, null);
+        DelegatedAccess.Claims claims = delegatedAccess.resolve(grant.directoryTenantId(), scope, request.appId());
+        return new Access(claims.audience(), claims.scp(), Scopes.normalize(scope), scope, null);
     }
 
     /**

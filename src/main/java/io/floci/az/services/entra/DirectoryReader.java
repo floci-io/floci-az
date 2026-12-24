@@ -105,6 +105,40 @@ public class DirectoryReader {
                 .map(this::toApplication);
     }
 
+    /** An application as a token's resource: its {@code appId} and the values of its enabled delegated scopes. */
+    record ResourceApplication(String appId, List<String> scopes) {
+    }
+
+    /**
+     * The application {@code resource} names, by its {@code appId} or one of its {@code identifierUris}, compared
+     * without case or a trailing slash.
+     */
+    Optional<ResourceApplication> resourceApplication(String tenantId, String resource) {
+        String wanted = withoutTrailingSlash(resource);
+        for (DirectoryObject app : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
+            boolean named = wanted.equalsIgnoreCase(app.text("appId"));
+            for (JsonNode uri : app.props().path("identifierUris")) {
+                named |= uri.isString() && wanted.equalsIgnoreCase(withoutTrailingSlash(uri.asString()));
+            }
+            if (!named) {
+                continue;
+            }
+            List<String> scopes = new ArrayList<>();
+            for (JsonNode scope : app.props().path("api").path("oauth2PermissionScopes")) {
+                String value = textOrNull(scope, "value");
+                if (value != null && scope.path("isEnabled").asBoolean(true)) {
+                    scopes.add(value);
+                }
+            }
+            return Optional.of(new ResourceApplication(app.text("appId"), List.copyOf(scopes)));
+        }
+        return Optional.empty();
+    }
+
+    private static String withoutTrailingSlash(String value) {
+        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+    }
+
     boolean hasRedirectUri(String tenantId, String appId, String platform, String redirectUri) {
         return store.findByAlternateKey(tenantId, DirectoryEntitySet.APPLICATIONS, "appId", appId)
                 .map(app -> {

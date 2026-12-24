@@ -19,15 +19,17 @@ public class PasswordGrant implements GrantHandler {
     private final DirectoryReader directory;
     private final EmulatorConfig config;
     private final EntraStore store;
+    private final DelegatedAccess delegatedAccess;
 
     @Inject
     public PasswordGrant(TokenIssuer tokenIssuer, EntraResponses responses, DirectoryReader directory,
-                         EmulatorConfig config, EntraStore store) {
+                         EmulatorConfig config, EntraStore store, DelegatedAccess delegatedAccess) {
         this.tokenIssuer = tokenIssuer;
         this.responses = responses;
         this.directory = directory;
         this.config = config;
         this.store = store;
+        this.delegatedAccess = delegatedAccess;
     }
 
     @Override
@@ -61,9 +63,18 @@ public class PasswordGrant implements GrantHandler {
         }
         String userOid = user == null ? TokenIssuer.deterministicGuid(username) : user.id();
         String principalName = user == null ? username : user.userPrincipalName();
-        String audience = request.v2() ? request.appId() : Scopes.firstScope(request.scope(), request.baseUrl());
         String scp = Scopes.normalize(request.scope());
-        String accessScp = Scopes.delegatedScopes(request.scope());
+        String audience;
+        String accessScp;
+        if (request.v2()) {
+            DelegatedAccess.Claims claims = delegatedAccess.resolve(request.directoryTenantId(), request.scope(),
+                    request.appId());
+            audience = claims.audience();
+            accessScp = claims.scp();
+        } else {
+            audience = Scopes.firstScope(request.scope(), request.baseUrl());
+            accessScp = Scopes.delegatedScopes(request.scope());
+        }
         if (v1ForResource(request)) {
             scp = Scopes.USER_IMPERSONATION;
             accessScp = Scopes.USER_IMPERSONATION;

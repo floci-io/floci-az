@@ -33,15 +33,18 @@ public class AuthorizationCodeGrant implements GrantHandler {
     private final DirectoryReader directory;
     private final EntraResponses responses;
     private final ClientAuthenticator authenticator;
+    private final DelegatedAccess delegatedAccess;
 
     @Inject
     public AuthorizationCodeGrant(TokenIssuer tokenIssuer, EntraStore store, DirectoryReader directory,
-                                  EntraResponses responses, ClientAuthenticator authenticator) {
+                                  EntraResponses responses, ClientAuthenticator authenticator,
+                                  DelegatedAccess delegatedAccess) {
         this.tokenIssuer = tokenIssuer;
         this.store = store;
         this.directory = directory;
         this.responses = responses;
         this.authenticator = authenticator;
+        this.delegatedAccess = delegatedAccess;
     }
 
     @Override
@@ -152,14 +155,15 @@ public class AuthorizationCodeGrant implements GrantHandler {
      * returned an opaque access token there with no {@code resource} or {@code scope}, so the emulator's token is for
      * the client and the response leaves both out. A v2 redemption keeps the client id audience.
      */
-    private static AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
+    private AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
         String resource = tokenResource(authCode, request);
         if (resource != null) {
             return resourceGrant(resource, request);
         }
         if (request.v2()) {
-            return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()),
-                    Scopes.normalize(authCode.scope()), null);
+            DelegatedAccess.Claims claims = delegatedAccess.resolve(request.directoryTenantId(), authCode.scope(),
+                    request.appId());
+            return new AccessGrant(claims.audience(), claims.scp(), Scopes.normalize(authCode.scope()), null);
         }
         String scopedResource = Scopes.v1Resource(authCode.scope(), !authCode.v1Authorize());
         if (scopedResource == null) {
