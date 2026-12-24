@@ -68,6 +68,8 @@ import java.util.stream.Stream;
  *   GET    subscriptions/{sub}[/resourceGroups/{rg}]/providers/Microsoft.Compute/diskEncryptionSets (list, {@link VmDiskEncryptionSets})
  *   PUT    .../diskEncryptionSets/{set}        create/update; also GET, PATCH, DELETE
  *   GET    .../diskEncryptionSets/{set}/associatedResources                                      (the disks that name it)
+ *   GET    subscriptions/{sub}[/resourceGroups/{rg}]/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines (list, {@link VmSqlVirtualMachines})
+ *   PUT    .../sqlVirtualMachines/{vm}         create/update; also GET, PATCH, DELETE
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/operations/{opId}   (LRO status; &amp;monitor=true for the Location form)
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/skus                                  (Resource SKUs: always empty)
  * </pre>
@@ -100,6 +102,9 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     /** The disk encryption sets collection, or one set: its name, then whether it is its associatedResources. */
     private static final Pattern DISK_ENCRYPTION_SETS = Pattern.compile(
             "(?i:diskEncryptionSets)(?:/([^/?]+)(/(?i:associatedResources))?)?/?(?:[?].*)?");
+    /** The SQL virtual machines collection, or one: its name when there is one. */
+    private static final Pattern SQL_VIRTUAL_MACHINES = Pattern.compile(
+            "(?i:sqlVirtualMachines)(?:/([^/?]+))?/?(?:[?].*)?");
     private static final String ATTACH = "Attach";
     /**
      * The subscription's Resource SKUs ({@code ResourceSkus_List}). Azure's list is thousands of entries that differ by
@@ -112,6 +117,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     private final VmExtensions extensions;
     private final VmDisks disks;
     private final VmDiskEncryptionSets encryptionSets;
+    private final VmSqlVirtualMachines sqlVms;
 
     private final EmulatorConfig config;
     private final VmContainerManager containerManager;
@@ -140,7 +146,8 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
                      StorageFactory storageFactory,
                      CloudDefaults defaults,
                      VmDisks disks,
-                     VmDiskEncryptionSets encryptionSets) {
+                     VmDiskEncryptionSets encryptionSets,
+                     VmSqlVirtualMachines sqlVms) {
         this.defaults = defaults;
         this.config = config;
         this.containerManager = containerManager;
@@ -149,6 +156,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         this.extensions = new VmExtensions(storageFactory);
         this.disks = disks;
         this.encryptionSets = encryptionSets;
+        this.sqlVms = sqlVms;
     }
 
     @PostConstruct
@@ -205,6 +213,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     public ServiceRoutes routes() {
         return ServiceRoutes.builder()
                 .provider("Microsoft.Compute")
+                .provider(VmSqlVirtualMachines.NAMESPACE)
                 .build();
     }
 
@@ -212,6 +221,9 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
     public Response handle(AzureRequest req) {
         String fullPath = req.resourcePath();
         String method = req.method().toUpperCase();
+        if (ArmPaths.containsIgnoreCase(fullPath, "/providers/" + VmSqlVirtualMachines.NAMESPACE + "/")) {
+            return handleSqlVirtualMachines(req, fullPath, method);
+        }
         String tail = extractComputePath(fullPath);
 
         LOG.debugf("VmHandler: %s %s (tail=%s)", method, fullPath, tail);
@@ -298,6 +310,21 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         }
 
         return armNotFound("Unsupported Microsoft.Compute path: " + tail);
+    }
+
+    private Response handleSqlVirtualMachines(AzureRequest req, String fullPath, String method) {
+        String tail = ArmPaths.afterProvider(fullPath, VmSqlVirtualMachines.NAMESPACE, fullPath);
+        Matcher sqlVm = SQL_VIRTUAL_MACHINES.matcher(tail);
+        ArmScope scope = new ArmScope(extractSubscriptionId(fullPath),
+                ArmPaths.containsIgnoreCase(fullPath, "/resourceGroups/") ? extractResourceGroup(fullPath) : null);
+        if (!sqlVm.matches() || scope.resourceGroup() == null && sqlVm.group(1) != null) {
+            return armNotFound("Unsupported " + VmSqlVirtualMachines.NAMESPACE + " path: " + tail);
+        }
+        return sqlVms.handle(req, method, scope, sqlVm.group(1), (id, action) -> {
+            synchronized (lockFor(id)) {
+                return action.apply(getVm(id));
+            }
+        });
     }
 
     // ── CRUD ───────────────────────────────────────────────────────────────────
@@ -585,6 +612,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
             }
             store.delete(id);
             extensions.deleteAll(id);
+            sqlVms.deleteOf(id);
             operations.settle(id, VmOperations.Status.FAILED, vmGoneMessage(id));
         }
         // Delete synchronously with 204 No Content. The azurerm provider's virtualmachines
@@ -1057,6 +1085,7 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         extensions.clear();
         disks.clear();
         encryptionSets.clear();
+        sqlVms.clear();
         operations.clear();
     }
 

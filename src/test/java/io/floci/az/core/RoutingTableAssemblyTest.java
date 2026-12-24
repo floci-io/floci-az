@@ -109,6 +109,7 @@ class RoutingTableAssemblyTest {
         Map.entry("/providers/Microsoft.ContainerRegistry/", "acr"),
         Map.entry("/providers/Microsoft.ContainerInstance/", "aci"),
         Map.entry("/providers/Microsoft.Sql/", "sql"),
+        Map.entry("/providers/Microsoft.SqlVirtualMachine/", "vm"),
         Map.entry("/providers/Microsoft.DBforPostgreSQL/", "postgres"),
         Map.entry("/providers/Microsoft.DBforMySQL/", "mysql"),
         Map.entry("/providers/Microsoft.DBforMariaDB/", "mariadb"),

@@ -52,10 +52,12 @@ class VmPollingUrlsTest {
         when(factory.<StoredObject>create("vm-extensions")).thenReturn(new InMemoryStorage<String, StoredObject>());
         when(factory.<StoredObject>create("vm-disks")).thenReturn(new InMemoryStorage<String, StoredObject>());
         when(factory.<StoredObject>create("vm-disk-encryption-sets")).thenReturn(new InMemoryStorage<String, StoredObject>());
+        when(factory.<StoredObject>create("vm-sql-virtual-machines")).thenReturn(new InMemoryStorage<String, StoredObject>());
         VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class),
             mock(AzureDirectory.class));
         handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
-                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets);
+                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets,
+                new VmSqlVirtualMachines(config, factory, mock(AzureDirectory.class)));
     }
 
     @AfterEach

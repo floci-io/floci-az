@@ -4483,6 +4483,23 @@
       ]
     },
     {
+      "namespace": "Microsoft.SqlVirtualMachine",
+      "resourceTypes": [
+        {
+          "resourceType": "sqlVirtualMachineGroups",
+          "apiVersions": ["2023-10-01", "2023-01-01-preview", "2022-08-01-preview", "2022-07-01-preview", "2022-02-01", "2022-02-01-preview", "2021-11-01-preview", "2017-03-01-preview"]
+        },
+        {
+          "resourceType": "sqlVirtualMachineGroups/availabilityGroupListeners",
+          "apiVersions": ["2023-10-01", "2023-01-01-preview", "2022-08-01-preview", "2022-07-01-preview", "2022-02-01", "2022-02-01-preview", "2021-11-01-preview", "2017-03-01-preview"]
+        },
+        {
+          "resourceType": "sqlVirtualMachines",
+          "apiVersions": ["2023-10-01", "2023-01-01-preview", "2022-08-01-preview", "2022-07-01-preview", "2022-02-01", "2022-02-01-preview", "2021-11-01-preview", "2017-03-01-preview"]
+        }
+      ]
+    },
+    {
       "namespace": "Microsoft.Storage",
       "resourceTypes": [
         {

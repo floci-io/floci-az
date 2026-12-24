@@ -410,7 +410,7 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
             return linkedIdType(VmDisks.TYPE + "/write", disk.id(), "properties.encryption." + SET_ID, sent.get(SET_ID));
         }
         return ArmResourceId.parse(setId).filter(parsed -> parsed.subscriptionId() != null)
-            .map(parsed -> linkedSubscriptionRefused(TYPE + "/read", disk, parsed)).orElse(null);
+            .map(parsed -> linkedSubscriptionRefused(directory, TYPE + "/read", disk, parsed)).orElse(null);
     }
 
     /** The id of the set a stored disk names, when it names one. */
@@ -422,7 +422,7 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
     }
 
     /** Whether two locations are the same region, as Azure compares them: without case or spaces. */
-    private static boolean sameLocation(String one, String other) {
+    static boolean sameLocation(String one, String other) {
         return other != null && one.replace(" ", "").equalsIgnoreCase(other.replace(" ", ""));
     }
 
@@ -652,19 +652,21 @@ public class VmDiskEncryptionSets implements StoreIndexSource {
             return linkedIdType(TYPE + "/write", id.id(), "properties.activeKey.sourceVault.id", vault.get("id"));
         }
         return ArmResourceId.parse(vaultId).filter(parsed -> parsed.subscriptionId() != null)
-            .map(parsed -> linkedSubscriptionRefused("Microsoft.KeyVault/vaults/deploy/action", id, parsed))
+            .map(parsed -> linkedSubscriptionRefused(directory, "Microsoft.KeyVault/vaults/deploy/action", id,
+                parsed))
             .orElse(null);
     }
 
     /** ARM's 400 for a linked resource id sent as something other than a string. */
-    private static Response linkedIdType(String action, String scope, String path, Object value) {
+    static Response linkedIdType(String action, String scope, String path, Object value) {
         return ArmErrors.error(400, "LinkedAuthorizationFailed", "The client has permission to perform action '"
             + action + "' on scope '" + scope + "'; however, the linked  property '" + path + "' has values which are "
             + "of invalid types '" + jsonType(value) + "'. The values can only be of type 'String' or Null.");
     }
 
     /** ARM's 403 for a linked resource in a subscription other than the request's that it cannot find, or null. */
-    private Response linkedSubscriptionRefused(String action, ArmResourceId scope, ArmResourceId linked) {
+    static Response linkedSubscriptionRefused(AzureDirectory directory, String action, ArmResourceId scope,
+                                              ArmResourceId linked) {
         if (linked.subscriptionId().equalsIgnoreCase(scope.subscriptionId())
                 || directory.subscription(linked.subscriptionId()).isPresent()) {
             return null;

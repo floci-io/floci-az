@@ -347,6 +347,24 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: SQL virtual machine registered on its VM, its settings answered when expanded and its login never" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/floci-sqlvm?api-version=2023-10-01&%24expand=*"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.SqlVirtualMachine/sqlVirtualMachines"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.sqlImageSku')" "Developer"
+    assert_equal "$(echo "$output" | jq -r '.properties.sqlServerLicenseType')" "PAYG"
+    assert_equal "$(echo "$output" | jq -r '.properties.serverConfigurationsManagementSettings.sqlInstanceSettings.maxDop')" "2"
+    assert_equal "$(echo "$output" | jq -r '.properties.serverConfigurationsManagementSettings.sqlConnectivityUpdateSettings | has("sqlAuthUpdatePassword")')" "false"
+}
+
+@test "OpenTofu: a plan after apply leaves the SQL virtual machine unchanged" {
+    cd "$TF_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_mssql_virtual_machine.sqlvm
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: redis cache created with Succeeded state" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Cache/redis/${REDIS_NAME}"
     assert_success

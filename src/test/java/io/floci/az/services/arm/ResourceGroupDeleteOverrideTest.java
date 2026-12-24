@@ -139,6 +139,25 @@ class ResourceGroupDeleteOverrideTest {
         given().when().get(disk + diskApi).then().statusCode(404);
     }
 
+    @Test
+    void theCascadeDeletesASqlVirtualMachineAndItsVm() {
+        String vm = group("rg-sqlvm") + "/providers/Microsoft.Compute/virtualMachines/sql1";
+        String sqlVm = group("rg-sqlvm") + "/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/sql1";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-sqlvm") + API).then().statusCode(201);
+        json("{\"location\":\"eastus\",\"properties\":{}}").when().put(vm + "?api-version=2024-03-01")
+            .then().statusCode(201);
+        json("{\"location\":\"eastus\",\"properties\":{\"virtualMachineResourceId\":\"" + vm + "\","
+                + "\"sqlServerLicenseType\":\"PAYG\"}}").when().put(sqlVm + "?api-version=2023-10-01")
+            .then().statusCode(201);
+        given().when().get(group("rg-sqlvm") + "/resources" + API)
+            .then().statusCode(200).body("value.id", hasItems(vm, sqlVm));
+
+        given().when().delete(group("rg-sqlvm") + API).then().statusCode(202);
+
+        given().when().get(vm + "?api-version=2024-03-01").then().statusCode(404);
+        given().when().get(sqlVm + "?api-version=2023-10-01").then().statusCode(404);
+    }
+
     /**
      * A set a disk names refuses its delete until the disk is gone, so the cascade comes back to it after the disk and
      * deletes both, whichever it reached first.
