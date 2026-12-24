@@ -501,6 +501,21 @@ class ServiceBusArmServiceTest {
     }
 
     @Test
+    void aNameLongerThanAzureAllowsIsRefused() {
+        createNamespace("sbns-names");
+        String subscriptions = ns("sbns-names") + "/topics/events/subscriptions";
+        put(ns("sbns-names") + "/queues/" + "q".repeat(261), "{\"properties\": {}}").then().statusCode(400)
+                .body("error.message", equalTo("The name is 261 characters long; the limit is 260"));
+        put(ns("sbns-names") + "/topics/" + "t".repeat(261), "{\"properties\": {}}").then().statusCode(400);
+        put(ns("sbns-names") + "/topics/events", "{\"properties\": {}}").then().statusCode(200);
+        put(subscriptions + "/" + "s".repeat(51), "{\"properties\": {}}").then().statusCode(400);
+        put(subscriptions + "/audit", "{\"properties\": {}}").then().statusCode(200);
+        put(subscriptions + "/audit/rules/" + "r".repeat(51), "{\"properties\": {}}").then().statusCode(400)
+                .body("error.code", equalTo("BadRequest"))
+                .body("error.message", equalTo("The name is 51 characters long; the limit is 50"));
+    }
+
+    @Test
     void deletingATopicRemovesItsSubscriptionsAndRules() {
         createNamespace("sbns-dt");
         put(ns("sbns-dt") + "/topics/events", "{\"properties\": {}}").then().statusCode(200);

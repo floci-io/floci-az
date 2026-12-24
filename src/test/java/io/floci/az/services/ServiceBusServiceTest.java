@@ -364,6 +364,27 @@ public class ServiceBusServiceTest {
     }
 
     @Test
+    void rejectsNamesLongerThanAzureAllows() {
+        String topicBody = entry("<TopicDescription xmlns=\"" + SB_NS + "\"/>");
+        String subscriptions = BASE + "/name-length-topic/subscriptions/";
+
+        given().when().put(BASE + "/" + "q".repeat(260)).then().statusCode(201);
+        given().when().put(BASE + "/" + "q".repeat(261)).then().statusCode(400)
+                .body(containsString("the limit is 260"));
+        given().when().get(BASE + "/" + "q".repeat(261)).then().statusCode(404);
+
+        given().body(topicBody).when().put(BASE + "/" + "t".repeat(260)).then().statusCode(201);
+        given().body(topicBody).when().put(BASE + "/" + "t".repeat(261)).then().statusCode(400)
+                .body(containsString("the limit is 260"));
+
+        given().body(topicBody).when().put(BASE + "/name-length-topic").then().statusCode(201);
+        given().when().put(subscriptions + "s".repeat(50)).then().statusCode(201);
+        given().when().put(subscriptions + "s".repeat(51)).then().statusCode(400)
+                .body(containsString("the limit is 50"));
+        given().when().get(subscriptions + "s".repeat(51)).then().statusCode(404);
+    }
+
+    @Test
     void queuePersistsDescriptiveSettings() {
         String body = entry("<QueueDescription xmlns=\"" + SB_NS + "\">"
                 + "<MaxSizeInMegabytes>2048</MaxSizeInMegabytes>"

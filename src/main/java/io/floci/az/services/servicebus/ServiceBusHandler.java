@@ -571,6 +571,11 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
                     fromBytes(store.get(key).get().data(), ServiceBusModels.QueueEntity.class);
             return atomEntry(200, queueEntryXml(namespace, existing));
         }
+        try {
+            ServiceBusEntityXml.checkEntityName(queueName);
+        } catch (IllegalArgumentException e) {
+            return badRequestAtom(e.getMessage());
+        }
 
         if (namespaceManager.getNamespace(namespace).isEmpty()) {
             lazyStartNamespace(namespace);
@@ -726,6 +731,11 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
             ServiceBusModels.TopicEntity existing =
                     fromBytes(store.get(key).get().data(), ServiceBusModels.TopicEntity.class);
             return atomEntry(200, topicEntryXml(namespace, existing));
+        }
+        try {
+            ServiceBusEntityXml.checkEntityName(topicName);
+        } catch (IllegalArgumentException e) {
+            return badRequestAtom(e.getMessage());
         }
 
         if (namespaceManager.getNamespace(namespace).isEmpty()) {
@@ -921,6 +931,8 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         ServiceBusModels.RuleEntity initialRule = initialRuleSupplier.get();
         String selector;
         try {
+            ServiceBusEntityXml.checkSubscriptionOrRuleName(subName);
+            ServiceBusEntityXml.checkSubscriptionOrRuleName(initialRule.name());
             selector = ServiceBusRuleSelector.forRule(initialRule);
         } catch (IllegalArgumentException e) {
             return badRequestAtom(e.getMessage());
@@ -1184,17 +1196,20 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
                 ServiceBusRuleXml.parseRule(topicName, subName, storedRuleName, readBody(req)));
     }
 
-    /** Stores a parsed rule and re-applies the compiled selector; 400 when it cannot compile. */
+    /** Stores a parsed rule and re-applies the compiled selector; 400 when it cannot compile or its name is too long. */
     synchronized Response putRule(
             String account, String namespace, ServiceBusModels.RuleEntity rule) {
+        String key = ruleKey(account, namespace, rule.topicName(), rule.subscriptionName(), rule.name());
+        Optional<StoredObject> previous = store.get(key);
         try {
+            if (previous.isEmpty()) {
+                ServiceBusEntityXml.checkSubscriptionOrRuleName(rule.name());
+            }
             ServiceBusRuleSelector.forRule(rule);
         } catch (IllegalArgumentException e) {
             return badRequestAtom(e.getMessage());
         }
 
-        String key = ruleKey(account, namespace, rule.topicName(), rule.subscriptionName(), rule.name());
-        Optional<StoredObject> previous = store.get(key);
         List<ServiceBusModels.RuleEntity> desiredRules = new ArrayList<>(
                 loadRules(account, namespace, rule.topicName(), rule.subscriptionName()));
         desiredRules.removeIf(existing -> existing.name().equals(rule.name()));
