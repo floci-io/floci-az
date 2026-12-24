@@ -96,6 +96,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 - **User delegation SAS enforcement**: validates SDK-generated user delegation SAS signatures,
   expiry, signed key validity, permissions, and container/blob/directory resource scope for Blob
   and ADLS path operations
+- **SAS times**: start and expiry times (`st`, `se`, `skt`, `ske`) take an ISO 8601 time with its offset
+  (`2026-12-31T08:00:00Z`) or a date alone (`2026-12-31`), which is read as midnight UTC
 - **ADLS Gen2 / Hadoop ABFS 3.3.4 path operations** - supports the DFS wire shapes used by
   `org.apache.hadoop:hadoop-azure:3.3.4`: conditional file/directory create, path status and
   properties, append/flush, recursive delete, file/directory rename, POSIX owner/group/permission/ACL
