@@ -73,8 +73,9 @@ SUITE_ENV_PYTHON = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_NAMESPACE=default \
 	-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true \
 	-e IOTHUB_MQTT_HOST=floci-az
-# The strict-storage-access tests only (pytest reads PYTEST_ADDOPTS on top of the image's entrypoint).
-SUITE_ENV_PYTHON_STRICT = -e PYTEST_ADDOPTS=-mstrict_storage_access
+# The strict storage and Key Vault access tests only (pytest reads PYTEST_ADDOPTS on top of the image's
+# entrypoint and splits it like a shell, so the -m expression keeps its inner double quotes).
+SUITE_ENV_PYTHON_STRICT = -e 'PYTEST_ADDOPTS=-m "strict_storage_access or strict_keyvault_access"'
 SUITE_ENV_JAVA   = $(POD_IDENTITY_ENV) \
 	--add-host devstoreaccount1.dfs.core.windows.net:127.0.0.1 \
 	-e FLOCI_AZ_ABFS_LOOPBACK=true \
@@ -111,9 +112,11 @@ REDIS_TLS_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true
 # test_iothub_mqtt.py connects a device with azure-iot-device, which needs the MQTT front door and a broker per hub.
 IOTHUB_MQTT_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true
 PYTHON_EMULATOR_ENV = $(SERVICEBUS_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV) $(IOTHUB_MQTT_EMULATOR_ENV)
-# The tests marked strict_storage_access read refusals that only strict storage access produces. They get an
-# emulator of their own: strict on the shared python emulator would refuse the anonymous requests other tests make.
-PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true
+# The tests marked strict_storage_access and strict_keyvault_access read refusals that only strict access produces.
+# They get an emulator of their own: strict on the shared python emulator would refuse the anonymous requests and
+# fake tokens other tests send.
+PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true \
+	-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS=true
 # azurerm4-servicebus.bats calls the container web app on its hostname, so the terraform emulator runs App Service sites.
 APP_SERVICE_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED=false
 
@@ -315,7 +318,7 @@ test-python-compat:
 	$(call COMPAT_SESSION,python,python,$(SUITE_ENV_PYTHON),,,$(PYTHON_EMULATOR_ENV))
 
 test-python-strict-compat:
-	@echo "==> Python SDK strict storage access tests (Docker)"
+	@echo "==> Python SDK strict storage and Key Vault access tests (Docker)"
 	$(call COMPAT_SESSION,python,python-strict,$(SUITE_ENV_PYTHON_STRICT),,,$(PYTHON_STRICT_EMULATOR_ENV))
 
 test-java-compat:
