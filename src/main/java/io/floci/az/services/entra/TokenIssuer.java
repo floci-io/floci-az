@@ -11,6 +11,7 @@ import java.security.Signature;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -82,6 +83,14 @@ public class TokenIssuer {
         } else {
             claims.put("upn", userPrincipalName);
             claims.put("unique_name", userPrincipalName);
+        }
+        return claims;
+    }
+
+    /** Adds a {@code roles} claim to {@code claims} when any role was assigned; Entra omits it otherwise. */
+    static Map<String, Object> withRoles(Map<String, Object> claims, List<String> roles) {
+        if (!roles.isEmpty()) {
+            claims.put("roles", List.copyOf(roles));
         }
         return claims;
     }

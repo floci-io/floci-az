@@ -23,11 +23,12 @@ public class RefreshTokenGrant implements GrantHandler {
     private final ClientAuthenticator authenticator;
     private final EmulatorConfig config;
     private final DelegatedAccess delegatedAccess;
+    private final AppRoleAssignments appRoles;
 
     @Inject
     public RefreshTokenGrant(EntraStore store, DirectoryReader directory, TokenIssuer issuer,
                              EntraResponses responses, ClientAuthenticator authenticator, EmulatorConfig config,
-                             DelegatedAccess delegatedAccess) {
+                             DelegatedAccess delegatedAccess, AppRoleAssignments appRoles) {
         this.store = store;
         this.directory = directory;
         this.issuer = issuer;
@@ -35,6 +36,7 @@ public class RefreshTokenGrant implements GrantHandler {
         this.authenticator = authenticator;
         this.config = config;
         this.delegatedAccess = delegatedAccess;
+        this.appRoles = appRoles;
     }
 
     static Instant expiry(boolean spa) {
@@ -227,7 +229,9 @@ public class RefreshTokenGrant implements GrantHandler {
         Access access = access(grant, request);
         String accessToken = issuer.issue(new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(),
                 access.audience(), user.id(), user.id(), request.appId(), access.scp(), request.tokenVersion(), null,
-                request.lifetimeSeconds()), TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
+                request.lifetimeSeconds()), TokenIssuer.withRoles(
+                        TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()),
+                        appRoles.userRoles(grant.directoryTenantId(), access.audience(), user.id())));
         // Live Entra's v1 refreshes carried no id_token, even for a grant that consented to openid.
         String idToken = request.v2() && Scopes.values(access.consent()).contains("openid") ? issuer.issueIdToken(
                 new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(), request.appId(), user.id(), user.id(),

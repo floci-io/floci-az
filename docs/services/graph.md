@@ -32,6 +32,9 @@ group) is available here too.
 | `GET /v1.0/applications/{id}/owners` | The registration's owners, typed `#microsoft.graph.user` or `#microsoft.graph.servicePrincipal` |
 | `POST /v1.0/applications/{id}/owners/$ref` | Add an owner from `{"@odata.id": ".../directoryObjects/{id}"}`; a user or service principal of the tenant |
 | `DELETE /v1.0/applications/{id}/owners/{id}/$ref` | Remove an owner |
+| `GET /v1.0/servicePrincipals/{id}/appRoleAssignedTo` | App role assignments granted on the resource service principal `{id}` |
+| `POST /v1.0/servicePrincipals/{id}/appRoleAssignedTo` | Grant one of the resource application's `appRoles` to a user, group or service principal: `{"principalId", "resourceId", "appRoleId"}`. `resourceId` must be `{id}` and `appRoleId` a role the application defines (or the all-zero default-access id) |
+| `DELETE /v1.0/servicePrincipals/{id}/appRoleAssignedTo/{assignmentId}` | Revoke an assignment |
 
 `{id}` in `users/{id}` accepts either the user's object id or its userPrincipalName, as real Graph
 does. Only **direct** membership is modeled: there is no nested-group transitivity.
@@ -218,7 +221,7 @@ removes it the same way.
 
 ## Out of scope
 
-Full Graph CRUD beyond the slice above (service principals beyond discovery, creating and updating
+Full Graph CRUD beyond the slice above (service principals beyond discovery and app role assignments, creating and updating
 users, reading and updating one group and listing its owners, `deletedItems`, the `beta` endpoint
 the azuread Terraform provider uses, directory roles, conditional access, application `keyCredentials`, API permissions and
 `requiredResourceAccess`, federated identity credentials) remains open

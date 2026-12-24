@@ -63,7 +63,7 @@ class DiscoveryGoldenTest {
         doc.put("cloud_instance_name", "microsoftonline.com");
         doc.put("claims_supported", List.of(
                 "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver",
-                "appid", "azp", "scp", "idtyp", "uti"));
+                "appid", "azp", "scp", "roles", "idtyp", "uti"));
         return doc;
     }
 

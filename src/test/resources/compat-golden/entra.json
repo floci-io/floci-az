@@ -2,7 +2,7 @@
   "discovery, tenant v2.0" : {
     "body" : {
       "authorization_endpoint" : "http://localhost:<port>/00000000-0000-0000-0000-000000000002/oauth2/v2.0/authorize",
-      "claims_supported" : [ "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver", "appid", "azp", "scp", "idtyp", "uti" ],
+      "claims_supported" : [ "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver", "appid", "azp", "scp", "roles", "idtyp", "uti" ],
       "cloud_instance_name" : "microsoftonline.com",
       "end_session_endpoint" : "http://localhost:<port>/00000000-0000-0000-0000-000000000002/oauth2/v2.0/logout",
       "frontchannel_logout_supported" : true,
@@ -30,7 +30,7 @@
   "discovery, common v2.0" : {
     "body" : {
       "authorization_endpoint" : "http://localhost:<port>/common/oauth2/v2.0/authorize",
-      "claims_supported" : [ "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver", "appid", "azp", "scp", "idtyp", "uti" ],
+      "claims_supported" : [ "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver", "appid", "azp", "scp", "roles", "idtyp", "uti" ],
       "cloud_instance_name" : "microsoftonline.com",
       "end_session_endpoint" : "http://localhost:<port>/common/oauth2/v2.0/logout",
       "frontchannel_logout_supported" : true,

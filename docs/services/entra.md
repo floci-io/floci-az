@@ -223,6 +223,23 @@ id.
 A v2.0 client credentials token for `{App ID URI}/.default` of a registered application also carries the
 application id as `aud`. The v1.0 endpoint is unaffected.
 
+## App roles
+
+Define `appRoles` on an API's application (Graph `POST` or `PATCH /v1.0/applications`, each role with an `id`,
+a `value` and `isEnabled`), and assign them on the API's service principal with Graph
+`POST /v1.0/servicePrincipals/{id}/appRoleAssignedTo` (see [`services/graph.md`](graph.md)). Access tokens
+issued for that API then carry a `roles` claim with the assigned roles' values:
+
+| Token | `roles` |
+|---|---|
+| Client credentials | the roles assigned to the calling app's service principal |
+| Authorization code, refresh token and password grants | the roles assigned to the user, or to a group the user directly belongs to |
+
+A token with no assigned role has no `roles` claim. Disabled roles are left out, and the default-access
+assignment (`appRoleId` all zeros) adds nothing. Not modelled: `allowedMemberTypes` is stored but not checked,
+nested group membership, `roles` in ID tokens, and `appRoleAssignmentRequired`, so an unassigned caller still
+gets a token.
+
 ## Refreshing a session
 
 Include `offline_access` in the original authorization request or directory-backed password
