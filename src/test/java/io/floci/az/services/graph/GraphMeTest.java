@@ -1,6 +1,8 @@
 package io.floci.az.services.graph;
 
+import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.EntraStore;
+import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TokenIssuer;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -22,6 +24,9 @@ class GraphMeTest {
     @Inject
     TokenIssuer tokens;
 
+    @Inject
+    GraphDirectoryStore store;
+
     @ParameterizedTest
     @ValueSource(strings = {GRAPH, GRAPH + "/", "00000003-0000-0000-c000-000000000000", EntraStore.DEV_CLIENT_ID})
     void meAnswersTheSignedInUserForEveryGraphAudience(String audience) {
@@ -33,6 +38,16 @@ class GraphMeTest {
                 .body("businessPhones", empty())
                 .body("$", hasKey("officeLocation"))
                 .body("$", not(hasKey("passwordProfile")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://graph.microsoft.us", "https://microsoftgraph.chinacloudapi.cn"})
+    void aTokenForAnotherCloudsGraphIsAnsweredInThatCloud(String graph) {
+        String token = userToken(graph);
+        given().auth().oauth2(token).get("/v1.0/me").then().statusCode(200)
+                .body("'@odata.context'", is(graph + "/v1.0/$metadata#users/$entity"));
+        given().auth().oauth2(token).get("/v1.0/me/memberOf").then().statusCode(200)
+                .body("'@odata.context'", is(graph + "/v1.0/$metadata#directoryObjects"));
     }
 
     @Test
@@ -75,6 +90,20 @@ class GraphMeTest {
             given().auth().oauth2(token).get("/v1.0/me/memberOf").then().body("value.id", hasItem(group));
         } finally {
             given().delete("/v1.0/groups/{id}", group).then().statusCode(204);
+        }
+    }
+
+    @Test
+    void memberOfAnswersASeededGroupWhoseIdIsNotAGuid() {
+        String group = "graph-me-team";
+        store.put(GraphDirectoryStore.group(TENANT, group, "GraphMe team", true));
+        try {
+            store.addLink(TENANT, group, GraphDirectoryStore.MEMBERS, EntraStore.DEV_USER_OBJECT_ID);
+            given().auth().oauth2(userToken(GRAPH)).get("/v1.0/me/memberOf").then().statusCode(200)
+                    .body("value.find { it.id == '" + group + "' }.displayName", is("GraphMe team"))
+                    .body("value.find { it.id == '" + group + "' }.securityIdentifier", nullValue());
+        } finally {
+            store.delete(TENANT, DirectoryEntitySet.GROUPS, group);
         }
     }
 

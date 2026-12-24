@@ -2,6 +2,7 @@ package io.floci.az.services.graph;
 
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.auth.BearerClaims;
+import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.DirectoryObject;
 import io.floci.az.services.entra.GraphDirectoryStore;
@@ -35,17 +36,18 @@ final class GraphMe {
     private final TenantResolver tenants;
     private final GraphUsers users;
     private final GraphGroups groups;
-    private final String graphEndpoint;
+    /** The Graph endpoint of the request's cloud, for tokens whose audience names no cloud. */
+    private final String requestGraphEndpoint;
 
     GraphMe(GraphDirectoryStore store, GraphResponses responses, TokenValidator tokens, TenantResolver tenants,
-            GraphUsers users, GraphGroups groups, String graphEndpoint) {
+            GraphUsers users, GraphGroups groups, String requestGraphEndpoint) {
         this.store = store;
         this.responses = responses;
         this.tokens = tokens;
         this.tenants = tenants;
         this.users = users;
         this.groups = groups;
-        this.graphEndpoint = graphEndpoint;
+        this.requestGraphEndpoint = requestGraphEndpoint;
     }
 
     /** Answers {@code me} and {@code me/memberOf}; null for any other path. */
@@ -76,11 +78,12 @@ final class GraphMe {
         if (user.isEmpty()) {
             return responses.notFound(String.valueOf(caller.oid()));
         }
-        return me ? profile(user.get(), request.queryParams().get("$select"))
-                : memberOf(tenantId, user.get(), request);
+        String graphEndpoint = graphEndpoint(caller.claims().get("aud")).orElse(requestGraphEndpoint);
+        return me ? profile(user.get(), request.queryParams().get("$select"), graphEndpoint)
+                : memberOf(tenantId, user.get(), request, graphEndpoint);
     }
 
-    private Response profile(DirectoryObject user, String select) {
+    private Response profile(DirectoryObject user, String select, String graphEndpoint) {
         Map<String, Object> properties = users.user(user);
         Map<String, Object> body = new LinkedHashMap<>();
         if (select == null || select.isBlank()) {
@@ -101,7 +104,7 @@ final class GraphMe {
         return responses.json(200, body);
     }
 
-    private Response memberOf(String tenantId, DirectoryObject user, AzureRequest request) {
+    private Response memberOf(String tenantId, DirectoryObject user, AzureRequest request, String graphEndpoint) {
         for (String option : List.of("$filter", "$expand", "$search")) {
             if (request.queryParams().containsKey(option)) {
                 return responses.badRequest(option + " is not supported for memberOf.");
@@ -128,12 +131,21 @@ final class GraphMe {
     }
 
     /**
-     * Graph's own audiences, or the caller's client id: a local v2 token for bare scopes such as {@code User.Read}
-     * names its client as audience, as {@code oidc/userinfo} accepts too.
+     * Graph's own audiences in any cloud, since the token says which cloud it was issued in, or the caller's client id:
+     * a local v2 token for bare scopes such as {@code User.Read} names its client as audience, as
+     * {@code oidc/userinfo} accepts too.
      */
     private boolean acceptsAudience(String audience, BearerClaims caller) {
-        return GRAPH_APP_ID.equals(audience) || graphEndpoint.equals(stripTrailingSlash(audience))
+        return GRAPH_APP_ID.equals(audience) || graphEndpoint(audience).isPresent()
                 || (!audience.isBlank() && audience.equals(caller.appId()));
+    }
+
+    /** The Graph endpoint {@code audience} names, give or take a trailing slash; empty when it names none. */
+    private static Optional<String> graphEndpoint(String audience) {
+        return audience == null ? Optional.empty() : CloudCatalog.all().stream()
+                .map(cloud -> cloud.endpoints().microsoftGraph())
+                .filter(stripTrailingSlash(audience)::equals)
+                .findFirst();
     }
 
     private static String stripTrailingSlash(String url) {

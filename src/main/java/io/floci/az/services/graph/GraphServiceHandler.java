@@ -106,7 +106,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
         }
 
         Response me = new GraphMe(store, new GraphResponses(mapper), tokens, tenants, users(), groups(),
-                azureDirectory.cloudOfTenant(tenantId()).endpoints().microsoftGraph()).handle(request, segments);
+                graphEndpoint(request)).handle(request, segments);
         if (me != null) {
             return me;
         }
@@ -339,9 +339,14 @@ public class GraphServiceHandler implements AzureServiceHandler {
 
     /** The {@code v1.0} base of the Graph endpoint of the request's cloud, for {@code @odata.context} values. */
     private static String graphBase(AzureRequest request) {
+        return graphEndpoint(request) + "/v1.0/";
+    }
+
+    /** The Graph endpoint of the request's cloud, the one a token issued in that cloud names as audience. */
+    private static String graphEndpoint(AzureRequest request) {
         CloudProfile cloud = request.scope() == null
             ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD) : request.scope().cloud();
-        return cloud.endpoints().microsoftGraph() + "/v1.0/";
+        return cloud.endpoints().microsoftGraph();
     }
 
     private static String stripSlashes(String path) {
