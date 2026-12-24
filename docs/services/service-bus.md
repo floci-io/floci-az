@@ -366,14 +366,16 @@ The Artemis sidecar includes the `MSSBCBS` anonymous SASL mechanism expected by
 
 ### Docker Compose
 
+Publish only the management port on `floci-az`. The Artemis container publishes host ports
+`5673` (AMQP) and `5674` (AMQPS). If you also publish them on `floci-az`, Docker cannot start
+the broker because the ports are already allocated.
+
 ```yaml
 services:
   floci-az:
     image: floci/floci-az:latest
     ports:
       - "4577:4577"   # floci-az HTTP (management plane)
-      - "5673:5673"   # Service Bus AMQP (Artemis)
-      - "5674:5674"   # Service Bus AMQPS (Artemis)
     environment:
       FLOCI_AZ_SERVICES_SERVICE_BUS_ENABLED: "true"
       FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED: "false"
@@ -381,6 +383,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
 ```
+
+This example starts the `default` namespace. Create queues in that namespace, or set
+`FLOCI_AZ_SERVICES_SERVICE_BUS_START_ON_BOOT` to `"false"` before starting Compose if you
+want to create your own namespace in the console using the same ports.
 
 ### Environment variables
 
