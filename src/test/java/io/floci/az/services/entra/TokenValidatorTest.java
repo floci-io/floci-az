@@ -140,7 +140,9 @@ class TokenValidatorTest {
     void aTokenOutsideItsLifetimeIsInvalidOnceTheClockSkewIsUsedUp() throws Exception {
         Map<String, Object> expired = claims();
         expired.put("exp", NOW.minusSeconds(301).getEpochSecond());
-        assertInvalid(bearer(expired), "expired");
+        TokenValidator.Rejection rejection = check(bearer(expired)).orElseThrow();
+        assertEquals(TokenValidator.Reason.EXPIRED, rejection.reason());
+        assertTrue(rejection.message().contains("expired"), rejection.message());
 
         Map<String, Object> withinSkew = claims();
         withinSkew.put("exp", NOW.minusSeconds(299).getEpochSecond());

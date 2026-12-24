@@ -152,8 +152,10 @@ class AppRoleAssignmentsTest {
     void anAssignmentGoesWithItsDeletedPrincipal() {
         String clientAppId = createApplication("{\"displayName\": \"deleted caller\"}");
         assign(servicePrincipalId(clientAppId), READ_ROLE).statusCode(201);
+        String applicationId = given().header("Authorization", "Bearer " + graphToken)
+                .when().get("/v1.0/applications(appId='" + clientAppId + "')").then().statusCode(200).extract().path("id");
         given().header("Authorization", "Bearer " + graphToken)
-                .when().delete("/v1.0/applications(appId='" + clientAppId + "')").then().statusCode(204);
+                .when().delete("/v1.0/applications/" + applicationId).then().statusCode(204);
 
         given().header("Authorization", "Bearer " + graphToken)
                 .when().get("/v1.0/servicePrincipals/" + apiSpId + "/appRoleAssignedTo")
