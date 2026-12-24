@@ -66,6 +66,60 @@ class ServiceBusArmServiceTest {
     // ── Namespaces ───────────────────────────────────────────────────────────
 
     @Test
+    void legacyNamespacesReportArmOwnershipEvenWhenTheSubscriptionIsNotListed() {
+        String sub = "17800000-0000-4000-8000-000000000003";
+        String group = "MixedCaseGroup";
+        String path = namespaces(sub, group) + "/sbns-owned";
+        String collection = "/devstoreaccount1-servicebus/namespaces";
+        String owned = collection + "/sbns-owned";
+        String legacy = collection + "/sbns-legacy";
+
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .put("/subscriptions/" + sub + "/resourceGroups/" + group + "?api-version=2022-09-01")
+                .then().statusCode(201);
+        String id = put(path, NAMESPACE_BODY).then().statusCode(201).extract().path("id");
+        given().get("/subscriptions?api-version=2022-12-01").then().statusCode(200)
+                .body("value.subscriptionId", not(hasItem(sub)));
+
+        given().get(owned).then().statusCode(200)
+                .body("managementPlane", equalTo("arm")).body("armId", equalTo(id));
+        given().put(owned).then().statusCode(200)
+                .body("managementPlane", equalTo("arm")).body("armId", equalTo(id));
+        given().put(legacy).then().statusCode(201);
+        given().get(legacy).then().statusCode(200)
+                .body("$", not(hasKey("managementPlane"))).body("$", not(hasKey("armId")));
+
+        String armEntry = "namespaces.find { it.name == 'sbns-owned' }";
+        String legacyEntry = "namespaces.find { it.name == 'sbns-legacy' }";
+        given().get(collection).then().statusCode(200)
+                .body(armEntry + ".managementPlane", equalTo("arm"))
+                .body(armEntry + ".armId", equalTo(id))
+                .body(legacyEntry + ".name", equalTo("sbns-legacy"))
+                .body(legacyEntry, not(hasKey("managementPlane")))
+                .body(legacyEntry, not(hasKey("armId")));
+
+        given().delete(path + API).then().statusCode(200);
+        given().put(owned).then().statusCode(201)
+                .body("$", not(hasKey("managementPlane"))).body("$", not(hasKey("armId")));
+    }
+
+    @Test
+    void armOwnershipRequiresAnExactBrokerNameMatch() {
+        String collection = "/devstoreaccount1-servicebus/namespaces";
+        given().put(collection + "/SBNS-DEMO").then().statusCode(201);
+        createNamespace("Sbns-Demo");
+        given().put(collection + "/sbns-demo").then().statusCode(201)
+                .body("$", not(hasKey("managementPlane"))).body("$", not(hasKey("armId")));
+
+        given().get(collection + "/SBNS-DEMO").then().statusCode(200)
+                .body("$", not(hasKey("managementPlane"))).body("$", not(hasKey("armId")));
+        given().get(collection).then().statusCode(200)
+                .body("namespaces.name", hasItems("SBNS-DEMO", "Sbns-Demo", "sbns-demo"))
+                .body("namespaces.find { it.name == 'Sbns-Demo' }.armId", equalTo(ns("Sbns-Demo")))
+                .body("namespaces.findAll { it.armId == '" + ns("Sbns-Demo") + "' }", hasSize(1));
+    }
+
+    @Test
     void creatingANamespaceAnswersItProvisionedWithTheReadOnlyPropertiesAzureAdds() {
         put(ns("sbns-alpha"), NAMESPACE_BODY).then().statusCode(201)
                 .header("Azure-AsyncOperation", nullValue())

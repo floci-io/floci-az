@@ -155,7 +155,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
         // ── Custom namespace management ───────────────────────────────────────
         if ("namespaces".equals(path)) {
-            return handleListNamespaces();
+            return handleListNamespaces(req);
         }
         if (path.startsWith("namespaces/")) {
             String rest = path.substring("namespaces/".length());
@@ -376,14 +376,14 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     // ── Namespace management ──────────────────────────────────────────────────
 
-    private Response handleListNamespaces() {
+    private Response handleListNamespaces(AzureRequest req) {
         StringBuilder sb = new StringBuilder("{\"namespaces\":[");
         boolean first = true;
         for (Map.Entry<String, ServiceBusNamespaceManager.NamespaceState> e :
                 namespaceManager.listNamespaces().entrySet()) {
             if (!first) sb.append(",");
             first = false;
-            appendNamespaceJson(sb, e.getKey(), e.getValue());
+            appendNamespaceJson(req, sb, e.getKey(), e.getValue());
         }
         sb.append("]}");
         return Response.ok(sb.toString()).type("application/json").build();
@@ -391,7 +391,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     private Response handleNamespace(AzureRequest req, String namespaceName) {
         return switch (req.method()) {
-            case "GET"          -> handleGetNamespace(namespaceName);
+            case "GET"          -> handleGetNamespace(req, namespaceName);
             case "PUT", "POST"  -> handleCreateNamespace(req, namespaceName);
             case "DELETE"       -> handleDeleteNamespace(namespaceName);
             default             -> Response.status(405).entity("{\"error\":\"Method not allowed\"}")
@@ -399,11 +399,11 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         };
     }
 
-    private Response handleGetNamespace(String namespaceName) {
+    private Response handleGetNamespace(AzureRequest req, String namespaceName) {
         return namespaceManager.getNamespace(namespaceName)
                 .map(state -> {
                     StringBuilder sb = new StringBuilder();
-                    appendNamespaceJson(sb, namespaceName, state);
+                    appendNamespaceJson(req, sb, namespaceName, state);
                     return Response.ok(sb.toString()).type("application/json").build();
                 })
                 .orElseGet(() -> notFound("Namespace not found: " + namespaceName));
@@ -414,7 +414,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
                 namespaceManager.getNamespace(namespaceName);
         if (existing.isPresent()) {
             StringBuilder sb = new StringBuilder();
-            appendNamespaceJson(sb, namespaceName, existing.get());
+            appendNamespaceJson(req, sb, namespaceName, existing.get());
             return Response.ok(sb.toString()).type("application/json").build();
         }
 
@@ -422,7 +422,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
             ServiceBusNamespaceManager.NamespaceState state =
                     namespaceManager.startMockedNamespace(namespaceName);
             StringBuilder json = new StringBuilder();
-            appendNamespaceJson(json, namespaceName, state);
+            appendNamespaceJson(req, json, namespaceName, state);
             return Response.status(201).entity(json.toString()).type("application/json").build();
         }
 
@@ -445,7 +445,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
             ServiceBusNamespaceManager.NamespaceState state =
                     namespaceManager.startNamespace(namespaceName, amqpPort, amqpTlsPort);
             StringBuilder json = new StringBuilder();
-            appendNamespaceJson(json, namespaceName, state);
+            appendNamespaceJson(req, json, namespaceName, state);
             return Response.status(201).entity(json.toString()).type("application/json").build();
         } catch (Exception e) {
             LOG.errorf(e, "Failed to start Service Bus namespace '%s'", namespaceName);
@@ -1681,8 +1681,8 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         }
     }
 
-    private static void appendNamespaceJson(StringBuilder sb, String name,
-                                             ServiceBusNamespaceManager.NamespaceState state) {
+    private void appendNamespaceJson(AzureRequest req, StringBuilder sb, String name,
+                                     ServiceBusNamespaceManager.NamespaceState state) {
         String certPem = state.tlsCertPem() != null
                 ? state.tlsCertPem().replace("\r", "").replace("\n", "\\n").replace("\"", "\\\"")
                 : "";
@@ -1692,8 +1692,12 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
           .append(",\"amqpHostPort\":").append(state.amqpHostPort())
           .append(",\"amqpsHostPort\":").append(state.amqpsHostPort())
           .append(",\"tlsCertPem\":\"").append(certPem).append("\"")
-          .append(",\"mocked\":").append(state.mocked())
-          .append("}");
+          .append(",\"mocked\":").append(state.mocked());
+        if (arm != null) {
+            arm.namespaceArmId(req, name).ifPresent(id -> sb.append(",\"managementPlane\":\"arm\",\"armId\":")
+                    .append(MAPPER.writeValueAsString(id)));
+        }
+        sb.append("}");
     }
 
     @SuppressWarnings("unchecked")
