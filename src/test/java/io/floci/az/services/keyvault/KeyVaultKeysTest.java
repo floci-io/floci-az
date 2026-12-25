@@ -317,6 +317,48 @@ class KeyVaultKeysTest {
     }
 
     @Test
+    @DisplayName("key operation segments match in any case: Create, Rotate, Versions, RotationPolicy, Backup, Recover")
+    void keyOperationSegmentsMatchCaseInsensitively() {
+        Response created = given().header("Authorization", AUTH)
+                .contentType(ContentType.JSON)
+                .body("{\"kty\":\"RSA\",\"key_size\":2048}")
+                .when().post(BASE + "/keys/mixed1/Create" + API);
+        created.then().statusCode(200);
+        String firstKid = created.jsonPath().getString("key.kid");
+
+        String rotatedKid = given().header("Authorization", AUTH)
+                .when().post(BASE + "/keys/mixed1/Rotate" + API)
+                .then().statusCode(200)
+                .body("key.kid", startsWith("https://devstoreaccount1.vault.azure.net/keys/mixed1/"))
+                .extract().jsonPath().getString("key.kid");
+        assertNotEquals(firstKid, rotatedKid);
+
+        given().header("Authorization", AUTH)
+                .when().get(BASE + "/keys/mixed1/Versions" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(2));
+
+        given().header("Authorization", AUTH)
+                .when().get(BASE + "/keys/mixed1/RotationPolicy" + API)
+                .then().statusCode(200)
+                .body("id", equalTo("https://devstoreaccount1.vault.azure.net/keys/mixed1/rotationpolicy"));
+
+        given().header("Authorization", AUTH)
+                .when().post(BASE + "/keys/mixed1/Backup" + API)
+                .then().statusCode(200)
+                .body("value", not(emptyOrNullString()));
+
+        given().header("Authorization", AUTH)
+                .when().delete(BASE + "/keys/mixed1" + API)
+                .then().statusCode(200);
+
+        given().header("Authorization", AUTH)
+                .when().post(BASE + "/deletedkeys/mixed1/Recover" + API)
+                .then().statusCode(200)
+                .body("key.kid", equalTo(rotatedKid));
+    }
+
+    @Test
     @DisplayName("backup → restore round-trip; restore over existing is 409")
     void backupRestoreRoundTrip() {
         Response created = given().header("Authorization", AUTH)

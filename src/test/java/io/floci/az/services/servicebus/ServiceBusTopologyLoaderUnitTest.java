@@ -157,6 +157,67 @@ class ServiceBusTopologyLoaderUnitTest {
     }
 
     @Test
+    void reloadUpdatesARuleStoredUnderATooLongName() throws Exception {
+        String ruleName = "r".repeat(51);
+        Path topologyFile = tempDir.resolve("stored-long-name.json");
+        Files.writeString(topologyFile, """
+                {
+                  "UserConfig": {
+                    "Namespaces": [{
+                      "Name": "namespace",
+                      "Topics": [{
+                        "Name": "topic",
+                        "Subscriptions": [{
+                          "Name": "subscription",
+                          "Rules": [{
+                            "Name": "%s",
+                            "Properties": {
+                              "FilterType": "Sql",
+                              "SqlFilter": { "SqlExpression": "priority > 2" }
+                            }
+                          }]
+                        }]
+                      }]
+                    }]
+                  }
+                }
+                """.formatted(ruleName));
+
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ServiceBusConfig serviceBus = mock(EmulatorConfig.ServiceBusConfig.class);
+        ServiceBusHandler handler = mock(ServiceBusHandler.class);
+        ServiceBusNamespaceManager namespaceManager = mock(ServiceBusNamespaceManager.class);
+        when(config.services()).thenReturn(services);
+        when(services.serviceBus()).thenReturn(serviceBus);
+        when(serviceBus.topologyFile()).thenReturn(Optional.of(topologyFile.toString()));
+        when(serviceBus.mocked()).thenReturn(true);
+        when(namespaceManager.getNamespace(anyString())).thenReturn(Optional.empty());
+        when(handler.handleCreateTopic(
+                eq("devstoreaccount1"), eq("namespace"), eq("topic"), any(), any()))
+                .thenReturn(Response.status(201).build());
+        when(handler.handleCreateSubscription(
+                eq("devstoreaccount1"), eq("namespace"), eq("topic"), eq("subscription"),
+                eq(false), any(ServiceBusEntityXml.MessageLifetimeSettings.class),
+                any(ServiceBusEntityXml.DeliverySettings.class),
+                any(ServiceBusModels.RuleEntity.class)))
+                .thenReturn(Response.ok().build());
+        when(handler.loadRules("devstoreaccount1", "namespace", "topic", "subscription"))
+                .thenReturn(List.of(ServiceBusModels.RuleEntity.trueFilter("topic", "subscription", ruleName)));
+        when(handler.replaceRules(
+                eq("devstoreaccount1"), eq("namespace"), eq("topic"), eq("subscription"), any()))
+                .thenReturn(Response.ok().build());
+
+        new ServiceBusTopologyLoader(config, handler, namespaceManager).load();
+
+        verify(handler).replaceRules(
+                eq("devstoreaccount1"), eq("namespace"), eq("topic"), eq("subscription"),
+                argThat(rules -> rules.size() == 1
+                        && ruleName.equals(rules.getFirst().name())
+                        && "priority > 2".equals(rules.getFirst().sqlExpression())));
+    }
+
+    @Test
     void newSubscriptionVerifiesOnlyValidDeclaredRule() throws Exception {
         Path topologyFile = tempDir.resolve("partial-replacement.json");
         Files.writeString(topologyFile, """

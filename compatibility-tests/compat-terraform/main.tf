@@ -4,6 +4,12 @@ variable "storage_tags" {
   default     = { env = "floci-test" }
 }
 
+variable "data_disk_size_gb" {
+  description = "The attached data disk's size; a test applies a larger one to exercise the resize of an attached disk."
+  type        = number
+  default     = 4
+}
+
 variable "location" {
   type    = string
   default = "eastus"
@@ -246,7 +252,7 @@ resource "azurerm_managed_disk" "data" {
   location             = azurerm_resource_group.rg.location
   storage_account_type = "Standard_LRS"
   create_option        = "Empty"
-  disk_size_gb         = 4
+  disk_size_gb         = var.data_disk_size_gb
 
   tags = {
     purpose = "compat"
@@ -1012,6 +1018,54 @@ output "eventhub_namespace_connection_string" {
   sensitive = true
 }
 
+# Two event hubs of the namespace: one with the retention in days, one with a retention description, which azurerm
+# sends only when it changes. A consumer group and an authorization rule sit under the first.
+resource "azurerm_eventhub" "eh" {
+  name              = "floci-test-hub"
+  namespace_id      = azurerm_eventhub_namespace.eh.id
+  partition_count   = 2
+  message_retention = var.eventhub_retention_days
+}
+
+resource "azurerm_eventhub" "eh_hours" {
+  name            = "floci-test-hub-hours"
+  namespace_id    = azurerm_eventhub_namespace.eh.id
+  partition_count = 1
+
+  retention_description {
+    cleanup_policy          = "Delete"
+    retention_time_in_hours = 7
+  }
+}
+
+resource "azurerm_eventhub_consumer_group" "eh" {
+  name                = "floci-test-group"
+  namespace_name      = azurerm_eventhub_namespace.eh.name
+  eventhub_name       = azurerm_eventhub.eh.name
+  resource_group_name = azurerm_resource_group.rg.name
+  user_metadata       = "floci"
+}
+
+resource "azurerm_eventhub_authorization_rule" "eh" {
+  name                = "floci-test-sender"
+  namespace_name      = azurerm_eventhub_namespace.eh.name
+  eventhub_name       = azurerm_eventhub.eh.name
+  resource_group_name = azurerm_resource_group.rg.name
+  listen              = false
+  send                = true
+  manage              = false
+}
+
+variable "eventhub_retention_days" {
+  type    = number
+  default = 1
+}
+
+output "eventhub_sender_connection_string" {
+  value     = azurerm_eventhub_authorization_rule.eh.primary_connection_string
+  sensitive = true
+}
+
 # An event subscription on the system topic, delivering blob-created events to the storage queue. floci-az raises
 # no events, so nothing is delivered; azurerm still writes it, reads it back (with getFullUrl, which answers 400 for
 # a destination other than a WebHook) and a plan after apply checks it. The destination is the storage queue rather
@@ -1030,5 +1084,33 @@ resource "azurerm_eventgrid_system_topic_event_subscription" "sts" {
 
   subject_filter {
     subject_begins_with = "/blobServices/default/containers/uploads/"
+  }
+}
+
+# A Log Analytics workspace and a gallery solution on it. azurerm sends the solution's plan named after the solution
+# type, and Azure answers it renamed after the type and the workspace; azurerm reads the type and the workspace name
+# back from the solution's name, so a plan after apply checks both read back as sent.
+resource "azurerm_log_analytics_workspace" "law" {
+  name                = "floci-test-law"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+}
+
+resource "azurerm_log_analytics_solution" "containers" {
+  solution_name         = "ContainerInsights"
+  location              = azurerm_resource_group.rg.location
+  resource_group_name   = azurerm_resource_group.rg.name
+  workspace_resource_id = azurerm_log_analytics_workspace.law.id
+  workspace_name        = azurerm_log_analytics_workspace.law.name
+
+  plan {
+    publisher = "Microsoft"
+    product   = "OMSGallery/ContainerInsights"
+  }
+
+  tags = {
+    purpose = "compat"
   }
 }

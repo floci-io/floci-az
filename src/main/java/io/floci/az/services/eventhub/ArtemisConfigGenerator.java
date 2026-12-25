@@ -4,6 +4,8 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AmqpManagementReply;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.docker.ContainerStorageHelper;
+import io.floci.az.services.eventhub.HubTopology.Divert;
+import io.floci.az.services.eventhub.HubTopology.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -28,7 +30,9 @@ import java.util.Map;
  *   scheme and host spelling of it to this one path.
  *
  * Pre-configuring topology in broker.xml avoids any dependency on the Jolokia management API,
- * which can take several minutes to start and would otherwise block readiness.
+ * which can take several minutes to start and would otherwise block readiness. Only a change to the
+ * hubs of a running broker goes through it ({@link EventHubNamespaceManager#applyHub}), with the
+ * objects {@link #topology} gives, the ones broker.xml declares.
  */
 @ApplicationScoped
 public class ArtemisConfigGenerator {
@@ -43,6 +47,8 @@ public class ArtemisConfigGenerator {
      * diverts filter on it. The broker does not send a broker property, so no client receives it.
      */
     static final String PARTITION_PROPERTY = "floci_partition";
+    /** The name every Event Hubs broker gives itself, which its MBeans carry. */
+    static final String BROKER_NAME = "floci-az-eventhubs";
     private static final String CBS_ADDRESS = "$cbs";
     private static final String CBS_INTERCEPT_ADDRESS = "$cbs-intercept";
     private static final String MANAGEMENT_ADDRESS = "$management";
@@ -68,6 +74,46 @@ public class ArtemisConfigGenerator {
      *                    the form they take in a URL; each gets the URI-addressed family too
      */
     public String generate(String namespace, Map<String, EntitySpec> entities, List<String> clientHosts) {
+        XmlBuilder addresses = new XmlBuilder();
+        XmlBuilder diverts = new XmlBuilder();
+        // Passed to the partition plugin so it knows how many partitions each hub has.
+        StringBuilder partitionSpec = new StringBuilder();
+        // Passed to the retention plugin: each consumer group queue, and how long it keeps events.
+        StringBuilder retentionSpec = new StringBuilder();
+
+        for (Map.Entry<String, EntitySpec> entry : entities.entrySet()) {
+            if (!partitionSpec.isEmpty()) {
+                partitionSpec.append(',');
+            }
+            partitionSpec.append(partitionSpec(entry.getKey(), entry.getValue()));
+
+            HubTopology topology = topology(namespace, entry.getKey(), entry.getValue(), clientHosts);
+            appendTopology(addresses, diverts, topology);
+            for (String queue : topology.consumerGroupQueues()) {
+                if (!retentionSpec.isEmpty()) {
+                    retentionSpec.append(',');
+                }
+                retentionSpec.append(retentionSpec(queue, entry.getValue()));
+            }
+        }
+        return buildBrokerXml(addresses, diverts, partitionSpec.toString(), retentionSpec.toString());
+    }
+
+    /** One hub as {@code EventHubPartitionPlugin} reads it: {@code eh1:4}. */
+    static String partitionSpec(String entity, EntitySpec spec) {
+        return entity + ":" + spec.partitionCount();
+    }
+
+    /** One consumer group queue of a hub as {@code EventHubRetentionPlugin} reads it: {@code queue=millis}. */
+    static String retentionSpec(String queue, EntitySpec spec) {
+        return queue + "=" + spec.retention().toMillis();
+    }
+
+    /**
+     * The broker objects of one hub: what broker.xml declares for a hub the broker starts with, and what is created on
+     * a running broker for one added later. {@code clientHosts} are as for {@link #generate(String, Map, List)}.
+     */
+    HubTopology topology(String namespace, String entityName, EntitySpec spec, List<String> clientHosts) {
         List<String> hostnames = new ArrayList<>();
         hostnames.add("localhost");
         // The broker's own container name, spelled exactly as the namespace manager names it.
@@ -80,42 +126,18 @@ public class ArtemisConfigGenerator {
             }
         }
 
-        XmlBuilder addresses = new XmlBuilder();
-        XmlBuilder diverts = new XmlBuilder();
-        // Passed to the partition plugin so it knows how many partitions each hub has.
-        StringBuilder partitionSpec = new StringBuilder();
-        // Passed to the retention plugin: each consumer group queue, and how long it keeps events.
-        StringBuilder retentionSpec = new StringBuilder();
-
-        for (Map.Entry<String, EntitySpec> entry : entities.entrySet()) {
-            String entityName = entry.getKey();
-            List<String> cgs = entry.getValue().consumerGroups();
-            int partitions = entry.getValue().partitionCount();
-
-            if (!partitionSpec.isEmpty()) {
-                partitionSpec.append(',');
-            }
-            partitionSpec.append(entityName).append(':').append(partitions);
-
-            // The namespace-carrying family, addressed by path (multicast) or by URI (anycast).
-            // Both predate partitions and neither is what an Azure SDK sends.
-            List<String> consumerGroupQueues = new ArrayList<>(
-                    appendMulticastAddress(addresses, namespace + "/" + entityName, cgs));
-            for (String hostname : hostnames) {
-                consumerGroupQueues.addAll(
-                        appendAnycastTopology(addresses, diverts, hostname, namespace, entityName, cgs));
-            }
-            // The family the Azure SDKs use, declared once: the AMQP layer reduces every scheme
-            // and host spelling of it to this one path.
-            consumerGroupQueues.addAll(appendPartitionTopology(addresses, diverts, entityName, cgs, partitions));
-            for (String queue : consumerGroupQueues) {
-                if (!retentionSpec.isEmpty()) {
-                    retentionSpec.append(',');
-                }
-                retentionSpec.append(queue).append('=').append(entry.getValue().retention().toMillis());
-            }
+        List<Queue> queues = new ArrayList<>();
+        List<Divert> diverts = new ArrayList<>();
+        // The namespace-carrying family, addressed by path (multicast) or by URI (anycast).
+        // Both predate partitions and neither is what an Azure SDK sends.
+        addMulticastQueues(queues, namespace + "/" + entityName, spec.consumerGroups());
+        for (String hostname : hostnames) {
+            addAnycastTopology(queues, diverts, hostname, namespace, entityName, spec.consumerGroups());
         }
-        return buildBrokerXml(addresses, diverts, partitionSpec.toString(), retentionSpec.toString());
+        // The family the Azure SDKs use, declared once: the AMQP layer reduces every scheme
+        // and host spelling of it to this one path.
+        addPartitionTopology(queues, diverts, entityName, spec.consumerGroups(), spec.partitionCount());
+        return new HubTopology(queues, diverts);
     }
 
     /** Returns broker.xml using the default namespace/entities from config. */
@@ -234,7 +256,7 @@ public class ArtemisConfigGenerator {
         XmlBuilder xml = new XmlBuilder()
             .start("configuration", "urn:activemq")
               .start("core", "urn:activemq:core")
-                .elem("name", "floci-az-eventhubs")
+                .elem("name", BROKER_NAME)
                 .start("acceptors")
                   .startAttr("acceptor", "name", "amqp")
                     .raw("tcp://0.0.0.0:5672?protocols=AMQP"
@@ -316,74 +338,62 @@ public class ArtemisConfigGenerator {
         return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n" + xml.build();
     }
 
-    /**
-     * MULTICAST address with one queue per consumer group (for rhea-promise / Node.js). Returns the
-     * consumer group queues, which are non-destructive like every consumer group queue.
-     */
-    private List<String> appendMulticastAddress(XmlBuilder builder, String addr, List<String> consumerGroups) {
-        XmlBuilder queues = new XmlBuilder();
-        List<String> names = new ArrayList<>();
-        for (String cg : consumerGroups) {
-            names.add(addr + "/" + cg);
-            queues.selfClose("queue", "name", addr + "/" + cg, NON_DESTRUCTIVE, "true");
+    /** Writes a hub's addresses with their queues, and its diverts, as broker.xml declares them. */
+    private static void appendTopology(XmlBuilder addresses, XmlBuilder diverts, HubTopology topology) {
+        for (String address : topology.addresses()) {
+            List<Queue> queues = topology.queuesAt(address);
+            String routing = queues.getFirst().multicast() ? "multicast" : "anycast";
+            addresses.startAttr("address", "name", address).start(routing);
+            for (Queue queue : queues) {
+                if (queue.consumerGroup()) {
+                    addresses.startAttr("queue", "name", queue.name(), NON_DESTRUCTIVE, "true");
+                } else {
+                    addresses.startAttr("queue", "name", queue.name());
+                }
+                addresses.elem("durable", queue.durable()).end("queue");
+            }
+            addresses.end(routing).end("address");
         }
-        builder
-            .startAttr("address", "name", addr)
-              .start("multicast")
-                .raw(queues.build())
-              .end("multicast")
-            .end("address");
-        return names;
+        for (Divert divert : topology.diverts()) {
+            diverts.startAttr("divert", "name", divert.name())
+                     .elem("address", divert.address())
+                     .elem("forwarding-address", divert.forwardingAddress());
+            if (divert.filter() != null) {
+                diverts.selfClose("filter", "string", divert.filter());
+            }
+            diverts.elem("exclusive", true).end("divert");
+        }
+    }
+
+    /** MULTICAST address with one queue per consumer group (for rhea-promise / Node.js). */
+    private static void addMulticastQueues(List<Queue> queues, String addr, List<String> consumerGroups) {
+        for (String cg : consumerGroups) {
+            queues.add(new Queue(addr, addr + "/" + cg, true, true, true));
+        }
     }
 
     /**
-     * Appends ANYCAST addresses, durable queues, and exclusive diverts for the Python uamqp SDK,
-     * which uses full AMQP URI addressing: {@code amqp://hostname/namespace/entity}. Returns the
-     * consumer group queues, which are non-destructive.
+     * Adds ANYCAST addresses, durable queues, and exclusive diverts for the Python uamqp SDK,
+     * which uses full AMQP URI addressing: {@code amqp://hostname/namespace/entity}.
      */
-    private List<String> appendAnycastTopology(XmlBuilder addresses, XmlBuilder diverts,
-                                                String hostname, String namespace, String entity,
-                                                List<String> consumerGroups) {
+    private static void addAnycastTopology(List<Queue> queues, List<Divert> diverts, String hostname,
+                                           String namespace, String entity, List<String> consumerGroups) {
         String entityAddr = anycastEntityAddress(hostname, namespace, entity);
-        List<String> names = new ArrayList<>();
 
         // An explicit (non-durable) queue at the entity address lets the sender link attach.
         // The exclusive diverts below intercept all messages before they reach this queue,
         // so messages flow only to the per-consumer-group durable queues.
-        addresses.startAttr("address", "name", entityAddr)
-                   .start("anycast")
-                     .startAttr("queue", "name", entityAddr)
-                       .elem("durable", false)
-                     .end("queue")
-                   .end("anycast")
-                 .end("address");
-
+        queues.add(senderQueue(entityAddr));
         for (String cg : consumerGroups) {
             String cgAddr = entityAddr + "/" + cg;
-            String divertName = anycastDivertName(hostname, entity, cg);
-            names.add(cgAddr);
-
-            addresses.startAttr("address", "name", cgAddr)
-                       .start("anycast")
-                         .startAttr("queue", "name", cgAddr, NON_DESTRUCTIVE, "true")
-                           .elem("durable", true)
-                         .end("queue")
-                       .end("anycast")
-                     .end("address");
-
-            diverts.startAttr("divert", "name", divertName)
-                     .elem("address", entityAddr)
-                     .elem("forwarding-address", cgAddr)
-                     .elem("exclusive", true)
-                   .end("divert");
+            queues.add(new Queue(cgAddr, cgAddr, false, true, true));
+            diverts.add(new Divert(anycastDivertName(hostname, entity, cg), entityAddr, cgAddr, null));
         }
-        return names;
     }
 
     /**
-     * Appends the partitioned topology for one hub: the addresses a producer sends to and one
+     * Adds the partitioned topology for one hub: the addresses a producer sends to and one
      * durable, non-destructive queue per (consumer group, partition) for consumers to attach to.
-     * Returns those queues.
      *
      * Everything hangs off the bare entity path, once. That is what the AMQP layer reduces every
      * address to ({@link org.apache.activemq.artemis.protocol.amqp.proton.AmqpEntityAddress}), so
@@ -407,27 +417,18 @@ public class ArtemisConfigGenerator {
      * message therefore reaches exactly one partition per consumer group, which is the Event Hubs
      * guarantee: every consumer group sees the whole stream, each event in one partition of it.
      */
-    private List<String> appendPartitionTopology(XmlBuilder addresses, XmlBuilder diverts, String entity,
-                                                 List<String> consumerGroups, int partitionCount) {
-        List<String> names = new ArrayList<>();
-        appendSenderAddress(addresses, entity);
+    private static void addPartitionTopology(List<Queue> queues, List<Divert> diverts, String entity,
+                                             List<String> consumerGroups, int partitionCount) {
+        queues.add(senderQueue(entity));
         for (int partition = 0; partition < partitionCount; partition++) {
-            appendSenderAddress(addresses, partitionSenderAddress(entity, partition));
+            queues.add(senderQueue(partitionSenderAddress(entity, partition)));
         }
 
         for (String cg : consumerGroups) {
             for (int partition = 0; partition < partitionCount; partition++) {
                 String partitionAddr =
                         entity + "/ConsumerGroups/" + cg + "/Partitions/" + partition;
-                names.add(partitionAddr);
-
-                addresses.startAttr("address", "name", partitionAddr)
-                           .start("anycast")
-                             .startAttr("queue", "name", partitionAddr, NON_DESTRUCTIVE, "true")
-                               .elem("durable", true)
-                             .end("queue")
-                           .end("anycast")
-                         .end("address");
+                queues.add(new Queue(partitionAddr, partitionAddr, false, true, true));
 
                 // One divert per sender address: from the hub, and from the pinned-partition
                 // address for this partition. Both are exclusive, so a routed message does not
@@ -437,18 +438,11 @@ public class ArtemisConfigGenerator {
                 // because it has its own divert and only the matching partition's filter passes.
                 for (String senderAddr :
                         List.of(entity, partitionSenderAddress(entity, partition))) {
-                    diverts.startAttr("divert", "name",
-                                      divertName(senderAddr, cg, "p" + partition))
-                             .elem("address", senderAddr)
-                             .elem("forwarding-address", partitionAddr)
-                             .selfClose("filter", "string",
-                                     PARTITION_PROPERTY + " = '" + partition + "'")
-                             .elem("exclusive", true)
-                           .end("divert");
+                    diverts.add(new Divert(divertName(senderAddr, cg, "p" + partition), senderAddr, partitionAddr,
+                            PARTITION_PROPERTY + " = '" + partition + "'"));
                 }
             }
         }
-        return names;
     }
 
     /** The address the Java SDK sends to when the caller pins a partition. */
@@ -457,31 +451,21 @@ public class ArtemisConfigGenerator {
     }
 
     /**
-     * Appends an address a producer attaches to.
+     * The queue at an address a producer attaches to.
      *
-     * Its queue is non-durable and nothing consumes it: the exclusive partition diverts take every
+     * It is non-durable and nothing consumes it: the exclusive partition diverts take every
      * message before it arrives, and the queue exists only so the sender link has something to
      * attach to.
      */
-    private void appendSenderAddress(XmlBuilder addresses, String entityAddr) {
-        addresses.startAttr("address", "name", entityAddr)
-                   .start("anycast")
-                     .startAttr("queue", "name", entityAddr)
-                       .elem("durable", false)
-                     .end("queue")
-                   .end("anycast")
-                 .end("address");
+    private static Queue senderQueue(String entityAddr) {
+        return new Queue(entityAddr, entityAddr, false, false, false);
     }
 
     /**
      * The entity address the uamqp topology hangs off, and the name of the divert from it to one
      * consumer group's queue.
      *
-     * {@code EventHubNamespaceManager} rebuilds this same topology over Jolokia when it starts a
-     * namespace, so it calls these rather than spelling the strings a second time. Two spellings
-     * that drift apart do not fail — the diverts are exclusive, so the broker ends up holding two
-     * of them over one route and delivers every message twice. The host is lowercased because
-     * uamqp lowercases the host portion of the URIs it sends.
+     * The host is lowercased because uamqp lowercases the host portion of the URIs it sends.
      */
     static String anycastEntityAddress(String hostname, String namespace, String entity) {
         return "amqp://" + hostname.toLowerCase(Locale.US) + "/" + namespace + "/" + entity;

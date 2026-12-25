@@ -1,11 +1,17 @@
 package io.floci.az.services.eventhub;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.docker.ArtemisJavaArgs;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
+import io.floci.az.services.eventhub.ArtemisConfigGenerator.EntitySpec;
+import io.floci.az.services.eventhub.ArtemisManagement.Call;
+import io.floci.az.services.eventhub.HubTopology.Divert;
+import io.floci.az.services.eventhub.HubTopology.Queue;
+import io.floci.az.services.servicebus.ArtemisManagementAccess;
 import io.floci.az.services.servicebus.ArtemisPatchVersions;
 import io.floci.az.services.servicebus.ArtemisReadinessProbe;
 import io.floci.az.services.servicebus.ServiceBusCbsResponder;
@@ -15,18 +21,16 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.Base64;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Manages one Artemis container per Event Hubs namespace.
@@ -37,6 +41,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class EventHubNamespaceManager {
 
     private static final Logger LOG = Logger.getLogger(EventHubNamespaceManager.class);
+
+    /** The broker's own MBean, named after the {@code name} broker.xml gives it. */
+    private static final String BROKER_MBEAN =
+            "org.apache.activemq.artemis:broker=\"" + ArtemisConfigGenerator.BROKER_NAME + "\"";
+    private static final String PARTITIONS_MBEAN = "io.floci.az.artemis:type=EventHubPartitions";
+    private static final String RETENTION_MBEAN = "io.floci.az.artemis:type=EventHubRetention";
 
     /** Container-internal ports — always the same inside every Artemis container. */
     private static final int AMQP_PORT = 5672;
@@ -84,6 +94,20 @@ public class EventHubNamespaceManager {
     private final ConcurrentHashMap<String, EventHubManagementResponder> managementResponders =
             new ConcurrentHashMap<>();
 
+    /** The brokers that run, by namespace; a mocked namespace has none. */
+    private final ConcurrentHashMap<String, RunningBroker> runningBrokers = new ConcurrentHashMap<>();
+
+    /**
+     * A broker whose hubs can change.
+     *
+     * @param management where its Jolokia endpoint answers
+     * @param configured the hubs its configuration names, which are on it unless one of the same name replaces them
+     * @param hubs       the hubs it holds now, which the management responder reads too
+     */
+    private record RunningBroker(ArtemisManagement management, Map<String, EntitySpec> configured,
+                                 Map<String, EntitySpec> hubs) {
+    }
+
     private final EmulatorConfig config;
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -103,13 +127,22 @@ public class EventHubNamespaceManager {
         this.tlsGenerator = tlsGenerator;
     }
 
+    /** Starts a namespace that holds only the hubs its configuration names. */
+    public NamespaceState startNamespace(String namespaceName, Map<String, EntitySpec> configured,
+                                         int amqpHostPort, int amqpsHostPort) {
+        return startNamespace(namespaceName, configured, Map.of(), amqpHostPort, amqpsHostPort);
+    }
+
     /**
      * Starts an Artemis container for the given namespace and registers it.
      * Host ports of {@code 0} mean "allocate dynamically".
+     *
+     * @param configured the hubs its configuration names
+     * @param created    the hubs created through ARM, each in place of a configured one of the same name
      */
-    public synchronized NamespaceState startNamespace(String namespaceName,
-                                          Map<String, ArtemisConfigGenerator.EntitySpec> entities,
-                                          int amqpHostPort, int amqpsHostPort) {
+    public synchronized NamespaceState startNamespace(String namespaceName, Map<String, EntitySpec> configured,
+                                                      Map<String, EntitySpec> created,
+                                                      int amqpHostPort, int amqpsHostPort) {
         // Synchronized, and re-checking inside the lock, as the Service Bus manager does:
         // the handler's own existence check is not atomic with this call, so two
         // overlapping creates would otherwise each start a broker and a responder, and
@@ -120,6 +153,7 @@ public class EventHubNamespaceManager {
             return existing;
         }
         String containerName = containerName(namespaceName);
+        Map<String, EntitySpec> entities = withCreated(configured, created);
 
         LOG.infov("Starting Artemis broker for Event Hubs namespace ''{0}'' (plain:{1}, TLS:{2})",
                 namespaceName, amqpHostPort == 0 ? "dynamic" : amqpHostPort,
@@ -137,7 +171,7 @@ public class EventHubNamespaceManager {
 
         lifecycleManager.removeIfExists(containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(config.services().eventHub().artemisImage())
+        ContainerBuilder.Builder broker = containerBuilder.newContainer(config.services().eventHub().artemisImage())
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "eventhub", namespaceName, null, null, null))
@@ -148,8 +182,10 @@ public class EventHubNamespaceManager {
                 .withPortBinding(AMQPS_PORT, amqpsHostPort)
                 .withDynamicPort(JOLOKIA_PORT)
                 .withDockerNetwork(config.docker().network())
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        config.services().eventHub().artemisHeap()
+                .ifPresent(heap -> broker.withEnv("JAVA_ARGS", ArtemisJavaArgs.withHeap(heap)));
+        ContainerSpec spec = broker.build();
 
         String containerId = lifecycleManager.create(spec);
         // One upload, not one per file: the instance directory is the image's volume, and Podman
@@ -157,6 +193,8 @@ public class EventHubNamespaceManager {
         Map<String, byte[]> files = new LinkedHashMap<>();
         files.put("/var/lib/artemis-instance/etc-override/broker.xml",
                 brokerXml.getBytes(StandardCharsets.UTF_8));
+        files.put(ArtemisManagementAccess.CONTAINER_PATH,
+                ArtemisManagementAccess.XML.getBytes(StandardCharsets.UTF_8));
         files.put("/var/lib/artemis-instance/etc-override/artemis.p12", tls.pkcs12Bytes());
         // The same two library patches the Service Bus broker gets. Artemis never
         // advertises max-message-size on ATTACH (spec-legal: unset means "no limit"),
@@ -185,17 +223,17 @@ public class EventHubNamespaceManager {
         cbsResponders.put(namespaceName, cbs);
 
         // Answers the $management READ every consumer issues before it can attach per partition.
+        Map<String, EntitySpec> hubs = new ConcurrentHashMap<>(entities);
         EventHubManagementResponder management =
-                new EventHubManagementResponder(amqpEndpoint.host(), amqpEndpoint.port(), entities);
+                new EventHubManagementResponder(amqpEndpoint.host(), amqpEndpoint.port(), hubs);
         management.start();
         managementResponders.put(namespaceName, management);
 
-        // The topology is declared in broker.xml, written above and read as the broker starts.
-        // It used to be rebuilt over Jolokia as well, addressed per host; the AMQP layer now
-        // reduces every spelling to the entity path, so that second copy addressed nothing the
-        // broker would ever route to — and while the two copies still overlapped, any drift
-        // between how they named a divert installed a duplicate over the same route and delivered
-        // every message twice.
+        // The topology the broker starts with is declared in broker.xml, written above and read as
+        // the broker starts; Jolokia only changes it afterwards (applyHub). The two must agree on
+        // every name, since a divert under another name over the same route delivers every message
+        // twice, so both take it from ArtemisConfigGenerator.topology.
+        registerBroker(namespaceName, new ArtemisManagement(info.getEndpoint(JOLOKIA_PORT)), configured, hubs);
 
         NamespaceState state = new NamespaceState(
                 containerId, amqpEndpoint.host(), clientHost(),
@@ -232,6 +270,7 @@ public class EventHubNamespaceManager {
         if (state == null) {
             return false;
         }
+        runningBrokers.remove(namespaceName);
         ServiceBusCbsResponder cbs = cbsResponders.remove(namespaceName);
         if (cbs != null) {
             cbs.stop();
@@ -245,6 +284,210 @@ public class EventHubNamespaceManager {
             LOG.infov("Stopped Artemis container for namespace ''{0}''", namespaceName);
         }
         return true;
+    }
+
+    /** Makes a broker known whose {@code hubs}, a map the caller shares with it, can change from here on. */
+    void registerBroker(String namespaceName, ArtemisManagement management, Map<String, EntitySpec> configured,
+                        Map<String, EntitySpec> hubs) {
+        runningBrokers.put(namespaceName, new RunningBroker(management, Map.copyOf(configured), hubs));
+    }
+
+    /** The configured hubs with the created ones, which replace a configured one of the same name in any casing. */
+    static Map<String, EntitySpec> withCreated(Map<String, EntitySpec> configured, Map<String, EntitySpec> created) {
+        Map<String, EntitySpec> hubs = new LinkedHashMap<>(configured);
+        created.forEach((name, spec) -> {
+            hubs.keySet().removeIf(name::equalsIgnoreCase);
+            hubs.put(name, spec);
+        });
+        return hubs;
+    }
+
+    /**
+     * Makes a hub of a running broker what {@code spec} says: creates it, changes it, or, when {@code spec} is null,
+     * removes it. Only the objects that differ are touched, so the events and the receivers of the partitions and
+     * consumer groups that stay are kept.
+     *
+     * <p>ARM reads hub names in any casing and the broker does not, so a hub the broker holds under another casing is
+     * replaced by this one. A configured hub that was replaced comes back, without events, when the hub that replaced
+     * it is removed. A mocked namespace has no broker, and nothing happens.
+     *
+     * @throws IllegalStateException if the broker is not running, refused a change or did not answer; the hub is then
+     *                               put back as it was, as far as the broker takes that
+     */
+    public void applyHub(String namespaceName, String hub, EntitySpec spec) {
+        RunningBroker broker = runningBrokers.get(namespaceName);
+        if (broker == null) {
+            NamespaceState state = namespaces.get(namespaceName);
+            if (state != null && state.mocked()) {
+                return;
+            }
+            throw new IllegalStateException("The broker is not running");
+        }
+        synchronized (broker) {
+            String held = spelling(broker.hubs(), hub);
+            if (spec == null) {
+                removeHub(namespaceName, broker, held, spelling(broker.configured(), hub));
+                return;
+            }
+            EntitySpec before = broker.hubs().get(hub);
+            changeHub(namespaceName, broker, hub, before, spec);
+            if (held != null && !held.equals(hub)) {
+                try {
+                    changeHub(namespaceName, broker, held, broker.hubs().get(held), null);
+                } catch (RuntimeException e) {
+                    putBack(namespaceName, broker, hub, spec, before, e);
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** Removes the hub {@code held}, null for none, and gives the broker the configured one it replaced, if any. */
+    private void removeHub(String namespaceName, RunningBroker broker, String held, String configured) {
+        EntitySpec before = held == null ? null : broker.hubs().get(held);
+        if (held != null) {
+            changeHub(namespaceName, broker, held, before, null);
+        }
+        if (configured != null) {
+            try {
+                changeHub(namespaceName, broker, configured, null, broker.configured().get(configured));
+            } catch (RuntimeException e) {
+                if (held != null) {
+                    putBack(namespaceName, broker, held, null, before, e);
+                }
+                throw e;
+            }
+        }
+    }
+
+    /** The name in {@code hubs} that is {@code hub} in some casing, or null. */
+    private static String spelling(Map<String, EntitySpec> hubs, String hub) {
+        return hubs.containsKey(hub) ? hub
+                : hubs.keySet().stream().filter(hub::equalsIgnoreCase).findFirst().orElse(null);
+    }
+
+    /** Turns a hub from {@code from} into {@code to}, or leaves it as it was when the broker does not take that. */
+    private void changeHub(String namespaceName, RunningBroker broker, String hub, EntitySpec from, EntitySpec to) {
+        if (Objects.equals(from, to)) {
+            return;
+        }
+        try {
+            execute(namespaceName, broker, hub, from, to);
+        } catch (RuntimeException e) {
+            try {
+                execute(namespaceName, broker, hub, to, from);
+            } catch (RuntimeException undo) {
+                e.addSuppressed(undo);
+            }
+            throw e;
+        }
+        if (to == null) {
+            broker.hubs().remove(hub);
+        } else {
+            broker.hubs().put(hub, to);
+        }
+    }
+
+    /**
+     * Runs the calls of a change. A hub that goes is forgotten in a request of its own, sent once every other call has
+     * succeeded: that forgets its sequence numbers too, and the broker runs the rest of a request after a call in it
+     * failed, so in one request the events of a queue that stayed would be followed by numbers from 0.
+     */
+    private void execute(String namespaceName, RunningBroker broker, String hub, EntitySpec from, EntitySpec to) {
+        broker.management().execute(hubChange(namespaceName, hub, from, to));
+        if (to == null) {
+            broker.management().execute(
+                    List.of(new Call(PARTITIONS_MBEAN, "remove(java.lang.String)", List.of(hub), null)));
+        }
+    }
+
+    /** Undoes a change that was made, after {@code failure} in one that belongs with it. */
+    private void putBack(String namespaceName, RunningBroker broker, String hub, EntitySpec from, EntitySpec to,
+                         RuntimeException failure) {
+        try {
+            changeHub(namespaceName, broker, hub, from, to);
+        } catch (RuntimeException undo) {
+            failure.addSuppressed(undo);
+        }
+    }
+
+    /**
+     * The management calls that turn a hub from {@code from} into {@code to}, either null for a hub that is not there.
+     * New queues and diverts come before the partition count that sends events to them, and the old ones go after it,
+     * so an event is never given a partition that has no queue. The partition plugin still knows a hub that goes;
+     * {@link #execute} has it forgotten afterwards.
+     */
+    List<Call> hubChange(String namespaceName, String hub, EntitySpec from, EntitySpec to) {
+        HubTopology before = topology(namespaceName, hub, from);
+        HubTopology after = topology(namespaceName, hub, to);
+        HubTopology added = after.minus(before);
+        HubTopology removed = before.minus(after);
+        List<Call> calls = new ArrayList<>();
+
+        for (String address : added.addresses()) {
+            Queue queue = added.queuesAt(address).getFirst();
+            calls.add(new Call(BROKER_MBEAN, "createAddress(java.lang.String,java.lang.String)",
+                    List.of(address, queue.routingType()), ArtemisManagement.ALREADY_EXISTS));
+        }
+        for (Queue queue : added.queues()) {
+            // The queue is created if it is not there already; the flag makes one that is no error.
+            calls.add(new Call(BROKER_MBEAN, "createQueue(java.lang.String,boolean)",
+                    List.of(ArtemisManagement.json(queueConfiguration(queue)), true), null));
+        }
+        if (to != null && !after.consumerGroupQueues().isEmpty()) {
+            calls.add(new Call(RETENTION_MBEAN, "configure(java.lang.String)",
+                    List.of(after.consumerGroupQueues().stream()
+                            .map(queue -> ArtemisConfigGenerator.retentionSpec(queue, to))
+                            .collect(Collectors.joining(","))), null));
+        }
+        for (Divert divert : added.diverts()) {
+            calls.add(new Call(BROKER_MBEAN, "createDivert(java.lang.String,java.lang.String,java.lang.String,"
+                    + "java.lang.String,boolean,java.lang.String,java.lang.String)",
+                    Arrays.asList(divert.name(), divert.name(), divert.address(), divert.forwardingAddress(), true,
+                            divert.filter(), null), null));
+        }
+
+        if (to != null) {
+            calls.add(new Call(PARTITIONS_MBEAN, "configure(java.lang.String)",
+                    List.of(ArtemisConfigGenerator.partitionSpec(hub, to)), null));
+        }
+
+        for (Divert divert : removed.diverts()) {
+            calls.add(new Call(BROKER_MBEAN, "destroyDivert(java.lang.String)", List.of(divert.name()),
+                    ArtemisManagement.NOT_FOUND));
+        }
+        if (!removed.consumerGroupQueues().isEmpty()) {
+            calls.add(new Call(RETENTION_MBEAN, "remove(java.lang.String)",
+                    List.of(String.join(",", removed.consumerGroupQueues())), null));
+        }
+        for (Queue queue : removed.queues()) {
+            calls.add(new Call(BROKER_MBEAN, "destroyQueue(java.lang.String,boolean,boolean)",
+                    List.of(queue.name(), true, false), ArtemisManagement.NOT_FOUND));
+        }
+        List<String> kept = after.addresses();
+        for (String address : removed.addresses()) {
+            if (!kept.contains(address)) {
+                calls.add(new Call(BROKER_MBEAN, "deleteAddress(java.lang.String,boolean)", List.of(address, true),
+                        ArtemisManagement.NOT_FOUND));
+            }
+        }
+        return calls;
+    }
+
+    private HubTopology topology(String namespaceName, String hub, EntitySpec spec) {
+        return spec == null ? HubTopology.NONE
+                : configGenerator.topology(namespaceName, hub, spec, routedClientHosts());
+    }
+
+    private static Map<String, Object> queueConfiguration(Queue queue) {
+        Map<String, Object> configuration = new LinkedHashMap<>();
+        configuration.put("name", queue.name());
+        configuration.put("address", queue.address());
+        configuration.put("routing-type", queue.routingType());
+        configuration.put("durable", queue.durable());
+        configuration.put("non-destructive", queue.consumerGroup());
+        configuration.put("auto-delete", false);
+        return configuration;
     }
 
     public Optional<NamespaceState> getNamespace(String namespaceName) {

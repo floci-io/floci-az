@@ -1,15 +1,22 @@
 package io.floci.az.services.search;
 
+import io.floci.az.config.EmulatorConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -32,6 +39,11 @@ class SearchAuthTest {
             + "/providers/Microsoft.Search/searchServices/" + SERVICE;
     private static final String ARM_API = "?api-version=2025-05-01";
     private static final String INDEXES = "/" + SERVICE + "-search/indexes?api-version=2025-09-01";
+    private static final Pattern AUTHORIZATION = Pattern.compile(
+            "Bearer authorization=\"(.+)/[0-9a-f-]+/oauth2/authorize\" resource=\"https://search\\.azure\\.com\"");
+
+    @Inject
+    EmulatorConfig config;
 
     @BeforeEach
     void createTheService() {
@@ -127,6 +139,46 @@ class SearchAuthTest {
 
         given().header("api-key", key).when().get(INDEXES).then().statusCode(403);
         given().header("Authorization", "Bearer any-token").when().get(INDEXES).then().statusCode(200);
+    }
+
+    private static String signInUrl(String header) {
+        Matcher matcher = AUTHORIZATION.matcher(header);
+        assertTrue(matcher.matches(), "unexpected challenge: " + header);
+        return matcher.group(1);
+    }
+
+    @Test
+    void aPathStyleChallengeSignsInAtTheAuthorityTheCallerReached() {
+        String header = given().when().get(INDEXES).then().statusCode(401).extract().header("WWW-Authenticate");
+
+        assertEquals("http://localhost:" + RestAssured.port, signInUrl(header));
+    }
+
+    @Test
+    void aPathStyleChallengeOnAHostNamedAfterTheServiceSignsInAtThatHost() {
+        String header = given().header("Host", SERVICE + ".proxy.example")
+            .when().get(INDEXES).then().statusCode(401).extract().header("WWW-Authenticate");
+
+        assertEquals("http://" + SERVICE + ".proxy.example", signInUrl(header));
+    }
+
+    @Test
+    void aHostStyleChallengeSignsInAtTheEmulatorNotAtTheSearchHost() {
+        // {service}.search.windows.net routes to search, so a sign-in link on that host never reaches Entra.
+        String header = given().header("Host", SERVICE + ".search.windows.net")
+            .when().get("/indexes?api-version=2025-09-01")
+            .then().statusCode(401).extract().header("WWW-Authenticate");
+
+        assertEquals(config.effectiveBaseUrl(), signInUrl(header));
+    }
+
+    @Test
+    void aHostStyleChallengeForwardedAsHttpsSignsInOverHttps() {
+        String header = given().header("Host", SERVICE + ".search.windows.net").header("X-Forwarded-Proto", "https")
+            .when().get("/indexes?api-version=2025-09-01")
+            .then().statusCode(401).extract().header("WWW-Authenticate");
+
+        assertEquals(config.baseUrlHttps(), signInUrl(header));
     }
 
     @Test

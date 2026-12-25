@@ -21,8 +21,27 @@ final class ServiceBusEntityXml {
     private static final long MAX_DUPLICATE_DETECTION_HISTORY_SECONDS = Duration.ofDays(7).toSeconds();
     private static final int MAX_DELIVERY_COUNT_LIMIT = 2000;
     private static final long MAX_LOCK_DURATION_SECONDS = Duration.ofMinutes(5).toSeconds();
+    /** Longest queue or topic name, from {@code resource-name-rules.md}. */
+    private static final int MAX_ENTITY_NAME_LENGTH = 260;
+    /** Longest subscription or rule name, from {@code resource-name-rules.md}. */
+    private static final int MAX_SUBSCRIPTION_OR_RULE_NAME_LENGTH = 50;
 
     private ServiceBusEntityXml() {}
+
+    static void checkEntityName(String name) {
+        checkNameLength(name, MAX_ENTITY_NAME_LENGTH);
+    }
+
+    static void checkSubscriptionOrRuleName(String name) {
+        checkNameLength(name, MAX_SUBSCRIPTION_OR_RULE_NAME_LENGTH);
+    }
+
+    private static void checkNameLength(String name, int maxLength) {
+        if (name.length() > maxLength) {
+            throw new IllegalArgumentException(
+                    "The name is " + name.length() + " characters long; the limit is " + maxLength);
+        }
+    }
 
     static DuplicateDetectionSettings duplicateDetection(String xml) {
         boolean enabled = Boolean.parseBoolean(

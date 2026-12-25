@@ -59,7 +59,8 @@ class ServiceBusTopologyLoaderTest {
                 .then().statusCode(200)
                 .body(containsString("queue.plain"))
                 .body(containsString("queue.sessions"))
-                .body(not(containsString("queue.invalid")));
+                .body(not(containsString("queue.invalid")))
+                .body(not(containsString("queue.long")));
     }
 
     @Test
@@ -135,6 +136,14 @@ class ServiceBusTopologyLoaderTest {
                 .then().statusCode(200)
                 .body(containsString("$Default"))
                 .body(not(containsString("unsupported")));
+    }
+
+    @Test
+    void ruleWithATooLongNameIsSkipped() {
+        given().when().get(BASE + "/topic.orders/subscriptions/long-rule-name/rules")
+                .then().statusCode(200)
+                .body(containsString("kept"))
+                .body(not(containsString("rule-name-of-sixty-characters")));
     }
 
     @Test

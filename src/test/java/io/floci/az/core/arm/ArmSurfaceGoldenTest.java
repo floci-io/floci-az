@@ -41,6 +41,8 @@ class ArmSurfaceGoldenTest {
         Microsoft.Authorization/policySetDefinitions                                   SUBSCRIPTION    NONE      FILTER
         Microsoft.Authorization/roleAssignments                                        EXTENSION       NONE      FILTER
         Microsoft.Authorization/roleDefinitions                                        EXTENSION       NONE      FILTER
+        Microsoft.BotService/botServices                                                RESOURCE_GROUP  GLOBAL    FILTER
+        Microsoft.BotService/botServices/channels                                       RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Cache/redis                                                          RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.CognitiveServices/accounts                                           RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.CognitiveServices/accounts/deployments                               RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
@@ -82,6 +84,9 @@ class ArmSurfaceGoldenTest {
         Microsoft.EventGrid/topics                                                     RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.EventHub/namespaces                                                  RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.EventHub/namespaces/authorizationRules                               RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.EventHub/namespaces/eventhubs                                        RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.EventHub/namespaces/eventhubs/authorizationRules                     RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.EventHub/namespaces/eventhubs/consumergroups                         RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.EventHub/namespaces/networkRuleSets                                  RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Insights/actionGroups                                                RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Insights/components                                                  RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
@@ -131,6 +136,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Network/virtualNetworks                                              RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/virtualNetworks/subnets                                      RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.OperationalInsights/workspaces                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
+        Microsoft.OperationsManagement/solutions                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.PolicyInsights/policyMetadata                                        TENANT          NONE      FILTER
         Microsoft.ResourceGraph/queries                                                RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Resources/deployments                                                RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
@@ -204,6 +210,8 @@ class ArmSurfaceGoldenTest {
         Microsoft.EventGrid/systemTopics/eventSubscriptions    3-64    null    0    null
         Microsoft.EventGrid/topics    3-50    null    0    null
         Microsoft.EventHub/namespaces    6-50    SERVICEBUS    409    Conflict
+        Microsoft.EventHub/namespaces/eventhubs    1-256    null    0    null
+        Microsoft.EventHub/namespaces/eventhubs/consumergroups    1-50    null    0    null
         Microsoft.Insights/actionGroups    1-260    null    0    null
         Microsoft.Insights/metricAlerts    1-260    null    0    null
         Microsoft.KeyVault/managedHSMs    3-24    MHSM    409    Conflict

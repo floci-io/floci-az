@@ -11,8 +11,9 @@ import org.apache.activemq.artemis.core.server.plugin.ActiveMQServerPlugin;
 import org.apache.activemq.artemis.core.transaction.Transaction;
 import org.apache.activemq.artemis.core.transaction.impl.TransactionImpl;
 
-import java.util.HashMap;
+import javax.management.JMException;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -32,7 +33,10 @@ import java.util.concurrent.TimeUnit;
  * <p>The broker config passes each consumer group queue with its hub's retention in milliseconds,
  * in the {@value #RETENTION_PROPERTY} property: {@code queue=millis,queue=millis}.
  */
-public final class EventHubRetentionPlugin implements ActiveMQServerPlugin {
+public final class EventHubRetentionPlugin implements ActiveMQServerPlugin, EventHubRetentionPluginMBean {
+
+    /** The MBean floci-az changes the queues through. */
+    public static final String OBJECT_NAME = "io.floci.az.artemis:type=EventHubRetention";
 
     private static final String RETENTION_PROPERTY = "retention";
     /** How often the plugin looks for events whose retention has passed. */
@@ -41,16 +45,20 @@ public final class EventHubRetentionPlugin implements ActiveMQServerPlugin {
     private static final System.Logger LOG =
             System.getLogger(EventHubRetentionPlugin.class.getName());
 
-    private final Map<SimpleString, Long> retentionByQueue = new HashMap<>();
+    private final Map<SimpleString, Long> retentionByQueue = new ConcurrentHashMap<>();
     private ScheduledExecutorService sweeper;
 
     @Override
     public void init(Map<String, String> properties) {
         String spec = properties.get(RETENTION_PROPERTY);
-        if (spec == null || spec.isBlank()) {
-            return;
+        if (spec != null && !spec.isBlank()) {
+            configure(spec);
         }
-        for (String entry : spec.split(",")) {
+    }
+
+    @Override
+    public void configure(String retention) {
+        for (String entry : retention.split(",")) {
             int separator = entry.lastIndexOf('=');
             if (separator <= 0) {
                 LOG.log(System.Logger.Level.WARNING, "Ignoring malformed retention entry '" + entry + "'");
@@ -66,10 +74,15 @@ public final class EventHubRetentionPlugin implements ActiveMQServerPlugin {
     }
 
     @Override
-    public void registered(ActiveMQServer server) {
-        if (retentionByQueue.isEmpty()) {
-            return;
+    public void remove(String queues) {
+        for (String queue : queues.split(",")) {
+            retentionByQueue.remove(SimpleString.of(queue.trim()));
         }
+    }
+
+    @Override
+    public void registered(ActiveMQServer server) {
+        PluginMBeans.register(server, this, OBJECT_NAME);
         sweeper = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "eventhub-retention");
             thread.setDaemon(true);
@@ -82,6 +95,11 @@ public final class EventHubRetentionPlugin implements ActiveMQServerPlugin {
     public void unregistered(ActiveMQServer server) {
         if (sweeper != null) {
             sweeper.shutdownNow();
+        }
+        try {
+            PluginMBeans.unregister(server, OBJECT_NAME);
+        } catch (JMException e) {
+            LOG.log(System.Logger.Level.WARNING, "Could not unregister " + OBJECT_NAME + " during broker shutdown", e);
         }
     }
 

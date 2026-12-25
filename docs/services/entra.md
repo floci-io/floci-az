@@ -425,7 +425,9 @@ floci-az:
 > `validate-tokens: true` turns on [token verification](arm.md#token-verification) for ARM requests. Data planes
 > still accept any Bearer token whatever its value, except Blob, Queue and Table under
 > `parity-overrides.strict-storage-access`, which take only tokens this Entra issued for storage
-> ([Blob access checks](blob.md#access-checks)).
+> ([Blob access checks](blob.md#access-checks)), and Key Vault and Managed HSM under
+> `parity-overrides.strict-keyvault-access`, which take only tokens this Entra issued for the vault
+> ([Key Vault access checks](key-vault.md#access-checks)).
 
 > **Keep `enabled: true` unless you have a reason not to.** The OAuth2 token endpoint
 > (`/{tenant}/oauth2/v2.0/token`) is served by this service. Disabling Entra makes that endpoint

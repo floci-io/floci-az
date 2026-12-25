@@ -29,6 +29,7 @@ Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azur
 - **Disk encryption sets** (`diskEncryptionSets`): CreateOrUpdate, Get, Update, Delete, List (by subscription and by
   resource group) and ListAssociatedResources, named by a disk's `encryption.diskEncryptionSetId`; see
   [Disk encryption sets](#disk-encryption-sets)
+- **Resource SKUs** (`skus`): List, answered with no SKUs; see [Resource SKUs](#resource-skus)
 - **Network integration**: VM ARM resources can reference `Microsoft.Network` network
   interfaces. The Network emulator supplies VNet, subnet, NIC, public IP, and NSG ARM resources
   so `azurerm_linux_virtual_machine` and its dependencies apply end-to-end.
@@ -77,6 +78,7 @@ DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disk
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets/{set}/associatedResources
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets
 GET    /subscriptions/{sub}/providers/Microsoft.Compute/diskEncryptionSets
+GET    /subscriptions/{sub}/providers/Microsoft.Compute/skus
 
 # Network resources are handled by the Microsoft.Network emulator.
 ```
@@ -162,7 +164,7 @@ mode, and every extension is `provisioningState: Succeeded`.
 
 ## Managed disks
 
-`Microsoft.Compute/disks`, at the shapes of Compute 2023-04-02, the version azurerm 4.x calls. A disk is an ARM
+`Microsoft.Compute/disks`, at the shapes of Compute 2023-04-02, the version azurerm 3.x, 4.x and 5.x call. A disk is an ARM
 document: no storage backs it, in mocked mode or in container-backed mode, and a container-backed VM does not mount
 it. The behaviour below was checked against Azure.
 
@@ -267,6 +269,21 @@ Every other answer below is the one Azure gave for the same request.
   disk, and a VM's OS disk naming a set.
 
 ---
+
+## Resource SKUs
+
+`GET /subscriptions/{sub}/providers/Microsoft.Compute/skus` (`ResourceSkus_List`, Compute 2021-07-01, the version
+azurerm calls) answers `200` with `{"value":[]}`: no SKU is listed, for any location.
+
+- Azure's list cannot be reproduced. It had 1,704 entries for eastus on 2026-12-13 (about 3 MB), and 83,643 across 79
+  locations with no filter; the entries differ by region and by subscription, and no public file holds them. An empty
+  list is what Azure answers for a location that offers no SKUs.
+- As on Azure, the answer has no `nextLink`, `$filter=location eq '...'` takes a location's name or display name, a
+  filter on any other field is ignored, and an api-version Azure does not publish answers the same list.
+- azurerm reads the list for the VM's location before it grows an attached disk. With no SKU listed it powers the VM
+  off, deallocates it, patches the disk and starts the VM again, rather than resizing in place, so `disk_size_gb` on
+  an attached `azurerm_managed_disk` grows. Growing an unattached disk does not read the list.
+- `az vm list-skus` and the SDKs' SKU listings show nothing.
 
 ## Container start failures
 

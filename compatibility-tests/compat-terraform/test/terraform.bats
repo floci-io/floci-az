@@ -299,6 +299,25 @@ setup() {
     assert_output --partial "No changes"
 }
 
+# azurerm grows an attached disk only after reading the Resource SKUs list for the VM's location. floci-az lists
+# none, so azurerm powers the VM off, deallocates it, patches the disk and starts the VM again. This runs after the
+# plan above, and no later test targets the data disk, so the larger size is left as applied.
+@test "Terraform: growing the attached data disk resizes it and leaves the VM running" {
+    cd "$TF_DIR"
+    run terraform apply -input=false -auto-approve -no-color -target=azurerm_managed_disk.data -var data_disk_size_gb=8
+    assert_success
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/disks/floci-test-data-disk?api-version=2023-04-02"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.diskSizeGB')" "8"
+    assert_equal "$(echo "$output" | jq -r '.properties.diskState')" "Attached"
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}/instanceView"
+    assert_success
+    assert_output --partial "PowerState/running"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_managed_disk.data -target=azurerm_virtual_machine_data_disk_attachment.data -var data_disk_size_gb=8
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "Terraform: disk encryption set created with its identity and the key's versioned URL" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/diskEncryptionSets/floci-test-des?api-version=2022-03-02"
     assert_success
@@ -832,6 +851,63 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "Terraform: event hubs created with their partitions and retention" {
+    local ns="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns"
+    run arm_get "${ns}/eventhubs/floci-test-hub?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -c '.properties.partitionIds')" '["0","1"]'
+    assert_equal "$(echo "$output" | jq -r '.properties.messageRetentionInDays')" "1"
+
+    run arm_get "${ns}/eventhubs/floci-test-hub-hours?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.retentionDescription.retentionTimeInHours')" "7"
+
+    run arm_get "${ns}/eventhubs/floci-test-hub/consumergroups?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -c '[.value[].name]')" '["$Default","floci-test-group"]'
+}
+
+@test "Terraform: the event hub rule's connection string names the hub" {
+    run terraform -chdir="$TF_DIR" output -raw eventhub_sender_connection_string
+    assert_success
+    assert_output --partial "SharedAccessKeyName=floci-test-sender"
+    assert_output --partial "EntityPath=floci-test-hub"
+}
+
+@test "Terraform: a plan after apply leaves the event hubs, consumer group and rule unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventhub.eh \
+        -target=azurerm_eventhub.eh_hours -target=azurerm_eventhub_consumer_group.eh \
+        -target=azurerm_eventhub_authorization_rule.eh
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "Terraform: changing the event hub's retention updates it in place" {
+    cd "$TF_DIR"
+    run terraform apply -input=false -auto-approve -no-color -target=azurerm_eventhub.eh -var eventhub_retention_days=3
+    assert_success
+    assert_output --partial "0 added, 1 changed, 0 destroyed"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns/eventhubs/floci-test-hub?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.retentionDescription.retentionTimeInHours')" "72"
+
+    run terraform apply -input=false -auto-approve -no-color -target=azurerm_eventhub.eh
+    assert_success
+}
+
+@test "Terraform: destroying the event hub removes it with its consumer group and rule, and keeps the other" {
+    cd "$TF_DIR"
+    run terraform destroy -input=false -auto-approve -no-color -target=azurerm_eventhub.eh
+    assert_success
+    assert_output --partial "3 destroyed"
+
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventHub/namespaces/floci-test-ehns/eventhubs?api-version=2024-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -c '[.value[].name]')" '["floci-test-hub-hours"]'
+}
+
 @test "Terraform: event subscription on the system topic stored with its storage queue destination" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.EventGrid/systemTopics/floci-test-systopic/eventSubscriptions/floci-test-systopic-sub?api-version=2025-02-15"
     assert_success
@@ -844,6 +920,25 @@ setup() {
 @test "Terraform: a plan after apply leaves the system topic event subscription unchanged" {
     cd "$TF_DIR"
     run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_eventgrid_system_topic_event_subscription.sts
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "Terraform: Log Analytics solution created on the workspace with the plan Azure answers" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.OperationsManagement/solutions/ContainerInsights(floci-test-law)?api-version=2015-11-01-preview"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.name')" "ContainerInsights(floci-test-law)"
+    assert_equal "$(echo "$output" | jq -r '.plan.name')" "ContainerInsights(floci-test-law)"
+    assert_equal "$(echo "$output" | jq -r '.plan.publisher')" "Microsoft"
+    assert_equal "$(echo "$output" | jq -r '.plan.product')" "OMSGallery/ContainerInsights"
+    assert_equal "$(echo "$output" | jq -r '.properties.provisioningState')" "Succeeded"
+    assert_equal "$(echo "$output" | jq -r '.properties.workspaceResourceId | ascii_downcase | endswith("/providers/microsoft.operationalinsights/workspaces/floci-test-law")')" "true"
+    assert_equal "$(echo "$output" | jq -r '.tags.purpose')" "compat"
+}
+
+@test "Terraform: a plan after apply leaves the Log Analytics workspace and solution unchanged" {
+    cd "$TF_DIR"
+    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_log_analytics_workspace.law -target=azurerm_log_analytics_solution.containers
     assert_success
     assert_output --partial "No changes"
 }

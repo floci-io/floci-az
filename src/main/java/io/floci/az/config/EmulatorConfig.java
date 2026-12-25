@@ -244,6 +244,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     /**
+     * Whether the Key Vault and Managed HSM data planes refuse a Bearer token this emulator's Entra did not sign, an
+     * expired one, one issued for another audience, or one from a tenant other than the vault's. On from
+     * {@code parity: strict}; {@code parity-overrides.strict-keyvault-access} overrides it either way.
+     * {@code entra.validate-tokens} does not turn it on.
+     */
+    default boolean strictKeyVaultAccess() {
+        return parityOverrides().strictKeyVaultAccess().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -292,6 +302,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageAccess()}. */
         Optional<Boolean> strictStorageAccess();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictKeyVaultAccess()}. */
+        @WithName("strict-keyvault-access")
+        Optional<Boolean> strictKeyVaultAccess();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */
@@ -366,6 +380,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         ServiceStorageConfig iothub();
         ServiceStorageConfig cognitiveServices();
         ServiceStorageConfig directory();
+        ServiceStorageConfig botService();
     }
 
     interface ServiceStorageConfig {
@@ -422,6 +437,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
+
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
 
         /**
          * How many bytes of telemetry a hub's broker holds before floci-az has taken them. A device that publishes
@@ -523,6 +541,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         MonitorConfig          monitor();
         EntraConfig            entra();
         GraphConfig            graph();
+        BotServiceConfig       botService();
         ArmConfig              arm();
         NetworkConfig          network();
         EventGridConfig        eventGrid();
@@ -703,6 +722,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface ManagementGroupsConfig {
         @WithDefault("true")
         boolean enabled();
+    }
+
+    interface BotServiceConfig {
+        @WithDefault("false")
+        boolean enabled();
+
+        @WithDefault("false")
+        boolean testApiEnabled();
+
+        Optional<String> serviceUrl();
+
+        Optional<List<String>> callbackEndpoints();
     }
 
     /** Microsoft Entra ID (Azure AD) emulation — local OpenID Connect provider. */
@@ -979,6 +1010,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
 
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
+
         @WithDefault("10")
         int maxDeliveryCount();
 
@@ -1019,6 +1053,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("apache/artemis:2.57.0")
         String artemisImage();
+
+        /** The broker's JVM heap, such as {@code 384m}. Unset keeps the image's own {@code -Xms512M -Xmx2G}. */
+        Optional<String> artemisHeap();
 
         @WithDefault("redpandadata/redpanda:v26.3.1")
         String redpandaImage();

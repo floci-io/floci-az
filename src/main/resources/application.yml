@@ -162,13 +162,18 @@ floci-az:
     #                               # not match or that does not grant the operation, and a Bearer token the
     #                               # emulator's Entra did not issue for storage. An ARM storage account that
     #                               # leaves allowBlobPublicAccess unset counts as false (Azure's default)
+    # strict-keyvault-access: true  # FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS; default on from strict.
+    #                               # Key Vault and Managed HSM refuse a Bearer token the emulator's Entra did
+    #                               # not sign, an expired one, one for another audience, or one from a tenant
+    #                               # other than the vault's: 401 Unauthorized with the Bearer challenge.
+    #                               # Access policies and RBAC are not enforced yet
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound
     # strict-tokens: true           # FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS; default on from strict or entra.validate-tokens.
     #                               # An ARM request with a missing, unsigned, expired or wrong-audience Bearer token
-    #                               # is 401. Data planes other than Blob, Queue and Table (see strict-storage-access)
-    #                               # still accept any token
+    #                               # is 401. Data planes other than Blob, Queue, Table and Key Vault (see
+    #                               # strict-storage-access, strict-keyvault-access) still accept any token
 
   # The cloud a tenant lives in when nothing names one: AzureCloud, AzureUSGovernment or AzureChinaCloud.
   cloud:
@@ -289,6 +294,7 @@ floci-az:
       kafka-enabled: false
       kafka-port: 9093
       artemis-image: "apache/artemis:2.57.0"   # must match artemis.version in pom.xml (patched jars are version-specific)
+      # artemis-heap: 384m     # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
       redpanda-image: "redpandadata/redpanda:v26.3.1"
       consumer-groups: "$Default,my-consumer-group"
     sql:
@@ -332,6 +338,7 @@ floci-az:
       amqp-port: 5673
       amqp-tls-port: 5674
       artemis-image: "apache/artemis:2.57.0"
+      # artemis-heap: 384m     # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
       max-delivery-count: 10
       lock-duration-seconds: 60
     monitor:
@@ -393,6 +400,11 @@ floci-az:
       validate-user-credentials: false     # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_USER_CREDENTIALS: true = validate directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
       # seed-file:                  # FLOCI_AZ_SERVICES_ENTRA_SEED_FILE: optional startup directory JSON
+    bot-service:
+      enabled: false
+      test-api-enabled: false
+      # service-url: https://localhost:4577
+      # callback-endpoints: https://127.0.0.1:8443/api/messages
     graph:
       enabled: true                 # Microsoft Graph slice at /v1.0/...: servicePrincipals discovery + group membership
     email:
@@ -417,6 +429,7 @@ floci-az:
         enabled: false    # device telemetry over MQTT: one Artemis container per hub (needs Docker and floci-az.tls.enabled)
         port: 8883        # the TLS port devices connect to ({hub}.azure-devices.net:8883)
         artemis-image: "apache/artemis:2.57.0"
+        # artemis-heap: 384m          # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
         max-pending-bytes: 10485760   # telemetry a hub's broker holds before floci-az takes it; a full backlog disconnects the publisher
     cognitive-services:
       enabled: true       # Microsoft.CognitiveServices: Azure AI services and Azure OpenAI accounts, keys and model deployments (management plane)

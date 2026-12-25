@@ -3,7 +3,7 @@
         run-cosmos-mongo run-cosmos-postgresql run-cosmos-cassandra run-cosmos-gremlin run-cosmos-table run-cosmos-nosql run-sql \
         test test-python-compat test-python-compat-local test-java-compat test-python-strict-compat test-java-published-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
         test-blob test-blob-local test-blob-python test-blob-python-local test-blob-java test-blob-java-local test-blob-node test-blob-node-local \
-        test-entra-node test-entra-node-local \
+        test-entra-node test-entra-node-local test-teams-node \
         test-search-python test-search-java test-search-node test-search-dotnet \
         test-apim-java \
         test-cosmos test-cosmos-mongo test-cosmos-postgresql test-cosmos-cassandra test-cosmos-gremlin test-cosmos-table test-cosmos-nosql test-cosmos-all \
@@ -73,8 +73,9 @@ SUITE_ENV_PYTHON = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_NAMESPACE=default \
 	-e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true \
 	-e IOTHUB_MQTT_HOST=floci-az
-# The strict-storage-access tests only (pytest reads PYTEST_ADDOPTS on top of the image's entrypoint).
-SUITE_ENV_PYTHON_STRICT = -e PYTEST_ADDOPTS=-mstrict_storage_access
+# The strict storage and Key Vault access tests only (pytest reads PYTEST_ADDOPTS on top of the image's
+# entrypoint and splits it like a shell, so the -m expression keeps its inner double quotes).
+SUITE_ENV_PYTHON_STRICT = -e 'PYTEST_ADDOPTS=-m "strict_storage_access or strict_keyvault_access"'
 SUITE_ENV_JAVA   = $(POD_IDENTITY_ENV) \
 	--add-host devstoreaccount1.dfs.core.windows.net:127.0.0.1 \
 	-e FLOCI_AZ_ABFS_LOOPBACK=true \
@@ -83,7 +84,7 @@ SUITE_ENV_JAVA   = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_NAMESPACE=default
 # The messaging tests only (Maven 3.9 appends MAVEN_ARGS to the image's mvn test).
 SUITE_ENV_JAVA_PUBLISHED = $(SUITE_ENV_JAVA) \
-	-e MAVEN_ARGS=-Dtest=ServiceBusCompatibilityTest,ServiceBusLazyStartTest,ServiceBusRuleCompatibilityTest,ServiceBusSessionExpiryCompatibilityTest,ServiceBusTopicManagementCompatibilityTest,EventHubCompatibilityTest,EventHubNamespaceManagementTest,EventHubSdkCompatibilityTest,EventHubStreamCompatibilityTest
+	-e MAVEN_ARGS=-Dtest=ServiceBusCompatibilityTest,ServiceBusLazyStartTest,ServiceBusRuleCompatibilityTest,ServiceBusSessionExpiryCompatibilityTest,ServiceBusTopicManagementCompatibilityTest,EventHubArmEntitiesTest,EventHubCompatibilityTest,EventHubNamespaceManagementTest,EventHubSdkCompatibilityTest,EventHubStreamCompatibilityTest
 SUITE_ENV_NODE   = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_HOST=floci-az-servicebus-default \
 	-e SERVICEBUS_AMQP_PORT=5672 \
@@ -111,9 +112,11 @@ REDIS_TLS_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_REDIS_TLS_ENABLED=true
 # test_iothub_mqtt.py connects a device with azure-iot-device, which needs the MQTT front door and a broker per hub.
 IOTHUB_MQTT_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true
 PYTHON_EMULATOR_ENV = $(SERVICEBUS_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV) $(IOTHUB_MQTT_EMULATOR_ENV)
-# The tests marked strict_storage_access read refusals that only strict storage access produces. They get an
-# emulator of their own: strict on the shared python emulator would refuse the anonymous requests other tests make.
-PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true
+# The tests marked strict_storage_access and strict_keyvault_access read refusals that only strict access produces.
+# They get an emulator of their own: strict on the shared python emulator would refuse the anonymous requests and
+# fake tokens other tests send.
+PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true \
+	-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS=true
 # azurerm4-servicebus.bats calls the container web app on its hostname, so the terraform emulator runs App Service sites.
 APP_SERVICE_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED=false
 
@@ -315,7 +318,7 @@ test-python-compat:
 	$(call COMPAT_SESSION,python,python,$(SUITE_ENV_PYTHON),,,$(PYTHON_EMULATOR_ENV))
 
 test-python-strict-compat:
-	@echo "==> Python SDK strict storage access tests (Docker)"
+	@echo "==> Python SDK strict storage and Key Vault access tests (Docker)"
 	$(call COMPAT_SESSION,python,python-strict,$(SUITE_ENV_PYTHON_STRICT),,,$(PYTHON_STRICT_EMULATOR_ENV))
 
 test-java-compat:
@@ -329,6 +332,12 @@ test-java-published-compat:
 test-node-compat:
 	@echo "==> Node.js SDK compatibility tests (Docker)"
 	$(call COMPAT_SESSION,node,node,$(SUITE_ENV_NODE),,,$(SERVICEBUS_EMULATOR_ENV))
+
+test-teams-node: compat-build compat-node-image
+	@mkdir -p "$(CURDIR)/$(COMPAT_RESULTS)/teams-node"
+	@touch "$(CURDIR)/$(COMPAT_RESULTS)/teams-node/.run-started"
+	FLOCI_AZ_PARITY="$(PARITY)" bash .github/ci/teams-compat.sh "$(FLOCI_AZ_IMAGE)" "$(NODE_IMAGE)" "$(CURDIR)/$(COMPAT_RESULTS)/teams-node" jvm
+	$(COMPAT_TEST_COUNT_CHECK) --min 1 --newer-than "$(CURDIR)/$(COMPAT_RESULTS)/teams-node/.run-started" "$(CURDIR)/$(COMPAT_RESULTS)/teams-node"
 
 test-dotnet-compat:
 	@echo "==> .NET Service Bus SDK compatibility tests (Docker)"

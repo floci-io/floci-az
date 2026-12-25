@@ -208,6 +208,57 @@ The Key Vault SDK enforces HTTPS and uses a challenge-based auth flow. Use the p
 
 ---
 
+## Access checks
+
+By default Key Vault and Managed HSM serve any request that carries a Bearer token, whatever its value: the
+`fake-token` credentials above work because nothing reads the token. A request with no `Authorization` header still
+gets the `401` challenge, which is how the SDK learns which resource to ask a token for. The challenge names the
+vault's own tenant as its authority and, as its `resource`, the audience of the cloud the request addresses
+(`https://vault.azure.net`, or `https://vault.azure.cn` under `floci-az.cloud.default: AzureChinaCloud`; the
+public cloud's value is unchanged from before).
+
+With `parity-overrides.strict-keyvault-access` (on from `parity: strict`; `entra.validate-tokens` does not turn it
+on) every Key Vault and Managed HSM request needs a token the data plane would accept before the operation runs:
+
+| Token | With `parity-overrides.strict-keyvault-access` |
+|---|---|
+| No `Authorization` header, or one that is not a Bearer token | `401 Unauthorized` with the Bearer challenge |
+| Not signed by this emulator's Entra, malformed, or outside its lifetime (with five minutes of clock skew) | `401 Unauthorized` with the Bearer challenge |
+| Issued for another audience | `401 Unauthorized`, message `AKV10022: Invalid audience. Expected {resource}, found: {aud}.`, where `{resource}` is the vault resource of the request's cloud (`https://vault.azure.net` in the public cloud) or, on a Managed HSM route, its Managed HSM resource (`https://managedhsm.azure.net` in the public cloud); a sovereign cloud uses its own suffix |
+| Issued by a tenant other than the vault's | `401 Unauthorized`, message `AKV10032: Invalid issuer. Expected one of https://sts.windows.net/{tenant}/, found {iss}.` |
+| Signed by this Entra, in its lifetime, for the vault's audience and tenant | Served |
+
+Every refusal carries the same `WWW-Authenticate` challenge as the bodiless probe, so an SDK asks its credential for
+a token again, retries once, and then surfaces the failure. The error body is Key Vault's:
+`{"error":{"code":"Unauthorized","message":"..."}}`.
+
+The accepted audience is `https://vault.azure.net` for a vault and `https://managedhsm.azure.net` for a Managed
+HSM in the public cloud, and the Key Vault or Managed HSM suffix of the request's cloud elsewhere (for example
+`https://vault.azure.cn` under `AzureChinaCloud`). Case and one trailing slash are ignored. The vault's
+tenant is the `tenantId` of its ARM resource, or the default tenant for a vault that was never created through ARM.
+
+A template deployment's Key Vault parameter reference keeps working: floci-az reads the secret with a vault token of
+its own, whatever token the deployment request carried.
+
+Get a token that passes from the emulator's own Entra with a client credentials request, for the vault resource:
+
+```bash
+curl -s -X POST http://localhost:4577/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token \
+  -d grant_type=client_credentials \
+  -d client_id=11111111-1111-1111-1111-111111111111 -d client_secret=floci-az-dev-secret \
+  -d scope=https://vault.azure.net/.default
+```
+
+The client id and secret above are the development application's; see [Entra ID](entra.md). A real credential class such as
+`ClientSecretCredential` or `DefaultAzureCredential` pointed at the emulator's authority gets the same token. A
+credential that returns a made-up string, like the samples under [Connection String](#connection-string), is refused
+with this override on; give those samples a token from the request above instead.
+
+Only authentication is checked. A valid token still reaches every operation, whatever the vault's access policies or
+role assignments say.
+
+---
+
 ## Secrets
 
 ### Set a secret
@@ -384,6 +435,10 @@ All endpoints sit under `/{accountName}-keyvault/` with an `api-version` query p
 | `POST` | `/keys/{name}[/{version}]/unwrapkey` | Unwrap a key |
 | `POST` | `/rng` | Random bytes (`{"count": 1..128}`) |
 
+Operation segments match in any case, as in Azure: the .NET SDK posts `wrapKey` and `unwrapKey`, and
+`/keys/{name}/Rotate` or `/deletedkeys/{name}/Recover` route the same as the lowercase forms. Key and
+version names keep the case they were sent in.
+
 ---
 
 ## Intentional deviations
@@ -400,6 +455,16 @@ These are deliberate differences from real Azure Key Vault. They are stable, doc
   schema. Azure SDKs tolerate unknown fields; kept for convenience.
 - **`nbf`/`exp` must be numeric Unix epoch timestamps.** Whitespace is tolerated and normalized; any other
   form is rejected with `400 BadParameter` at create/import/PATCH/restore time.
+- **A token `strict-keyvault-access` refuses for being invalid or expired carries no `AKV` number.** Real Key Vault
+  numbers some refusals (`AKV10022` for the audience, `AKV10032` for the issuer, which floci-az reproduces); the
+  codes for the others are not verified, so the message is the token validator's own.
+- **The Key Vault application id is not accepted as an audience.** Real Azure accepts
+  `cfa8b339-82a2-471a-a3c9-0fc0be7a4093` as well as the resource URL; under `strict-keyvault-access` only the
+  resource URL of the request's cloud passes.
+- **The challenge's login host is `login.microsoftonline.com` in every cloud.** Only its `resource` follows the
+  cloud, because the emulator's token endpoints and issuers are still the public cloud's.
+- **Access policies and RBAC are not enforced yet.** `strict-keyvault-access` checks who the token says the caller is
+  and for what, never what the vault's policies or role assignments allow. This is planned.
 
 ---
 

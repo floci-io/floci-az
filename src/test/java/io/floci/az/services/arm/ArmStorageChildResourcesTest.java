@@ -471,4 +471,31 @@ class ArmStorageChildResourcesTest {
 
         given().when().delete(account + API).then().statusCode(200);
     }
+
+    /** The CORS rules are the account's data, so deleting the account drops them; a same-named account starts bare. */
+    @Test
+    void deletingTheAccountDeletesItsBlobServiceCorsRules() {
+        String account = "/subscriptions/sub-children/resourceGroups/rg-children"
+            + "/providers/Microsoft.Storage/storageAccounts/corsacct";
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().contentType("application/xml")
+            .body("<StorageServiceProperties><Cors><CorsRule><AllowedOrigins>http://app.test</AllowedOrigins>"
+                + "<AllowedMethods>GET</AllowedMethods><AllowedHeaders>*</AllowedHeaders>"
+                + "<ExposedHeaders>*</ExposedHeaders><MaxAgeInSeconds>5</MaxAgeInSeconds></CorsRule></Cors>"
+                + "</StorageServiceProperties>")
+            .when().put("/corsacct?restype=service&comp=properties").then().statusCode(202);
+        given().when().get("/corsacct?restype=service&comp=properties").then().statusCode(200)
+            .body(containsString("<CorsRule>"));
+
+        given().when().delete(account + API).then().statusCode(200);
+
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(account + API).then().statusCode(200);
+        given().when().get("/corsacct?restype=service&comp=properties").then().statusCode(200)
+            .body(containsString("<Cors/>"))
+            .body(not(containsString("CorsRule")));
+
+        given().when().delete(account + API).then().statusCode(200);
+    }
 }

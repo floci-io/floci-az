@@ -14,6 +14,7 @@ import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
 import io.floci.az.services.entra.DirectoryReader.DirectoryUser;
 import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TenantResolver;
+import io.floci.az.services.entra.TokenValidator;
 import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -38,7 +39,8 @@ import java.util.function.Predicate;
  *
  * <p>Directory data (users, groups, membership) lives in {@link GraphDirectoryStore}: it is the
  * same directory the Entra token claims are drawn from, so a token's {@code oid} and a Graph lookup
- * resolve to one identity. Every request acts in the default tenant's directory.
+ * resolve to one identity. Every request acts in the default tenant's directory, except {@code me}, which acts in
+ * that of the caller's token.
  *
  * <ul>
  *   <li>{@code GET v1.0/servicePrincipals} — service principal discovery, used by the azurerm
@@ -48,6 +50,7 @@ import java.util.function.Predicate;
  *   <li>{@code GET} / {@code POST v1.0/users}, {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id}}:
  *       list, create, read, update and delete users
  *       ({@link GraphUsers})</li>
+ *   <li>{@code GET v1.0/me}, {@code GET v1.0/me/memberOf}: the signed-in user and their groups ({@link GraphMe})</li>
  *   <li>{@code POST v1.0/users/{id}/getMemberGroups} — transitive group membership (direct only;
  *       no nested-group support yet)</li>
  *   <li>{@code POST v1.0/groups/{id}/members/$ref} — add a member</li>
@@ -65,17 +68,19 @@ public class GraphServiceHandler implements AzureServiceHandler {
     private final DirectoryReader directory;
     private final TenantResolver tenants;
     private final AzureDirectory azureDirectory;
+    private final TokenValidator tokens;
     private final ObjectMapper mapper = CoreJackson.jsonMapper();
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public GraphServiceHandler(EmulatorConfig config, GraphDirectoryStore store, DirectoryReader directory,
-                               TenantResolver tenants, AzureDirectory azureDirectory) {
+                               TenantResolver tenants, AzureDirectory azureDirectory, TokenValidator tokens) {
         this.config = config;
         this.store = store;
         this.directory = directory;
         this.tenants = tenants;
         this.azureDirectory = azureDirectory;
+        this.tokens = tokens;
     }
 
     @Override public String getServiceType() { return "graph"; }
@@ -100,6 +105,12 @@ public class GraphServiceHandler implements AzureServiceHandler {
                 graphBase(request), config.services().entra().defaultTenantId()).handle(request, segments);
         if (applications != null) {
             return applications;
+        }
+
+        Response me = new GraphMe(store, new GraphResponses(mapper), tokens, tenants, users(), groups(),
+                graphEndpoint(request)).handle(request, segments);
+        if (me != null) {
+            return me;
         }
 
         if (segments.length == 1 && "groups".equals(segments[0])) {
@@ -338,9 +349,14 @@ public class GraphServiceHandler implements AzureServiceHandler {
 
     /** The {@code v1.0} base of the Graph endpoint of the request's cloud, for {@code @odata.context} values. */
     private static String graphBase(AzureRequest request) {
+        return graphEndpoint(request) + "/v1.0/";
+    }
+
+    /** The Graph endpoint of the request's cloud, the one a token issued in that cloud names as audience. */
+    private static String graphEndpoint(AzureRequest request) {
         CloudProfile cloud = request.scope() == null
             ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD) : request.scope().cloud();
-        return cloud.endpoints().microsoftGraph() + "/v1.0/";
+        return cloud.endpoints().microsoftGraph();
     }
 
     private static String stripSlashes(String path) {

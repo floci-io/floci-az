@@ -1,7 +1,8 @@
 # Azure Monitor / Log Analytics
 
 Compatible with the `azure-monitor-ingestion` and `azure-monitor-query` SDKs, the
-`Microsoft.OperationalInsights` / `Microsoft.Insights` ARM management plane, and any HTTP client.
+`Microsoft.OperationalInsights` / `Microsoft.Insights` / `Microsoft.OperationsManagement` ARM management plane, and
+any HTTP client.
 Floci AZ emulates the **Logs Ingestion API** (push custom logs through a Data Collection Rule) and
 the **Log Analytics query API** (read them back with a subset of KQL), all in-process.
 
@@ -56,12 +57,28 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
   changes nothing. With `parity-overrides.strict-names`, a name outside Azure's rule (1 to 260 characters without
   ``:<>+/&%\?|`` or control characters, not ending with a space or a period) answers `400 InvalidResourceName`. Test
   notifications (`createNotifications`, `notificationStatus`) and `subscribe` answer 404
+- **Log Analytics solutions**: `Microsoft.OperationsManagement/solutions` (2015-11-01-preview) CreateOrUpdate, Get,
+  Update (PATCH), Delete, and List in a resource group or across the subscription, which
+  `azurerm_log_analytics_solution` uses. A solution is an ARM document naming a workspace: nothing is installed in
+  the workspace. A PUT answers 201 with a `Location` header when it creates the solution and 200 when it replaces
+  one, with `provisioningState` `Succeeded`, `creationTime` and `lastModifiedTime` as HTTP dates, empty
+  `containedResources` and `workbookTemplates`, and `referencedResources` only when it is sent. A gallery solution
+  (product `OMSGallery/{type}`) must be named `{type}({workspace})`, and its plan is answered as Azure rewrites it:
+  named after the type and the workspace's own name, published by `Microsoft`. Any other product keeps its plan as
+  sent. The workspace must be in the solution's subscription and resource group (`400 InvalidParameter`) and exist in its region
+  (`400 LinkedResourceNotFound`). A body missing the workspace id or a plan member answers `400 InvalidParameter`
+  naming it, or `400 InvalidInput` listing them all; a replacement in another location answers
+  `409 InvalidResourceLocation`, and one with another plan than the solution was created with
+  `400 CannotUpdatePlan`. A replacement through another spelling of the name renames the solution to it, as on
+  Azure. A PATCH changes only the tags. A DELETE answers 200, or 204 when there was no solution.
+  Deleting the workspace leaves its solutions, as on Azure
 - **Diagnostic settings**: `{resourceUri}/providers/Microsoft.Insights/diagnosticSettings/{name}` on any
   resource, and on a subscription for the Activity Log: CreateOrUpdate, Get, Delete, and List for the resource or
   subscription they extend; see [Diagnostic settings](#diagnostic-settings)
 - **Resource ids** compare case-insensitively, as in ARM: a PUT through another casing of the same id
   updates the one resource, and the id keeps the casing it was created with. Workspaces, data
-  collection endpoints and rules, components, metric alert rules, action groups and diagnostic settings persist under the `monitor` storage mode
+  collection endpoints and rules, components, metric alert rules, action groups, Log Analytics solutions and diagnostic
+  settings persist under the `monitor` storage mode
 - **Logs Ingestion API**: `POST /dataCollectionRules/{immutableId}/streams/{stream}` accepts a JSON
   array of log records (plain or `Content-Encoding: gzip`, which the ingestion SDKs always send), resolves the DCR's Log Analytics destination, and stores each record against
   the destination workspace (`TimeGenerated` is honoured or defaulted to now)
@@ -118,6 +135,13 @@ GET    /subscriptions/{sub}/providers/Microsoft.Insights/actionGroups
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
 PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
 DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Insights/actionGroups/{name}
+
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationsManagement/solutions/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationsManagement/solutions
+GET    /subscriptions/{sub}/providers/Microsoft.OperationsManagement/solutions
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationsManagement/solutions/{name}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationsManagement/solutions/{name}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationsManagement/solutions/{name}
 
 POST   /dataCollectionRules/{immutableId}/streams/{stream}   # data-plane ingestion
 POST   /v1/workspaces/{workspaceId}/query                    # data-plane query
@@ -326,7 +350,9 @@ neither the operation nor the other destinations.
   read back through the Blob service. The hour is the entry's own time, which with an immediate delivery is also the
   time it is written; Azure's documentation names the "original generation time" without saying which. The writes
   pass `parity-overrides.strict-storage-access` as an account key's signature does: Azure Monitor writes as a
-  trusted service, which the account's logs report as Shared Key authorization.
+  trusted service, which the account's logs report as Shared Key authorization. With Blob Storage disabled
+  (`FLOCI_AZ_SERVICES_BLOB_ENABLED=false`), this destination writes nothing; the setting is still accepted and its
+  other destinations still receive the entry.
 - **The exported record**, the resource-log schema storage accounts and event hubs receive, is built once per entry:
   `time`, `resourceId` and `operationName` uppercased, `category`, `resultType` (`Start`, `Success`, `Failure`),
   `resultSignature` (`Started.`, `Succeeded.Created`), `durationMs` as a string (`0` on a start, the time since the
@@ -400,6 +426,11 @@ restarts in `persistent`/`hybrid`/`wal` modes.
 - **Metrics are out of scope.** Only the logs surface (ingestion + Log Analytics query) is emulated;
   `Microsoft.Insights/metrics` and autoscale are not. Metric alert rules are stored but never evaluated, so they
   never fire, and their `/status` children answer 404. Action groups are stored but never notify a receiver.
+- **Solutions have no gallery.** Azure refuses a gallery solution type it does not offer and answers a type in its
+  gallery's spelling; the emulator accepts any `OMSGallery/{type}` named `{type}({workspace})` and answers the
+  product's spelling. Azure answers `500` for a resource group's id as the workspace id; the emulator answers
+  `400 InvalidParameter`, as Azure does for the id of any other resource that is not a workspace. Management associations and configurations
+  (`ManagementAssociations`, `ManagementConfigurations`) are not emulated.
 - **Auth is permissive.** Bearer tokens are accepted but not validated (dev mode), matching the rest
   of the emulator.
 - **Transformations are ignored.** A DCR's `dataFlows`/`transformKql` are stored but not applied;

@@ -23,6 +23,8 @@ group) is available here too.
 | `GET /v1.0/users/{id}` | Read a user by object id or userPrincipalName |
 | `PATCH /v1.0/users/{id}` | Update a user by object id or userPrincipalName |
 | `DELETE /v1.0/users/{id}` | Delete a user, by object id or userPrincipalName |
+| `GET /v1.0/me` | The signed-in user, optionally with `$select` |
+| `GET /v1.0/me/memberOf` | The groups the signed-in user directly belongs to |
 | `POST /v1.0/users/{id}/getMemberGroups` | Group object ids a user directly belongs to |
 | `POST /v1.0/groups/{id}/members/$ref` | Add a member to a group |
 | `DELETE /v1.0/groups/{id}/members/{id}/$ref` | Remove a member from a group |
@@ -151,6 +153,26 @@ extensions and other user properties are not implemented.
 or `404 Request_ResourceNotFound` for a user that is not there. The user is removed at once, with its
 group memberships and its ownership of groups and applications. As with groups, Graph's 30 days in
 `deletedItems` are not modeled. Users can also come from the [directory seed](entra.md).
+
+### The signed-in user
+
+`GET /v1.0/me` answers the user a delegated access token was issued to, with the same default
+properties as the user list, and `GET /v1.0/me/memberOf` that user's direct groups as
+`#microsoft.graph.group` directory objects. This is what a browser app calls after signing in with
+MSAL:
+
+```bash
+curl -s "http://localhost:4577/v1.0/me?\$select=displayName,officeLocation" -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:4577/v1.0/me/memberOf -H "Authorization: Bearer $TOKEN"
+```
+
+Unlike the other Graph endpoints here, these check the token, because it is what names the user. It has to be
+one this emulator issued, for Graph's audience or for the client's own id (the audience of a local v2
+token). A missing, expired or foreign token answers `401 InvalidAuthenticationToken`, and an app-only
+token `400`, as on Graph. Scopes are not enforced.
+
+`$select` takes the default user properties; any other property answers `400 Request_BadRequest`.
+`$filter`, `$expand` and `$search` on `memberOf` answer `400`, and there is no pagination.
 
 ### `getMemberGroups`
 
