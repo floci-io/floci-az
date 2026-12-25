@@ -62,6 +62,10 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             "/var/lib/artemis-instance/lib/floci-az-servicebus-extension.jar";
     private static final String PROTON_J_PATH = ArtemisPatchVersions.PROTON_J_CONTAINER_PATH;
     private static final String ARTEMIS_AMQP_PATH = ArtemisPatchVersions.ARTEMIS_AMQP_CONTAINER_PATH;
+    /** Read by the patched proton-j inside the broker. */
+    static final String MAX_MESSAGE_SIZE_ENV = "FLOCI_AZ_MAX_MESSAGE_SIZE_BYTES";
+    /** The largest message Azure takes, in a Premium namespace with large messages. */
+    private static final long LARGEST_MESSAGE_BYTES = 100L * 1024 * 1024;
     private static final int AMQP_PORT = 5672;
     private static final int AMQPS_PORT = 5671;
     private static final int READINESS_TIMEOUT_SECONDS = 60;
@@ -216,6 +220,8 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
                     .withEnv("ANONYMOUS_LOGIN", "true")
                     // broker.xml is replaced below, so disk tuning only delays AMQP readiness.
                     .withEnv("EXTRA_ARGS", "--http-host 0.0.0.0 --relax-jolokia --no-autotune")
+                    .withEnv(MAX_MESSAGE_SIZE_ENV,
+                            maxMessageSize(config.services().serviceBus().maxMessageSizeBytes()))
                     .withLabels(serviceContainerLabels(namespaceName))
                     .withPortBinding(AMQP_PORT, amqpHostPort)
                     .withPortBinding(AMQPS_PORT, amqpsHostPort)
@@ -290,6 +296,14 @@ public class ServiceBusNamespaceManager implements ServiceHealth {
             }
             throw new NamespaceStartException(namespaceName, portsReleased, e);
         }
+    }
+
+    static String maxMessageSize(long bytes) {
+        if (bytes < 1 || bytes > LARGEST_MESSAGE_BYTES) {
+            throw new IllegalArgumentException("Invalid max-message-size-bytes '" + bytes
+                    + "': expected 1 to " + LARGEST_MESSAGE_BYTES);
+        }
+        return Long.toString(bytes);
     }
 
     static final class NamespaceStartException extends RuntimeException {

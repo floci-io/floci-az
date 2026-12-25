@@ -341,6 +341,7 @@ floci-az:
       # artemis-heap: 384m     # broker JVM heap; unset keeps the image's -Xms512M -Xmx2G
       max-delivery-count: 10
       lock-duration-seconds: 60
+      max-message-size-bytes: 1048576   # largest message a client may send, up to 104857600 (100 MB)
     monitor:
       enabled: true
       activity-log:
