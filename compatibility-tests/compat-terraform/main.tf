@@ -336,6 +336,14 @@ resource "azurerm_mysql_flexible_server" "mysql" {
   }
 }
 
+resource "azurerm_mysql_flexible_server_active_directory_administrator" "mysql_entra_admin" {
+  server_id   = azurerm_mysql_flexible_server.mysql.id
+  identity_id = azurerm_user_assigned_identity.rbac.id
+  login       = "floci-test-mysql-admin"
+  object_id   = "33333333-3333-3333-3333-333333333333"
+  tenant_id   = var.tenant_id
+}
+
 resource "azurerm_subnet" "pe_subnet" {
   name                 = "floci-test-pe-subnet"
   resource_group_name  = azurerm_resource_group.rg.name

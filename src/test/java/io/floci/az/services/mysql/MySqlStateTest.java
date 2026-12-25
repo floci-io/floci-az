@@ -1,6 +1,7 @@
 package io.floci.az.services.mysql;
 
 import io.floci.az.core.StoredObject;
+import io.floci.az.core.arm.ArmResourceId;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -142,6 +143,37 @@ class MySqlStateTest {
     }
 
     @Test
+    void theAdministratorIsCreatedReplacedAndRemoved() {
+        state.putServer(server("adm"));
+        ArmResourceId id = MySqlState.serverId(server("adm"));
+
+        assertNull(state.putAdministrator(id, administrator("alice@contoso.com")).orElseThrow().administrator());
+        assertEquals("alice@contoso.com",
+            state.putAdministrator(id, administrator("bob@contoso.com")).orElseThrow().administrator().login());
+        assertEquals("bob@contoso.com", state.getServer("adm").orElseThrow().administrator().login());
+
+        state.removeAdministrator(id);
+        assertNull(state.getServer("adm").orElseThrow().administrator());
+    }
+
+    @Test
+    void anAdministratorWriteLeavesAServerOfThatNameInAnotherScopeAlone() {
+        MySqlState.ServerEntry owner = server("moved", "sub-new", "rg-new");
+        ArmResourceId former = MySqlState.serverId(server("moved", "sub-old", "rg-old"));
+        state.putServer(owner);
+        state.putAdministrator(MySqlState.serverId(owner), administrator("alice@contoso.com"));
+
+        assertTrue(state.putAdministrator(former, administrator("mallory@contoso.com")).isEmpty());
+        state.removeAdministrator(former);
+
+        assertEquals("alice@contoso.com", state.getServer("moved").orElseThrow().administrator().login());
+    }
+
+    private static MySqlState.AdministratorEntry administrator(String login) {
+        return new MySqlState.AdministratorEntry("ActiveDirectory", login, "sid-1", "tenant-1", "identity-1");
+    }
+
+    @Test
     @DisplayName("armId uses Microsoft.DBforMySQL namespace")
     void armId() {
         MySqlState.ServerEntry s = server("myserver", "sub-123", "my-rg");
@@ -183,11 +215,13 @@ class MySqlStateTest {
         state.putDatabase("upd", MySqlState.DatabaseEntry.create("db1", "upd", null, null));
         state.putFirewallRule("upd", new MySqlState.FirewallRule("AllowAll", "0.0.0.0", "255.255.255.255"));
         state.putConfiguration("upd", "max_connections", "200");
+        state.putAdministrator(MySqlState.serverId(live), administrator("alice@contoso.com"));
 
         assertTrue(state.replaceServer(live, upgraded(live)));
         MySqlState.ServerEntry stored = state.getServer("upd").orElseThrow();
         assertEquals("8.4", stored.version());
         assertTrue(state.getDatabase("upd", "db1").isPresent());
+        assertEquals("alice@contoso.com", stored.administrator().login());
         assertTrue(state.getFirewallRule("upd", "AllowAll").isPresent());
         assertEquals("200", state.getConfiguration("upd", "max_connections").orElse(""));
     }

@@ -368,6 +368,18 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: mysql Entra administrator reads back, so a second plan leaves it unchanged" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DBforMySQL/flexibleServers/${MYSQL_NAME}/administrators/ActiveDirectory"
+    assert_success
+    assert_output --partial '"login":"floci-test-mysql-admin"'
+
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode \
+        -target=azurerm_mysql_flexible_server_active_directory_administrator.mysql_entra_admin
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: search service created in the succeeded state with its endpoint" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Search/searchServices/${SEARCH_NAME}?api-version=2025-05-01"
     assert_success
