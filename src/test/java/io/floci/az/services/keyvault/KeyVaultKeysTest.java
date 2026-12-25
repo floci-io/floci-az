@@ -479,6 +479,16 @@ class KeyVaultKeysTest {
                 .then().statusCode(401)
                 .header("WWW-Authenticate", containsString("resource=\"https://managedhsm.azure.net\""));
 
+        // An emulator host names its own parent, port included: the SDKs compare it with the host they called.
+        given().header("Host", "kv1.vault.localhost:4577")
+                .when().get("/secrets/foo" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", containsString("resource=\"https://vault.localhost:4577\""));
+        given().header("Host", "hsm1.managedhsm.localhost:4577")
+                .when().get("/keys/foo" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", containsString("resource=\"https://managedhsm.localhost:4577\""));
+
         given().header("Authorization", AUTH)
                 .when().get(BASE + API)
                 .then().statusCode(200)
@@ -680,13 +690,17 @@ class KeyVaultKeysTest {
         // Azure host suffix and host-service-marker forms in mixed/upper case must stay on the HSM flavor.
         for (String host : List.of(
                 "mhsm-case.ManagedHSM.azure.net:4577",
-                "MHSM-CASE.MANAGEDHSM.AZURE.NET:4577",
-                "mhsm-case.ManagedHsm.localhost:4577")) {
+                "MHSM-CASE.MANAGEDHSM.AZURE.NET:4577")) {
             given().header("Host", host)
                     .when().get("/keys" + API)
                     .then().statusCode(401)
                     .header("WWW-Authenticate", equalTo(bearerChallenge(hsmTenant, true)));
         }
+        given().header("Host", "mhsm-case.ManagedHsm.localhost:4577")
+                .when().get("/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + hsmTenant + "\", resource=\"https://managedhsm.localhost:4577\""));
 
         // Authenticated requests on a mixed-case Managed HSM host keep HSM probe identity and block vault-only surfaces.
         given().header("Authorization", AUTH)

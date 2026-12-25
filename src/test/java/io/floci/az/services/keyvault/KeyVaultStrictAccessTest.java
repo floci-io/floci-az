@@ -137,6 +137,31 @@ class KeyVaultStrictAccessTest {
     }
 
     @Test
+    void aVaultOnAnEmulatorHostAcceptsTheAudienceItsChallengeNames() {
+        String host = "kvlocal.vault.localhost:4577";
+        String resource = "https://vault.localhost:4577";
+
+        given().header("Host", host)
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(challenge(resource)));
+        given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, resource))
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(200);
+        given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, VAULT_RESOURCE))
+                .when().get("/secrets?api-version=7.4")
+                .then().statusCode(200);
+        assertUnauthorized(given().header("Host", host)
+                .header("Authorization", "Bearer " + tokenFor(TENANT, "https://management.azure.com"))
+                .when().get("/secrets?api-version=7.4")
+                .then(), challenge(resource))
+                .body("error.message", equalTo("AKV10022: Invalid audience. Expected " + resource
+                        + ", found: https://management.azure.com."));
+    }
+
+    @Test
     void theProbeWithoutATokenIsUnchanged() {
         given().contentType("application/json")
                 .body("{\"value\":\"v\"}")
@@ -162,7 +187,8 @@ class KeyVaultStrictAccessTest {
         return id;
     }
 
-    private static void deployReadingSecret(String vaultId, String name, Map<String, String> headers) {
+    private static void deployReadingSecret(String vaultId, String name, Map<String, String> headers)
+            throws InterruptedException {
         String deployment = "/subscriptions/" + SUBSCRIPTION
                 + "/providers/Microsoft.Resources/deployments/" + name + "?api-version=2021-04-01";
         given().headers(headers).contentType("application/json").body("""
@@ -173,13 +199,27 @@ class KeyVaultStrictAccessTest {
                 """.formatted(vaultId))
                 .when().put(deployment)
                 .then().statusCode(201);
-        given().headers(headers).when().get(deployment)
-                .then().statusCode(200)
+        awaitDeployment(deployment, headers)
                 .body("properties.outputs.secret.value", equalTo("s3cr3t"));
     }
 
+    /** A deployment answers 201 and runs afterwards, so its outputs exist only once it has ended. */
+    private static ValidatableResponse awaitDeployment(String deployment, Map<String, String> headers)
+            throws InterruptedException {
+        for (int attempt = 0; attempt < 200; attempt++) {
+            ValidatableResponse response = given().headers(headers).when().get(deployment)
+                    .then().statusCode(200);
+            String state = response.extract().path("properties.provisioningState");
+            if (!state.equals("Accepted") && !state.equals("Running")) {
+                return response;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("the deployment did not finish: " + deployment);
+    }
+
     @Test
-    void aTemplateDeploymentStillReadsItsKeyVaultReference() {
+    void aTemplateDeploymentStillReadsItsKeyVaultReference() throws InterruptedException {
         String vault = "kvtpl" + UUID.randomUUID().toString().substring(0, 8);
         String vaultId = createVault(SUBSCRIPTION, StrictKeyVaultAccessProfile.OTHER_TENANT, "westeurope", vault);
         given().header("Authorization", "Bearer " + tokenFor(StrictKeyVaultAccessProfile.OTHER_TENANT, VAULT_RESOURCE))
