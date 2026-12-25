@@ -63,6 +63,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(config.docker()).thenReturn(dockerConfig);
         when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
+        when(serviceBus.maxMessageSizeBytes()).thenReturn(1_048_576L);
         when(configGenerator.generate("failed")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-failed"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
@@ -159,6 +160,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(config.docker()).thenReturn(dockerConfig);
         when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
+        when(serviceBus.maxMessageSizeBytes()).thenReturn(1_048_576L);
         when(configGenerator.generate("failed")).thenReturn("<configuration/>");
         when(tlsGenerator.generate(containerName))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
@@ -204,6 +206,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(config.docker()).thenReturn(dockerConfig);
         when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
+        when(serviceBus.maxMessageSizeBytes()).thenReturn(1_048_576L);
         when(configGenerator.generate("failed")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-failed"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
@@ -254,6 +257,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(config.docker()).thenReturn(dockerConfig);
         when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
+        when(serviceBus.maxMessageSizeBytes()).thenReturn(1_048_576L);
         when(configGenerator.generate("default")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-default"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
@@ -338,6 +342,7 @@ class ServiceBusNamespaceManagerStartupTest {
         when(config.docker()).thenReturn(dockerConfig);
         when(dockerConfig.network()).thenReturn(Optional.empty());
         when(serviceBus.artemisImage()).thenReturn("artemis");
+        when(serviceBus.maxMessageSizeBytes()).thenReturn(1_048_576L);
         when(configGenerator.generate("upload")).thenReturn("<configuration/>");
         when(tlsGenerator.generate("floci-az-servicebus-upload"))
                 .thenReturn(new ArtemisTlsGenerator.TlsBundle(new byte[0], "certificate"));
@@ -360,6 +365,7 @@ class ServiceBusNamespaceManagerStartupTest {
                 config, containerBuilder, lifecycleManager, configGenerator, tlsGenerator);
         assertThrows(ServiceBusNamespaceManager.NamespaceStartException.class,
                 () -> manager.startNamespace("upload", 5672, 5671));
+        verify(builder).withEnv(ServiceBusNamespaceManager.MAX_MESSAGE_SIZE_ENV, "1048576");
 
         // Podman hides a file uploaded into the instance volume from the second upload on (#472).
         @SuppressWarnings("unchecked")
@@ -377,6 +383,13 @@ class ServiceBusNamespaceManagerStartupTest {
                 ArtemisPatchVersions.PROTON_J_CONTAINER_PATH,
                 ArtemisPatchVersions.ARTEMIS_AMQP_CONTAINER_PATH),
                 files.getValue().keySet());
+    }
+
+    @Test
+    void aMessageSizeAzureDoesNotAcceptIsRefused() {
+        assertEquals("104857600", ServiceBusNamespaceManager.maxMessageSize(104_857_600L));
+        assertThrows(IllegalArgumentException.class, () -> ServiceBusNamespaceManager.maxMessageSize(0));
+        assertThrows(IllegalArgumentException.class, () -> ServiceBusNamespaceManager.maxMessageSize(104_857_601L));
     }
 
     private static final class CapturedLogs extends Handler {

@@ -28,7 +28,10 @@ import org.apache.qpid.proton.engine.Receiver;
 
 public class ReceiverImpl extends LinkImpl implements Receiver
 {
-    private static final UnsignedLong DEFAULT_MAX_MESSAGE_SIZE = UnsignedLong.valueOf(1_048_576L);
+    /** Set on the broker container by floci-az for Service Bus; unset on the others. */
+    private static final String MAX_MESSAGE_SIZE_ENV = "FLOCI_AZ_MAX_MESSAGE_SIZE_BYTES";
+    private static final UnsignedLong MAX_MESSAGE_SIZE = UnsignedLong.valueOf(
+            System.getenv().getOrDefault(MAX_MESSAGE_SIZE_ENV, "1048576"));
 
     private boolean _drainFlagMode = true;
 
@@ -62,7 +65,7 @@ public class ReceiverImpl extends LinkImpl implements Receiver
         super(session, name);
         // Proton's null encodes as AMQP's unlimited default. Azure's .NET SDK
         // reads that uint64 value as signed -1 and rejects every message.
-        setMaxMessageSize(DEFAULT_MAX_MESSAGE_SIZE);
+        setMaxMessageSize(MAX_MESSAGE_SIZE);
     }
 
     @Override
