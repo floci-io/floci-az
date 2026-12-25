@@ -1,6 +1,7 @@
 package org.apache.activemq.artemis.protocol.amqp.proton;
 
 import org.apache.activemq.artemis.api.core.Message;
+import org.apache.activemq.artemis.api.core.SimpleString;
 import org.apache.activemq.artemis.core.paging.PagingStore;
 import org.apache.activemq.artemis.protocol.amqp.broker.AMQPStandardMessage;
 import org.apache.qpid.proton.Proton;
@@ -12,6 +13,7 @@ import org.apache.qpid.proton.amqp.messaging.Rejected;
 import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URLClassLoader;
@@ -19,6 +21,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -121,6 +124,54 @@ class ServiceBusDeadLetterSupportTest {
         Message redelivered = message.copy(2, true);
         assertEquals("retry-1", redelivered.getObjectProperty("attempt-note"));
         assertEquals("preserved", redelivered.getObjectProperty("custom"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DeadLetterReason", "deadLetterReason", "deadletterreason"})
+    void deadLetterDeliversItsReasonUnderTheSystemName(String suppliedName) throws Exception {
+        org.apache.qpid.proton.message.Message encoded = Proton.message();
+        encoded.setBody(new AmqpValue("payload"));
+        encoded.setApplicationProperties(new ApplicationProperties(Map.of("deadletterreason", "sent")));
+        byte[] bytes = new byte[4096];
+        int length = encoded.encode(bytes, 0, bytes.length);
+        Message message = new AMQPStandardMessage(0, Arrays.copyOf(bytes, length), null);
+        ErrorCondition error = new ErrorCondition(Symbol.valueOf("com.microsoft:dead-letter"), null);
+        error.setInfo(Map.of(Symbol.valueOf(suppliedName), "poison"));
+        Rejected rejected = new Rejected();
+        rejected.setError(error);
+
+        try (URLClassLoader loader = PatchJarLoader.open()) {
+            Class<?> support = Class.forName(
+                    "org.apache.activemq.artemis.protocol.amqp.proton.ServiceBusDeadLetterSupport", true, loader);
+            support.getMethod("apply", Message.class, Rejected.class).invoke(null, message, rejected);
+        }
+
+        Message deadLetter = message.copy(2, true);
+        assertEquals(Set.of(SimpleString.of("DeadLetterReason")), deadLetter.getPropertyNames());
+        assertEquals("poison", deadLetter.getObjectProperty("DeadLetterReason"));
+    }
+
+    @Test
+    void abandonUpdatesAPropertyNamedInAnotherCase() throws Exception {
+        org.apache.qpid.proton.message.Message encoded = Proton.message();
+        encoded.setBody(new AmqpValue("payload"));
+        encoded.setApplicationProperties(new ApplicationProperties(Map.of("Attempt-Note", "first")));
+        byte[] bytes = new byte[4096];
+        int length = encoded.encode(bytes, 0, bytes.length);
+        Message message = new AMQPStandardMessage(0, Arrays.copyOf(bytes, length), null);
+        Modified modified = new Modified();
+        modified.setDeliveryFailed(true);
+        modified.setMessageAnnotations(Map.of(Symbol.valueOf("attempt-note"), "retry-1"));
+
+        try (URLClassLoader loader = PatchJarLoader.open()) {
+            Class<?> support = Class.forName(
+                    "org.apache.activemq.artemis.protocol.amqp.proton.ServiceBusDeadLetterSupport", true, loader);
+            support.getMethod("apply", Message.class, Modified.class).invoke(null, message, modified);
+        }
+
+        Message redelivered = message.copy(2, true);
+        assertEquals(Set.of(SimpleString.of("Attempt-Note")), redelivered.getPropertyNames());
+        assertEquals("retry-1", redelivered.getObjectProperty("Attempt-Note"));
     }
 
     @Test

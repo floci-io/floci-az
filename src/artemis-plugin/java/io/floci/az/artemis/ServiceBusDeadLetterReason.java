@@ -1,6 +1,9 @@
 package io.floci.az.artemis;
 
 import org.apache.activemq.artemis.api.core.Message;
+import org.apache.activemq.artemis.api.core.SimpleString;
+
+import java.util.List;
 
 /**
  * The reason and description Azure Service Bus gives a message that the broker, not a client,
@@ -34,6 +37,12 @@ final class ServiceBusDeadLetterReason {
         try {
             if (deadLetter.getObjectProperty(REASON_PROPERTY) != null) {
                 return;
+            }
+            for (SimpleString name : List.copyOf(deadLetter.getPropertyNames())) {
+                if (REASON_PROPERTY.equalsIgnoreCase(name.toString())
+                        || DESCRIPTION_PROPERTY.equalsIgnoreCase(name.toString())) {
+                    deadLetter.removeProperty(name);
+                }
             }
             deadLetter.putStringProperty(REASON_PROPERTY, reason);
             deadLetter.putStringProperty(DESCRIPTION_PROPERTY, description);

@@ -10,6 +10,7 @@ import org.apache.qpid.proton.amqp.messaging.Rejected;
 import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -18,6 +19,8 @@ import java.util.Map;
  * modified outcome's message annotations.
  */
 public final class ServiceBusDeadLetterSupport {
+
+   private static final List<String> SYSTEM_PROPERTIES = List.of("DeadLetterReason", "DeadLetterErrorDescription");
 
    private ServiceBusDeadLetterSupport() {
    }
@@ -46,7 +49,8 @@ public final class ServiceBusDeadLetterSupport {
       for (Object rawEntry : properties.entrySet()) {
          Map.Entry<?, ?> entry = (Map.Entry<?, ?>) rawEntry;
          Object value = entry.getValue();
-         message.putObjectProperty(entry.getKey().toString(), convert ? compatiblePropertyValue(value) : value);
+         message.putObjectProperty(targetName(message, entry.getKey().toString()),
+            convert ? compatiblePropertyValue(value) : value);
       }
       // Reencoding resets AMQPStandardMessage's cached estimate. QueueImpl.refDown
       // later releases the new estimate, so keep its existing paging owner in balance.
@@ -55,6 +59,19 @@ public final class ServiceBusDeadLetterSupport {
       if (message.getRefCount() > 0 && message.getOwner() instanceof PagingStore owner) {
          owner.addSize(message.getMemoryEstimate() - previousEstimate, false);
       }
+   }
+
+   private static String targetName(Message message, String name) {
+      String systemName = SYSTEM_PROPERTIES.stream().filter(name::equalsIgnoreCase).findFirst().orElse(null);
+      for (SimpleString existing : List.copyOf(message.getPropertyNames())) {
+         if (existing.toString().equalsIgnoreCase(name)) {
+            if (systemName == null) {
+               return existing.toString();
+            }
+            message.removeProperty(existing);
+         }
+      }
+      return systemName == null ? name : systemName;
    }
 
    private static Object compatiblePropertyValue(Object value) {
