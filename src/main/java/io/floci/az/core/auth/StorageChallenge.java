@@ -4,8 +4,6 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.RequestUrls;
 
-import java.util.Locale;
-
 /**
  * The {@code WWW-Authenticate} Bearer challenge a storage {@code 401} carries. Microsoft Learn's "Authorize with
  * Microsoft Entra ID" page gives its form: {@code Bearer authorization_uri=... resource_id=...}, space separated and
@@ -28,16 +26,13 @@ public final class StorageChallenge {
 
     /**
      * The base URL the request reached, unless it addressed the account by host ({@code {account}.blob...}): that host
-     * routes to storage before Entra, so the sign-in link takes the emulator's own base URL instead. A caller that
-     * reached storage over HTTPS, directly or through a proxy that sends {@code X-Forwarded-Proto}, gets its HTTPS
-     * form, so it is not sent to sign in over HTTP; an HTTPS base URL is never downgraded.
+     * routes to storage before Entra, so the sign-in link takes the emulator's own base URL instead. The routing
+     * filter decides which form it was, so a host that merely starts with the account name is not mistaken for one.
+     * A caller that reached storage over HTTPS, directly or through a proxy that sends {@code X-Forwarded-Proto},
+     * gets its HTTPS form, so it is not sent to sign in over HTTP; an HTTPS base URL is never downgraded.
      */
     private static String authority(AzureRequest request, EmulatorConfig config) {
-        String authority = RequestUrls.resolveAuthority(request);
-        if (authority == null || request.accountName() == null) {
-            return RequestUrls.resolveBaseUrl(request, config);
-        }
-        if (authority.toLowerCase(Locale.ROOT).startsWith(request.accountName().toLowerCase(Locale.ROOT) + ".")) {
+        if (request.hostAddressed()) {
             return ownBaseUrl(request, config);
         }
         return RequestUrls.resolveBaseUrl(request, config);
