@@ -19,6 +19,8 @@ and any client that speaks the MySQL protocol.
 - **Databases**: create, get, list, delete; created and dropped in the server (see [Databases](#databases))
 - **Firewall rules**: full CRUD; metadata-only (no actual IP filtering in dev mode)
 - **Configurations**: get, list, put (server parameters stored as metadata)
+- **Microsoft Entra administrator**: create, get, list, delete; stored and read back as metadata, so it cannot sign
+  in to the server (see [Microsoft Entra administrator](#microsoft-entra-administrator))
 - **Name availability check**: `POST .../checkNameAvailability`. A server name is a global DNS name: the first
   subscription to create it owns it, and another subscription's or resource group's create is
   `409 ServerNameAlreadyExists` until the owner deletes it. floci-az names each server's container after the server,
@@ -214,6 +216,18 @@ resource "azurerm_mysql_flexible_server" "example" {
 | GET | `.../flexibleServers/{name}/configurations/{setting}` | Get a server parameter |
 | GET | `.../flexibleServers/{name}/configurations` | List server parameters |
 | PUT | `.../flexibleServers/{name}/configurations/{setting}` | Set a server parameter |
+
+### Microsoft Entra administrator
+
+A server has one administrator, always named `ActiveDirectory`; a `PUT` with another name is a `400`. floci-az does
+not check that `identityResourceId` is assigned to the server.
+
+| Method | Path | Description |
+|---|---|---|
+| PUT | `.../flexibleServers/{name}/administrators/ActiveDirectory` | Create or replace the administrator |
+| GET | `.../flexibleServers/{name}/administrators/ActiveDirectory` | Get the administrator |
+| GET | `.../flexibleServers/{name}/administrators` | List the administrator, or an empty list |
+| DELETE | `.../flexibleServers/{name}/administrators/ActiveDirectory` | Delete the administrator |
 
 ### Convenience (floci-az only)
 

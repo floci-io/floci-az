@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -230,6 +231,76 @@ class MySqlHandlerMockedTest {
 
         given().when().delete(BASE + "/flexibleServers/fwhost/firewallRules/AllowAll" + API)
             .then().statusCode(204);
+    }
+
+    @Test
+    void administratorCrud() {
+        createServer("entra");
+        String administrators = BASE + "/flexibleServers/entra/administrators";
+        String administrator = administrators + "/ActiveDirectory";
+        String identity = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+            + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/umi";
+        String body = """
+            {"properties":{"administratorType":"ActiveDirectory","login":"alice@contoso.com",
+              "sid":"c6b82b90-a647-49cb-8a62-0d2d3cb7ac7c","tenantId":"c12b7025-bfe2-46c1-b463-993b5e4cd467",
+              "identityResourceId":"%s"}}""".formatted(identity);
+
+        given().when().get(administrators + API).then().statusCode(200).body("value", hasSize(0));
+        given().when().get(administrator + API).then().statusCode(404);
+
+        given().contentType("application/json").body(body).when().put(administrator + API)
+            .then().statusCode(201)
+            .body("id", equalTo(administrator))
+            .body("name", equalTo("ActiveDirectory"))
+            .body("type", equalTo("Microsoft.DBforMySQL/flexibleServers/administrators"))
+            .body("properties.administratorType", equalTo("ActiveDirectory"))
+            .body("properties.login", equalTo("alice@contoso.com"))
+            .body("properties.sid", equalTo("c6b82b90-a647-49cb-8a62-0d2d3cb7ac7c"))
+            .body("properties.tenantId", equalTo("c12b7025-bfe2-46c1-b463-993b5e4cd467"))
+            .body("properties.identityResourceId", equalTo(identity));
+        given().contentType("application/json").body(body.replace("alice", "bob")).when().put(administrator + API)
+            .then().statusCode(200);
+
+        given().contentType("application/json").body("{\"tags\":{\"env\":\"t\"}}")
+            .when().patch(BASE + "/flexibleServers/entra" + API).then().statusCode(200);
+        given().when().get(administrators + API)
+            .then().statusCode(200)
+            .body("value", hasSize(1))
+            .body("value[0].properties.login", equalTo("bob@contoso.com"));
+
+        given().when().delete(administrator + API).then().statusCode(204);
+        given().when().delete(administrator + API).then().statusCode(204);
+        given().when().get(administrator + API).then().statusCode(404);
+    }
+
+    @Test
+    void anAdministratorNeedsItsServerAndItsOneName() {
+        given().when().get(BASE + "/flexibleServers/ghost/administrators" + API).then().statusCode(404);
+        given().contentType("application/json").body("{\"properties\":{}}")
+            .when().put(BASE + "/flexibleServers/ghost/administrators/ActiveDirectory" + API)
+            .then().statusCode(404);
+
+        createServer("onename");
+        given().contentType("application/json").body("{\"properties\":{\"login\":\"alice@contoso.com\"}}")
+            .when().put(BASE + "/flexibleServers/onename/administrators/alice" + API)
+            .then().statusCode(400);
+        given().when().get(BASE + "/flexibleServers/onename/administrators" + API)
+            .then().statusCode(200).body("value", hasSize(0));
+    }
+
+    @Test
+    void anAdministratorBodyThatCannotBeReadIsRefusedAndStoresNone() {
+        createServer("badbody");
+        String administrators = BASE + "/flexibleServers/badbody/administrators";
+        for (String body : List.of("{\"properties\":", "{}", "{\"properties\":\"alice\"}")) {
+            given().contentType("application/json").body(body)
+                .when().put(administrators + "/ActiveDirectory" + API)
+                .then().statusCode(400);
+        }
+        given().contentType("application/json")
+            .when().put(administrators + "/ActiveDirectory" + API)
+            .then().statusCode(400);
+        given().when().get(administrators + API).then().statusCode(200).body("value", hasSize(0));
     }
 
     @Test

@@ -63,6 +63,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.DBforMariaDB/servers/databases                                       RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMariaDB/servers/firewallRules                                   RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMySQL/flexibleServers                                           RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.DBforMySQL/flexibleServers/administrators                            RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMySQL/flexibleServers/configurations                            RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMySQL/flexibleServers/databases                                 RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMySQL/flexibleServers/firewallRules                             RESOURCE_GROUP  OPTIONAL  FILTER
