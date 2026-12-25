@@ -106,7 +106,7 @@ public class TokenRule implements ArmRequestRule {
         return switch (rejection.reason()) {
             case MISSING -> ArmErrors.unauthorized("AuthenticationFailed", rejection.message(), baseUrl + "/",
                 rejection.message());
-            case INVALID -> ArmErrors.unauthorized("InvalidAuthenticationToken", rejection.message(), baseUrl + "/",
+            case INVALID, EXPIRED -> ArmErrors.unauthorized("InvalidAuthenticationToken", rejection.message(), baseUrl + "/",
                 "The access token is invalid.");
             case AUDIENCE -> ArmErrors.unauthorized("InvalidAuthenticationTokenAudience", rejection.message(), baseUrl + "/",
                 "The access token audience is invalid.");

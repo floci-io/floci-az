@@ -3,6 +3,7 @@ package io.floci.az.services.entra;
 import io.floci.core.json.CoreJackson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -11,6 +12,7 @@ import java.security.Signature;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -86,10 +88,20 @@ public class TokenIssuer {
         return claims;
     }
 
+    /** Adds a {@code roles} claim to {@code claims} when any role was assigned; Entra omits it otherwise. */
+    static Map<String, Object> withRoles(Map<String, Object> claims, List<String> roles) {
+        if (!roles.isEmpty()) {
+            claims.put("roles", List.copyOf(roles));
+        }
+        return claims;
+    }
+
     /**
      * Mints an ID token: the same claim set as {@link #issue}, plus the OIDC-specific claims
      * {@code nonce}/{@code name}/{@code preferred_username}/{@code email}. {@code nonce} must echo
      * the value from the {@code /authorize} request or MSAL rejects the token as a replay.
+     * As in Entra, no {@code azp} or {@code appid} names a calling client: {@link #isAccessToken} tells
+     * the two kinds apart by it, since both can carry the same {@code aud}.
      */
     public String issueIdToken(TokenSpec spec, String nonce, String name, String preferredUsername,
                                 String email) {
@@ -98,7 +110,13 @@ public class TokenIssuer {
         putIfPresent(extra, "name", name);
         putIfPresent(extra, "preferred_username", preferredUsername);
         putIfPresent(extra, "email", email);
-        return issue(spec, extra);
+        return issue(new TokenSpec(spec.tenantId(), spec.issuer(), spec.audience(), spec.subject(), spec.oid(), null,
+                spec.scope(), spec.version(), spec.idtyp(), spec.lifetimeSeconds()), extra);
+    }
+
+    /** Whether {@code claims}, of a token this emulator signed, are an access token's rather than an ID token's. */
+    static boolean isAccessToken(JsonNode claims) {
+        return claims.has("azp") || claims.has("appid");
     }
 
     private static void putIfPresent(Map<String, Object> claims, String key, String value) {
@@ -131,10 +149,8 @@ public class TokenIssuer {
         claims.put("oid", spec.oid());
         claims.put("tid", spec.tenantId());
         claims.put("ver", spec.version());
-        if ("2.0".equals(spec.version())) {
-            claims.put("azp", spec.appId());
-        } else {
-            claims.put("appid", spec.appId());
+        if (spec.appId() != null) {
+            claims.put("2.0".equals(spec.version()) ? "azp" : "appid", spec.appId());
         }
         if (spec.scope() != null && !spec.scope().isBlank()) {
             claims.put("scp", spec.scope());

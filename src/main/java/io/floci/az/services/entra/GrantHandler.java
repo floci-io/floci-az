@@ -20,5 +20,10 @@ public interface GrantHandler {
         return false;
     }
 
+    /** Whether the v1.0 token endpoint serves the grant too, so its discovery document advertises it. */
+    default boolean servedAtV1() {
+        return true;
+    }
+
     Response handle(TokenRequest request);
 }

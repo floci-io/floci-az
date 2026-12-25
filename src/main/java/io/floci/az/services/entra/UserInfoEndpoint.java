@@ -118,8 +118,9 @@ public class UserInfoEndpoint implements EntraEndpoint {
                 return null;
             }
             String tid = claims.path("tid").asString("");
-            String client = claims.path("azp").asString(claims.path("appid").asString(""));
             String audience = claims.path("aud").asString("");
+            // An ID token names its client only as the audience; it has no scp, so it ends as insufficient_scope.
+            String client = claims.path("azp").asString(claims.path("appid").asString(audience));
             CloudProfile cloud = request.request().scope() == null
                     ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD) : request.request().scope().cloud();
             boolean graphAudience = GRAPH_APP_ID.equals(audience) || cloud.endpoints().microsoftGraph().equals(audience);

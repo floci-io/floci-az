@@ -19,15 +19,20 @@ public class PasswordGrant implements GrantHandler {
     private final DirectoryReader directory;
     private final EmulatorConfig config;
     private final EntraStore store;
+    private final DelegatedAccess delegatedAccess;
+    private final AppRoleAssignments appRoles;
 
     @Inject
     public PasswordGrant(TokenIssuer tokenIssuer, EntraResponses responses, DirectoryReader directory,
-                         EmulatorConfig config, EntraStore store) {
+                         EmulatorConfig config, EntraStore store, DelegatedAccess delegatedAccess,
+                         AppRoleAssignments appRoles) {
         this.tokenIssuer = tokenIssuer;
         this.responses = responses;
         this.directory = directory;
         this.config = config;
         this.store = store;
+        this.delegatedAccess = delegatedAccess;
+        this.appRoles = appRoles;
     }
 
     @Override
@@ -61,9 +66,20 @@ public class PasswordGrant implements GrantHandler {
         }
         String userOid = user == null ? TokenIssuer.deterministicGuid(username) : user.id();
         String principalName = user == null ? username : user.userPrincipalName();
-        String audience = request.v2() ? request.appId() : Scopes.firstScope(request.scope(), request.baseUrl());
         String scp = Scopes.normalize(request.scope());
-        String accessScp = Scopes.delegatedScopes(request.scope());
+        String audience;
+        String accessScp;
+        String granted = null;
+        if (request.v2()) {
+            DelegatedAccess.Claims claims = delegatedAccess.resolve(request.directoryTenantId(), request.scope(),
+                    request.appId());
+            audience = claims.audience();
+            accessScp = claims.scp();
+            granted = claims.granted();
+        } else {
+            audience = Scopes.firstScope(request.scope(), request.baseUrl());
+            accessScp = Scopes.delegatedScopes(request.scope());
+        }
         if (v1ForResource(request)) {
             scp = Scopes.USER_IMPERSONATION;
             accessScp = Scopes.USER_IMPERSONATION;
@@ -72,7 +88,8 @@ public class PasswordGrant implements GrantHandler {
                 request.tenantId(), request.issuer(), audience, userOid, userOid, request.appId(),
                 accessScp,
                 request.tokenVersion(), null, request.lifetimeSeconds()),
-                TokenIssuer.userClaims(request.tokenVersion(), principalName));
+                TokenIssuer.withRoles(TokenIssuer.userClaims(request.tokenVersion(), principalName),
+                        appRoles.userRoles(request.directoryTenantId(), audience, userOid)));
         // MSAL asks for openid and client_info=1 on every password grant, and MSAL4J returns no account
         // (which azure-identity dereferences) unless the response carries both an ID token and client_info.
         String idToken = Scopes.values(request.scope()).contains("openid")
@@ -95,7 +112,7 @@ public class PasswordGrant implements GrantHandler {
             return responses.v1Token(new EntraResponses.V1Token(token, audience, scp, idToken, refreshToken,
                     clientInfo));
         }
-        return responses.token(token, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
+        return responses.token(token, idToken, request.lifetimeSeconds(), granted, clientInfo, refreshToken);
     }
 
     /**

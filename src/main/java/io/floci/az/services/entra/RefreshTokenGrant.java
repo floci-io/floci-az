@@ -22,16 +22,21 @@ public class RefreshTokenGrant implements GrantHandler {
     private final EntraResponses responses;
     private final ClientAuthenticator authenticator;
     private final EmulatorConfig config;
+    private final DelegatedAccess delegatedAccess;
+    private final AppRoleAssignments appRoles;
 
     @Inject
     public RefreshTokenGrant(EntraStore store, DirectoryReader directory, TokenIssuer issuer,
-                             EntraResponses responses, ClientAuthenticator authenticator, EmulatorConfig config) {
+                             EntraResponses responses, ClientAuthenticator authenticator, EmulatorConfig config,
+                             DelegatedAccess delegatedAccess, AppRoleAssignments appRoles) {
         this.store = store;
         this.directory = directory;
         this.issuer = issuer;
         this.responses = responses;
         this.authenticator = authenticator;
         this.config = config;
+        this.delegatedAccess = delegatedAccess;
+        this.appRoles = appRoles;
     }
 
     static Instant expiry(boolean spa) {
@@ -56,7 +61,7 @@ public class RefreshTokenGrant implements GrantHandler {
      * Any other grant mints a token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra
      * answered with no {@code resource} or {@code scope}.
      */
-    private static Access access(RefreshToken grant, TokenRequest request) {
+    private Access access(RefreshToken grant, TokenRequest request) {
         String resource = resource(grant, request);
         if (resource != null) {
             String scp = permissions(grant, resource);
@@ -67,7 +72,8 @@ public class RefreshTokenGrant implements GrantHandler {
         if (!request.v2()) {
             return new Access(request.appId(), Scopes.delegatedScopes(scope), null, scope, null);
         }
-        return new Access(request.appId(), Scopes.delegatedScopes(scope), Scopes.normalize(scope), scope, null);
+        DelegatedAccess.Claims claims = delegatedAccess.resolve(grant.directoryTenantId(), scope, request.appId());
+        return new Access(claims.audience(), claims.scp(), claims.granted(), scope, null);
     }
 
     /**
@@ -223,7 +229,9 @@ public class RefreshTokenGrant implements GrantHandler {
         Access access = access(grant, request);
         String accessToken = issuer.issue(new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(),
                 access.audience(), user.id(), user.id(), request.appId(), access.scp(), request.tokenVersion(), null,
-                request.lifetimeSeconds()), TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
+                request.lifetimeSeconds()), TokenIssuer.withRoles(
+                        TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()),
+                        appRoles.userRoles(grant.directoryTenantId(), access.audience(), user.id())));
         // Live Entra's v1 refreshes carried no id_token, even for a grant that consented to openid.
         String idToken = request.v2() && Scopes.values(access.consent()).contains("openid") ? issuer.issueIdToken(
                 new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(), request.appId(), user.id(), user.id(),

@@ -56,6 +56,16 @@ public enum AadstsError {
                     + "for your app or consider using certificate credentials for added security."),
     MISSING_CLIENT_CREDENTIAL(7000218, "invalid_client", 401,
             "The request body must contain the following parameter: 'client_assertion' or 'client_secret'."),
+    ASSERTION_INVALID(50013, "invalid_grant", 400, "Assertion failed signature validation."),
+    ASSERTION_AUDIENCE_MISMATCH(50013, "invalid_grant", 400,
+            "Assertion audience does not match the Client app presenting the assertion."),
+    ASSERTION_APP_ONLY(50013, "invalid_grant", 400,
+            "Assertion is an app-only token: on-behalf-of exchanges a user's token."),
+    ASSERTION_NOT_ACCESS_TOKEN(50013, "invalid_grant", 400,
+            "Assertion is not an access token: on-behalf-of exchanges the access token the API was called with."),
+    ASSERTION_TENANT_MISMATCH(50013, "invalid_grant", 400, "Assertion was issued by another tenant."),
+    ASSERTION_UNKNOWN_USER(50013, "invalid_grant", 400, "Assertion does not resolve to a known user."),
+    ASSERTION_EXPIRED(500133, "invalid_grant", 400, "Assertion is not within its valid time range."),
     SERIALISATION_FAILED(50000, "server_error", 500, "serialisation failed");
 
     private final int code;

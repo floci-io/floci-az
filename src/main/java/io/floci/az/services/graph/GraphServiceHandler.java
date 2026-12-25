@@ -6,6 +6,7 @@ import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.services.entra.AppRoleAssignments;
 import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.DirectoryObject;
 import io.floci.az.services.entra.DirectoryReader;
@@ -54,6 +55,9 @@ import java.util.function.Predicate;
  *   <li>{@code POST v1.0/groups/{id}/members/$ref} — add a member</li>
  *   <li>{@code DELETE v1.0/groups/{id}/members/{id}/$ref} — remove a member</li>
  *   <li>{@code v1.0/applications...} — app registrations, client secrets and owners ({@link GraphApplications})</li>
+ *   <li>{@code GET|POST v1.0/servicePrincipals/{id}/appRoleAssignedTo} and
+ *       {@code DELETE .../appRoleAssignedTo/{assignmentId}}: app role assignments on a resource
+ *       ({@link AppRoleAssignments}), which become the {@code roles} claim of its tokens</li>
  * </ul>
  */
 @ApplicationScoped
@@ -67,18 +71,21 @@ public class GraphServiceHandler implements AzureServiceHandler {
     private final TenantResolver tenants;
     private final AzureDirectory azureDirectory;
     private final TokenValidator tokens;
+    private final AppRoleAssignments appRoleAssignments;
     private final ObjectMapper mapper = CoreJackson.jsonMapper();
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public GraphServiceHandler(EmulatorConfig config, GraphDirectoryStore store, DirectoryReader directory,
-                               TenantResolver tenants, AzureDirectory azureDirectory, TokenValidator tokens) {
+                               TenantResolver tenants, AzureDirectory azureDirectory, TokenValidator tokens,
+                               AppRoleAssignments appRoleAssignments) {
         this.config = config;
         this.store = store;
         this.directory = directory;
         this.tenants = tenants;
         this.azureDirectory = azureDirectory;
         this.tokens = tokens;
+        this.appRoleAssignments = appRoleAssignments;
     }
 
     @Override public String getServiceType() { return "graph"; }
@@ -137,6 +144,9 @@ public class GraphServiceHandler implements AzureServiceHandler {
             return "GET".equals(request.method())
                     ? servicePrincipals(request.queryParams().get("$filter"))
                     : methodNotAllowed();
+        }
+        if (segments.length >= 3 && "servicePrincipals".equals(segments[0]) && "appRoleAssignedTo".equals(segments[2])) {
+            return appRoleAssignedTo(request, segments);
         }
         if (segments.length == 3 && "users".equals(segments[0]) && "getMemberGroups".equals(segments[2])) {
             return "POST".equals(request.method())
@@ -288,6 +298,55 @@ public class GraphServiceHandler implements AzureServiceHandler {
         }
         store.removeLink(tenantId, groupId, GraphDirectoryStore.MEMBERS, memberId);
         return Response.noContent().build();
+    }
+
+    /** {@code servicePrincipals/{id}/appRoleAssignedTo[/{assignmentId}]}: list, grant and revoke app roles. */
+    private Response appRoleAssignedTo(AzureRequest request, String[] segments) {
+        String tenantId = tenantId();
+        String resourceId = segments[1];
+        if (segments.length == 4) {
+            if (!"DELETE".equals(request.method())) {
+                return methodNotAllowed();
+            }
+            return appRoleAssignments.remove(tenantId, resourceId, segments[3])
+                    ? Response.noContent().build()
+                    : graphError(404, "Request_ResourceNotFound", "Resource '" + segments[3] + "' does not exist.");
+        }
+        if (segments.length != 3) {
+            return notFound("Unsupported Graph endpoint: " + String.join("/", segments));
+        }
+        return switch (request.method()) {
+            case "GET" -> appRoleAssignments.list(tenantId, resourceId)
+                    .map(assignments -> json(Map.of("value", assignments)))
+                    .orElseGet(() -> graphError(404, "Request_ResourceNotFound",
+                            "Resource '" + resourceId + "' does not exist."));
+            case "POST" -> assignAppRole(tenantId, resourceId, readJsonBody(request));
+            default -> methodNotAllowed();
+        };
+    }
+
+    private Response assignAppRole(String tenantId, String resourceId, Map<String, Object> body) {
+        AppRoleAssignments.Outcome outcome = appRoleAssignments.assign(tenantId, resourceId,
+                stringOrNull(body.get("principalId")), stringOrNull(body.get("resourceId")),
+                stringOrNull(body.get("appRoleId")));
+        if (outcome.refusal() == null) {
+            return Response.status(201).entity(outcome.assignment().toString()).type(MediaType.APPLICATION_JSON).build();
+        }
+        return switch (outcome.refusal()) {
+            case RESOURCE_NOT_FOUND, PRINCIPAL_NOT_FOUND ->
+                    graphError(404, "Request_ResourceNotFound", "Resource '" + outcome.detail() + "' does not exist.");
+            case RESOURCE_MISMATCH -> graphError(400, "Request_BadRequest",
+                    "The resourceId '" + outcome.detail() + "' does not match the service principal in the request URL.");
+            case ROLE_NOT_FOUND -> graphError(400, "Request_BadRequest",
+                    "Permission being assigned was not found on application '" + outcome.detail() + "'.");
+            case ALREADY_ASSIGNED -> graphError(400, "Request_BadRequest",
+                    "Permission being assigned already exists on the object");
+            case MISSING_FIELD -> graphError(400, "Request_BadRequest", outcome.detail() + " is required.");
+        };
+    }
+
+    private static String stringOrNull(Object value) {
+        return value instanceof String s && !s.isBlank() ? s : null;
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────

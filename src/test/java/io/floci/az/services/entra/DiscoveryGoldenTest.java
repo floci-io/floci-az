@@ -55,7 +55,8 @@ class DiscoveryGoldenTest {
         doc.put("scopes_supported", List.of("openid", "profile", "email", "offline_access"));
         doc.put("token_endpoint_auth_methods_supported",
                 List.of("client_secret_post", "client_secret_basic", "private_key_jwt"));
-        doc.put("grant_types_supported", List.of("authorization_code", "client_credentials", "password", "refresh_token"));
+        doc.put("grant_types_supported", List.of("authorization_code", "client_credentials", "password", "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer"));
         doc.put("http_logout_supported", true);
         doc.put("frontchannel_logout_supported", true);
         doc.put("request_uri_parameter_supported", false);
@@ -63,7 +64,7 @@ class DiscoveryGoldenTest {
         doc.put("cloud_instance_name", "microsoftonline.com");
         doc.put("claims_supported", List.of(
                 "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver",
-                "appid", "azp", "scp", "idtyp", "uti"));
+                "appid", "azp", "scp", "roles", "idtyp", "uti"));
         return doc;
     }
 
@@ -94,6 +95,7 @@ class DiscoveryGoldenTest {
         doc.put("authorization_endpoint", tenantBase + "/oauth2/authorize");
         doc.put("token_endpoint", tenantBase + "/oauth2/token");
         doc.put("end_session_endpoint", tenantBase + "/oauth2/logout");
+        doc.put("grant_types_supported", List.of("authorization_code", "client_credentials", "password", "refresh_token"));
         return doc;
     }
 

@@ -33,15 +33,20 @@ public class AuthorizationCodeGrant implements GrantHandler {
     private final DirectoryReader directory;
     private final EntraResponses responses;
     private final ClientAuthenticator authenticator;
+    private final DelegatedAccess delegatedAccess;
+    private final AppRoleAssignments appRoles;
 
     @Inject
     public AuthorizationCodeGrant(TokenIssuer tokenIssuer, EntraStore store, DirectoryReader directory,
-                                  EntraResponses responses, ClientAuthenticator authenticator) {
+                                  EntraResponses responses, ClientAuthenticator authenticator,
+                                  DelegatedAccess delegatedAccess, AppRoleAssignments appRoles) {
         this.tokenIssuer = tokenIssuer;
         this.store = store;
         this.directory = directory;
         this.responses = responses;
         this.authenticator = authenticator;
+        this.delegatedAccess = delegatedAccess;
+        this.appRoles = appRoles;
     }
 
     @Override
@@ -93,7 +98,8 @@ public class AuthorizationCodeGrant implements GrantHandler {
         String accessToken = tokenIssuer.issue(new TokenIssuer.TokenSpec(
                 request.tenantId(), request.issuer(), grant.audience(), user.id(), user.id(), appId,
                 grant.scp(), request.tokenVersion(), null, request.lifetimeSeconds()),
-                TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
+                TokenIssuer.withRoles(TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()),
+                        appRoles.userRoles(request.directoryTenantId(), grant.audience(), user.id())));
         // The ID token audience is always the client id, whatever the API version: that is OIDC, not Azure.
         String idToken = null;
         if (wantsIdToken(authCode, request)) {
@@ -152,14 +158,15 @@ public class AuthorizationCodeGrant implements GrantHandler {
      * returned an opaque access token there with no {@code resource} or {@code scope}, so the emulator's token is for
      * the client and the response leaves both out. A v2 redemption keeps the client id audience.
      */
-    private static AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
+    private AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
         String resource = tokenResource(authCode, request);
         if (resource != null) {
             return resourceGrant(resource, request);
         }
         if (request.v2()) {
-            return new AccessGrant(request.appId(), Scopes.delegatedScopes(authCode.scope()),
-                    Scopes.normalize(authCode.scope()), null);
+            DelegatedAccess.Claims claims = delegatedAccess.resolve(request.directoryTenantId(), authCode.scope(),
+                    request.appId());
+            return new AccessGrant(claims.audience(), claims.scp(), claims.granted(), null);
         }
         String scopedResource = Scopes.v1Resource(authCode.scope(), !authCode.v1Authorize());
         if (scopedResource == null) {

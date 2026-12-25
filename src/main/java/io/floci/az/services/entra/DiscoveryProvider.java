@@ -75,7 +75,7 @@ public class DiscoveryProvider {
         fields.put("cloud_instance_name", "microsoftonline.com");
         fields.put("claims_supported", List.of(
                 "sub", "iss", "aud", "exp", "iat", "nbf", "oid", "tid", "ver",
-                "appid", "azp", "scp", "idtyp", "uti"));
+                "appid", "azp", "scp", "roles", "idtyp", "uti"));
 
         for (EntraEndpoint endpoint : endpoints) {
             endpoint.advertise(request, fields);
