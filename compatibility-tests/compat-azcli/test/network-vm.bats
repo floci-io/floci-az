@@ -42,3 +42,28 @@ setup() {
     assert_success
     assert_output --partial "PowerState/running"
 }
+
+@test "az vm extension image: lists a publisher's types and a type's versions" {
+    run az_json vm extension image list-names -l "$LOCATION" -p Microsoft.Azure.Extensions
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '[.[].name] | index("CustomScript") != null')" "true"
+
+    run az_json vm extension image show -l "$LOCATION" -p Microsoft.Azure.Extensions -n CustomScript --version 2.1.7
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.operatingSystem')" "Linux"
+}
+
+@test "az vm extension set: finds the newest version when --version is left out" {
+    # Created through ARM, not `az vm create`, so this runs whether or not the emulator can satisfy that command.
+    local vm="floci-test-ext-vm"
+    run az rest --method put -o none \
+        --url "/subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${vm}?api-version=2024-03-01" \
+        --body '{"location":"'"$LOCATION"'","properties":{"hardwareProfile":{"vmSize":"Standard_B1s"},"storageProfile":{"osDisk":{"createOption":"FromImage","osType":"Linux"}}}}'
+    assert_success
+
+    run az_json vm extension set -g "$RG_NAME" --vm-name "$vm" -n CustomScript \
+        --publisher Microsoft.Azure.Extensions --settings '{"commandToExecute":"echo hello"}'
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.typeHandlerVersion')" "2.1"
+    assert_equal "$(echo "$output" | jq -r '.provisioningState')" "Succeeded"
+}
