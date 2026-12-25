@@ -108,9 +108,9 @@ memberships are preserved; nullable properties can be cleared with `null`. A suc
 `204 No Content`; a missing group returns `404 Request_ResourceNotFound`, and invalid or unsupported
 properties return `400 Request_BadRequest`. Other update properties, membership bindings and extensions
 are not implemented. A non-null `description` must be a string on creation or update. On update,
-`visibility` must be `Private`, `Public` or `null`. Other optional property types and visibility restrictions
-are not enforced, and mail nicknames may contain periods. Graph's permissions and replication delays are
-not modeled.
+`visibility` must be `Private`, `Public` or `null`, `preferredDataLocation` must be a string or `null`,
+and `mailNickname` must not contain periods (which are accepted on creation). Other optional property types
+and visibility restrictions are not enforced. Graph's permissions and replication delays are not modeled.
 
 `DELETE /v1.0/groups/{id}` answers `204 No Content`, and `404 Request_ResourceNotFound` for a group
 that is not there. The group is removed at once, together with its own member and owner links and its

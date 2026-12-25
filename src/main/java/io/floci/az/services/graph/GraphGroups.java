@@ -163,6 +163,14 @@ final class GraphGroups {
         if (visibility != null && !visibility.equals("Public") && !visibility.equals("Private")) {
             return Optional.of(invalidValue("visibility"));
         }
+        Object mailNickname = body.get("mailNickname");
+        if (mailNickname != null && mailNickname instanceof String nickname && nickname.contains(".")) {
+            return Optional.of(invalidValue("mailNickname"));
+        }
+        Object preferredDataLocation = body.get("preferredDataLocation");
+        if (preferredDataLocation != null && !(preferredDataLocation instanceof String)) {
+            return Optional.of(invalidValue("preferredDataLocation"));
+        }
         return invalidRequiredProperties(body, false);
     }
 

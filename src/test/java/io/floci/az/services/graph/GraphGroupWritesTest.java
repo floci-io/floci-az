@@ -182,6 +182,7 @@ class GraphGroupWritesTest {
     void patchInvalidPropertyIsRejected() {
         Map<String, Object> body = securityGroup();
         body.put("visibility", "Private");
+        body.put("preferredDataLocation", "EUR");
         String id = create(body);
         Map<String, Object> nullDisplayName = new LinkedHashMap<>();
         nullDisplayName.put("displayName", null);
@@ -190,6 +191,8 @@ class GraphGroupWritesTest {
                 Map.of("displayName", "Would change", "securityEnabled", "true"),
                 Map.of("displayName", "Would change", "description", 42),
                 Map.of("displayName", "Would change", "visibility", "HiddenMembership"),
+                Map.of("displayName", "Would change", "mailNickname", "invalid.alias"),
+                Map.of("displayName", "Would change", "preferredDataLocation", 42),
                 Map.of("mailNickname", "invalid alias"),
                 Map.of("id", "another-id"));
         for (Map<String, Object> update : updates) {
@@ -201,6 +204,7 @@ class GraphGroupWritesTest {
                     .body("mailNickname", is("ops-" + run))
                     .body("description", nullValue())
                     .body("visibility", is("Private"))
+                    .body("preferredDataLocation", is("EUR"))
                     .body("securityEnabled", is(true));
         }
     }
