@@ -297,7 +297,8 @@ off with it. Unless marked as inferred, every answer below is one Azure gave for
 - An update to `AHUB` on a Developer, Express or Web edition answers `400 CannotConvertToFreeBenefit` and leaves
   `provisioningState: Failed` until the next write. Azure was not asked for a create with it, which is taken here.
 - `sqlManagement` is `LightWeight` until a write sends settings, and `Full` from then on, whatever value is sent. A PUT
-  keeps the settings it leaves out, but not the `tags`.
+  keeps the settings it leaves out, but not the `tags`. That it also keeps the groups left out of the server or storage
+  settings it does send, and the `collation` left out of the instance settings, is inferred.
 - Settings are answered only to a GET with `$expand=*`, with Azure's defaults for those never sent. That a GET without
   it leaves them out is inferred from the answers to writes and from azurerm, which always sends it.
 - Never answered: passwords, keys and secrets, the SQL login, `wsfcDomainCredentials`, and the storage account and key

@@ -17,6 +17,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -77,6 +78,8 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
     private static final String WORKLOAD = "sqlWorkloadTypeUpdateSettings";
     private static final String INSTANCE = "sqlInstanceSettings";
     private static final String COLLATION = "collation";
+    private static final String STARTING_HOUR = "maintenanceWindowStartingHour";
+    private static final String RETENTION = "retentionPeriod";
     /** The settings a write can send, in the order Azure answers them. */
     private static final List<String> SETTINGS = List.of(PATCHING, BACKUP, KEY_VAULT, SERVER, STORAGE, ASSESSMENT);
     /** The groups of server settings Azure answers, empty or not, in its order. */
@@ -298,7 +301,13 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
                 return true;
             }
         }
-        return notObjects(properties.get(SERVER), SERVER_GROUPS) || notObjects(properties.get(STORAGE), STORAGE_GROUPS);
+        return notObjects(properties.get(SERVER), SERVER_GROUPS) || notObjects(properties.get(STORAGE), STORAGE_GROUPS)
+            || notInteger(properties.get(PATCHING), STARTING_HOUR) || notInteger(properties.get(BACKUP), RETENTION);
+    }
+
+    private static boolean notInteger(Object settings, String member) {
+        Object value = settings instanceof Map<?, ?> sent ? sent.get(member) : null;
+        return value != null && !(value instanceof Integer || value instanceof Long || value instanceof BigInteger);
     }
 
     private static boolean notObjects(Object settings, List<String> groups) {
@@ -354,7 +363,7 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
             if (unknown(PATCH_DAYS, day)) {
                 return notInRange("autoPatchingSettingsDayOfWeek");
             }
-            if (outside(patching.get("maintenanceWindowStartingHour"), 0, 23)) {
+            if (outside(patching.get(STARTING_HOUR), 0, 23)) {
                 return notInRange("autoPatchingSettingsMaintenanceWindowStartingHour");
             }
         }
@@ -363,7 +372,7 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
             if (blank(backup.get("storageAccountUrl"))) {
                 return invalidArgument("autoBackupSettingsStorageAccountUrl");
             }
-            if (outside(backup.get("retentionPeriod"), 1, 90)) {
+            if (outside(backup.get(RETENTION), 1, 90)) {
                 return notInRange("autoBackupSettingsRetentionPeriod");
             }
         }
@@ -422,7 +431,7 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
     private static Map<String, Object> settings(String name, Map<String, Object> sent, Map<String, Object> stored) {
         return switch (name) {
             case SERVER -> serverSettings(sent, stored);
-            case STORAGE -> storageSettings(sent);
+            case STORAGE -> storageSettings(sent, stored);
             default -> toggled(name, sent);
         };
     }
@@ -452,7 +461,10 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
         return settings;
     }
 
-    /** Each group of server settings: the one sent, or the stored one. */
+    /**
+     * Each group of server settings: the one sent, or the stored one. An update cannot change the collation, so the
+     * stored one stays when the instance settings are sent without it.
+     */
     private static Map<String, Object> serverSettings(Map<String, Object> sent, Map<String, Object> stored) {
         Map<String, Object> settings = new LinkedHashMap<>(stored == null ? Map.of() : stored);
         sent.forEach((group, value) -> {
@@ -460,23 +472,32 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
                 settings.put(group, answered(ArmJson.cast(values)));
             }
         });
+        if (stored != null && stored.get(INSTANCE) instanceof Map<?, ?> instance && instance.get(COLLATION) != null) {
+            Map<String, Object> kept = new LinkedHashMap<>(ArmJson.cast(settings.get(INSTANCE)));
+            kept.putIfAbsent(COLLATION, instance.get(COLLATION));
+            settings.put(INSTANCE, kept);
+        }
         return settings;
     }
 
-    private static Map<String, Object> storageSettings(Map<String, Object> sent) {
+    /** Each member of the storage settings: the one sent, the stored one, or Azure's default. */
+    private static Map<String, Object> storageSettings(Map<String, Object> sent, Map<String, Object> stored) {
         Map<String, Object> settings = new LinkedHashMap<>();
-        STORAGE_GROUPS.forEach(group -> settings.put(group, sent.get(group) == null ? Map.of() : sent.get(group)));
+        STORAGE_GROUPS.forEach(group -> settings.put(group, Map.of()));
         settings.put("sqlSystemDbOnDataDisk", false);
-        answered(sent).forEach(settings::put);
+        if (stored != null) {
+            settings.putAll(stored);
+        }
+        settings.putAll(answered(sent));
         return settings;
     }
 
-    /** The members sent, without the null ones and those Azure does not answer. */
+    /** The members sent, at any depth, without the null ones and those Azure does not answer. */
     private static Map<String, Object> answered(Map<String, Object> sent) {
         Map<String, Object> members = new LinkedHashMap<>();
         sent.forEach((member, value) -> {
             if (value != null && !NOT_ANSWERED.contains(member)) {
-                members.put(member, value);
+                members.put(member, value instanceof Map<?, ?> nested ? answered(ArmJson.cast(nested)) : value);
             }
         });
         return members;
@@ -498,7 +519,7 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
                 Object settings = stored.get(name);
                 properties.put(name, switch (name) {
                     case SERVER -> expandedServer(ArmJson.cast(settings), ArmJson.cast(stored.get(STORAGE)));
-                    case STORAGE -> settings == null ? storageSettings(Map.of()) : settings;
+                    case STORAGE -> settings == null ? storageSettings(Map.of(), null) : settings;
                     default -> settings == null ? off(name) : settings;
                 });
             }
@@ -574,8 +595,10 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
         return !blank(sent) && known(values, sent).isEmpty();
     }
 
+    /** Whether an integer, of any size, is outside the range. */
     private static boolean outside(Object value, int first, int last) {
-        return value instanceof Number number && (number.intValue() < first || number.intValue() > last);
+        return value instanceof BigInteger
+            || value instanceof Number number && (number.longValue() < first || number.longValue() > last);
     }
 
     private static Map<String, Object> document(String id, String name, String location, Object tags,

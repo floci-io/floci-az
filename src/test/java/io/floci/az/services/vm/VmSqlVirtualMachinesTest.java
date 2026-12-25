@@ -131,6 +131,7 @@ class VmSqlVirtualMachinesTest {
             + "\"storageAccessKey\":\"hidden\",\"password\":\"hidden\",\"enableEncryption\":true},"
             + "\"keyVaultCredentialSettings\":{\"enable\":true,\"credentialName\":\"cred\",\"azureKeyVaultUrl\":"
             + "\"https://hidden/\",\"servicePrincipalName\":\"hidden\",\"servicePrincipalSecret\":\"hidden\"},"
+            + "\"storageConfigurationSettings\":{\"sqlDataSettings\":{\"storageAccessKey\":\"hidden\"}},"
             + "\"wsfcDomainCredentials\":{\"sqlServiceAccountPassword\":\"hidden\"},"
             + "\"serverConfigurationsManagementSettings\":{\"sqlConnectivityUpdateSettings\":{\"port\":1433,"
             + "\"sqlAuthUpdateUserName\":\"hidden\",\"sqlAuthUpdatePassword\":\"hidden\"}}").statusCode(201);
@@ -155,6 +156,29 @@ class VmSqlVirtualMachinesTest {
             .body("properties.storageConfigurationSettings.sqlLogSettings", anEmptyMap())
             .body("properties.serverConfigurationsManagementSettings.sqlWorkloadTypeUpdateSettings.sqlWorkloadType",
                 equalTo("OLTP"));
+    }
+
+    @Test
+    void aStorageUpdateKeepsTheGroupsItLeavesOut() {
+        put("\"storageConfigurationSettings\":{\"storageWorkloadType\":\"OLTP\",\"sqlDataSettings\":"
+            + "{\"luns\":[0],\"defaultFilePath\":\"F:\\\\data\"}}").statusCode(201);
+        put("\"storageConfigurationSettings\":{\"sqlLogSettings\":{\"luns\":[1]}}").statusCode(200);
+
+        get(SQL_VM + EXPAND).statusCode(200)
+            .body("properties.storageConfigurationSettings.sqlDataSettings.luns", contains(0))
+            .body("properties.storageConfigurationSettings.sqlDataSettings.defaultFilePath", equalTo("F:\\data"))
+            .body("properties.storageConfigurationSettings.sqlLogSettings.luns", contains(1))
+            .body("properties.storageConfigurationSettings.storageWorkloadType", equalTo("OLTP"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"'\"two\"',InvalidRequestContent", "2.5,InvalidRequestContent", "true,InvalidRequestContent",
+        "4294967298,ArgumentNotInRange", "18446744073709551618,ArgumentNotInRange", "-1,ArgumentNotInRange"})
+    void anHourOrRetentionThatIsNoIntegerInRangeIsRefused(String value, String code) {
+        put("\"autoPatchingSettings\":{\"enable\":true,\"dayOfWeek\":\"Sunday\",\"maintenanceWindowStartingHour\":"
+            + value + "}").statusCode(400).body("error.code", equalTo(code));
+        put("\"autoBackupSettings\":{\"enable\":true,\"storageAccountUrl\":\"https://x/\",\"retentionPeriod\":"
+            + value + "}").statusCode(400).body("error.code", equalTo(code));
     }
 
     @Test
@@ -245,6 +269,12 @@ class VmSqlVirtualMachinesTest {
 
         get(SQL_VM + EXPAND).body("properties.serverConfigurationsManagementSettings.sqlInstanceSettings.maxDop",
             equalTo(4));
+        put("\"serverConfigurationsManagementSettings\":{\"sqlInstanceSettings\":{\"maxDop\":8}}").statusCode(200);
+        get(SQL_VM + EXPAND)
+            .body("properties.serverConfigurationsManagementSettings.sqlInstanceSettings.maxDop", equalTo(8))
+            .body("properties.serverConfigurationsManagementSettings.sqlInstanceSettings.collation",
+                equalTo("SQL_Latin1_General_CP1_CI_AS"));
+        put(instance.formatted(8)).statusCode(200);
         put(instance.formatted(4).replace("CI_AS", "CS_AS")).statusCode(400)
             .body("error.code", equalTo("SqlServerSettingCollationNotAllowedToUpdate"));
     }
