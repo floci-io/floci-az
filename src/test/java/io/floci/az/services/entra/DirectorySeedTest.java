@@ -41,6 +41,33 @@ class DirectorySeedTest {
     }
 
     @Test
+    void userProfilePropertiesAreStoredOnlyWhenGiven() throws Exception {
+        Path file = temp.resolve("profile-seed.json");
+        Files.writeString(file, """
+                {"users":[
+                  {"id":"full","userPrincipalName":"full@example.test","givenName":"Ada","surname":"Byron",
+                    "jobTitle":"Engineer","officeLocation":"Building 1","mobilePhone":"+1 555 0100",
+                    "preferredLanguage":"en-US","businessPhones":["+1 555 0101"]},
+                  {"id":"bare","userPrincipalName":"bare@example.test","officeLocation":null}
+                ]}
+                """);
+        GraphDirectoryStore store = new GraphDirectoryStore(new InMemoryStorage<>(), "tenant");
+        DirectorySeed.load(file, "tenant", store);
+
+        DirectoryObject full = store.get("tenant", DirectoryEntitySet.USERS, "full").orElseThrow();
+        assertEquals("Ada", full.text("givenName"));
+        assertEquals("Byron", full.text("surname"));
+        assertEquals("Engineer", full.text("jobTitle"));
+        assertEquals("Building 1", full.text("officeLocation"));
+        assertEquals("+1 555 0100", full.text("mobilePhone"));
+        assertEquals("en-US", full.text("preferredLanguage"));
+        assertEquals("+1 555 0101", full.props().path("businessPhones").get(0).asString());
+        DirectoryObject bare = store.get("tenant", DirectoryEntitySet.USERS, "bare").orElseThrow();
+        assertFalse(bare.props().has("officeLocation"));
+        assertFalse(bare.props().has("businessPhones"));
+    }
+
+    @Test
     void seededSecretKeyIdsAreStableGuidsAcrossDirectoryRecreation() throws Exception {
         Path file = temp.resolve("seed.json");
         Files.writeString(file, """
@@ -71,6 +98,11 @@ class DirectorySeedTest {
             "{\"users\":{}}",
             "{\"user\":[]}",
             "{\"users\":[{\"id\":\"u\"}]}",
+            "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"officeLocation\":7}]}",
+            "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"officeLocation\":\" \"}]}",
+            "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"businessPhones\":\"1\"}]}",
+            "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"businessPhones\":[1]}]}",
+            "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"businessPhones\":[\"1\",\"2\"]}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\"},{\"id\":\"u\",\"userPrincipalName\":\"b@b\"}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\"},{\"id\":\"v\",\"userPrincipalName\":\"A@B\"}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\"}],\"groups\":[{\"id\":\"g\",\"displayName\":\"Role\",\"members\":[\"missing\"]}]}"
