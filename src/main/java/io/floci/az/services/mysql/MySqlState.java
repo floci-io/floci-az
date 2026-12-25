@@ -20,9 +20,10 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * State store for the Azure Database for MySQL (Flexible Server) emulator.
  *
- * <p>Tracks logical flexible servers and their child resources (databases, firewall rules, server configurations),
- * which live inside their server's record. Servers are kept in an {@link ArmResourceStore} over the {@code mysql}
- * backend, keyed by canonical resource id, so persistence follows {@code FLOCI_AZ_STORAGE_SERVICES_MYSQL_MODE}.
+ * <p>Tracks logical flexible servers and their child resources (databases, firewall rules, server configurations, the
+ * Microsoft Entra administrator), which live inside their server's record. Servers are kept in an
+ * {@link ArmResourceStore} over the {@code mysql} backend, keyed by canonical resource id, so persistence follows
+ * {@code FLOCI_AZ_STORAGE_SERVICES_MYSQL_MODE}.
  * Before the store, servers were kept under their lowercased name alone; those entries are still read and move to
  * their canonical key on their next write.
  *
@@ -120,8 +121,8 @@ public class MySqlState {
     /**
      * Stores the server fields of {@code updated} while the stored server is still the one {@code expected} was
      * read from. False once that server was deleted, or deleted and claimed again, so an update never writes a
-     * server back. The container and the child resources are the stored ones: a database, firewall rule or
-     * configuration written since {@code expected} was read is kept.
+     * server back. The container and the child resources are the stored ones: a database, firewall rule,
+     * configuration or administrator written since {@code expected} was read is kept.
      */
     public synchronized boolean replaceServer(ServerEntry expected, ServerEntry updated) {
         Optional<ServerEntry> current = getServer(serverId(expected));
@@ -266,6 +267,22 @@ public class MySqlState {
             .orElse(Map.of());
     }
 
+    /**
+     * Sets the administrator of the server {@code id} names, and returns that server as it was before; empty when
+     * there is none. By id, so a server of that name created since in another scope is left alone.
+     */
+    public synchronized Optional<ServerEntry> putAdministrator(ArmResourceId id, AdministratorEntry administrator) {
+        Optional<ServerEntry> server = getServer(id);
+        server.ifPresent(s -> write(s.withAdministrator(administrator)));
+        return server;
+    }
+
+    public synchronized void removeAdministrator(ArmResourceId id) {
+        getServer(id)
+            .filter(s -> s.administrator() != null)
+            .ifPresent(s -> write(s.withAdministrator(null)));
+    }
+
     // ── Reset ─────────────────────────────────────────────────────────────────
 
     /**
@@ -330,7 +347,7 @@ public class MySqlState {
             new ConcurrentHashMap<>(stored.databases() != null ? stored.databases() : Map.of()),
             new ConcurrentHashMap<>(stored.firewallRules() != null ? stored.firewallRules() : Map.of()),
             new ConcurrentHashMap<>(stored.configurations() != null ? stored.configurations() : Map.of()),
-            stored.createdAt(), stored.settings());
+            stored.createdAt(), stored.settings(), stored.administrator());
     }
 
     // ── Key helper ───────────────────────────────────────────────────────────
@@ -361,14 +378,18 @@ public class MySqlState {
             Map<String, FirewallRule> firewallRules,
             Map<String, String> configurations,
             Instant createdAt,
-            MySqlServerSettings settings
+            MySqlServerSettings settings,
+            AdministratorEntry administrator
     ) {
-        /** A record stored before settings were kept reads Azure's defaults. */
+        /**
+         * A record stored before settings were kept reads Azure's defaults. {@code administrator} is null when the
+         * server has none.
+         */
         public ServerEntry {
             settings = settings != null ? settings : MySqlServerSettings.DEFAULTS;
         }
 
-        /** A server with Azure's default settings. */
+        /** A server with Azure's default settings and no Microsoft Entra administrator. */
         public ServerEntry(String serverName, String subscriptionId, String resourceGroupName, String location,
                            String version, String administratorLogin, String administratorLoginPassword,
                            String skuName, String skuTier, int storageSizeGB, String containerId, int hostPort,
@@ -377,7 +398,7 @@ public class MySqlState {
                            Instant createdAt) {
             this(serverName, subscriptionId, resourceGroupName, location, version, administratorLogin,
                 administratorLoginPassword, skuName, skuTier, storageSizeGB, containerId, hostPort, host, tags,
-                databases, firewallRules, configurations, createdAt, MySqlServerSettings.DEFAULTS);
+                databases, firewallRules, configurations, createdAt, MySqlServerSettings.DEFAULTS, null);
         }
 
         public String armId() {
@@ -390,7 +411,8 @@ public class MySqlState {
             return new ServerEntry(serverName, subscriptionId, resourceGroupName,
                 location, version, administratorLogin, administratorLoginPassword,
                 skuName, skuTier, storageSizeGB,
-                id, port, reachableHost, tags, databases, firewallRules, configurations, createdAt, settings);
+                id, port, reachableHost, tags, databases, firewallRules, configurations, createdAt, settings,
+                administrator);
         }
 
         /** This server's own fields over the container and child resources of {@code stored}. */
@@ -399,7 +421,16 @@ public class MySqlState {
                 location, version, administratorLogin, administratorLoginPassword,
                 skuName, skuTier, storageSizeGB,
                 stored.containerId(), stored.hostPort(), stored.host(), tags,
-                stored.databases(), stored.firewallRules(), stored.configurations(), createdAt, settings);
+                stored.databases(), stored.firewallRules(), stored.configurations(), createdAt, settings,
+                stored.administrator());
+        }
+
+        public ServerEntry withAdministrator(AdministratorEntry entraAdministrator) {
+            return new ServerEntry(serverName, subscriptionId, resourceGroupName,
+                location, version, administratorLogin, administratorLoginPassword,
+                skuName, skuTier, storageSizeGB,
+                containerId, hostPort, host, tags, databases, firewallRules, configurations, createdAt, settings,
+                entraAdministrator);
         }
 
         public String fullyQualifiedDomainName() {
@@ -430,5 +461,15 @@ public class MySqlState {
             String name,
             String startIpAddress,
             String endIpAddress
+    ) {}
+
+    /** A server's Microsoft Entra administrator, {@code administrators/ActiveDirectory}, as sent. */
+    @RegisterForReflection
+    public record AdministratorEntry(
+            String administratorType,
+            String login,
+            String sid,
+            String tenantId,
+            String identityResourceId
     ) {}
 }

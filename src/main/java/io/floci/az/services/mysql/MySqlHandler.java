@@ -44,6 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>Databases: create (PUT), get, list, delete</li>
  *   <li>Firewall rules: create, get, list, delete</li>
  *   <li>Configurations: get, list, put</li>
+ *   <li>Microsoft Entra administrator: create (PUT), get, list, delete</li>
  *   <li>Convenience: {@code /connect} — returns all connection string formats</li>
  * </ul>
  *
@@ -56,6 +57,9 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
     private static final String TYPE = "Microsoft.DBforMySQL/flexibleServers";
 
     private static final String NAMESPACE = "Microsoft.DBforMySQL";
+
+    /** The one name {@code AdministratorName} declares: a server has a single Microsoft Entra administrator. */
+    private static final String ADMINISTRATOR_NAME = "ActiveDirectory";
 
     private final EmulatorConfig config;
     private final MySqlState state;
@@ -113,6 +117,13 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
 
         if (tail.matches("flexibleServers/[^/]+/connect")) {
             return handleServerConnect(request, segment(tail, 1));
+        }
+
+        if (tail.matches("flexibleServers/[^/]+/administrators/[^/]+")) {
+            return handleAdministrator(method, request, segment(tail, 1), segment(tail, 3));
+        }
+        if (tail.matches("flexibleServers/[^/]+/administrators")) {
+            return handleAdministratorList(method, request, segment(tail, 1));
         }
 
         if (tail.matches("flexibleServers/[^/]+/configurations/[^/]+")) {
@@ -215,7 +226,7 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                     skuName, skuTier, storageGB,
                     null, 0, "localhost", tags,
                     new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(),
-                    Instant.now(), MySqlServerSettings.created(props));
+                    Instant.now(), MySqlServerSettings.created(props), null);
                 // The gate reserved the name already for an ARM create (this finds it OWNED); a create outside the
                 // gate reserves it here, so an ARM create in flight and this one cannot both claim it.
                 GlobalNameRegistry.Reservation reservation = names.reserve(cloud(request), CloudSuffix.MYSQL,
@@ -276,7 +287,7 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
                     skuName, skuTier, storageGB,
                     live.containerId(), live.hostPort(), live.host(), mergedTags,
                     live.databases(), live.firewallRules(), live.configurations(),
-                    live.createdAt(), live.settings().updated(props));
+                    live.createdAt(), live.settings().updated(props), live.administrator());
                 // Delete does not take the start lock, so the server can go away while the
                 // rotation runs. Writing it back would resurrect a name another scope may claim.
                 if (!state.replaceServer(live, updated)) {
@@ -614,6 +625,70 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
         return Response.ok(Map.of("value", value)).build();
     }
 
+    /**
+     * {@code AzureADAdministrators_*} (2023-12-30): a PUT answers 201, or 200 when it replaces the administrator,
+     * which is complete at once; a GET 200; a DELETE 204, whether or not there was one. Metadata only: the
+     * administrator cannot sign in to the MySQL container.
+     */
+    private Response handleAdministrator(String method, AzureRequest request, String serverName, String name) {
+        Optional<MySqlState.ServerEntry> server = server(request, serverName);
+        if (server.isEmpty()) {
+            return notFound("Server '" + serverName + "' not found");
+        }
+        if (!ADMINISTRATOR_NAME.equalsIgnoreCase(name)) {
+            return "PUT".equals(method)
+                ? badRequest("The administrator name must be '" + ADMINISTRATOR_NAME + "'")
+                : notFound("Administrator '" + name + "' not found");
+        }
+        return switch (method) {
+            case "PUT" -> putAdministrator(request, server.get());
+            case "GET" -> Optional.ofNullable(server.get().administrator())
+                .map(administrator -> Response.ok(administratorResponse(administrator, server.get())).build())
+                .orElse(notFound("Administrator '" + name + "' not found"));
+            case "DELETE" -> {
+                state.removeAdministrator(MySqlState.serverId(server.get()));
+                yield Response.status(204).build();
+            }
+            default -> methodNotAllowed();
+        };
+    }
+
+    private Response putAdministrator(AzureRequest request, MySqlState.ServerEntry server) {
+        JsonNode props;
+        try {
+            props = mapper.readTree(request.bodyStream()).path("properties");
+        } catch (RuntimeException e) {
+            return badRequest("Invalid administrator body: " + e.getMessage());
+        }
+        if (!props.isObject()) {
+            return badRequest("The administrator body must have a 'properties' object");
+        }
+        MySqlState.AdministratorEntry administrator = new MySqlState.AdministratorEntry(
+            props.path("administratorType").asString(null), props.path("login").asString(null),
+            props.path("sid").asString(null), props.path("tenantId").asString(null),
+            props.path("identityResourceId").asString(null));
+        Optional<MySqlState.ServerEntry> before = state.putAdministrator(MySqlState.serverId(server), administrator);
+        if (before.isEmpty()) {
+            return notFound("Server '" + server.serverName() + "' not found");
+        }
+        return Response.status(before.get().administrator() == null ? 201 : 200)
+            .entity(administratorResponse(administrator, server)).build();
+    }
+
+    private Response handleAdministratorList(String method, AzureRequest request, String serverName) {
+        Optional<MySqlState.ServerEntry> server = server(request, serverName);
+        if (server.isEmpty()) {
+            return notFound("Server '" + serverName + "' not found");
+        }
+        if (!"GET".equals(method)) {
+            return methodNotAllowed();
+        }
+        List<Map<String, Object>> value = Optional.ofNullable(server.get().administrator()).stream()
+            .map(administrator -> administratorResponse(administrator, server.get()))
+            .toList();
+        return Response.ok(Map.of("value", value)).build();
+    }
+
     // ── Convenience /connect ──────────────────────────────────────────────────
 
     /**
@@ -750,6 +825,28 @@ public class MySqlHandler implements AzureServiceHandler, Resettable, ResourceIn
             "value", value,
             "source", "user-override"));
         return resp;
+    }
+
+    private static Map<String, Object> administratorResponse(MySqlState.AdministratorEntry administrator,
+                                                             MySqlState.ServerEntry server) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        putIfPresent(props, "administratorType", administrator.administratorType());
+        putIfPresent(props, "login", administrator.login());
+        putIfPresent(props, "sid", administrator.sid());
+        putIfPresent(props, "tenantId", administrator.tenantId());
+        putIfPresent(props, "identityResourceId", administrator.identityResourceId());
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("id", server.armId() + "/administrators/" + ADMINISTRATOR_NAME);
+        resp.put("name", ADMINISTRATOR_NAME);
+        resp.put("type", "Microsoft.DBforMySQL/flexibleServers/administrators");
+        resp.put("properties", props);
+        return resp;
+    }
+
+    private static void putIfPresent(Map<String, Object> target, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            target.put(key, value);
+        }
     }
 
     // ── Parsing helpers ───────────────────────────────────────────────────────
