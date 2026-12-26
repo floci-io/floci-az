@@ -308,6 +308,17 @@ class DataFactoryArmServiceTest {
     }
 
     @Test
+    void aStaleIfMatchLeavesAPatchedFactoryAlone() {
+        String etag = put("adf-one", MINIMAL).path("eTag");
+        String tags = "{\"tags\": {\"a\": \"1\"}}";
+        json(tags).header("If-Match", "\"stale\"").when().patch(factory("adf-one") + API).then().statusCode(412)
+            .body("error.code", equalTo("EntityUpdateFailedOnPrecondition"));
+        get("adf-one").then().statusCode(200).body("eTag", equalTo(etag));
+        json(tags).header("If-Match", etag).when().patch(factory("adf-one") + API).then().statusCode(200);
+        json(tags).header("If-Match", "*").when().patch(factory("adf-one") + API).then().statusCode(200);
+    }
+
+    @Test
     void aFactoryDoesNotMove() {
         put("adf-one", MINIMAL).then().statusCode(200);
 

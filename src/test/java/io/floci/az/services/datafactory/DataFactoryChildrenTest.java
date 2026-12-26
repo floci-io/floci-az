@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.emptyString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -185,15 +186,37 @@ class DataFactoryChildrenTest {
         given().when().get(runtime("ir1") + API).then().body("properties.type", equalTo("SelfHosted"));
     }
 
-    /** The spec gives a runtime and a network the {@code If-Match} of a factory; only the factory's is recorded. */
     @Test
-    void ifMatchGuardsTheChildrenToo() {
+    void aRuntimeIgnoresIfMatch() {
         String etag = putRuntime("ir1", SELF_HOSTED).path("etag");
-        json(SELF_HOSTED).header("If-Match", "stale").when().put(runtime("ir1") + API).then().statusCode(412)
-            .body("error.message", containsString("'ir1'"));
-        json(SELF_HOSTED).header("If-Match", etag).when().put(runtime("ir1") + API).then().statusCode(200);
-        json("{\"properties\": {}}").when().put(NETWORK + API).then().statusCode(200);
-        json("{\"properties\": {}}").header("If-Match", "stale").when().put(NETWORK + API).then().statusCode(412);
+        json(SELF_HOSTED).header("If-Match", "\"stale\"").when().put(runtime("ir1") + API).then().statusCode(200)
+            .body("etag", not(equalTo(etag)));
+        json(SELF_HOSTED).header("If-Match", "\"stale\"").when().put(runtime("ir2") + API).then().statusCode(200);
+        json("{\"autoUpdate\": \"Off\"}").header("If-Match", "\"stale\"").when().patch(runtime("ir1") + API)
+            .then().statusCode(200);
+    }
+
+    @Test
+    void aStaleIfMatchLeavesTheManagedNetworkAlone() {
+        String etag = json("{\"properties\": {}}").when().put(NETWORK + API).path("etag");
+        json("{\"properties\": {}}").header("If-Match", "\"stale\"").when().put(NETWORK + API).then().statusCode(412)
+            .body("error.code", equalTo("PreconditionFailed"))
+            .body("error.message", equalTo("The document 'default' could not be updated because of etag conflict."))
+            .body("error.target", endsWith("/managedvirtualnetworks/default"));
+        given().when().get(NETWORK + API).then().statusCode(200).body("etag", equalTo(etag));
+        json("{\"properties\": {}}").header("If-Match", etag).when().put(NETWORK + API).then().statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"properties\": null}", "{\"properties\": \"x\"}", "{\"properties\": []}"})
+    void aManagedNetworkNeedsAPropertiesObject(String body) {
+        json(body).when().put(NETWORK + API).then().statusCode(400)
+            .body("error.code", equalTo("InvalidResourceRequest"))
+            .body("error.message", equalTo("Invalid resource request. Resource type: 'ManagedVirtualNetwork', "
+                + "Resource name: 'default' 'Error: Invalid payload'."));
+        given().when().get(NETWORK + API).then().statusCode(404);
+        json(body).when().put(FACTORY + "/managedVirtualNetworks/other" + API).then().statusCode(400)
+            .body("error.code", equalTo("InvalidMVNetName"));
     }
 
     @Test
@@ -283,11 +306,10 @@ class DataFactoryChildrenTest {
             .body("$", equalTo(Map.of("properties", Map.of("state", "Online", "type", "Managed"))));
     }
 
-    /** The unchanged answer is recorded; that the status then shows the new schedule comes from the spec. */
     @Test
     void aPatchSetsTheUpdateScheduleAndLeavesTheResourceAsItIs() {
         String etag = putRuntime("ir1", SELF_HOSTED).path("etag");
-        json("{\"autoUpdate\": \"Off\", \"updateDelayOffset\": \"PT3H\"}").when().patch(runtime("ir1") + API)
+        json("{\"autoUpdate\": \"Off\", \"updateDelayOffset\": \"\\\"PT3H\\\"\"}").when().patch(runtime("ir1") + API)
             .then().statusCode(200)
             .body("etag", equalTo(etag))
             .body("properties.keySet()", not(contains("autoUpdate")));
@@ -334,7 +356,6 @@ class DataFactoryChildrenTest {
             .body("error.message", containsString("'Microsoft.DataFactory/factories/Adf-One-none'"));
     }
 
-    /** The refusal is recorded; that the runtime is taken once the network exists is inferred from it. */
     @Test
     void aRuntimeInTheManagedNetworkNeedsThatNetwork() {
         String body = "{\"properties\": {\"type\": \"Managed\", \"managedVirtualNetwork\": {\"type\": "
@@ -344,9 +365,10 @@ class DataFactoryChildrenTest {
             .body("error.message", equalTo("Invalid reference to the managed Virtual Network 'default'. The managed "
                 + "Virtual Network does not exist."));
 
-        json("{\"properties\": {}}").when().put(NETWORK + API).then().statusCode(200);
+        String vNetId = json("{\"properties\": {}}").when().put(NETWORK + API).path("properties.vNetId");
         putRuntime("az1", body).then().statusCode(200)
-            .body("properties.managedVirtualNetwork.referenceName", equalTo("default"));
+            .body("properties.managedVirtualNetwork.referenceName", equalTo("default"))
+            .body("properties.managedVirtualNetwork.id", equalTo(vNetId));
     }
 
     @Test

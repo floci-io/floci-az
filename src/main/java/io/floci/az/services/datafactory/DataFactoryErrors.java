@@ -59,9 +59,18 @@ final class DataFactoryErrors {
                 + "restrictions, please see http://msdn.microsoft.com/library/dn835027.aspx. ");
     }
 
+    /** The conflict of a factory. */
     static Response etagConflict(String name) {
-        return error(412, "EntityUpdateFailedOnPrecondition",
-                "The document '" + name + "' could not be updated because of etag conflict.");
+        return error(412, "EntityUpdateFailedOnPrecondition", etagConflictMessage(name));
+    }
+
+    /** The conflict of a managed virtual network, which has a code of its own and names the resource. */
+    static Response childEtagConflict(String name, String target) {
+        return error(412, "PreconditionFailed", etagConflictMessage(name), target);
+    }
+
+    private static String etagConflictMessage(String name) {
+        return "The document '" + name + "' could not be updated because of etag conflict.";
     }
 
     /** ARM's refusal of a body it cannot read. Azure's own text names the .NET type it failed to read into. */

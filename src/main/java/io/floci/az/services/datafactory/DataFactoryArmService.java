@@ -203,10 +203,12 @@ public class DataFactoryArmService {
         if (existing.isEmpty()) {
             return DataFactoryErrors.factoryNotFound(id);
         }
-        // Recorded for a PUT only.
         Optional<Response> invalid = invalidPublicNetworkAccess(body);
         if (invalid.isPresent()) {
             return invalid.get();
+        }
+        if (failsIfMatch(req, existing.map(Factory::etag))) {
+            return DataFactoryErrors.etagConflict(id.name());
         }
         Factory base = existing.get();
         Map<String, Object> properties = new LinkedHashMap<>(base.properties());
@@ -345,7 +347,7 @@ public class DataFactoryArmService {
             return ok(status(req, factory.get(), runtime.get()));
         }
         if (!DataFactoryModels.SELF_HOSTED.equals(runtime.get().type())) {
-            // Only a self-hosted runtime has keys; recorded for listAuthKeys.
+            // Only a self-hosted runtime has keys; the others answer both actions this way.
             return methodNotAllowed();
         }
         return "listauthkeys".equals(action) ? ok(authKeys(req, factory.get(), runtime.get()))
@@ -354,7 +356,8 @@ public class DataFactoryArmService {
 
     /**
      * {@code IntegrationRuntimes_CreateOrUpdate}: stores the properties as sent. Azure checks the type, that it does
-     * not change, and that a managed virtual network the runtime names exists; compute sizes and locations pass.
+     * not change, and that a managed virtual network the runtime names exists, whose id it adds to the reference.
+     * Compute sizes and locations pass, and so does any {@code If-Match}, although the spec has that header.
      */
     private Response putRuntime(AzureRequest req, Factory factory, ArmResourceId id,
                                 Optional<IntegrationRuntime> existing) {
@@ -366,7 +369,7 @@ public class DataFactoryArmService {
             return DataFactoryErrors.error(400, "MissingRequiredProperty",
                     "Missing required property 'properties' on entity");
         }
-        Map<String, Object> properties = ArmJson.cast(body.get("properties"));
+        Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(body.get("properties")));
         Object type = properties.get("type");
         if (!DataFactoryModels.MANAGED.equals(type) && !DataFactoryModels.SELF_HOSTED.equals(type)) {
             return DataFactoryErrors.error(400, "InvalidParameter", "Parameter type is not valid.");
@@ -376,16 +379,17 @@ public class DataFactoryArmService {
                     "Updating property type is not supported.");
         }
         if (properties.get("managedVirtualNetwork") instanceof Map<?, ?> reference) {
-            String network = String.valueOf(reference.get("referenceName"));
-            if (networks.under(ArmResourceId.parse(factory.id()).orElseThrow()).stream()
-                    .noneMatch(stored -> stored.value().name().equalsIgnoreCase(network))) {
+            String name = String.valueOf(reference.get("referenceName"));
+            Optional<ManagedVirtualNetwork> network = networks.under(ArmResourceId.parse(factory.id()).orElseThrow())
+                    .stream().map(ArmResourceStore.Stored::value)
+                    .filter(stored -> stored.name().equalsIgnoreCase(name)).findFirst();
+            if (network.isEmpty()) {
                 return DataFactoryErrors.error(400, "ManagedVNetReferencedNotExist", "Invalid reference to the managed "
-                        + "Virtual Network '" + network + "'. The managed Virtual Network does not exist.");
+                        + "Virtual Network '" + name + "'. The managed Virtual Network does not exist.");
             }
-        }
-        // Recorded for a factory; the spec gives a runtime the same header.
-        if (failsIfMatch(req, existing.map(IntegrationRuntime::etag))) {
-            return DataFactoryErrors.etagConflict(id.name());
+            Map<String, Object> resolved = new LinkedHashMap<>(ArmJson.cast(reference));
+            resolved.put("id", network.get().vNetId());
+            properties.put("managedVirtualNetwork", resolved);
         }
         IntegrationRuntime runtime = existing.map(found -> found.withProperties(properties, newEtag()))
                 .orElseGet(() -> new IntegrationRuntime(id.id(), id.name(), properties, newEtag(), now(),
@@ -397,13 +401,15 @@ public class DataFactoryArmService {
 
     /**
      * {@code IntegrationRuntimes_Update}: sets when a self-hosted runtime updates itself. The resource and its ETag
-     * stay as they are; that {@code getStatus} answers the new values comes from the spec, not a recording.
+     * stay as they are; {@code getStatus} answers the new values. The SDKs send {@code updateDelayOffset} as a
+     * JSON string inside the string, quotes included, and Azure answers it without them.
      */
     private Response patchRuntime(AzureRequest req, Factory factory, IntegrationRuntime runtime, String name) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
         IntegrationRuntime updated = runtime.withUpdateSchedule(
                 body.get("autoUpdate") instanceof String autoUpdate ? autoUpdate : runtime.autoUpdate(),
-                body.get("updateDelayOffset") instanceof String offset ? offset : runtime.updateDelayOffset());
+                body.get("updateDelayOffset") instanceof String offset ? offset.replace("\"", "")
+                        : runtime.updateDelayOffset());
         runtimes.put(updated);
         return ok(runtimeBody(factory, updated, name));
     }
@@ -519,14 +525,17 @@ public class DataFactoryArmService {
     }
 
     private Response putNetwork(AzureRequest req, Factory factory, ArmResourceId id) {
-        ArmJson.parseBodyStrict(req);
+        Map<String, Object> body = ArmJson.parseBodyStrict(req);
         if (!DEFAULT_NETWORK.equals(id.name())) {
             return DataFactoryErrors.error(400, "InvalidMVNetName", "Managed virtual network name must be 'default'.");
         }
+        if (!(body.get("properties") instanceof Map<?, ?>)) {
+            return DataFactoryErrors.error(400, "InvalidResourceRequest", "Invalid resource request. Resource type: "
+                    + "'ManagedVirtualNetwork', Resource name: '" + id.name() + "' 'Error: Invalid payload'.");
+        }
         Optional<ManagedVirtualNetwork> existing = networks.get(id).map(ArmResourceStore.Stored::value);
-        // Recorded for a factory; the spec gives a managed virtual network the same header.
         if (failsIfMatch(req, existing.map(ManagedVirtualNetwork::etag))) {
-            return DataFactoryErrors.etagConflict(id.name());
+            return DataFactoryErrors.childEtagConflict(id.name(), childWireId(factory, NETWORK_SEGMENT, id.name()));
         }
         ManagedVirtualNetwork network = new ManagedVirtualNetwork(id.id(), id.name(),
                 existing.map(ManagedVirtualNetwork::vNetId).orElseGet(() -> UUID.randomUUID().toString()),

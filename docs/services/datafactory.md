@@ -104,8 +104,10 @@ providers in a few places:
 - A `PUT` replaces the properties and the tags. An `identity` it leaves out stays, and `"type": "None"` removes it.
   The repository configuration is a property too, so a `PUT` without it removes it
 - A `PATCH` replaces the tags as a whole and, of the properties, only the ones it sends
-- `eTag` carries its quotes inside the value. A `PUT` that changes nothing keeps it. `If-Match` with another ETag is
-  refused with `412 EntityUpdateFailedOnPrecondition`. There is no `ETag` header, and `If-None-Match` is ignored
+- `eTag` carries its quotes inside the value. A `PUT` that changes nothing keeps it. There is no `ETag` header, and
+  `If-None-Match` is ignored
+- `If-Match` with another ETag is refused on a `PUT` or `PATCH` of a factory (`412 EntityUpdateFailedOnPrecondition`)
+  and on a `PUT` of a managed virtual network (`412 PreconditionFailed`). A runtime ignores the header
 - `factoryStatistics` and `trustModeClaimForMi` are only on a `GET` of one factory, not on a write or a list
 - Global parameters, compute types, core counts and runtime locations are stored without being checked
 - The id and type of a runtime and of a managed virtual network have the child segment in lowercase
