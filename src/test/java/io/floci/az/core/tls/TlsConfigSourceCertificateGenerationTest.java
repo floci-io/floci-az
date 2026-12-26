@@ -1,6 +1,6 @@
 package io.floci.az.core.tls;
 
-import io.floci.az.core.dns.EmbeddedDnsServer;
+import io.floci.core.dns.EmulatorNamesResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -196,7 +196,7 @@ class TlsConfigSourceCertificateGenerationTest {
     void certificateNamesTheDomainTheEmbeddedDnsAnswers() throws Exception {
         new TlsConfigSource();
 
-        String domain = EmbeddedDnsServer.DEFAULT_SUFFIX;
+        String domain = EmulatorNamesResolver.DEFAULT_SUFFIX;
         List<String> sans = extractSans(tempDir.resolve("tls/floci-az-selfsigned.crt"));
         assertTrue(sans.contains(domain), "SANs should name the embedded DNS domain " + domain);
         assertTrue(sans.contains("*." + domain), "SANs should cover every name under " + domain);
