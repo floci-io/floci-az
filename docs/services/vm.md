@@ -290,7 +290,9 @@ off with it. Unless marked as inferred, every answer below is one Azure gave for
   and `204` when there is none. It leaves the VM; deleting the VM deletes its SQL virtual machine.
 - It has its VM's name and location, and the VM must exist: `400 MismatchSqlVmAndVmName`, `400 VmLocationMismatch` and
   `404 ResourceDoesNotExist`. A `virtualMachineResourceId` that is missing, is not a string, is not a resource id or is
-  not a VM's answers `400`.
+  not a VM's answers `400`. One in another resource group answers `400 MismatchSqlVmAndVmRgName` whether or not that VM
+  exists, so an update cannot move a registration to another VM; the same answer for one in another subscription, and
+  for a create, is inferred.
 - A VM made from a `MicrosoftSQLServer` marketplace image has its `sqlImageOffer` and `sqlImageSku` (the edition) read
   from the image, and a `sqlServerLicenseType` of `PAYG` when none is sent. On any other VM a write with no license type
   answers `400 SqlLicenseTypeMissing`; that a write with one is taken there is inferred.
@@ -304,7 +306,13 @@ off with it. Unless marked as inferred, every answer below is one Azure gave for
 - Never answered: passwords, keys and secrets, the SQL login, `wsfcDomainCredentials`, and the storage account and key
   vault they are for. That comes from azurerm, which keeps them from its configuration.
 - Settings turned on with a missing or out-of-range member answer `400 InvalidArgument` or `400 ArgumentNotInRange`, and
-  a value outside its enum `400 InvalidResourceIdSegment`. The `collation` cannot be changed by an update
+  a value outside its enum `400 InvalidResourceIdSegment`. So does a value that cannot be read as its member's type.
+  Azure reads them leniently: `"true"` and `5` turn `enableAutomaticUpgrade` on, an hour of `2.5` is `2`, and a number
+  or an empty string as `leastPrivilegeMode` changes nothing. The same reading of the other booleans and integers, and
+  the refusal of an integer past 32 bits, are inferred.
+- `leastPrivilegeMode: Enabled` needs the `Full` mode: `400 LeastPrivilegeModeEnableNotSupported`. That a create, or a
+  write that also sends settings, follows the same rule is inferred.
+- The `collation` cannot be changed by an update
   (`400 SqlServerSettingCollationNotAllowedToUpdate`); that the stored one can be sent again is inferred from azurerm.
 - A PATCH replaces the `tags` and takes nothing else: `400 MissingPatchParameters`.
 - Not reproduced: `sqlVirtualMachineGroups` and their listeners, so a `sqlVirtualMachineGroupResourceId` answers the

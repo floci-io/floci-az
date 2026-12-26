@@ -171,14 +171,103 @@ class VmSqlVirtualMachinesTest {
             .body("properties.storageConfigurationSettings.storageWorkloadType", equalTo("OLTP"));
     }
 
+    /** Azure was asked for the text and the fraction, and for an hour of 24; the others follow from its JSON reader. */
     @ParameterizedTest
-    @CsvSource({"'\"two\"',InvalidRequestContent", "2.5,InvalidRequestContent", "true,InvalidRequestContent",
-        "4294967298,ArgumentNotInRange", "18446744073709551618,ArgumentNotInRange", "-1,ArgumentNotInRange"})
+    @CsvSource({"'\"two\"',InvalidResourceIdSegment", "true,InvalidResourceIdSegment",
+        "4294967298,InvalidResourceIdSegment", "18446744073709551618,InvalidResourceIdSegment",
+        "-1,ArgumentNotInRange"})
     void anHourOrRetentionThatIsNoIntegerInRangeIsRefused(String value, String code) {
         put("\"autoPatchingSettings\":{\"enable\":true,\"dayOfWeek\":\"Sunday\",\"maintenanceWindowStartingHour\":"
             + value + "}").statusCode(400).body("error.code", equalTo(code));
         put("\"autoBackupSettings\":{\"enable\":true,\"storageAccountUrl\":\"https://x/\",\"retentionPeriod\":"
             + value + "}").statusCode(400).body("error.code", equalTo(code));
+    }
+
+    /** Recorded for the members of the first six rows; the rest are the same rule on settings Azure was not asked for. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "`\"enableAutomaticUpgrade\":\"bogus\"`|enableAutomaticUpgrade",
+        "`\"enableAutomaticUpgrade\":{}`|enableAutomaticUpgrade",
+        "`\"enableAutomaticUpgrade\":[]`|enableAutomaticUpgrade",
+        "`\"leastPrivilegeMode\":\"Bogus\"`|leastPrivilegeMode", "`\"leastPrivilegeMode\":true`|leastPrivilegeMode",
+        "`\"autoPatchingSettings\":5`|autoPatchingSettings", "`\"leastPrivilegeMode\":{}`|leastPrivilegeMode",
+        "`\"leastPrivilegeMode\":[]`|leastPrivilegeMode", "`\"sqlImageOffer\":{}`|sqlImageOffer",
+        "`\"assessmentSettings\":{\"enable\":[]}`|assessmentSettings.enable",
+        "`\"storageConfigurationSettings\":{\"sqlTempDbSettings\":{\"dataFileCount\":{}}}`|storageConfigurationSettings.sqlTempDbSettings.dataFileCount"
+    })
+    void aMemberOfTheWrongTypeIsRefusedAndNothingIsStored(String settings, String member) {
+        String message = "The 'parameters.properties." + member + "' segment in the url is invalid.";
+        refused(put(settings), 400, "InvalidResourceIdSegment", message);
+        missing(get(SQL_VM + API), "sqlvm1");
+        put(PATCHING + ",\"enableAutomaticUpgrade\":false").statusCode(201);
+        Map<String, Object> before = get(SQL_VM + EXPAND).extract().jsonPath().getMap("$");
+
+        refused(put(settings), 400, "InvalidResourceIdSegment", message)
+            .body("error.details[0].target", equalTo("parameters.properties." + member));
+
+        get(SQL_VM + EXPAND).statusCode(200).body("$", equalTo(before));
+    }
+
+    @Test
+    void aValueAzureReadsLenientlyIsStoredAsItsType() {
+        put("\"enableAutomaticUpgrade\":\"false\"").statusCode(201)
+            .body("properties.enableAutomaticUpgrade", equalTo(false));
+        put("\"enableAutomaticUpgrade\":\"true\"").statusCode(200)
+            .body("properties.enableAutomaticUpgrade", equalTo(true));
+        put("\"enableAutomaticUpgrade\":0").body("properties.enableAutomaticUpgrade", equalTo(false));
+        put("\"enableAutomaticUpgrade\":5").body("properties.enableAutomaticUpgrade", equalTo(true));
+        put("\"leastPrivilegeMode\":5").statusCode(200).body("properties.leastPrivilegeMode", equalTo("NotSet"));
+        put("\"leastPrivilegeMode\":\"\"").statusCode(200).body("properties.leastPrivilegeMode", equalTo("NotSet"));
+
+        put(PATCHING.replace(":2,", ":2.5,").replace("45", "\"45\"")).statusCode(200);
+        get(SQL_VM + EXPAND)
+            .body("properties.autoPatchingSettings.maintenanceWindowStartingHour", equalTo(2))
+            .body("properties.autoPatchingSettings.maintenanceWindowDuration", equalTo(45));
+    }
+
+    @Test
+    void theUpgradeAndPrivilegeSettingsAreKeptWhenNull() {
+        put("\"enableAutomaticUpgrade\":false").statusCode(201);
+        put("\"enableAutomaticUpgrade\":null,\"leastPrivilegeMode\":null").statusCode(200)
+            .body("properties.enableAutomaticUpgrade", equalTo(false))
+            .body("properties.leastPrivilegeMode", equalTo("NotSet"));
+    }
+
+    @Test
+    void leastPrivilegeNeedsTheFullMode() {
+        put("").statusCode(201);
+        refused(put("\"leastPrivilegeMode\":\"enabled\""), 400, "LeastPrivilegeModeEnableNotSupported",
+            "Least Privilege mode is not supported on LightWeight or NoAgent extension mode. Please upgrade the Sql "
+                + "IaaS Agent to Full mode.");
+        get(SQL_VM + API).body("properties.leastPrivilegeMode", equalTo("NotSet"));
+        put(PATCHING + ",\"leastPrivilegeMode\":\"enabled\"").statusCode(200)
+            .body("properties.leastPrivilegeMode", equalTo("Enabled"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"rg-sqlvm,rg-other", "rg-sqlvm,rg-none", "sub-sqlvm,sub-other"})
+    void anUpdateCannotNameAnotherVm(String from, String to) {
+        String otherVm = VMS.replace("rg-sqlvm", "rg-other") + "/sqlvm1";
+        send("PUT", "/subscriptions/sub-other/resourceGroups/rg-sqlvm?api-version=2021-04-01",
+            "{\"location\":\"eastus2\"}").statusCode(201);
+        send("PUT", otherVm + VM_API, "{\"location\":\"eastus2\",\"properties\":{\"storageProfile\":{\"imageReference\":"
+            + "{\"publisher\":\"MicrosoftSQLServer\",\"offer\":\"sql2022-ws2022\",\"sku\":\"web-gen2\","
+            + "\"version\":\"latest\"}}}}").statusCode(201);
+        put(PATCHING).statusCode(201);
+        Map<String, Object> before = get(SQL_VM + EXPAND).extract().jsonPath().getMap("$");
+
+        refused(send("PUT", SQL_VM + API, body("sqlvm1", CONNECTIVITY).replace(from, to)), 400,
+            "MismatchSqlVmAndVmRgName", "SQL virtual machine resource group name is not same as the virtual machine "
+                + "resource group name provided on VirtualMachineResourceId property.");
+
+        get(SQL_VM + EXPAND).statusCode(200).body("$", equalTo(before));
+    }
+
+    @Test
+    void theVmIdKeepsItsSpelling() {
+        put("").statusCode(201);
+        send("PUT", SQL_VM + API, body("SQLVM1", "")).statusCode(200);
+        get(SQL_VM + API).body("properties.virtualMachineResourceId", equalTo(VMS + "/sqlvm1"));
     }
 
     @Test
@@ -220,7 +309,9 @@ class VmSqlVirtualMachinesTest {
             .body("error.details[0].target", equalTo("parameters.properties.sqlServerLicenseType"));
         send("PUT", path, "{").statusCode(400).body("error.code", equalTo("InvalidRequestContent"));
         send("PUT", path, body("nosuch", "\"autoPatchingSettings\":5")).statusCode(400)
-            .body("error.code", equalTo("InvalidRequestContent"));
+            .body("error.code", equalTo("InvalidResourceIdSegment"));
+        send("PUT", path, body("nosuch", "\"leastPrivilegeMode\":true")).statusCode(400)
+            .body("error.code", equalTo("InvalidResourceIdSegment"));
     }
 
     /** A VM that was not made from a SQL Server image has no license to take, so a write has to name it. */

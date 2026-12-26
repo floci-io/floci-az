@@ -17,7 +17,6 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +24,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * {@code Microsoft.SqlVirtualMachine/sqlVirtualMachines} (2023-10-01, the version azurerm uses): the record that
@@ -88,6 +89,19 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
     /** The groups of storage settings Azure answers, empty or not, in its order. */
     private static final List<String> STORAGE_GROUPS = List.of("sqlDataSettings", "sqlLogSettings",
         "sqlTempDbSettings");
+    /** The objects the settings above are made of, at any depth. */
+    private static final Set<String> OBJECTS = Stream.of(SETTINGS, SERVER_GROUPS, STORAGE_GROUPS, List.of("schedule"))
+        .flatMap(List::stream).collect(Collectors.toUnmodifiableSet());
+    /** The members that are booleans in the spec, wherever they are; no name has another type elsewhere. */
+    private static final Set<String> BOOLEANS = Set.of(AUTOMATIC_UPGRADE, ENABLE, "enableEncryption",
+        "backupSystemDbs", "isRServicesEnabled", "isOptimizeForAdHocWorkloadsEnabled", "isLpimEnabled",
+        "isIfiEnabled", "useStoragePool", "persistFolder", "sqlSystemDbOnDataDisk", "enableStorageConfigBlade",
+        "runImmediately");
+    /** The members that are 32-bit integers in the spec. */
+    private static final Set<String> INTEGERS = Set.of(STARTING_HOUR, "maintenanceWindowDuration", RETENTION,
+        "fullBackupStartTime", "fullBackupWindowHours", "logBackupFrequency", "port", "diskCount", "startingDeviceId",
+        "maxDop", "minServerMemoryMB", "maxServerMemoryMB", "dataFileSize", "dataGrowth", "logFileSize", "logGrowth",
+        "dataFileCount", "weeklyInterval", "monthlyOccurrence");
     /**
      * Members Azure takes and does not answer: the secrets, the logins they are for, and the storage account and vault,
      * which azurerm keeps from its configuration because no read has them.
@@ -101,6 +115,7 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
     /** The editions Azure does not take the Azure Hybrid Benefit for. */
     private static final Set<String> NO_BENEFIT = Set.of("Developer", "Express", "Web");
     private static final List<String> MANAGEMENT_MODES = List.of(FULL, "LightWeight", "NoAgent");
+    private static final List<String> PRIVILEGE_MODES = List.of("Enabled", NOT_SET);
     private static final List<String> CONNECTIVITY_TYPES = List.of("LOCAL", "PRIVATE", "PUBLIC");
     private static final List<String> PATCH_DAYS = List.of("Everyday", "Monday", "Tuesday", "Wednesday", "Thursday",
         "Friday", "Saturday", "Sunday");
@@ -167,17 +182,23 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
             return ArmErrors.error(400, "InvalidParameterValue",
                 "Invalid value given for parameter 'properties'. Specify a valid parameter value.");
         }
-        if (!(body.get(PROPERTIES) instanceof Map<?, ?> sent) || malformed(ArmJson.cast(sent))) {
+        if (!(body.get(PROPERTIES) instanceof Map<?, ?> sent)) {
             return invalidContent();
         }
-        Map<String, Object> properties = ArmJson.cast(sent);
-        Response refused = linkRefused(id, properties, VM_ID);
+        Response refused = linkRefused(id, ArmJson.cast(sent), VM_ID);
         if (refused == null) {
-            refused = linkRefused(id, properties, GROUP_ID);
+            refused = linkRefused(id, ArmJson.cast(sent), GROUP_ID);
         }
-        if (refused == null) {
-            refused = unknownValue(properties);
+        if (refused != null) {
+            return refused;
         }
+        Map<String, Object> properties;
+        try {
+            properties = typed(ArmJson.cast(sent), "");
+        } catch (MistypedException e) {
+            return invalidSegment(e.member);
+        }
+        refused = unknownValue(properties);
         if (refused != null) {
             return refused;
         }
@@ -192,6 +213,11 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
         if (!vmId.name().equalsIgnoreCase(id.name())) {
             return ArmErrors.error(400, "MismatchSqlVmAndVmName", "SQL virtual machine name is not same as the virtual "
                 + "machine name provided on VirtualMachineResourceId property.");
+        }
+        if (!id.resourceGroup().equalsIgnoreCase(vmId.resourceGroup())
+                || !id.subscriptionId().equalsIgnoreCase(vmId.subscriptionId())) {
+            return ArmErrors.error(400, "MismatchSqlVmAndVmRgName", "SQL virtual machine resource group name is not "
+                + "same as the virtual machine resource group name provided on VirtualMachineResourceId property.");
         }
         return vms.locked(vmId, vm -> vm.map(found -> write(id, found, location, body.get(TAGS), properties))
             .orElseGet(() -> ArmErrors.error(404, "ResourceDoesNotExist",
@@ -213,7 +239,13 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
             return ArmErrors.error(400, "SqlLicenseTypeMissing", "Please specify license type for Sql Virtual Machine. "
                 + "The property is 'SqlServerLicenceType' and allowed values are PAYG, AHUB and DR.");
         }
+        boolean full = FULL.equals(stored.get(MANAGEMENT)) || SETTINGS.stream().anyMatch(name -> sent.get(name) != null);
         Response refused = settingsRefused(sent);
+        if (refused == null && !full && known(PRIVILEGE_MODES, sent.get(LEAST_PRIVILEGE)).filter("Enabled"::equals)
+                .isPresent()) {
+            refused = ArmErrors.error(400, "LeastPrivilegeModeEnableNotSupported", "Least Privilege mode is not "
+                + "supported on LightWeight or NoAgent extension mode. Please upgrade the Sql IaaS Agent to Full mode.");
+        }
         if (refused == null) {
             refused = groupRefused(id, sent);
         }
@@ -224,7 +256,7 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
             return refused;
         }
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put(VM_ID, sent.get(VM_ID));
+        properties.put(VM_ID, stored.getOrDefault(VM_ID, sent.get(VM_ID)));
         properties.put(STATE, "Succeeded");
         Object offer = image == null ? sent.getOrDefault(IMAGE_OFFER, stored.get(IMAGE_OFFER))
             : String.valueOf(image.get("offer")).toUpperCase(Locale.ROOT);
@@ -232,10 +264,9 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
             properties.put(IMAGE_OFFER, offer);
         }
         properties.put(LICENSE, license);
-        boolean full = FULL.equals(stored.get(MANAGEMENT)) || SETTINGS.stream().anyMatch(name -> sent.get(name) != null);
         properties.put(MANAGEMENT, full ? FULL : "LightWeight");
-        properties.put(LEAST_PRIVILEGE, sent.get(LEAST_PRIVILEGE) != null ? sent.get(LEAST_PRIVILEGE)
-            : full ? "Enabled" : stored.getOrDefault(LEAST_PRIVILEGE, NOT_SET));
+        properties.put(LEAST_PRIVILEGE, known(PRIVILEGE_MODES, sent.get(LEAST_PRIVILEGE))
+            .orElse(full ? "Enabled" : (String) stored.getOrDefault(LEAST_PRIVILEGE, NOT_SET)));
         properties.put(IMAGE_SKU, image == null
             ? known(EDITIONS, sent.get(IMAGE_SKU)).orElse((String) stored.getOrDefault(IMAGE_SKU, UNKNOWN))
             : edition(image));
@@ -246,8 +277,8 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
                 properties.put(name, settings);
             }
         }
-        properties.put(AUTOMATIC_UPGRADE, sent.getOrDefault(AUTOMATIC_UPGRADE,
-            stored.getOrDefault(AUTOMATIC_UPGRADE, true)));
+        properties.put(AUTOMATIC_UPGRADE, sent.get(AUTOMATIC_UPGRADE) != null ? sent.get(AUTOMATIC_UPGRADE)
+            : stored.getOrDefault(AUTOMATIC_UPGRADE, true));
         properties.put(OS_TYPE, osType(vm));
         Map<String, Object> written = document(existing == null ? id.id() : String.valueOf(existing.get("id")),
             existing == null ? id.name() : String.valueOf(existing.get("name")), location, tags, properties);
@@ -293,26 +324,71 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
 
     // ── Refusals ───────────────────────────────────────────────────────────────
 
-    /** Whether a member that is an object in the spec was sent as something else. */
-    private static boolean malformed(Map<String, Object> properties) {
-        for (String name : SETTINGS) {
-            Object settings = properties.get(name);
-            if (settings != null && !(settings instanceof Map<?, ?>)) {
-                return true;
+    /** A member whose value cannot be read as its type in the spec. */
+    private static final class MistypedException extends Exception {
+        private final String member;
+
+        private MistypedException(String member) {
+            super(member, null, false, false);
+            this.member = member;
+        }
+    }
+
+    /** The members sent with each value as its type in the spec, read as leniently as Azure reads them. */
+    private static Map<String, Object> typed(Map<String, Object> sent, String path) throws MistypedException {
+        Map<String, Object> members = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> member : sent.entrySet()) {
+            String name = member.getKey();
+            Object value = member.getValue();
+            if (value != null && OBJECTS.contains(name)) {
+                if (!(value instanceof Map<?, ?> nested)) {
+                    throw new MistypedException(path + name);
+                }
+                value = typed(ArmJson.cast(nested), path + name + ".");
+            } else if (value != null && BOOLEANS.contains(name)) {
+                value = bool(value, path + name);
+            } else if (value != null && INTEGERS.contains(name)) {
+                value = integer(value, path + name);
+            } else if (IMAGE_OFFER.equals(name) && value != null && !(value instanceof String)) {
+                throw new MistypedException(path + name);
+            }
+            members.put(name, value);
+        }
+        return members;
+    }
+
+    /** Azure takes {@code "true"} and a number for a boolean, as its JSON reader does. */
+    private static Boolean bool(Object value, String member) throws MistypedException {
+        if (value instanceof Boolean known) {
+            return known;
+        }
+        if (value instanceof Number number) {
+            return number.doubleValue() != 0;
+        }
+        if ("true".equalsIgnoreCase(String.valueOf(value))) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(String.valueOf(value))) {
+            return false;
+        }
+        throw new MistypedException(member);
+    }
+
+    /** Azure takes a fraction for an integer, {@code 2.5} as 2, but nothing past 32 bits. */
+    private static Integer integer(Object value, String member) throws MistypedException {
+        if (value instanceof Number number) {
+            double rounded = Math.rint(number.doubleValue());
+            if (rounded == (int) rounded) {
+                return (int) rounded;
+            }
+        } else if (value instanceof String text) {
+            try {
+                return Integer.valueOf(text.strip());
+            } catch (NumberFormatException e) {
+                throw new MistypedException(member);
             }
         }
-        return notObjects(properties.get(SERVER), SERVER_GROUPS) || notObjects(properties.get(STORAGE), STORAGE_GROUPS)
-            || notInteger(properties.get(PATCHING), STARTING_HOUR) || notInteger(properties.get(BACKUP), RETENTION);
-    }
-
-    private static boolean notInteger(Object settings, String member) {
-        Object value = settings instanceof Map<?, ?> sent ? sent.get(member) : null;
-        return value != null && !(value instanceof Integer || value instanceof Long || value instanceof BigInteger);
-    }
-
-    private static boolean notObjects(Object settings, List<String> groups) {
-        return settings instanceof Map<?, ?> sent && groups.stream().map(sent::get)
-            .anyMatch(group -> group != null && !(group instanceof Map<?, ?>));
+        throw new MistypedException(member);
     }
 
     /** ARM's refusal of a linked resource id that is not a string, not an id or in a subscription it cannot find. */
@@ -344,6 +420,11 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
         }
         if (unknown(MANAGEMENT_MODES, properties.get(MANAGEMENT))) {
             return invalidSegment(MANAGEMENT);
+        }
+        // Azure takes a number here, and changes nothing for it
+        if (!(properties.get(LEAST_PRIVILEGE) instanceof Number)
+                && unknown(PRIVILEGE_MODES, properties.get(LEAST_PRIVILEGE))) {
+            return invalidSegment(LEAST_PRIVILEGE);
         }
         if (properties.get(SERVER) instanceof Map<?, ?> server && server.get(CONNECTIVITY) instanceof Map<?, ?> sql
                 && unknown(CONNECTIVITY_TYPES, sql.get("connectivityType"))) {
@@ -595,10 +676,8 @@ public class VmSqlVirtualMachines implements StoreIndexSource {
         return !blank(sent) && known(values, sent).isEmpty();
     }
 
-    /** Whether an integer, of any size, is outside the range. */
     private static boolean outside(Object value, int first, int last) {
-        return value instanceof BigInteger
-            || value instanceof Number number && (number.longValue() < first || number.longValue() > last);
+        return value instanceof Integer number && (number < first || number > last);
     }
 
     private static Map<String, Object> document(String id, String name, String location, Object tags,
