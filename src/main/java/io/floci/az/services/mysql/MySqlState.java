@@ -246,6 +246,32 @@ public class MySqlState {
             .orElse(List.of());
     }
 
+    // ── Microsoft Entra administrators ────────────────────────────────────────
+    // MySQL supports exactly one Entra administrator, always named "ActiveDirectory".
+
+    public synchronized void putAdministrator(String serverName, AdministratorEntry admin) {
+        getServer(serverName).ifPresent(s -> {
+            s.administrators().put("activedirectory", admin);
+            write(s);
+        });
+    }
+
+    public synchronized Optional<AdministratorEntry> getAdministrator(String serverName) {
+        return getServer(serverName).map(s -> s.administrators().get("activedirectory"));
+    }
+
+    public synchronized boolean removeAdministrator(String serverName) {
+        return getServer(serverName).map(s -> {
+            boolean removed = s.administrators().remove("activedirectory") != null;
+            if (removed) write(s);
+            return removed;
+        }).orElse(false);
+    }
+
+    public synchronized Optional<AdministratorEntry> listAdministrator(String serverName) {
+        return getServer(serverName).map(s -> s.administrators().get("activedirectory"));
+    }
+
     // ── Server configurations ──────────────────────────────────────────────────
 
     public synchronized void putConfiguration(String serverName, String name, String value) {
@@ -330,7 +356,8 @@ public class MySqlState {
             new ConcurrentHashMap<>(stored.databases() != null ? stored.databases() : Map.of()),
             new ConcurrentHashMap<>(stored.firewallRules() != null ? stored.firewallRules() : Map.of()),
             new ConcurrentHashMap<>(stored.configurations() != null ? stored.configurations() : Map.of()),
-            stored.createdAt(), stored.settings());
+            stored.createdAt(), stored.settings(),
+            new ConcurrentHashMap<>(stored.administrators() != null ? stored.administrators() : Map.of()));
     }
 
     // ── Key helper ───────────────────────────────────────────────────────────
@@ -361,14 +388,16 @@ public class MySqlState {
             Map<String, FirewallRule> firewallRules,
             Map<String, String> configurations,
             Instant createdAt,
-            MySqlServerSettings settings
+            MySqlServerSettings settings,
+            Map<String, AdministratorEntry> administrators
     ) {
         /** A record stored before settings were kept reads Azure's defaults. */
         public ServerEntry {
             settings = settings != null ? settings : MySqlServerSettings.DEFAULTS;
+            administrators = administrators != null ? administrators : new ConcurrentHashMap<>();
         }
 
-        /** A server with Azure's default settings. */
+        /** A server with Azure's default settings and no Entra administrator. */
         public ServerEntry(String serverName, String subscriptionId, String resourceGroupName, String location,
                            String version, String administratorLogin, String administratorLoginPassword,
                            String skuName, String skuTier, int storageSizeGB, String containerId, int hostPort,
@@ -377,7 +406,21 @@ public class MySqlState {
                            Instant createdAt) {
             this(serverName, subscriptionId, resourceGroupName, location, version, administratorLogin,
                 administratorLoginPassword, skuName, skuTier, storageSizeGB, containerId, hostPort, host, tags,
-                databases, firewallRules, configurations, createdAt, MySqlServerSettings.DEFAULTS);
+                databases, firewallRules, configurations, createdAt, MySqlServerSettings.DEFAULTS,
+                new ConcurrentHashMap<>());
+        }
+
+        /** A server with explicit settings and no Entra administrator (preserves existing call sites). */
+        public ServerEntry(String serverName, String subscriptionId, String resourceGroupName, String location,
+                           String version, String administratorLogin, String administratorLoginPassword,
+                           String skuName, String skuTier, int storageSizeGB, String containerId, int hostPort,
+                           String host, Map<String, String> tags, Map<String, DatabaseEntry> databases,
+                           Map<String, FirewallRule> firewallRules, Map<String, String> configurations,
+                           Instant createdAt, MySqlServerSettings settings) {
+            this(serverName, subscriptionId, resourceGroupName, location, version, administratorLogin,
+                administratorLoginPassword, skuName, skuTier, storageSizeGB, containerId, hostPort, host, tags,
+                databases, firewallRules, configurations, createdAt, settings,
+                new ConcurrentHashMap<>());
         }
 
         public String armId() {
@@ -390,7 +433,8 @@ public class MySqlState {
             return new ServerEntry(serverName, subscriptionId, resourceGroupName,
                 location, version, administratorLogin, administratorLoginPassword,
                 skuName, skuTier, storageSizeGB,
-                id, port, reachableHost, tags, databases, firewallRules, configurations, createdAt, settings);
+                id, port, reachableHost, tags, databases, firewallRules, configurations, createdAt, settings,
+                administrators);
         }
 
         /** This server's own fields over the container and child resources of {@code stored}. */
@@ -399,7 +443,8 @@ public class MySqlState {
                 location, version, administratorLogin, administratorLoginPassword,
                 skuName, skuTier, storageSizeGB,
                 stored.containerId(), stored.hostPort(), stored.host(), tags,
-                stored.databases(), stored.firewallRules(), stored.configurations(), createdAt, settings);
+                stored.databases(), stored.firewallRules(), stored.configurations(), createdAt, settings,
+                stored.administrators());
         }
 
         public String fullyQualifiedDomainName() {
@@ -430,5 +475,18 @@ public class MySqlState {
             String name,
             String startIpAddress,
             String endIpAddress
+    ) {}
+
+    /**
+     * A Microsoft Entra administrator for a MySQL flexible server.
+     * MySQL always has at most one Entra admin, named {@code "ActiveDirectory"}.
+     * Properties follow the 2024-12-30 API shape (login + sid, not principalName + objectId).
+     */
+    @RegisterForReflection
+    public record AdministratorEntry(
+            String login,
+            String sid,
+            String tenantId,
+            String identityResourceId
     ) {}
 }
