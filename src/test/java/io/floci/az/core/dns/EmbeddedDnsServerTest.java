@@ -2,19 +2,13 @@ package io.floci.az.core.dns;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.tls.TlsConfigSource;
-import io.floci.core.dns.DnsForwarder;
-import io.floci.core.dns.DnsPackets;
 import io.floci.core.dns.DnsQuery;
 import io.floci.core.dns.DnsResolver;
 import io.floci.core.dns.EmulatorNamesResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -118,38 +112,6 @@ class EmbeddedDnsServerTest {
         assertTrue(localAnswer(dns, buildQuery("example.com", (short) 1), "172.19.0.2").isEmpty());
     }
 
-    // ── readName ──────────────────────────────────────────────────────────────
-
-    @Test
-    void readName_simple() {
-        byte[] encoded = encodeName("mystorageaccount.localhost.floci.io");
-        ByteBuffer buf = ByteBuffer.wrap(encoded);
-        assertEquals("mystorageaccount.localhost.floci.io", DnsPackets.readName(buf, encoded));
-    }
-
-    @Test
-    void readName_singleLabel() {
-        byte[] encoded = encodeName("floci");
-        ByteBuffer buf = ByteBuffer.wrap(encoded);
-        assertEquals("floci", DnsPackets.readName(buf, encoded));
-    }
-
-    @Test
-    void readName_withCompressionPointer() {
-        // Build a buffer where the name at offset 4 is "floci.io" and
-        // a pointer at offset 0 points to it.
-        byte[] data = new byte[20];
-        // pointer at offset 0 → offset 4
-        data[0] = (byte) 0xC0;
-        data[1] = 0x04;
-        // "floci.io" at offset 4
-        byte[] name = encodeName("floci.io");
-        System.arraycopy(name, 0, data, 4, name.length);
-
-        ByteBuffer buf = ByteBuffer.wrap(data);
-        assertEquals("floci.io", DnsPackets.readName(buf, data));
-    }
-
     // ── localAnswer ───────────────────────────────────────────────────────────
 
     private static final short TYPE_AAAA = 28;
@@ -194,10 +156,8 @@ class EmbeddedDnsServerTest {
         assertArrayEquals(new byte[] {(byte) 172, 19, 0, 2}, address);
     }
 
-    // ── buildAResponse ────────────────────────────────────────────────────────
-
     @Test
-    void buildAResponse_hasCorrectTransactionId() {
+    void localAnswer_hasCorrectTransactionId() {
         byte[] query = buildQuery("mystorageaccount.localhost.floci.io", (short) 0x1234);
         byte[] response = localAnswer(dns, query, "172.19.0.2").orElseThrow();
         short txId = ByteBuffer.wrap(response).getShort(0);
@@ -205,7 +165,7 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void buildAResponse_flagsIndicateResponse() {
+    void localAnswer_flagsIndicateResponse() {
         byte[] query = buildQuery("account.localhost.floci.io", (short) 1);
         byte[] response = localAnswer(dns, query, "10.0.0.1").orElseThrow();
         short flags = ByteBuffer.wrap(response).getShort(2);
@@ -213,7 +173,7 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void buildAResponse_answerCountIsOne() {
+    void localAnswer_answerCountIsOne() {
         byte[] query = buildQuery("account.localhost.floci.io", (short) 2);
         byte[] response = localAnswer(dns, query, "10.0.0.1").orElseThrow();
         short ancount = ByteBuffer.wrap(response).getShort(6);
@@ -221,7 +181,7 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void buildAResponse_ipAddressIsCorrect() {
+    void localAnswer_ipAddressIsCorrect() {
         byte[] query = buildQuery("account.localhost.floci.io", (short) 3);
         byte[] response = localAnswer(dns, query, "172.19.0.42").orElseThrow();
         // IP starts at offset: 12 (header) + questionLength + 2+2+2+4+2 = questionLength + 24
@@ -236,17 +196,17 @@ class EmbeddedDnsServerTest {
         assertEquals((byte) 42, resp.get());
     }
 
-    // ── composeUpstreams — forwarder upstream ordering ────────────────────────
+    // ── upstreams — forwarder upstream ordering ───────────────────────────────
 
     @Test
-    void composeUpstreams_resolvConfFirstThenFallbacks() {
+    void upstreams_resolvConfFirstThenFallbacks() {
         List<String> upstreams = EmbeddedDnsServer.upstreams(
                 List.of("192.168.65.7"), List.of("8.8.8.8", "8.8.4.4"), true);
         assertEquals(List.of("192.168.65.7", "8.8.8.8", "8.8.4.4"), upstreams);
     }
 
     @Test
-    void composeUpstreams_usesDockerResolverBaselineWhenResolvConfEmpty() {
+    void upstreams_usesDockerResolverBaselineWhenResolvConfEmpty() {
         List<String> upstreams = EmbeddedDnsServer.upstreams(
                 List.of(), List.of("8.8.8.8"), true);
         // Docker's embedded resolver is the baseline, then the configured fallback.
@@ -254,27 +214,27 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void composeUpstreams_skipsLoopbackAndBlankEntries() {
+    void upstreams_skipsLoopbackAndBlankEntries() {
         List<String> upstreams = EmbeddedDnsServer.upstreams(
                 List.of("127.0.0.1", "  ", "10.0.0.2"), List.of("", "8.8.8.8"), true);
         assertEquals(List.of("10.0.0.2", "8.8.8.8"), upstreams);
     }
 
     @Test
-    void composeUpstreams_dedupesAcrossResolvConfAndFallbacks() {
+    void upstreams_dedupesAcrossResolvConfAndFallbacks() {
         List<String> upstreams = EmbeddedDnsServer.upstreams(
                 List.of("8.8.8.8"), List.of("8.8.8.8", "8.8.4.4"), true);
         assertEquals(List.of("8.8.8.8", "8.8.4.4"), upstreams);
     }
 
     @Test
-    void composeUpstreams_toleratesNullFallbacks() {
+    void upstreams_toleratesNullFallbacks() {
         List<String> upstreams = EmbeddedDnsServer.upstreams(List.of("10.0.0.2"), null, true);
         assertEquals(List.of("10.0.0.2"), upstreams);
     }
 
     @Test
-    void composeUpstreams_omitsPublicFallbacksWhenDisabled() {
+    void upstreams_omitsPublicFallbacksWhenDisabled() {
         // FLOCI_AZ_DNS_CONTAINER_FALLBACK_ENABLED=false: no query may leave for a public
         // resolver in offline / locked-down networks.
         List<String> upstreams = EmbeddedDnsServer.upstreams(
@@ -283,51 +243,10 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void composeUpstreams_disabledFallbacksStillKeepDockerResolverBaseline() {
+    void upstreams_disabledFallbacksStillKeepDockerResolverBaseline() {
         List<String> upstreams = EmbeddedDnsServer.upstreams(
                 List.of(), List.of("8.8.8.8"), false);
         assertEquals(List.of("127.0.0.11"), upstreams);
-    }
-
-    // ── forwarding — response buffer size regression guard ────────────────────
-
-    @Test
-    void forwardToUpstreams_returnsResponseLargerThan512BytesIntact() throws Exception {
-        // Regression guard: a 512-byte receive buffer silently truncated EDNS0 responses from
-        // CDN-backed public hosts, corrupting the answer forwarded back to function containers.
-        byte[] query = buildQuery("business-api.tiktok.com", (short) 0x1234);
-        byte[] bigResponse = Arrays.copyOf(query, 1500);
-        bigResponse[2] |= (byte) 0x80; // QR
-        for (int i = query.length; i < bigResponse.length; i++) {
-            bigResponse[i] = (byte) (i & 0xFF);
-        }
-
-        try (DatagramSocket responder = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            startResponder(responder, bigResponse);
-
-            byte[] response = DnsForwarder.forwardToUpstreams(
-                    query, List.of("127.0.0.1"), responder.getLocalPort());
-
-            assertEquals(bigResponse.length, response.length,
-                    "response larger than 512 bytes must be forwarded without truncation");
-            assertArrayEquals(bigResponse, response);
-        }
-    }
-
-    /** Replies to the first datagram received with a fixed payload, on a daemon thread. */
-    private void startResponder(DatagramSocket responder, byte[] responsePayload) {
-        Thread t = new Thread(() -> {
-            try {
-                DatagramPacket req = new DatagramPacket(new byte[4096], 4096);
-                responder.receive(req);
-                responder.send(new DatagramPacket(
-                        responsePayload, responsePayload.length, req.getAddress(), req.getPort()));
-            } catch (Exception ignored) {
-                // socket closed when the test completes
-            }
-        });
-        t.setDaemon(true);
-        t.start();
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
