@@ -26,6 +26,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -42,6 +43,9 @@ public class AksClusterManager {
 
     private static final Logger LOG = Logger.getLogger(AksClusterManager.class);
     private static final int K3S_API_SERVER_PORT = 6443;
+    private static final String K3S_KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
+    /** One thread polls every cluster, so a slow answer from one must not hold the others back. */
+    private static final Duration READINESS_EXEC_WAIT = Duration.ofSeconds(5);
 
     private static final String SIGNING_KEY = "/etc/floci/aks-oidc.pem";
     @Inject AksOidcKeyProvider oidcKeys;
@@ -163,7 +167,10 @@ public class AksClusterManager {
                 info.containerId(), cluster.getName(), hostPort, cluster.getInternalEndpoint());
     }
 
-    /** Polls the k3s /livez endpoint to detect readiness. */
+    /**
+     * Whether the cluster takes workloads: k3s answers /livez, and its controllers have created the default service
+     * account, and with it the default namespace. They run after /livez first answers.
+     */
     public boolean isReady(ManagedCluster cluster) {
         String endpoint = cluster.getInternalEndpoint() != null
                 ? cluster.getInternalEndpoint()
@@ -181,7 +188,7 @@ public class AksClusterManager {
                 disableSslVerification(https);
             }
             int code = conn.getResponseCode();
-            return code == 200 || code == 401 || code == 403;
+            return (code == 200 || code == 401 || code == 403) && hasDefaultServiceAccount(cluster.getContainerId());
         } catch (MalformedURLException e) {
             // Not "still starting": the probe itself cannot run, so the cluster would stay Creating forever.
             LOG.warnv("Cannot probe {0} for AKS cluster {1}: {2}", livezUrl, cluster.getName(), e.getMessage());
@@ -190,6 +197,12 @@ public class AksClusterManager {
             LOG.debugv("AKS cluster {0} not ready at {1}: {2}", cluster.getName(), livezUrl, e.toString());
             return false;
         }
+    }
+
+    private boolean hasDefaultServiceAccount(String containerId) {
+        return lifecycleManager.execInContainerWithin(READINESS_EXEC_WAIT, containerId,
+                "kubectl", "--kubeconfig", K3S_KUBECONFIG, "--request-timeout=2s",
+                "get", "serviceaccount", "default", "--namespace", "default").exitCode() == 0;
     }
 
     /**
@@ -203,7 +216,7 @@ public class AksClusterManager {
         }
         try {
             String kubeconfigYaml = execInContainer(containerId,
-                    new String[]{"cat", "/etc/rancher/k3s/k3s.yaml"});
+                    new String[]{"cat", K3S_KUBECONFIG});
 
             // Rewrite the server URL to the public endpoint
             String publicEndpoint = cluster.getEndpoint();

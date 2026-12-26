@@ -176,12 +176,8 @@ class AksDockerTest {
         var cluster = handler.getCluster(ArmResourceId.parse(CLUSTER_PATH).orElseThrow()).orElseThrow();
         // The k3s image is a multicall binary: argv0 "kubectl" runs kubectl, while "k3s kubectl" makes
         // that kubectl see "kubectl" as its own subcommand. The symlink path does not set KUBECONFIG,
-        // so point it at the kubeconfig k3s writes. livez is ready before the default service account
-        // exists, so create it when the controller has not yet.
+        // so point it at the kubeconfig k3s writes. A Succeeded cluster has its default service account.
         var kubeconfig = "/etc/rancher/k3s/k3s.yaml";
-        var created = containers.execInContainer(cluster.getContainerId(),
-                "kubectl", "--kubeconfig", kubeconfig, "create", "serviceaccount", "default");
-        assertTrue(created.exitCode() == 0 || created.output().contains("already exists"), created.output());
         var result = containers.execInContainer(cluster.getContainerId(),
                 "kubectl", "--kubeconfig", kubeconfig,
                 "create", "token", "default", "--audience", "api://AzureADTokenExchange");
