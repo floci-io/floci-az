@@ -54,7 +54,8 @@ class VmDiskLinkedSubscriptionTest {
         when(factory.<StoredObject>create("vm-disk-encryption-sets")).thenReturn(new InMemoryStorage<String, StoredObject>());
         VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class), directory);
         handler = new VmHandler(config, mock(VmContainerManager.class), factory, CloudDefaults.catalogOnly(),
-            new VmDisks(config, factory, directory, sets), sets);
+            new VmDisks(config, factory, directory, sets), sets,
+            new VmSqlVirtualMachines(config, factory, directory));
         assertThat(send("PUT", DISK, "{\"location\":\"eastus\",\"properties\":{\"creationData\":"
             + "{\"createOption\":\"Empty\"},\"diskSizeGB\":4}}").getStatus(), equalTo(200));
     }

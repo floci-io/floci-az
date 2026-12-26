@@ -72,6 +72,7 @@ NAMESPACES = [
     "Microsoft.Search",
     "Microsoft.ServiceBus",
     "Microsoft.Sql",
+    "Microsoft.SqlVirtualMachine",
     "Microsoft.Storage",
     "Microsoft.Web",
 ]

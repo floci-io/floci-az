@@ -164,6 +164,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Sql/servers/firewallRules                                            RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers/restorableDroppedDatabases                               RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers/sqlVulnerabilityAssessments                              RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.SqlVirtualMachine/sqlVirtualMachines                                 RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Storage/storageAccounts                                              RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/accountMigrations                            RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
         Microsoft.Storage/storageAccounts/blobServices                                 RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE

@@ -45,6 +45,15 @@ class VmDisabledTest {
     }
 
     @Test
+    void aPutOfASqlVirtualMachineAnswersNotFound() {
+        given().contentType(ContentType.JSON).body("{\"location\":\"eastus\",\"properties\":{}}")
+            .when().put("/subscriptions/sub-vmoff/resourceGroups/rg-vmoff/providers/Microsoft.SqlVirtualMachine/"
+                + "sqlVirtualMachines/off?api-version=2023-10-01")
+            .then().statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    @Test
     void theRestOfTheArmPlaneKeepsWorking() {
         given().contentType(ContentType.JSON).body("{\"location\":\"eastus\"}")
             .when().put("/subscriptions/sub-vmoff/resourceGroups/rg-vmoff?api-version=2021-04-01")
