@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -54,6 +55,7 @@ class ContainerAppsHandlerUnitTest {
     private ContainerAppRuntimeManager runtimeManager;
     private ContainerAppIngressProxy ingressProxy;
     private ContainerAppsHandler handler;
+    private StorageBackend<String, StoredObject> storage;
 
     @BeforeEach
     void setUp() {
@@ -64,7 +66,7 @@ class ContainerAppsHandlerUnitTest {
         runtimeManager = mock(ContainerAppRuntimeManager.class);
         ingressProxy = mock(ContainerAppIngressProxy.class);
         StorageFactory storageFactory = mock(StorageFactory.class);
-        StorageBackend<String, StoredObject> storage = new InMemoryStorage<>();
+        storage = new InMemoryStorage<>();
         when(storageFactory.<StoredObject>create("containerapps")).thenReturn(storage);
         handler = new ContainerAppsHandler(config, runtimeManager, ingressProxy, storageFactory, CloudDefaults.catalogOnly());
     }
@@ -91,6 +93,44 @@ class ContainerAppsHandlerUnitTest {
         assertTrue(revisions.get(0).path("properties").path("active").asBoolean());
         assertFalse(revisions.get(1).path("properties").path("active").asBoolean());
         verify(runtimeManager, never()).stopRevision(any(), ArgumentMatchers.eq("app--v1"));
+    }
+
+    @Test
+    void failedReplacementCreatedInTheSameInstantIsTheLatestRevision() {
+        doNothing().doThrow(new IllegalStateException("readiness failed"))
+                .when(runtimeManager).startRevision(any(), any(), any(), anyInt(), anyInt());
+        createEnvironment("sub", "rg", "env");
+        handler.handle(request("PUT", PROVIDER + "containerApps/app", appBody("v1")));
+        handler.handle(request("PATCH", PROVIDER + "containerApps/app", appBody("v2")));
+        giveStoredRevisionsTheSameCreatedTime();
+
+        ObjectNode properties = storedAppProperties();
+
+        assertEquals("Failed", properties.path("provisioningState").asString());
+        assertEquals("app--v2", properties.path("latestRevisionName").asString());
+        assertEquals("app--v1", properties.path("latestReadyRevisionName").asString());
+    }
+
+    @Test
+    void readyReplacementCreatedInTheSameInstantIsTheLatestReadyRevision() {
+        createEnvironment("sub", "rg", "env");
+        String multipleModeBody = appBody("v1").replace("\"Single\"", "\"Multiple\"");
+        handler.handle(request("PUT", PROVIDER + "containerApps/app", multipleModeBody));
+        handler.handle(request("PATCH", PROVIDER + "containerApps/app", multipleModeBody.replace("v1", "v2")));
+        giveStoredRevisionsTheSameCreatedTime();
+
+        assertEquals("app--v2", storedAppProperties().path("latestReadyRevisionName").asString());
+    }
+
+    @Test
+    void trafficGoesToTheLastOfTheActiveRevisionsCreatedInTheSameInstant() throws Exception {
+        Instant createdTime = Instant.parse("2026-01-01T00:00:00Z");
+        ContainerAppState app = new ContainerAppState("sub", "rg", "app", MAPPER.createObjectNode(), createdTime);
+        RevisionState blue = revision("app--blue", createdTime);
+        RevisionState green = revision("app--green", createdTime);
+        app.getRevisions().addAll(List.of(blue, green));
+
+        assertEquals("app--green", handler.routeRevision(app, MAPPER.createObjectNode()).orElseThrow().getName());
     }
 
     @Test
@@ -201,6 +241,24 @@ class ContainerAppsHandlerUnitTest {
                 "subscriptions/sub/resourceGroups/rg-a/providers/Microsoft.App/managedEnvironments/shared", null))
                 .getEntity();
         assertEquals(firstDomain, persisted.path("properties").path("defaultDomain").asString());
+    }
+
+    private void giveStoredRevisionsTheSameCreatedTime() {
+        String key = storage.keys().stream()
+                .filter(candidate -> candidate.endsWith("/containerapps/app")).findFirst().orElseThrow();
+        StoredObject stored = storage.get(key).orElseThrow();
+        ObjectNode app = (ObjectNode) MAPPER.readTree(stored.data());
+        ArrayNode revisions = (ArrayNode) app.get("revisions");
+        assertEquals(List.of("app--v1", "app--v2"),
+                revisions.valueStream().map(revision -> revision.path("name").asString()).toList());
+        ((ObjectNode) revisions.get(1)).set("createdTime", revisions.get(0).get("createdTime"));
+        storage.put(key, new StoredObject(key, MAPPER.writeValueAsBytes(app), stored.metadata(),
+                stored.lastModified(), stored.etag()));
+    }
+
+    private ObjectNode storedAppProperties() {
+        Response response = handler.handle(request("GET", PROVIDER + "containerApps/app", null));
+        return (ObjectNode) ((ObjectNode) response.getEntity()).get("properties");
     }
 
     private Response createEnvironment(String subscription, String resourceGroup, String name) {
