@@ -6,6 +6,8 @@ import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -138,6 +140,14 @@ class AppRoleAssignmentsTest {
                 .when().post("/v1.0/servicePrincipals/" + apiSpId + "/appRoleAssignedTo")
                 .then().statusCode(400);
         assign(UUID.randomUUID().toString(), READ_ROLE).statusCode(404);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "[]", "\"text\"", "{"})
+    void anAssignmentBodyThatIsNotAnObjectIsRefused(String body) {
+        given().header("Authorization", "Bearer " + graphToken).contentType("application/json").body(body)
+                .when().post("/v1.0/servicePrincipals/" + apiSpId + "/appRoleAssignedTo")
+                .then().statusCode(400).body("error.message", containsString("JSON object"));
     }
 
     @Test

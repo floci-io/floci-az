@@ -4,6 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.DirectoryObject;
+import io.floci.az.services.entra.DirectoryReader;
 import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TokenIssuer;
 import jakarta.ws.rs.core.Response;
@@ -374,7 +375,7 @@ final class GraphApplications {
                 continue;
             }
             for (JsonNode held : other.props().path("identifierUris")) {
-                if (uris.stream().anyMatch(uri -> uri instanceof String s && s.equalsIgnoreCase(held.asString("")))) {
+                if (uris.stream().anyMatch(uri -> uri instanceof String s && DirectoryReader.sameResource(s, held.asString("")))) {
                     return true;
                 }
             }

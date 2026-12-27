@@ -114,11 +114,10 @@ public class DirectoryReader {
      * without case or a trailing slash.
      */
     Optional<ResourceApplication> resourceApplication(String tenantId, String resource) {
-        String wanted = withoutTrailingSlash(resource);
         for (DirectoryObject app : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
-            boolean named = wanted.equalsIgnoreCase(app.text("appId"));
+            boolean named = sameResource(resource, app.text("appId"));
             for (JsonNode uri : app.props().path("identifierUris")) {
-                named |= uri.isString() && wanted.equalsIgnoreCase(withoutTrailingSlash(uri.asString()));
+                named |= uri.isString() && sameResource(resource, uri.asString());
             }
             if (!named) {
                 continue;
@@ -133,6 +132,11 @@ public class DirectoryReader {
             return Optional.of(new ResourceApplication(app.text("appId"), List.copyOf(scopes)));
         }
         return Optional.empty();
+    }
+
+    /** Whether two resource names are the same one: compared without case or a trailing slash. */
+    public static boolean sameResource(String a, String b) {
+        return a != null && b != null && withoutTrailingSlash(a).equalsIgnoreCase(withoutTrailingSlash(b));
     }
 
     private static String withoutTrailingSlash(String value) {

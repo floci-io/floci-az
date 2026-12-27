@@ -320,12 +320,15 @@ public class GraphServiceHandler implements AzureServiceHandler {
                     .map(assignments -> json(Map.of("value", assignments)))
                     .orElseGet(() -> graphError(404, "Request_ResourceNotFound",
                             "Resource '" + resourceId + "' does not exist."));
-            case "POST" -> assignAppRole(tenantId, resourceId, readJsonBody(request));
+            case "POST" -> assignAppRole(tenantId, resourceId, new GraphResponses(mapper).readObject(request));
             default -> methodNotAllowed();
         };
     }
 
     private Response assignAppRole(String tenantId, String resourceId, Map<String, Object> body) {
+        if (body == null) {
+            return graphError(400, "Request_BadRequest", "The request body is not a JSON object.");
+        }
         AppRoleAssignments.Outcome outcome = appRoleAssignments.assign(tenantId, resourceId,
                 stringOrNull(body.get("principalId")), stringOrNull(body.get("resourceId")),
                 stringOrNull(body.get("appRoleId")));

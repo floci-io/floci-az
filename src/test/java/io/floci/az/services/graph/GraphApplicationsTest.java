@@ -249,9 +249,14 @@ class GraphApplicationsTest {
                 .post("/v1.0/applications").then().statusCode(201).extract().path("id");
         given().contentType("application/json").body(body.formatted("second"))
                 .post("/v1.0/applications").then().statusCode(400);
+        String withSlash = body.replace(uri, uri + "/");
+        given().contentType("application/json").body(withSlash.formatted("second"))
+                .post("/v1.0/applications").then().statusCode(400);
         String other = given().contentType("application/json").body("{\"displayName\": \"other\"}")
                 .post("/v1.0/applications").then().statusCode(201).extract().path("id");
         given().contentType("application/json").body(body.formatted("other"))
+                .patch("/v1.0/applications/" + other).then().statusCode(400);
+        given().contentType("application/json").body(withSlash.formatted("other"))
                 .patch("/v1.0/applications/" + other).then().statusCode(400);
         given().contentType("application/json").body(body.formatted("renamed"))
                 .patch("/v1.0/applications/" + owner).then().statusCode(204);
