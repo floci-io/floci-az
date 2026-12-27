@@ -3,6 +3,8 @@ package io.floci.az.services.queue;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.StoredObject;
+import io.floci.az.core.auth.StorageAccountGates;
+import io.floci.az.testing.LatchedInputStream;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageFactory;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -10,10 +12,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -88,7 +87,8 @@ class QueuePutMessageDeleteRaceTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.<StoredObject>create("queue")).thenReturn(store);
         // Mockito answers the gate's Optional with empty, so no request is refused.
-        return new QueueServiceHandler(storageFactory, mock(EmulatorConfig.class), mock(QueueAccessGate.class));
+        return new QueueServiceHandler(storageFactory, mock(EmulatorConfig.class), mock(QueueAccessGate.class),
+                StorageAccountGates.open());
     }
 
     private static AzureRequest request(String method, String path, InputStream body) {
@@ -96,42 +96,5 @@ class QueuePutMessageDeleteRaceTest {
         // Create Queue reads its metadata from the header map, which a bare mock answers with null.
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
         return new AzureRequest(method, ACCOUNT, "queue", path, headers, body, Map.of(), null, false);
-    }
-
-    /** A body that signals its first read, then holds it until the test releases it. */
-    private static final class LatchedInputStream extends InputStream {
-        private final ByteArrayInputStream delegate;
-        private final CountDownLatch started;
-        private final CountDownLatch release;
-
-        LatchedInputStream(byte[] bytes, CountDownLatch started, CountDownLatch release) {
-            this.delegate = new ByteArrayInputStream(bytes);
-            this.started = started;
-            this.release = release;
-        }
-
-        @Override
-        public int read() throws IOException {
-            awaitRelease();
-            return delegate.read();
-        }
-
-        @Override
-        public int read(byte[] buffer, int offset, int length) throws IOException {
-            awaitRelease();
-            return delegate.read(buffer, offset, length);
-        }
-
-        private void awaitRelease() throws IOException {
-            started.countDown();
-            try {
-                if (!release.await(5, TimeUnit.SECONDS)) {
-                    throw new IOException("the test never released the body");
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new InterruptedIOException("interrupted while holding the body");
-            }
-        }
     }
 }

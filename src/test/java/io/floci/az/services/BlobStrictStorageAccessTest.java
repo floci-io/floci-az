@@ -11,6 +11,7 @@ import io.restassured.config.EncoderConfig;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.hamcrest.Matcher;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -66,6 +67,12 @@ class BlobStrictStorageAccessTest {
 
     @BeforeEach
     void reset() {
+        given().post("/_admin/reset").then().statusCode(204);
+    }
+
+    /** Deleting the shared default account closes it for writes, which must not outlast the test. */
+    @AfterEach
+    void reopenTheDefaultAccount() {
         given().post("/_admin/reset").then().statusCode(204);
     }
 
@@ -1442,6 +1449,8 @@ class BlobStrictStorageAccessTest {
         signed("GET", "/del-open", Map.of("restype", "container"), null, DEV_KEY)
                 .get("/" + ACCOUNT + "/del-open?restype=container").then().statusCode(404)
                 .header("x-ms-error-code", "ContainerNotFound");
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+                .put(ARM_ACCOUNT + ARM_API).then().statusCode(200);
         createContainer("del-open", null);
         signed("GET", "/del-open/a.txt", Map.of(), null, DEV_KEY)
                 .get("/" + ACCOUNT + "/del-open/a.txt").then().statusCode(404);

@@ -164,6 +164,11 @@ value, `http` included, gets `403 AuthenticationFailed` (live probe, 2026-12-13)
 
 ## Intentional deviations
 
+- **A storage account deleted through ARM refuses writes**, normally with `404 ResourceNotFound`, until it is created
+  again or the state is reset; see [ARM](arm.md).
+- **Create Table and Set Table ACL have a size limit of the emulator's own**: a body over 1 MiB is refused with
+  `413 RequestBodyTooLarge`. The size at which Azure refuses one has not been probed. Entities and batches are not
+  affected.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
   `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
   [Account keys](blob.md#account-keys) and [Access checks](#access-checks).

@@ -6,12 +6,14 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.StorageControlBody;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlMappers;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.az.core.auth.StorageAccountGate;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -26,8 +28,6 @@ import tools.jackson.dataformat.xml.XmlMapper;
 import javax.xml.stream.XMLStreamException;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.PushbackInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -79,9 +79,11 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
     private final EmulatorConfig config;
     private final QueueAccessGate accessGate;
+    private final StorageAccountGate accountGate;
     // Set Queue Metadata and Set Queue ACL each rewrite one half of the queue record; serialise them
     // so neither drops the other's half. Create and delete take the same lock, so a rewrite cannot
-    // bring back a queue deleted between its read and its write.
+    // bring back a queue deleted between its read and its write. An account's sweep takes it too, so a write
+    // asks the account gate under it, or under the message lock for a message.
     private final Object queueRecordLock = new Object();
 
     // Every step that reads a queue's messages and then writes or removes them holds the queue's message
@@ -92,8 +94,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private final Object[] messageLocks = new Object[MESSAGE_LOCK_COUNT];
 
     @Inject
-    public QueueServiceHandler(StorageFactory storageFactory, EmulatorConfig config, QueueAccessGate accessGate) {
+    public QueueServiceHandler(StorageFactory storageFactory, EmulatorConfig config, QueueAccessGate accessGate,
+                               StorageAccountGate accountGate) {
         this.config = config;
+        this.accountGate = accountGate;
         this.accessGate = accessGate;
         this.store = storageFactory.create("queue");
         Arrays.setAll(messageLocks, i -> new Object());
@@ -259,6 +263,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
 
     @Override
     public Response handle(AzureRequest request) {
+        return handleAdmitted(request.withStorageAdmission(accountGate.admit(request.accountName())));
+    }
+
+    private Response handleAdmitted(AzureRequest request) {
         String path = request.resourcePath();
         String method = request.method();
         Map<String, String> query = request.queryParams();
@@ -416,6 +424,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private Response createQueue(AzureRequest request, String queueName) {
         String key = nsKey(request.accountName(), queueName);
         synchronized (queueRecordLock) {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return accountNotFound();
+            }
             if (store.get(key).isPresent()) {
                 return Response.status(Response.Status.NO_CONTENT).build();
             }
@@ -525,6 +536,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private Response setQueueMetadata(AzureRequest request, String queueName) {
         String key = nsKey(request.accountName(), queueName);
         synchronized (queueRecordLock) {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return accountNotFound();
+            }
             Optional<StoredObject> queue = store.get(key);
             if (queue.isEmpty()) {
                 return queueNotFound();
@@ -560,8 +574,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private Response setQueueAcl(AzureRequest request, String queueName) {
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
-            identifiers = SignedIdentifiers.parse(
-                    new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+            identifiers = SignedIdentifiers.parse(new String(
+                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
             LOGGER.debugv("Rejecting queue ACL body for {0}: {1}", queueName, e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
@@ -571,6 +587,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         }
         String key = nsKey(request.accountName(), queueName);
         synchronized (queueRecordLock) {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return accountNotFound();
+            }
             Optional<StoredObject> queue = store.get(key);
             if (queue.isEmpty()) {
                 return queueNotFound();
@@ -601,6 +620,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
+    private static Response accountNotFound() {
+        return StorageAccountGate.refusal().toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
+    }
+
     private static Response queueNotFound() {
         return new AzureErrorResponse("QueueNotFound", "The specified queue does not exist.")
                 .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -612,7 +635,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
         try {
-            QueueModels.QueueMessageRequest msgReq = xmlMapper.readValue(request.bodyStream(), QueueModels.QueueMessageRequest.class);
+            QueueModels.QueueMessageRequest msgReq = xmlMapper.readValue(
+                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
+                    QueueModels.QueueMessageRequest.class);
             Instant now = Instant.now();
             long visibilityTimeoutSecs;
             Long ttlSecs;
@@ -659,6 +684,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             // A queue deleted while the body was read has had its messages swept already; removeQueue sweeps them
             // and drops the record under this lock, so a recheck here cannot write a message the sweep missed.
             synchronized (messageLock(request.accountName(), queueName)) {
+                if (!accountGate.admits(request.storageAdmission())) {
+                    return accountNotFound();
+                }
                 if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
                     return queueNotFound();
                 }
@@ -675,7 +703,9 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
                     .type(MediaType.APPLICATION_XML)
                     .entity(XmlUtils.toXml(new QueueModels.QueueMessageResponse(List.of(item))))
                     .build();
-        } catch (JacksonException e) {
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
+        } catch (IOException | JacksonException e) {
             return Response.serverError().build();
         }
     }
@@ -846,12 +876,17 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         Optional<String> newText;
         try {
             newText = readMessageText(request);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException | JacksonException e) {
             return Response.serverError().build();
         }
 
         String keyPrefix = objKey(request.accountName(), queueName, "");
         synchronized (messageLock(request.accountName(), queueName)) {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return accountNotFound();
+            }
             Optional<StoredObject> existing = store.scan(k -> k.startsWith(keyPrefix)).stream()
                     .filter(so -> messageId.equals(so.etag()))
                     .findFirst();
@@ -890,18 +925,17 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
      * (updateMessage(id, popReceipt, undefined, timeout)).
      */
     private Optional<String> readMessageText(AzureRequest request) throws IOException {
-        // Peek for a non-whitespace byte instead of buffering the body: the parser still streams a present body.
-        PushbackInputStream body = new PushbackInputStream(
-                request.bodyStream() == null ? InputStream.nullInputStream() : request.bodyStream(), 1);
-        int first = body.read();
-        while (first != -1 && Character.isWhitespace(first)) {
-            first = body.read();
+        byte[] body = StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT);
+        // An XML declaration parses only at the very start, so whitespace a client sent before it is skipped.
+        int start = 0;
+        while (start < body.length && Character.isWhitespace(body[start])) {
+            start++;
         }
-        if (first == -1) {
+        if (start == body.length) {
             return Optional.empty();
         }
-        body.unread(first);
-        return Optional.of(xmlMapper.readValue(body, QueueModels.QueueMessageRequest.class).MessageText());
+        return Optional.of(xmlMapper.readValue(body, start, body.length - start,
+                QueueModels.QueueMessageRequest.class).MessageText());
     }
 
     private Response clearMessages(AzureRequest request, String queueName) {
@@ -993,13 +1027,21 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         store.clear();
     }
 
-    /** Creates the queue if it does not exist; an existing queue keeps its metadata and access policies. */
-    public void ensureQueue(String accountName, String queueName) {
-        String key = nsKey(accountName, queueName);
+    /**
+     * Creates the queue if it does not exist; an existing queue keeps its metadata and access policies.
+     *
+     * @return {@code false} when the account was deleted since {@code admission}, so nothing was written
+     */
+    public boolean ensureQueue(StorageAccountGate.Admission admission, String queueName) {
+        String key = nsKey(admission.account(), queueName);
         synchronized (queueRecordLock) {
+            if (!accountGate.admits(admission)) {
+                return false;
+            }
             if (store.get(key).isEmpty()) {
                 store.put(key, NS_SENTINEL);
             }
+            return true;
         }
     }
 

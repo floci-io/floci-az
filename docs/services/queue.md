@@ -196,6 +196,11 @@ route, described above. Without the switch, Queue refusals stay with `strict-sto
 
 ## Intentional deviations
 
+- **A storage account deleted through ARM refuses writes**, normally with `404 ResourceNotFound`, until it is created
+  again or the state is reset; see [ARM](arm.md).
+- **Request bodies have a size limit of the emulator's own**: Set Queue ACL, Put Message and Update Message refuse a
+  body over 1 MiB with `413 RequestBodyTooLarge`. Azure's 64 KiB limit on a message's text is not enforced, so a
+  message between the two is stored here and refused by Azure.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
   `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
   [Account keys](blob.md#account-keys) and [Access checks](#access-checks).

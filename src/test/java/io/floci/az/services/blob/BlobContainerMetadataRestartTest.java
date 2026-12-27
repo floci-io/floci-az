@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.auth.AuthPipeline;
+import io.floci.az.core.auth.StorageAccountGates;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.storage.EmulatorStorageSettings;
 import io.floci.core.storage.HybridStorage;
@@ -104,7 +105,7 @@ class BlobContainerMetadataRestartTest {
         when(factory.<StoredObject>create("blob")).thenReturn(backend);
         return new BlobServiceHandler(factory, mock(EmulatorConfig.class), mock(UserDelegationKeyService.class),
                 mock(StorageSasAuthorization.class), new BlobLeaseService(), mock(BlobAccessGate.class),
-                mock(AuthPipeline.class));
+                mock(AuthPipeline.class), StorageAccountGates.open());
     }
 
     private static AzureRequest request(String method, String container, Map<String, String> query,

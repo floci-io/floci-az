@@ -246,7 +246,8 @@ setting. ARM ids are case-insensitive: a `PUT` that differs from the account's i
 account, and responses keep the casing of its first `PUT`. An account name is owned by one account across every
 subscription, resource group and cloud until that account is deleted; `checkNameAvailability` answers from that
 ownership. Deleting an account deletes its containers, queues and tables with all their data; the ARM record goes
-last, so a delete that fails partway can be retried (see [ARM](arm.md)).
+last, so a delete that fails partway can be retried. Writes to a deleted account are refused, normally with
+`404 ResourceNotFound`, until a `PUT` creates it again or the state is reset (see [ARM](arm.md)).
 
 ### Data Lake Storage Gen2 (DFS)
 
@@ -555,6 +556,12 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
 
 ## Intentional deviations
 
+- **Control documents have a size limit of the emulator's own**: Set Blob Service Properties, Get User Delegation
+  Key, Set Container ACL and Set Blob Tags refuse a body over 1 MiB, Blob Batch one over 4 MiB and Put Block List one
+  over 16 MiB, with `413 RequestBodyTooLarge`. The limits are there so that a huge body does not exhaust the heap, and
+  the largest valid block list (50,000 blocks) fits. Azure documents 4 MB for Blob Batch; the sizes at which it
+  refuses the others, and whether each answers with this code, have not been probed. Blob content is not affected.
+  A block list of more than 50,000 blocks gets Azure's `400 BlockListTooLong`.
 - **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and
   setting a tier on a blob version are not implemented. An upload requesting Archive now returns
   `501` instead of accepting and ignoring the tier. Tier behavior is not gated by `x-ms-version`.

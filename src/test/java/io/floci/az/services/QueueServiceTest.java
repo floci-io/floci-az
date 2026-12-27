@@ -306,6 +306,34 @@ public class QueueServiceTest {
     }
 
     @Test
+    void updateMessageAcceptsWhitespaceBeforeTheXmlDeclaration() {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+        given()
+            .contentType("application/xml")
+            .body("<QueueMessage><MessageText>before-update</MessageText></QueueMessage>")
+            .post("/{account}/{queue}/messages", ACCOUNT, QUEUE);
+
+        Response dequeue = given()
+            .get("/{account}/{queue}/messages", ACCOUNT, QUEUE);
+        String messageId = dequeue.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = dequeue.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given()
+            .contentType("application/xml")
+            .body("\n<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                    + "<QueueMessage><MessageText>after-update</MessageText></QueueMessage>")
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                ACCOUNT, QUEUE, messageId, popReceipt)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .body(containsString("after-update"));
+    }
+
+    @Test
     void deleteMessageWithWrongPopReceiptReturns400() {
         given().put("/{account}/{queue}", ACCOUNT, QUEUE);
         given()

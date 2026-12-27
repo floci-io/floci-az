@@ -3,6 +3,7 @@ package io.floci.az.services.storageaccounts;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.auth.AuthPipeline;
+import io.floci.az.core.auth.StorageAccountGates;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.services.blob.BlobAccessGate;
 import io.floci.az.services.blob.BlobLeaseService;
@@ -46,7 +47,7 @@ class StorageAccountPartialSweepTest {
         StorageBackend<String, StoredObject> store = store();
         BlobServiceHandler blobs = new BlobServiceHandler(factory("blob", store), mock(EmulatorConfig.class),
                 mock(UserDelegationKeyService.class), mock(StorageSasAuthorization.class), new BlobLeaseService(),
-                mock(BlobAccessGate.class), mock(AuthPipeline.class));
+                mock(BlobAccessGate.class), mock(AuthPipeline.class), StorageAccountGates.open());
 
         assertRetrySweepsEverything(store, "logs", "/a.txt", () -> blobs.deleteContainers(ACCOUNT));
     }
@@ -55,7 +56,7 @@ class StorageAccountPartialSweepTest {
     void aQueueSweepThatFailsOnAMessageKeepsTheQueueForTheRetry() {
         StorageBackend<String, StoredObject> store = store();
         QueueServiceHandler queues = new QueueServiceHandler(factory("queue", store), mock(EmulatorConfig.class),
-                mock(QueueAccessGate.class));
+                mock(QueueAccessGate.class), StorageAccountGates.open());
 
         assertRetrySweepsEverything(store, "jobs", "/0000000000001-000000000001-id", () -> queues.deleteQueues(ACCOUNT));
     }
@@ -64,7 +65,7 @@ class StorageAccountPartialSweepTest {
     void aTableSweepThatFailsOnAnEntityKeepsTheTableForTheRetry() {
         StorageBackend<String, StoredObject> store = store();
         TableServiceHandler tables = new TableServiceHandler(factory("table", store), mock(EmulatorConfig.class),
-                mock(TableAccessGate.class));
+                mock(TableAccessGate.class), StorageAccountGates.open());
 
         assertRetrySweepsEverything(store, "rows", "/pk/rk", () -> tables.deleteTables(ACCOUNT));
     }

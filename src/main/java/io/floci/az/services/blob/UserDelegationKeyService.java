@@ -2,6 +2,7 @@ package io.floci.az.services.blob;
 
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.StorageControlBody;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlParser;
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
@@ -37,7 +38,10 @@ public class UserDelegationKeyService {
     public Response create(AzureRequest request) {
         String body;
         try {
-            body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
+            body = new String(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
+                    StandardCharsets.UTF_8);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException e) {
             LOG.errorf(e, "Failed reading user delegation key request body for account=%s", request.accountName());
             return Response.serverError().build();

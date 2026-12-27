@@ -123,6 +123,18 @@ with their blobs, messages and entities, with or without the switch, so an accou
 starts empty, as on Azure (live probe, 2026-12-13). The account's ARM record goes last: if a delete fails partway,
 the account is still there, and a retried `DELETE` sweeps what is left.
 
+From the moment such a delete starts, the Blob, Data Lake, Queue and Table data planes refuse writes to the account,
+normally with `404 ResourceNotFound`, and so do ARM `PUT`s of its containers and queues. An operation that checks its
+request or looks up its queue, filesystem or namespace first can answer its own error instead, such as `QueueNotFound`
+for Put Message or `413` for a control body over its size limit; nothing is written either way. A write already in flight is either
+deleted with the rest or refused. A `PUT` that creates the account again, or a state reset, lifts the refusal. This
+answer is the emulator's own: in Azure a deleted account's host name stops resolving, so no request reaches the
+service. Reads are not refused and see an empty account, and neither are deletes. An account that was never created
+through ARM is not affected, and a `DELETE` that finds no account refuses nothing afterwards. `devstoreaccount1` is no
+exception: once created and deleted through ARM, it needs a new `PUT` or a reset before it takes writes again. The
+refusal follows the global storage mode across a restart. After a restart, an account whose delete failed partway
+takes writes again until the `DELETE` is retried.
+
 ## Quickstart
 
 Point Terraform at the emulator with a minimal `azurerm` provider block (see the

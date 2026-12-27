@@ -9,6 +9,7 @@ import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.StorageControlBody;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
@@ -17,6 +18,7 @@ import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.az.core.auth.StorageAccountGate;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.auth.StorageServiceVersion;
@@ -68,6 +70,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -160,6 +163,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * inside a PutBlockList XML body — e.g. {@code <Latest>BASE64ID</Latest>}.
      * Group 1 is the element name, group 2 the block ID.
      */
+    /** The most blocks a Put Block List may commit. */
+    private static final int MAX_COMMITTED_BLOCKS = 50_000;
+
     private static final Pattern BLOCK_LIST_PATTERN =
             Pattern.compile("<(Latest|Committed|Uncommitted)>([^<]+)</\\1>");
 
@@ -177,6 +183,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     private final BlobLeaseService leaseService;
     private final BlobAccessGate accessGate;
+    private final StorageAccountGate accountGate;
     private final AuthPipeline authPipeline;
     private final BlobEtags etags = new BlobEtags();
 
@@ -186,8 +193,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                               StorageSasAuthorization sasAuthorization,
                               BlobLeaseService leaseService,
                               BlobAccessGate accessGate,
-                              AuthPipeline authPipeline) {
+                              AuthPipeline authPipeline,
+                              StorageAccountGate accountGate) {
         this.config = config;
+        this.accountGate = accountGate;
         this.accessGate = accessGate;
         this.authPipeline = authPipeline;
         this.userDelegationKeyService = userDelegationKeyService;
@@ -220,6 +229,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     @Override
     public Response handle(AzureRequest request) {
+        return handleAdmitted(request.withStorageAdmission(accountGate.admit(request.accountName())));
+    }
+
+    private Response handleAdmitted(AzureRequest request) {
         String path = request.resourcePath();
         String method = request.method();
         Map<String, String> query = request.queryParams();
@@ -536,6 +549,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return parts[0] + "/" + blob;
     }
 
+    /**
+     * Runs a write that adds or changes data under the lease monitor, unless the request's account was deleted since
+     * the request arrived. The account's sweep takes the same monitor, so the check and the write are one step for it.
+     */
+    private Response write(AzureRequest request, Supplier<Response> operation) {
+        return leaseService.exclusively(() -> {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return StorageAccountGate.refusal().toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
+            }
+            return operation.get();
+        });
+    }
+
     private static Response normalizeDataLakeErrorResponse(Response response) {
         if (response.getMediaType() != null
                 && response.getMediaType().isCompatible(MediaType.APPLICATION_JSON_TYPE)) {
@@ -559,7 +585,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private Response leaseBlob(AzureRequest request, String containerName, String blobName) {
         // The existence check must share the lease monitor, or an acquire can
         // install a lease for a blob a concurrent delete just removed.
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> object = store.get(objKey(request.accountName(), containerName, blobName));
             if (object.isEmpty()) {
                 return new AzureErrorResponse("BlobNotFound", "The specified blob does not exist.")
@@ -621,9 +647,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private Response setBlobServiceProperties(AzureRequest request) {
         Optional<List<BlobCorsRules.CorsRule>> rules;
         try {
-            String body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
+            String body = new String(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
+                    StandardCharsets.UTF_8);
             // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
             rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (BlobCorsRules.InvalidValueException e) {
             LOGGER.debugv("Rejecting CORS rule for {0}: {1}", request.accountName(), e.getMessage());
             return new AzureErrorResponse("InvalidXmlNodeValue",
@@ -639,8 +668,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         String key = corsKey(request.accountName());
         byte[] data = BlobCorsRules.toXml(rules.get()).getBytes(StandardCharsets.UTF_8);
         StoredObject rulesObject = new StoredObject(key, data, Map.of(), Instant.now(), etags.next());
-        leaseService.exclusively(() -> store.put(key, rulesObject));
-        return Response.accepted().build();
+        return write(request, () -> {
+            store.put(key, rulesObject);
+            return Response.accepted().build();
+        });
     }
 
     private List<BlobCorsRules.CorsRule> storedCorsRules(String accountName) {
@@ -737,7 +768,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return authFailure;
         }
         String key = nsKey(request.accountName(), containerName);
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> container = readContainer(key);
             if (container.isEmpty()) {
                 return containerNotFound();
@@ -814,8 +845,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
-            identifiers = SignedIdentifiers.parse(
-                    new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+            identifiers = SignedIdentifiers.parse(new String(
+                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
             LOGGER.debugv("Rejecting container ACL body for {0}: {1}", containerName, e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
@@ -825,7 +858,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         Optional<String> level = publicAccessLevelOf(publicAccess);
         String key = nsKey(request.accountName(), containerName);
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> current = readContainer(key);
             if (current.isEmpty()) {
                 return containerNotFound();
@@ -910,7 +943,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return invalid.get().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
         String key = nsKey(request.accountName(), containerName);
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> current = readContainer(key);
             if (current.isEmpty()) {
                 return containerNotFound();
@@ -1034,7 +1067,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         // observed absence can re-put the sentinel after a concurrent deletion
         // sweep (resurrecting the container after DELETE answered 202), and
         // two concurrent creates can both answer 201.
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             if (store.get(key).isPresent()) {
                 return new AzureErrorResponse("ContainerAlreadyExists", "The specified container already exists.")
                         .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
@@ -1254,7 +1287,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private Response putBlob(AzureRequest request, String containerName, String blobName) {
         try {
             byte[] data = request.bodyStream().readAllBytes();
-            return leaseService.exclusively(() -> {
+            return write(request, () -> {
                 // Create-vs-write is classified from blob existence, so the
                 // classification must read the same snapshot the mutation
                 // uses: outside the monitor, a create-only SAS that observed
@@ -1371,7 +1404,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     "x-ms-tags header must not be present with x-ms-copy-source-tag-option as COPY.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> existing = store.get(objKey(request.accountName(), containerName, blobName));
             Response authFailure = existing.isPresent()
                     ? authorizeWrite(request, containerName, blobName)
@@ -1496,7 +1529,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return sourceAccess;
         }
 
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             // As Put Blob does: a new destination needs create permission, an existing one write permission.
             Optional<StoredObject> existing = store.get(
                     objKey(request.accountName(), containerName, blobName));
@@ -2059,7 +2092,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             String key = nsKey(request.accountName(), filesystem);
             if (store.get(key).isPresent()) {
                 return new AzureErrorResponse("FilesystemAlreadyExists",
@@ -2132,7 +2165,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             String key = nsKey(request.accountName(), filesystem);
             Optional<StoredObject> sentinel = store.get(key);
             if (sentinel.isEmpty()) {
@@ -2193,7 +2226,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         boolean directory = "directory".equals(request.queryParams().get("resource"));
         String key = objKey(request.accountName(), filesystem, path);
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             if (store.get(nsKey(request.accountName(), filesystem)).isEmpty()) {
                 return new AzureErrorResponse("FilesystemNotFound", "The specified filesystem does not exist.")
                         .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -2315,7 +2348,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             DataLakePathState state = resolveDataLakePath(request.accountName(), filesystem, path);
             if (state == null) {
                 return new AzureErrorResponse("PathNotFound", "The specified path does not exist.")
@@ -2401,7 +2434,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     "This operation is only supported on a hierarchical namespace account.")
                     .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             if (store.get(nsKey(request.accountName(), filesystem)).isEmpty()) {
                 return new AzureErrorResponse("FilesystemNotFound", "The specified filesystem does not exist.")
                         .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -2508,7 +2541,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             DataLakePathState state = resolveDataLakePath(request.accountName(), filesystem, path);
             if (state == null) {
                 return new AzureErrorResponse("PathNotFound", "The specified path does not exist.")
@@ -2825,7 +2858,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toDataLakeJsonResponse(Response.Status.CONFLICT.getStatusCode());
         }
 
-        return leaseService.exclusively(() -> renameDataLakePathLocked(
+        return write(request, () -> renameDataLakePathLocked(
                 request, source, destinationFilesystem, normalizedDestination));
     }
 
@@ -3200,7 +3233,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         try {
             byte[] data = request.bodyStream().readAllBytes();
-            return leaseService.exclusively(() -> {
+            return write(request, () -> {
                 String key = objKey(request.accountName(), filesystem, path);
                 Optional<StoredObject> existing = store.get(key);
                 if (existing.isEmpty()) {
@@ -3306,7 +3339,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
 
-        return leaseService.exclusively(() -> flushDataLakePathLocked(request, filesystem, path, position));
+        return write(request, () -> flushDataLakePathLocked(request, filesystem, path, position));
     }
 
     private Response flushDataLakePathLocked(AzureRequest request, String filesystem, String path, long position) {
@@ -3707,7 +3740,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         try {
             byte[] appended = request.bodyStream().readAllBytes();
-            return leaseService.exclusively(() -> {
+            return write(request, () -> {
                 String key = objKey(request.accountName(), containerName, blobName);
                 Optional<StoredObject> existing = store.get(key);
                 if (existing.isEmpty()) {
@@ -3870,8 +3903,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         boolean pathAddressed = !request.hostAddressed();
         try {
             subRequests = BlobBatch.parse(request.headers().getHeaderString(HttpHeaders.CONTENT_TYPE),
-                    request.bodyStream().readAllBytes(), request.accountName(), containerName,
-                    pathAddressed);
+                    StorageControlBody.read(request, StorageControlBody.BATCH_LIMIT), request.accountName(),
+                    containerName, pathAddressed);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException | JacksonException e) {
             return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
@@ -3977,7 +4012,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             String key = objKey(request.accountName(), containerName, blobName);
             Optional<StoredObject> existing = store.get(key);
             if (existing.isEmpty()) {
@@ -4040,7 +4075,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (request.queryParams().containsKey("versionid")) {
             return notImplemented();
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             String key = blobKey(request, containerName, blobName);
             Optional<StoredObject> object = store.get(key);
             if (object.isEmpty()) {
@@ -4145,7 +4180,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> object = store.get(objKey(request.accountName(), containerName, blobName));
             if (object.isEmpty()) {
                 return new AzureErrorResponse("BlobNotFound", "The specified blob does not exist.")
@@ -4196,7 +4231,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (authFailure != null) {
             return authFailure;
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             Optional<StoredObject> object = store.get(objKey(request.accountName(), containerName, blobName));
             if (object.isEmpty()) {
                 return new AzureErrorResponse("BlobNotFound", "The specified blob does not exist.")
@@ -4266,14 +4301,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         Map<String, String> tags;
         try {
-            tags = BlobTags.fromXml(new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+            tags = BlobTags.fromXml(new String(
+                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (BlobTagException e) {
             return e.toResponse();
         } catch (IOException e) {
             LOGGER.errorf(e, "setBlobTags I/O error: container=%s blob=%s", containerName, blobName);
             return Response.serverError().build();
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             String key = blobKey(request, containerName, blobName);
             Optional<StoredObject> object = store.get(key);
             if (object.isEmpty()) {
@@ -4859,7 +4897,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (sourceRangeHeader != null && sourceRange.isEmpty()) {
             return invalidHeaderValue();
         }
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             if (store.get(nsKey(request.accountName(), containerName)).isEmpty()) {
                 return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                         .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -4898,7 +4936,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response stageBlock(AzureRequest request, String containerName, String blobName, String blockId,
                                 byte[] data) {
-        return leaseService.exclusively(() -> {
+        return write(request, () -> {
             if (store.get(nsKey(request.accountName(), containerName)).isEmpty()) {
                 return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                         .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -5038,9 +5076,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (authFailure != null) {
                 return authFailure;
             }
-            List<BlockListEntry> entries = parseBlockList(request.bodyStream().readAllBytes());
+            List<BlockListEntry> entries = parseBlockList(
+                    StorageControlBody.read(request, StorageControlBody.BLOCK_LIST_LIMIT));
+            if (entries.size() > MAX_COMMITTED_BLOCKS) {
+                return new AzureErrorResponse("BlockListTooLong",
+                        "The blocklist may not contain more than 50,000 blocks.")
+                        .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+            }
 
-            return leaseService.exclusively(() -> {
+            return write(request, () -> {
                 if (store.get(nsKey(request.accountName(), containerName)).isEmpty()) {
                     return new AzureErrorResponse("ContainerNotFound", "The specified container does not exist.")
                             .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -5185,6 +5229,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         .header("Content-Length", 0)
                         .build();
             });
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException e) {
             LOGGER.errorf(e, "putBlockList I/O error: container=%s blob=%s", containerName, blobName);
             return Response.serverError().build();
@@ -5535,16 +5581,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * keeps its record, so its ETag, Last-Modified and Data Lake properties stay as they are, unless the call
      * changes its public access level or its metadata.
      *
+     * @param admission    the account, as it was when the ARM request arrived
      * @param publicAccess the level to store ({@code blob}, {@code container}, anything else private), or
      *                     {@code null} to leave an existing container's level as it is
      * @param userMetadata the user metadata to store in place of the container's, or {@code null} to leave it; the
      *                     caller has checked it with {@link #containerMetadataRefusal}
+     * @return empty when the account was deleted since {@code admission}, so nothing was written
      */
-    public ContainerVersion ensureContainer(String accountName, String containerName, String publicAccess,
-                                            Map<String, String> userMetadata) {
-        String key = nsKey(accountName, containerName);
+    public Optional<ContainerVersion> ensureContainer(StorageAccountGate.Admission admission, String containerName,
+                                                      String publicAccess, Map<String, String> userMetadata) {
+        String key = nsKey(admission.account(), containerName);
         AtomicReference<ContainerVersion> version = new AtomicReference<>();
         leaseService.exclusively(() -> {
+            if (!accountGate.admits(admission)) {
+                return;
+            }
             Optional<StoredObject> existing = readContainer(key);
             if (existing.isEmpty()) {
                 StoredObject created = newContainerRecord(publicAccess,
@@ -5556,19 +5607,25 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             StoredObject container = withArmProperties(key, existing.get(), publicAccess, userMetadata);
             version.set(containerVersion(key, container, false));
         });
-        return version.get();
+        return Optional.ofNullable(version.get());
     }
 
     /**
      * Sets an existing container's public access level and metadata, for an ARM container update; empty when there
-     * is no such container. A {@code null} level or metadata leaves that as it is.
+     * is no such container, or its account was deleted since {@code admission}. A {@code null} level or metadata
+     * leaves that as it is.
      */
-    public Optional<ContainerVersion> updateContainer(String accountName, String containerName, String publicAccess,
-                                                      Map<String, String> userMetadata) {
-        String key = nsKey(accountName, containerName);
+    public Optional<ContainerVersion> updateContainer(StorageAccountGate.Admission admission, String containerName,
+                                                      String publicAccess, Map<String, String> userMetadata) {
+        String key = nsKey(admission.account(), containerName);
         AtomicReference<ContainerVersion> version = new AtomicReference<>();
-        leaseService.exclusively(() -> readContainer(key).ifPresent(existing -> version.set(
-                containerVersion(key, withArmProperties(key, existing, publicAccess, userMetadata), false))));
+        leaseService.exclusively(() -> {
+            if (!accountGate.admits(admission)) {
+                return;
+            }
+            readContainer(key).ifPresent(existing -> version.set(
+                    containerVersion(key, withArmProperties(key, existing, publicAccess, userMetadata), false)));
+        });
         return Optional.ofNullable(version.get());
     }
 
@@ -5741,12 +5798,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * dead-lettering), with the same stored shape a {@code Put Blob} request produces. Unlike the
      * data-plane path it never creates the container.
      *
-     * @return {@code false} when the container does not exist, so nothing was written
+     * @return {@code false} when the container does not exist or its account was deleted, so nothing was written
      */
     public boolean putBlockBlob(String accountName, String containerName, String blobName,
                                 byte[] data, String contentType) {
+        StorageAccountGate.Admission admission = accountGate.admit(accountName);
         AtomicBoolean written = new AtomicBoolean(false);
         leaseService.exclusively(() -> {
+            if (!accountGate.admits(admission)) {
+                return;
+            }
             if (store.get(nsKey(accountName, containerName)).isEmpty()) {
                 return;
             }
