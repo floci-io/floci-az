@@ -1018,6 +1018,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("60")
         long lockDurationSeconds();
+
+        /** The largest message the broker tells clients it takes, in bytes, up to Azure's 100 MB. */
+        @WithDefault("1048576")
+        long maxMessageSizeBytes();
     }
 
     interface EventHubConfig {

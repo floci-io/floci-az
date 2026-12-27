@@ -402,6 +402,7 @@ want to create your own namespace in the console using the same ports.
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_ARTEMIS_HEAP` | unset | Broker JVM heap, initial and maximum, such as `384m`; unset keeps the image's `-Xms512M -Xmx2G`. A set value also passes the other default JVM arguments of Artemis 2.57.0, replacing those of the image |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_MAX_DELIVERY_COUNT` | `10` | Default max delivery attempts before dead-lettering, for entities that do not set `MaxDeliveryCount` |
 | `FLOCI_AZ_SERVICES_SERVICE_BUS_LOCK_DURATION_SECONDS` | `60` | Default peek-lock duration, for entities that do not set `LockDuration` |
+| `FLOCI_AZ_SERVICES_SERVICE_BUS_MAX_MESSAGE_SIZE_BYTES` | `1048576` | Largest message a client may send, up to `104857600` (100 MB) |
 
 ### application.yml
 
@@ -417,7 +418,15 @@ floci-az:
       artemis-image: "apache/artemis:2.57.0"
       max-delivery-count: 10      # default when the entity omits MaxDeliveryCount
       lock-duration-seconds: 60   # default when the entity omits LockDuration
+      max-message-size-bytes: 1048576   # largest message a client may send
 ```
+
+### Message size
+
+The broker tells each sender the largest message it takes, 1 MiB by default, and the Azure SDKs refuse
+a larger one with `MessageSizeExceeded`. Raise `max-message-size-bytes` to send the large messages of a
+Premium namespace. The value applies to every namespace of the emulator: the SKU and an entity's
+`maxMessageSizeInKilobytes` are stored but do not change it.
 
 ### Per-entity delivery settings
 

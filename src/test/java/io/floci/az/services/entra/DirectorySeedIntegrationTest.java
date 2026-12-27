@@ -20,6 +20,8 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -91,6 +93,14 @@ class DirectorySeedIntegrationTest {
                 .path("sub").asString());
         given().contentType("application/json").body("{}")
                 .post("/v1.0/users/" + USER + "/getMemberGroups").then().statusCode(200).body("value", contains(GROUP));
+    }
+
+    @Test
+    void graphAnswersTheSeededProfile() {
+        given().queryParam("$filter", "id eq '" + USER + "'").get("/v1.0/users").then().statusCode(200)
+                .body("value[0].officeLocation", is("Building 1"))
+                .body("value[0].businessPhones", contains("+1 555 0101"))
+                .body("value[0].jobTitle", nullValue());
     }
 
     @Test
