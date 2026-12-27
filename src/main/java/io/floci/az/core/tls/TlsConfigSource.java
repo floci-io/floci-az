@@ -344,6 +344,8 @@ public class TlsConfigSource implements ConfigSource {
                 "*." + publicSuffix(CloudSuffix.ACR),
                 "*." + publicSuffix(CloudSuffix.BLOB), "*." + publicSuffix(CloudSuffix.DFS),
                 "*." + publicSuffix(CloudSuffix.QUEUE), "*." + publicSuffix(CloudSuffix.TABLE)));
+        // {account}.vault.localhost is one label deeper than *.localhost, and the Key Vault SDKs only call HTTPS.
+        all.addAll(List.of("*.vault.localhost", "*.managedhsm.localhost"));
         // A hub's service API answers on the hostName its own cloud gives it.
         iotHubSuffixes().forEach(suffix -> all.add("*." + suffix));
         // An App Service site answers on its own cloud's defaultHostName, and on {site}.azurewebsites.localhost,

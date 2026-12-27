@@ -1,6 +1,7 @@
 import os
 import re
 import time
+from urllib.parse import urlsplit
 import pytest
 from azure.core.credentials import AccessToken, TokenCredential
 from azure.core.pipeline.transport import RequestsTransport
@@ -29,6 +30,20 @@ class ForceHttpTransport(RequestsTransport):
             request.url = original_url
 
 
+class HostStyleTransport(ForceHttpTransport):
+    """Sends a request for {vault}.vault.localhost to the emulator under that Host header, so the SDK
+    sees a host that names its vault and nothing has to resolve it."""
+    def send(self, request, **kwargs):
+        original_url = request.url
+        target = urlsplit(original_url)
+        request.headers["Host"] = target.netloc
+        request.url = target._replace(netloc=urlsplit(ENDPOINT).netloc).geturl()
+        try:
+            return super().send(request, **kwargs)
+        finally:
+            request.url = original_url
+
+
 ENDPOINT = os.environ.get("FLOCI_AZ_ENDPOINT", "http://localhost:4577")
 # The SDK requires an https:// vault URL; ForceHttpTransport converts it back to http://
 VAULT_URL = re.sub(r"^http://", "https://", ENDPOINT) + "/devstoreaccount1-keyvault"
@@ -41,6 +56,16 @@ def client():
         credential=FakeCredential(),
         transport=ForceHttpTransport(),
         verify_challenge_resource=False,
+    )
+
+
+@pytest.fixture
+def host_style_client():
+    """Leaves the challenge resource verification on, as an app that targets Azure does."""
+    return SecretClient(
+        vault_url="https://kv-local.vault.localhost:4577",
+        credential=FakeCredential(),
+        transport=HostStyleTransport(),
     )
 
 

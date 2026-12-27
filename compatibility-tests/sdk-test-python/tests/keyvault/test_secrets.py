@@ -26,6 +26,12 @@ def test_set_and_get_secret(client):
     assert fetched.name == name
 
 
+def test_host_style_vault_passes_challenge_resource_verification(host_style_client):
+    name = unique()
+    host_style_client.set_secret(name, "hello-localhost")
+    assert host_style_client.get_secret(name).value == "hello-localhost"
+
+
 def test_set_secret_with_content_type(client):
     name = unique()
     client.set_secret(name, "json-secret", content_type="application/json")
