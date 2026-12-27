@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.services.entra.AppRoleAssignments;
 import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.DirectoryReader;
 import io.floci.az.services.entra.GraphDirectoryStore;
@@ -46,7 +47,8 @@ class GraphGroupContextTest {
         when(services.entra()).thenReturn(entra);
         when(entra.defaultTenantId()).thenReturn(tenantId);
         GraphServiceHandler handler = new GraphServiceHandler(config, store,
-                mock(DirectoryReader.class), tenants, azureDirectory, mock(TokenValidator.class));
+                mock(DirectoryReader.class), tenants, azureDirectory, mock(TokenValidator.class),
+                mock(AppRoleAssignments.class));
 
         for (boolean expand : List.of(false, true)) {
             Map<String, String> query = expand ? Map.of("$expand", "members") : Map.of();

@@ -4,6 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.services.entra.DirectoryEntitySet;
 import io.floci.az.services.entra.DirectoryObject;
+import io.floci.az.services.entra.DirectoryReader;
 import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TokenIssuer;
 import jakarta.ws.rs.core.Response;
@@ -53,6 +54,9 @@ final class GraphApplications {
     /** Properties Graph computes; a request that writes one is refused. */
     private static final Set<String> READ_ONLY = Set.of("id", "appId", "createdDateTime", "deletedDateTime",
         "passwordCredentials", "publisherDomain", "applicationTemplateId", "disabledByMicrosoftStatus");
+    private static final String IDENTIFIER_URI_TAKEN =
+            "Another object with the same value for property identifierUris already exists.";
+    private static final String IDENTIFIER_URIS_INVALID = "identifierUris must be an array of strings.";
     /** The create body's binding of the {@code owners} navigation property: one {@code directoryObjects/{id}} URL per owner. */
     private static final String OWNERS_BIND = "owners@odata.bind";
     private static final String SECRET_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789~._-";
@@ -301,6 +305,9 @@ final class GraphApplications {
         if (readOnly.isPresent()) {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
+        if (!identifierUrisValid(body)) {
+            return responses.badRequest(IDENTIFIER_URIS_INVALID);
+        }
         Object bound = body.get(OWNERS_BIND);
         if (bound != null && !(bound instanceof List<?> references && references.stream().allMatch(String.class::isInstance))) {
             return responses.badRequest(OWNERS_BIND + " must be an array of object references.");
@@ -328,6 +335,9 @@ final class GraphApplications {
         DirectoryObject app = GraphDirectoryStore.application(tenantId, objectId, appId, name, List.of());
         writeProperties(app.props(), body);
         synchronized (store) {
+            if (identifierUriTaken(app.id(), body)) {
+                return responses.badRequest(IDENTIFIER_URI_TAKEN);
+            }
             store.put(app);
             store.put(GraphDirectoryStore.servicePrincipal(tenantId, TokenIssuer.deterministicGuid("sp:" + appId), appId, name));
             for (String owner : owners) {
@@ -349,9 +359,45 @@ final class GraphApplications {
         if (readOnly.isPresent()) {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
+        if (!identifierUrisValid(body)) {
+            return responses.badRequest(IDENTIFIER_URIS_INVALID);
+        }
         // Graph semantics: the properties named are replaced, the rest of the object is kept.
-        Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
-        return updated.isEmpty() ? responses.notFound(app.id()) : responses.noContent();
+        synchronized (store) {
+            if (identifierUriTaken(app.id(), body)) {
+                return responses.badRequest(IDENTIFIER_URI_TAKEN);
+            }
+            Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
+            return updated.isEmpty() ? responses.notFound(app.id()) : responses.noContent();
+        }
+    }
+
+    private static boolean identifierUrisValid(Map<String, Object> body) {
+        Object uris = body.get("identifierUris");
+        return uris == null || uris instanceof List<?> list && list.stream().allMatch(String.class::isInstance);
+    }
+
+    /**
+     * Whether one of the body's {@code identifierUris} already names another application of the tenant, as its URI or
+     * its {@code appId}: a token names one app.
+     */
+    private boolean identifierUriTaken(String id, Map<String, Object> body) {
+        if (!(body.get("identifierUris") instanceof List<?> uris) || uris.isEmpty()) {
+            return false;
+        }
+        for (DirectoryObject other : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
+            if (other.id().equals(id)) {
+                continue;
+            }
+            List<String> names = new ArrayList<>();
+            names.add(other.text("appId"));
+            other.props().path("identifierUris").forEach(held -> names.add(held.asString("")));
+            if (uris.stream().anyMatch(uri -> uri instanceof String s
+                    && names.stream().anyMatch(name -> DirectoryReader.sameResource(s, name)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Response addPassword(AzureRequest request, DirectoryObject app) {

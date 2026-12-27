@@ -21,7 +21,8 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 - **JWKS**: `/discovery/v2.0/keys` exposing the public signing key (`kty`, `use`, `alg`, `kid`,
   `n`, `e`) plus the self-signed cert chain (`x5c`, `x5t`)
 - **Grants**: `client_credentials`, `password` (ROPC), and `authorization_code` (auth code + PKCE),
-  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints
+  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints; the
+  [on-behalf-of](#on-behalf-of) `jwt-bearer` grant at the v2.0 token endpoint
 - **Azure-shaped errors**: token errors return `error`, `error_description` (with the `AADSTS`
   code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`, plus
   `suberror` (`consent_required`) on a refresh refused for a permission the session never held
@@ -61,7 +62,7 @@ early with a clear message instead of calling a route that does not exist:
 |---|---|
 | `issuer` | The configured `issuer`, or `{base}/{tenant}/v2.0` when unset (`common` stays `common`) |
 | `authorization_endpoint`, `token_endpoint`, `jwks_uri` | the routes in the table above |
-| `grant_types_supported` | `authorization_code`, `client_credentials`, `password`, `refresh_token` |
+| `grant_types_supported` | `authorization_code`, `client_credentials`, `password`, `refresh_token`; at v2.0 also `urn:ietf:params:oauth:grant-type:jwt-bearer` |
 | `response_types_supported` | `code` |
 | `response_modes_supported` | `query`, `fragment` |
 | `scopes_supported` | `openid`, `profile`, `email`, `offline_access` |
@@ -201,6 +202,80 @@ cannot satisfy MFA, which the probe account required.
 The v1.0 authorize path is matched only as `{tenant}/oauth2/authorize`, so a blob named
 `oauth2/authorize` still reaches storage. The v1.0 token path is matched by suffix, so a blob whose
 name ends in `oauth2/token` reaches Entra instead.
+
+## Access token audience and scopes
+
+A v2.0 delegated access token (authorization code, refresh token and password grants) is issued for one
+resource: the one the first requested scope other than `openid`, `profile`, `email` and `offline_access`
+names.
+
+| Requested scopes | `aud` | `scp` |
+|---|---|---|
+| OIDC only, such as `openid profile` | Microsoft Graph, `00000003-0000-0000-c000-000000000000` | `openid profile` |
+| Graph, such as `openid User.Read` or `openid https://graph.microsoft.com/User.Read` | Microsoft Graph | `openid User.Read` |
+| A registered application, such as `openid api://my-api/access_as_user` | its application id | `access_as_user` |
+| Any other resource, such as `https://management.azure.com/.default` | the client id | the requested scopes, without `offline_access` |
+
+An application is named by its application id or by one of its `identifierUris`. `.default` stands for every
+enabled scope in its `api.oauth2PermissionScopes`, as consent is not modelled. Scopes for a second resource are
+left out. An application id on its own names that application, as `{id}/.default` does. The response's `scope`
+field lists the scopes the token covers, as they were requested, and the ID token's `aud` is always the client
+id.
+
+A v2.0 client credentials token for `{App ID URI}/.default` of a registered application also carries the
+application id as `aud`. The v1.0 endpoint is unaffected.
+
+## App roles
+
+Define `appRoles` on an API's application (Graph `POST` or `PATCH /v1.0/applications`, each role with an `id`,
+a `value` and `isEnabled`), and assign them on the API's service principal with Graph
+`POST /v1.0/servicePrincipals/{id}/appRoleAssignedTo` (see [`services/graph.md`](graph.md)). Access tokens
+issued for that API then carry a `roles` claim with the assigned roles' values:
+
+| Token | `roles` |
+|---|---|
+| Client credentials | the roles assigned to the calling app's service principal |
+| Authorization code, refresh token and password grants | the roles assigned to the user, or to a group the user directly belongs to |
+
+A token with no assigned role has no `roles` claim. Disabled roles are left out, and the default-access
+assignment (`appRoleId` all zeros) adds nothing. Not modelled: `allowedMemberTypes` is stored but not checked,
+nested group membership, `roles` in ID tokens, assignments to a managed identity, and `appRoleAssignmentRequired`, so an unassigned caller still
+gets a token.
+
+## On-behalf-of
+
+An API that was called with a user's token exchanges it for a token to another API, keeping the user, with the
+[on-behalf-of flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow):
+
+```bash
+curl -s http://localhost:4577/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+  -d requested_token_use=on_behalf_of \
+  -d client_id=<calling API's application id> \
+  -d client_secret=<calling API's secret> \
+  -d assertion=<the user token the calling API received> \
+  --data-urlencode 'scope=api://downstream/access_as_user'
+```
+
+The assertion must be a delegated access token this emulator signed in the same tenant, issued to the calling
+app (its `aud` is the app's id or one of its App ID URIs), and not expired. The new token keeps the user's `sub`, `oid` and
+`preferred_username`, names the calling app as `azp`, and takes `aud`, `scp` and `roles` from `scope` as
+described in [Access token audience and scopes](#access-token-audience-and-scopes) and
+[App roles](#app-roles). `openid` adds an ID token and `offline_access` a refresh token.
+
+| Request | Response |
+|---|---|
+| missing `assertion`, `scope` or `requested_token_use` | `400` `invalid_request`, `AADSTS900144` |
+| not a JWT, not signed by the emulator, or another issuer | `400` `invalid_grant`, `AADSTS50013` |
+| issued to another application | `400` `invalid_grant`, `AADSTS50013` |
+| expired | `400` `invalid_grant`, `AADSTS500133` |
+| an ID token, or an app-only token (`idtyp: app`) | `400` `invalid_grant`, `AADSTS50013` |
+| issued in another tenant | `400` `invalid_grant`, `AADSTS50013` |
+| with `validate-user-credentials`: a user who is unknown, disabled or must change password | `400` `invalid_grant`, `AADSTS50013`, `AADSTS50057` or `AADSTS50055` |
+
+Entra does not document the code for an ID token or an app-only assertion, so those are approximations. A
+`requested_token_use` other than `on_behalf_of` and the v1.0 token endpoint answer `AADSTS70003`. Consent is
+not modelled, so an exchange is never refused for it.
 
 ## Refreshing a session
 
@@ -444,7 +519,7 @@ ID token and is not returned by UserInfo.
 
 The local authorization-code access token retains these OIDC scopes in `scp`; token response
 scope formatting is unchanged. UserInfo accepts the request cloud's Graph endpoint audience,
-Graph's application ID and the client audience used by existing local v2 delegated tokens.
+Graph's application ID and the client audience of local v2 delegated tokens for unregistered resources.
 App-only tokens and tokens for other API audiences are
 rejected. This endpoint serves directory-backed code-flow users; synthetic password-grant
 identities are not directory provisioning. Invalid tokens return a Bearer 401, and missing
@@ -504,7 +579,7 @@ resolver appropriately when seeding a directory other than the default.
 The whole file is parsed and validated before configured objects are written. Duplicate ids,
 alternate-key conflicts, unknown fields and unresolved members fail startup. No file is read
 when the setting is absent; the built-in dev seed remains available. Seeding creates missing
-objects and merges memberships; it does not overwrite existing profiles, rotate their secrets
+objects, with a service principal for each application, and merges memberships; it does not overwrite existing profiles, rotate their secrets
 or delete objects or memberships omitted on later starts. Repeat starts do not duplicate links.
 Explicit reset also reapplies the seed.
 

@@ -132,7 +132,7 @@ final class GraphMe {
 
     /**
      * Graph's own audiences in any cloud, since the token says which cloud it was issued in, or the caller's client id:
-     * a local v2 token for bare scopes such as {@code User.Read} names its client as audience, as
+     * a local v2 token for a resource no application registers names its client as audience, as
      * {@code oidc/userinfo} accepts too.
      */
     private boolean acceptsAudience(String audience, BearerClaims caller) {
@@ -156,7 +156,7 @@ final class GraphMe {
         String message = switch (rejection.reason()) {
             case MISSING -> "Access token is empty.";
             case AUDIENCE -> "Access token validation failure. Invalid audience.";
-            case INVALID -> rejection.message();
+            case INVALID, EXPIRED -> rejection.message();
         };
         Response error = responses.error(401, "InvalidAuthenticationToken", message);
         return Response.fromResponse(error).header(HttpHeaders.WWW_AUTHENTICATE, "Bearer").build();

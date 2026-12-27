@@ -116,9 +116,21 @@ final class DirectorySeed {
             if (store.get(tenant, set(object), object.id()).isEmpty()) {
                 store.put(object);
             }
+            if (set(object) == DirectoryEntitySet.APPLICATIONS) {
+                addServicePrincipal(object, tenant, store);
+            }
         }
         memberships.forEach((group, members) -> members.forEach(member ->
                 store.addLink(tenant, group, GraphDirectoryStore.MEMBERS, member)));
+    }
+
+    /** A registration has a service principal, which app roles are assigned on, as one created through Graph has. */
+    private static void addServicePrincipal(DirectoryObject application, String tenant, GraphDirectoryStore store) {
+        String appId = application.text("appId");
+        if (store.findByAlternateKey(tenant, DirectoryEntitySet.SERVICE_PRINCIPALS, "appId", appId).isEmpty()) {
+            store.put(GraphDirectoryStore.servicePrincipal(tenant, TokenIssuer.deterministicGuid("sp:" + appId), appId,
+                    application.text("displayName")));
+        }
     }
 
     private static void validate(List<DirectoryObject> objects, Map<String, List<String>> memberships,

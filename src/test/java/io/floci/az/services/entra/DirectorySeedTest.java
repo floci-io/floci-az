@@ -81,6 +81,9 @@ class DirectorySeedTest {
         DirectorySeed.load(file, "tenant", original);
         DirectorySeed.load(file, "tenant", original);
         DirectorySeed.load(file, "tenant", recreated);
+        assertEquals(1, original.list("tenant", DirectoryEntitySet.SERVICE_PRINCIPALS).stream()
+                .filter(sp -> "aaaaaaaa-1111-1111-1111-111111111111".equals(sp.text("appId"))).count(),
+                "a seeded registration has one service principal, to assign app roles on");
 
         String first = original.get("tenant", DirectoryEntitySet.APPLICATIONS, "first").orElseThrow()
                 .props().path("passwordCredentials").get(0).path("keyId").asString();

@@ -31,12 +31,15 @@ group) is available here too.
 | `GET /v1.0/applications` | App registrations, with `$filter=appId eq '{id}'`, `displayName eq '{name}'` or `startswith(displayName,'{prefix}')` |
 | `GET /v1.0/applications(appId='{id}')` | One registration by application (client) id |
 | `GET` / `PATCH` / `DELETE /v1.0/applications/{id}` | One registration by object id (`PATCH` replaces the properties it names and keeps the rest, a `null` clearing one); an appId there answers `404`, as on Graph |
-| `POST /v1.0/applications` | Create a registration from the `application` object sent (`displayName` required; every writable property is stored and read back); a service principal is created with it |
+| `POST /v1.0/applications` | Create a registration from the `application` object sent (`displayName` required; every writable property is stored and read back); a service principal is created with it. An `identifierUris` value that already names another registration answers `400`, on `PATCH` too |
 | `POST /v1.0/applications/{id}/addPassword` | Add a client secret: answers the `passwordCredential` with its `secretText` once |
 | `POST /v1.0/applications/{id}/removePassword` | Remove a client secret by `keyId` |
 | `GET /v1.0/applications/{id}/owners` | The registration's owners, typed `#microsoft.graph.user` or `#microsoft.graph.servicePrincipal` |
 | `POST /v1.0/applications/{id}/owners/$ref` | Add an owner from `{"@odata.id": ".../directoryObjects/{id}"}`; a user or service principal of the tenant |
 | `DELETE /v1.0/applications/{id}/owners/{id}/$ref` | Remove an owner |
+| `GET /v1.0/servicePrincipals/{id}/appRoleAssignedTo` | App role assignments granted on the resource service principal `{id}` |
+| `POST /v1.0/servicePrincipals/{id}/appRoleAssignedTo` | Grant one of the resource application's `appRoles` to a user, group or service principal: `{"principalId", "resourceId", "appRoleId"}`. `resourceId` must be `{id}` and `appRoleId` a role the application defines (or the all-zero default-access id) |
+| `DELETE /v1.0/servicePrincipals/{id}/appRoleAssignedTo/{assignmentId}` | Revoke an assignment |
 
 `{id}` in `users/{id}` accepts either the user's object id or its userPrincipalName, as real Graph
 does. Only **direct** membership is modeled: there is no nested-group transitivity.
@@ -257,8 +260,8 @@ removes it the same way.
 
 ## Out of scope
 
-Full Graph CRUD beyond the slice above (service principals beyond discovery, other user and group updates
-and listing group owners, `deletedItems`, the `beta` endpoint
+Full Graph CRUD beyond the slice above (service principals beyond discovery and app role assignments, other user and
+group updates and listing group owners, `deletedItems`, the `beta` endpoint
 the azuread Terraform provider uses, directory roles, conditional access, application `keyCredentials`, API permissions and
 `requiredResourceAccess`, federated identity credentials) remains open
 ([#23](https://github.com/floci-io/floci-az/issues/23)).

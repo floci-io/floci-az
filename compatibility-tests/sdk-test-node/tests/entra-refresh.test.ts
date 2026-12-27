@@ -99,7 +99,7 @@ test("MSAL renews a PKCE session from its refresh-token cache", async () => {
   expect(graph.account?.homeAccountId).toBe(initial.account?.homeAccountId);
   expect(graph.scopes.map((scope) => scope.toLowerCase())).toContain(GRAPH_SCOPE.toLowerCase());
   const graphClaims = JSON.parse(Buffer.from(graph.accessToken.split(".")[1], "base64url").toString("utf8"));
-  expect(graphClaims.scp.toLowerCase()).toContain(GRAPH_SCOPE.toLowerCase());
+  expect(graphClaims.scp.toLowerCase().split(" ")).toContain("user.read");
   // The Graph SDK sends its token to HTTPS hosts only, so its requests are mapped to the local transport too.
   const authentication = new AuthenticationHandler({ getAccessToken: async () => graph.accessToken });
   authentication.setNext({

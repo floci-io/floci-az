@@ -78,6 +78,31 @@ class PasswordGrantIntegrationTest {
         return passwordRequest(PASSWORD, SCOPE).post(TOKEN);
     }
 
+    private static Response onBehalfOf(String assertion) {
+        return client().formParam("grant_type", OnBehalfOfGrant.GRANT_TYPE).formParam("client_secret", "any")
+                .formParam("requested_token_use", "on_behalf_of").formParam("assertion", assertion)
+                .formParam("scope", "User.Read").post(TOKEN);
+    }
+
+    @Test
+    void onBehalfOfChecksTheUserAsARefreshDoes() {
+        // The scope's API is not registered, so the token is for the client, which may exchange it.
+        String token = password().then().statusCode(200).extract().path("access_token");
+        onBehalfOf(token).then().statusCode(200);
+
+        user.props().put("accountEnabled", false);
+        directory.put(user);
+        onBehalfOf(token).then().statusCode(400).body("error", is("invalid_grant")).body("error_codes", contains(50057));
+
+        user.props().put("accountEnabled", true);
+        user.props().withObject("passwordProfile").put("password", PASSWORD).put("forceChangePasswordNextSignIn", true);
+        directory.put(user);
+        onBehalfOf(token).then().statusCode(400).body("error", is("invalid_grant")).body("error_codes", contains(50055));
+
+        directory.delete(TENANT, DirectoryEntitySet.USERS, user.id());
+        onBehalfOf(token).then().statusCode(400).body("error", is("invalid_grant")).body("error_codes", contains(50013));
+    }
+
     private static Response refresh(String token) {
         return client().formParam("grant_type", "refresh_token").formParam("refresh_token", token).post(TOKEN);
     }
