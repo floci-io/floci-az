@@ -169,6 +169,11 @@ value, `http` included, gets `403 AuthenticationFailed` (live probe, 2026-12-13)
 - **Create Table and Set Table ACL have a size limit of the emulator's own**: a body over 1 MiB is refused with
   `413 RequestBodyTooLarge`. The size at which Azure refuses one has not been probed. Entities and batches are not
   affected.
+- **Some malformed-body answers are inferred**: Create Table, Insert, Update, Merge and upsert answer a missing,
+  malformed or JSON `null` body with `400 InvalidInput` ("An error occurred while processing this request."), which is
+  what Azure answers for an entity value it cannot read. A Create Table body without a `TableName` gets
+  `400 TableNameEmpty`, as in Azurite. Azure's own answers to these bodies have not been probed. A malformed entity
+  inside a `$batch` is not refused as malformed: it is treated as an entity without properties.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
   `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
   [Account keys](blob.md#account-keys) and [Access checks](#access-checks).

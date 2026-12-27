@@ -25,8 +25,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.dataformat.xml.XmlMapper;
 
+import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -580,10 +583,10 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
             LOGGER.debugv("Rejecting queue ACL body for {0}: {1}", queueName, e.getMessage());
-            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+            return invalidXmlDocument();
         }
         if (!SignedIdentifiers.isValid(identifiers, QUEUE_SAS_PERMISSIONS)) {
-            return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+            return invalidXmlDocument();
         }
         String key = nsKey(request.accountName(), queueName);
         synchronized (queueRecordLock) {
@@ -624,6 +627,16 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         return StorageAccountGate.refusal().toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
     }
 
+    private static Response invalidXmlDocument() {
+        return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
+    /** A body that could not be read says nothing about its XML, so it is a 500 that a client may retry. */
+    private static Response unreadableBody(String queueName, IOException e) {
+        LOGGER.debugv("Could not read a message body for {0}: {1}", queueName, e.getMessage());
+        return Response.serverError().build();
+    }
+
     private static Response queueNotFound() {
         return new AzureErrorResponse("QueueNotFound", "The specified queue does not exist.")
                 .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
@@ -634,80 +647,86 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             return new AzureErrorResponse("QueueNotFound", "The specified queue does not exist.")
                     .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
+        String text;
         try {
-            QueueModels.QueueMessageRequest msgReq = xmlMapper.readValue(
-                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
-                    QueueModels.QueueMessageRequest.class);
-            Instant now = Instant.now();
-            long visibilityTimeoutSecs;
-            Long ttlSecs;
-            try {
-                visibilityTimeoutSecs = parseLongQuery(request, "visibilitytimeout", 0);
-                ttlSecs = parseMessageTtl(request);
-            } catch (NumberFormatException e) {
-                return new AzureErrorResponse("InvalidQueryParameterValue",
-                        "visibilitytimeout and messagettl must be valid integers.")
-                        .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
-            }
-            if (visibilityTimeoutSecs < 0 || visibilityTimeoutSecs > MAX_VISIBILITY_TIMEOUT_SECONDS) {
-                return new AzureErrorResponse("OutOfRangeQueryParameterValue",
-                        "The visibilitytimeout parameter must be between 0 and 604800.")
-                        .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
-            }
-
-            if (ttlSecs != null && ttlSecs <= visibilityTimeoutSecs) {
-                return new AzureErrorResponse("OutOfRangeQueryParameterValue",
-                        "The messagettl parameter must be greater than visibilitytimeout.")
-                        .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
-            }
-
-            String messageId = UUID.randomUUID().toString();
-            String insertionTime = RFC1123_DATE_TIME.format(now);
-            Instant expirationInstant = ttlSecs == null ? null : now.plusSeconds(ttlSecs);
-            String expirationTime = expirationInstant == null ? NEVER_EXPIRES : RFC1123_DATE_TIME.format(expirationInstant);
-            String popReceipt = UUID.randomUUID().toString();
-            Instant visibleAt = now.plusSeconds(visibilityTimeoutSecs);
-
-            Map<String, String> metadata = new HashMap<>();
-            metadata.put("InsertionTime", insertionTime);
-            metadata.put("_insertionEpoch", String.valueOf(now.getEpochSecond()));
-            if (expirationInstant != null) {
-                metadata.put("_expirationEpoch", String.valueOf(expirationInstant.getEpochSecond()));
-            }
-            metadata.put("MessageText", msgReq.MessageText());
-            metadata.put("PopReceipt", popReceipt);
-            metadata.put("DequeueCount", "0");
-            metadata.put("_visibleAt", String.valueOf(visibleAt.toEpochMilli()));
-
-            // Keys sort in send order; the counter orders messages sent in the same millisecond.
-            String key = String.format("%013d-%012d-%s", System.currentTimeMillis(), SEND_SEQUENCE.incrementAndGet(), messageId);
-            // A queue deleted while the body was read has had its messages swept already; removeQueue sweeps them
-            // and drops the record under this lock, so a recheck here cannot write a message the sweep missed.
-            synchronized (messageLock(request.accountName(), queueName)) {
-                if (!accountGate.admits(request.storageAdmission())) {
-                    return accountNotFound();
-                }
-                if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
-                    return queueNotFound();
-                }
-                store.put(objKey(request.accountName(), queueName, key),
-                        new StoredObject(key, msgReq.MessageText().getBytes(), metadata, Instant.now(), messageId));
-            }
-
-            QueueModels.QueueMessageItem item = new QueueModels.QueueMessageItem(
-                    messageId, insertionTime, expirationTime, popReceipt,
-                    RFC1123_DATE_TIME.format(visibleAt), 0, msgReq.MessageText()
-            );
-
-            return Response.status(Response.Status.CREATED)
-                    .type(MediaType.APPLICATION_XML)
-                    .entity(XmlUtils.toXml(new QueueModels.QueueMessageResponse(List.of(item))))
-                    .build();
+            text = parseMessage(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), 0).MessageText();
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
-        } catch (IOException | JacksonException e) {
-            return Response.serverError().build();
+        } catch (XMLStreamException e) {
+            LOGGER.debugv("Rejecting Put Message body for {0}: {1}", queueName, e.getMessage());
+            return invalidXmlDocument();
+        } catch (IOException e) {
+            return unreadableBody(queueName, e);
         }
+        if (text == null) {
+            return invalidXmlDocument();
+        }
+
+        Instant now = Instant.now();
+        long visibilityTimeoutSecs;
+        Long ttlSecs;
+        try {
+            visibilityTimeoutSecs = parseLongQuery(request, "visibilitytimeout", 0);
+            ttlSecs = parseMessageTtl(request);
+        } catch (NumberFormatException e) {
+            return new AzureErrorResponse("InvalidQueryParameterValue",
+                    "visibilitytimeout and messagettl must be valid integers.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (visibilityTimeoutSecs < 0 || visibilityTimeoutSecs > MAX_VISIBILITY_TIMEOUT_SECONDS) {
+            return new AzureErrorResponse("OutOfRangeQueryParameterValue",
+                    "The visibilitytimeout parameter must be between 0 and 604800.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+
+        if (ttlSecs != null && ttlSecs <= visibilityTimeoutSecs) {
+            return new AzureErrorResponse("OutOfRangeQueryParameterValue",
+                    "The messagettl parameter must be greater than visibilitytimeout.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+
+        String messageId = UUID.randomUUID().toString();
+        String insertionTime = RFC1123_DATE_TIME.format(now);
+        Instant expirationInstant = ttlSecs == null ? null : now.plusSeconds(ttlSecs);
+        String expirationTime = expirationInstant == null ? NEVER_EXPIRES : RFC1123_DATE_TIME.format(expirationInstant);
+        String popReceipt = UUID.randomUUID().toString();
+        Instant visibleAt = now.plusSeconds(visibilityTimeoutSecs);
+
+        Map<String, String> metadata = new HashMap<>();
+        metadata.put("InsertionTime", insertionTime);
+        metadata.put("_insertionEpoch", String.valueOf(now.getEpochSecond()));
+        if (expirationInstant != null) {
+            metadata.put("_expirationEpoch", String.valueOf(expirationInstant.getEpochSecond()));
+        }
+        metadata.put("MessageText", text);
+        metadata.put("PopReceipt", popReceipt);
+        metadata.put("DequeueCount", "0");
+        metadata.put("_visibleAt", String.valueOf(visibleAt.toEpochMilli()));
+
+        // Keys sort in send order; the counter orders messages sent in the same millisecond.
+        String key = String.format("%013d-%012d-%s", System.currentTimeMillis(), SEND_SEQUENCE.incrementAndGet(), messageId);
+        // A queue deleted while the body was read has had its messages swept already; removeQueue sweeps them
+        // and drops the record under this lock, so a recheck here cannot write a message the sweep missed.
+        synchronized (messageLock(request.accountName(), queueName)) {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return accountNotFound();
+            }
+            if (store.get(nsKey(request.accountName(), queueName)).isEmpty()) {
+                return queueNotFound();
+            }
+            store.put(objKey(request.accountName(), queueName, key),
+                    new StoredObject(key, text.getBytes(), metadata, Instant.now(), messageId));
+        }
+
+        QueueModels.QueueMessageItem item = new QueueModels.QueueMessageItem(
+                messageId, insertionTime, expirationTime, popReceipt,
+                RFC1123_DATE_TIME.format(visibleAt), 0, text
+        );
+
+        return Response.status(Response.Status.CREATED)
+                .type(MediaType.APPLICATION_XML)
+                .entity(XmlUtils.toXml(new QueueModels.QueueMessageResponse(List.of(item))))
+                .build();
     }
 
     private Response getMessages(AzureRequest request, String queueName, boolean peekOnly) {
@@ -741,10 +760,15 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             visibilityTimeoutSecs = 30;
         }
 
-        List<QueueModels.QueueMessageItem> messages = peekOnly
-                ? peekMessages(request.accountName(), queueName, numOfMessages)
-                : receiveMessages(request.accountName(), queueName, numOfMessages, visibilityTimeoutSecs);
+        if (peekOnly) {
+            return messageList(peekMessages(request.accountName(), queueName, numOfMessages));
+        }
+        return receiveMessages(request, queueName, numOfMessages, visibilityTimeoutSecs)
+                .map(QueueServiceHandler::messageList)
+                .orElseGet(QueueServiceHandler::accountNotFound);
+    }
 
+    private static Response messageList(List<QueueModels.QueueMessageItem> messages) {
         return Response.ok(XmlUtils.toXml(new QueueModels.QueueMessageResponse(messages))).type(MediaType.APPLICATION_XML).build();
     }
 
@@ -758,12 +782,18 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * Picks the visible messages and hides them in one step under the queue's message lock. Azure hides a
      * retrieved message from "other clients" for the visibility timeout, so two concurrent receives return
-     * disjoint messages.
+     * disjoint messages. Hiding them is a write, so it asks the account gate as every write does.
+     *
+     * @return empty when the account was deleted since the request arrived, so nothing was received
      */
-    private List<QueueModels.QueueMessageItem> receiveMessages(
-            String accountName, String queueName, int numOfMessages, long visibilityTimeoutSecs) {
+    private Optional<List<QueueModels.QueueMessageItem>> receiveMessages(
+            AzureRequest request, String queueName, int numOfMessages, long visibilityTimeoutSecs) {
+        String accountName = request.accountName();
         List<QueueModels.QueueMessageItem> received = new ArrayList<>();
         synchronized (messageLock(accountName, queueName)) {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return Optional.empty();
+            }
             Instant now = Instant.now();
             Instant hiddenUntil = now.plusSeconds(visibilityTimeoutSecs);
             for (StoredObject so : visibleMessages(accountName, queueName, now, numOfMessages)) {
@@ -777,7 +807,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
                 received.add(messageItem(hidden, meta.get("PopReceipt"), RFC1123_DATE_TIME.format(hiddenUntil)));
             }
         }
-        return received;
+        return Optional.of(received);
     }
 
     private List<StoredObject> visibleMessages(String accountName, String queueName, Instant now, int numOfMessages) {
@@ -878,8 +908,11 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             newText = readMessageText(request);
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
-        } catch (IOException | JacksonException e) {
-            return Response.serverError().build();
+        } catch (XMLStreamException e) {
+            LOGGER.debugv("Rejecting Update Message body for {0}: {1}", queueName, e.getMessage());
+            return invalidXmlDocument();
+        } catch (IOException e) {
+            return unreadableBody(queueName, e);
         }
 
         String keyPrefix = objKey(request.accountName(), queueName, "");
@@ -919,12 +952,13 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The message text of an Update Message body, or empty when there is no body. The body is optional
+     * The message text of an Update Message body, or empty when it gives none. The body is optional
      * (Azure, x-ms-version 2011-08-18 and later): an update without one keeps the message text and only
      * moves the visibility timeout, which is how SDK clients extend a lease
-     * (updateMessage(id, popReceipt, undefined, timeout)).
+     * (updateMessage(id, popReceipt, undefined, timeout)). A {@code QueueMessage} without a {@code MessageText}
+     * keeps the text too, as Azurite does.
      */
-    private Optional<String> readMessageText(AzureRequest request) throws IOException {
+    private Optional<String> readMessageText(AzureRequest request) throws IOException, XMLStreamException {
         byte[] body = StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT);
         // An XML declaration parses only at the very start, so whitespace a client sent before it is skipped.
         int start = 0;
@@ -934,8 +968,34 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         if (start == body.length) {
             return Optional.empty();
         }
-        return Optional.of(xmlMapper.readValue(body, start, body.length - start,
-                QueueModels.QueueMessageRequest.class).MessageText());
+        return Optional.ofNullable(parseMessage(body, start).MessageText());
+    }
+
+    /**
+     * The {@code QueueMessage} document from {@code start} on, with a null text when it has no {@code MessageText}.
+     * Data binding would accept another root, content after the document and markup inside the text, and store an
+     * empty text for the last. The parser gets the bytes, so it honours a declared encoding and refuses invalid ones.
+     *
+     * @throws XMLStreamException when the body is not a well-formed {@code QueueMessage} document
+     */
+    private QueueModels.QueueMessageRequest parseMessage(byte[] body, int start) throws XMLStreamException {
+        XMLStreamReader reader = xmlMapper.tokenStreamFactory().getXMLInputFactory()
+                .createXMLStreamReader(new ByteArrayInputStream(body, start, body.length - start));
+        try {
+            reader.nextTag();
+            reader.require(XMLStreamConstants.START_ELEMENT, null, "QueueMessage");
+            String text = null;
+            while (reader.nextTag() == XMLStreamConstants.START_ELEMENT) {
+                reader.require(XMLStreamConstants.START_ELEMENT, null, "MessageText");
+                text = reader.getElementText();
+            }
+            while (reader.hasNext()) {
+                reader.next();
+            }
+            return new QueueModels.QueueMessageRequest(text);
+        } finally {
+            reader.close();
+        }
     }
 
     private Response clearMessages(AzureRequest request, String queueName) {

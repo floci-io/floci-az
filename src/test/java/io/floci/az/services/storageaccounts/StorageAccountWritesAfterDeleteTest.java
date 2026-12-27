@@ -259,7 +259,7 @@ class StorageAccountWritesAfterDeleteTest {
         Hold hold = new Hold();
         store(write.service()).beforeNextPut.set(hold::stop);
 
-        assertSweptAfterTheDeleteWaitsForIt(write, hold);
+        assertSweptAfterTheDeleteWaitsForIt(send(write, null), hold);
     }
 
     /** The write was just let through, so the gate must have been asked inside the lock for the sweep to wait. */
@@ -269,11 +269,10 @@ class StorageAccountWritesAfterDeleteTest {
         Hold hold = new Hold();
         gate.afterNextAdmitted.set(hold::stop);
 
-        assertSweptAfterTheDeleteWaitsForIt(write, hold);
+        assertSweptAfterTheDeleteWaitsForIt(send(write, null), hold);
     }
 
-    private void assertSweptAfterTheDeleteWaitsForIt(Write write, Hold hold) throws Exception {
-        Future<Response> pending = send(write, null);
+    private void assertSweptAfterTheDeleteWaitsForIt(Future<Response> pending, Hold hold) throws Exception {
         hold.awaitReached();
         AtomicReference<Thread> deleter = new AtomicReference<>();
         Future<Response> delete = threads.submit(() -> {
@@ -308,6 +307,69 @@ class StorageAccountWritesAfterDeleteTest {
         }
         ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiting.threadId());
         return info != null && info.getLockOwnerId() == owner.threadId();
+    }
+
+    /** Get Messages hides what it returns, so a stale one would take a message away from the new account's clients. */
+    @Test
+    void aReceiveHeldAcrossADeleteAndARecreateLeavesTheNewMessageVisible() throws Exception {
+        Hold hold = new Hold();
+        Future<Response> pending = getMessagesHeldAtTheAccessCheck(Map.of(), hold);
+        Map<String, StoredObject> recreated = recreateAccountWithAMessage();
+        hold.release();
+
+        assertRefused(pending.get(5, TimeUnit.SECONDS));
+        // The same data means the same _visibleAt: the message is not hidden and its pop receipt still holds.
+        assertEquals(recreated, accountData());
+        assertEquals("0", onlyMessage().metadata().get("DequeueCount"));
+    }
+
+    @Test
+    void aPeekHeldAcrossADeleteAndARecreateIsServedAndChangesNothing() throws Exception {
+        Hold hold = new Hold();
+        Future<Response> pending = getMessagesHeldAtTheAccessCheck(Map.of("peekonly", "true"), hold);
+        Map<String, StoredObject> recreated = recreateAccountWithAMessage();
+        hold.release();
+
+        assertSucceeded(pending.get(5, TimeUnit.SECONDS));
+        assertEquals(recreated, accountData());
+    }
+
+    /** The receive was just let through, so the gate must have been asked inside the lock for the sweep to wait. */
+    @Test
+    void aReceiveTheGateJustLetThroughWhenTheDeleteStartsIsSwept() throws Exception {
+        putMessage();
+        Hold hold = new Hold();
+        gate.afterNextAdmitted.set(hold::stop);
+
+        assertSweptAfterTheDeleteWaitsForIt(
+                threads.submit(() -> handle("queue", "GET", "jobs/messages", Map.of(), Map.of(), "")), hold);
+    }
+
+    private Future<Response> getMessagesHeldAtTheAccessCheck(Map<String, String> query, Hold hold) {
+        atAccessCheck.set(hold);
+        Future<Response> pending = threads.submit(
+                () -> handle("queue", "GET", "jobs/messages", query, Map.of(), ""));
+        hold.awaitReached();
+        return pending;
+    }
+
+    private Map<String, StoredObject> recreateAccountWithAMessage() {
+        assertEquals(200, arm("DELETE", ACCOUNT_PATH, "").getStatus());
+        assertEquals(200, putAccount("{\"location\":\"eastus\"}").getStatus());
+        createParents();
+        putMessage();
+        return accountData();
+    }
+
+    private void putMessage() {
+        assertSucceeded(handle("queue", "POST", "jobs/messages", Map.of(), Map.of(),
+                "<QueueMessage><MessageText>new</MessageText></QueueMessage>"));
+    }
+
+    private StoredObject onlyMessage() {
+        List<StoredObject> messages = store("queue").scan(key -> key.startsWith(ACCOUNT + "/jobs/"));
+        assertEquals(1, messages.size());
+        return messages.getFirst();
     }
 
     @Test

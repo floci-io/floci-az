@@ -158,14 +158,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final StoredObject NS_SENTINEL =
             new StoredObject("", new byte[0], Map.of(), Instant.EPOCH, "");
 
+    /** The most blocks a Put Block List may commit. */
+    private static final int MAX_COMMITTED_BLOCKS = 50_000;
+
     /**
      * Matches {@code <Latest>}, {@code <Committed>}, or {@code <Uncommitted>} elements
      * inside a PutBlockList XML body — e.g. {@code <Latest>BASE64ID</Latest>}.
      * Group 1 is the element name, group 2 the block ID.
      */
-    /** The most blocks a Put Block List may commit. */
-    private static final int MAX_COMMITTED_BLOCKS = 50_000;
-
     private static final Pattern BLOCK_LIST_PATTERN =
             Pattern.compile("<(Latest|Committed|Uncommitted)>([^<]+)</\\1>");
 

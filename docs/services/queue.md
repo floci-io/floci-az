@@ -22,7 +22,9 @@ protocol with Shared Key authentication and XML responses.
   policies as `SignedIdentifiers` XML on the queue, alongside its metadata; a sixth policy, or a
   permission outside `raup`, is rejected with `400 InvalidXmlDocument`. A service SAS that names a
   policy (`si`) uses it only with `parity-overrides.strict-storage-access` ([Access checks](#access-checks))
-- **Messages**: Enqueue (send), Dequeue (receive), Delete, Peek; multiple in-flight messages
+- **Messages**: Enqueue (send), Dequeue (receive), Delete, Peek; multiple in-flight messages. A Put or Update
+  Message body that is not a well-formed `QueueMessage` document, or a Put Message without a `MessageText`, is
+  rejected with `400 InvalidXmlDocument`
 - **Peek is non-consuming**: `?peekonly=true` returns messages without advancing the dequeue count
   or hiding them
 - **Visibility timeout**: a received message is hidden for its `visibilitytimeout` and reappears
@@ -30,7 +32,8 @@ protocol with Shared Key authentication and XML responses.
 - **Pop-receipt validation**: delete/update require the current pop receipt; a stale receipt is
   rejected, and updating a message rotates the receipt
 - **Message TTL**: messages expire and are removed after `messagettl`
-- **Update message**: replaces content and resets visibility, returning a fresh pop receipt
+- **Update message**: replaces content and resets visibility, returning a fresh pop receipt; an update without a
+  body or a `MessageText` keeps the content
 
 ## Endpoint
 

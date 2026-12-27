@@ -22,6 +22,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -290,7 +291,13 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         if ("DELETE".equalsIgnoreCase(method)) {
             return mutate(() -> deleteEntityInTable(request, tableName, pkRkPart));
         }
-        byte[] body = readBody(request);
+        byte[] body;
+        try {
+            body = readBody(request);
+        } catch (IOException e) {
+            LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
+            return Response.serverError().build();
+        }
         return mutate(() -> {
             if (!accountGate.admits(request.storageAdmission())) {
                 return accountNotFound();
@@ -329,16 +336,11 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return pathKeys(pkRkPart).complete();
     }
 
-    private static byte[] readBody(AzureRequest request) {
+    private static byte[] readBody(AzureRequest request) throws IOException {
         if (request.bodyStream() == null) {
             return new byte[0];
         }
-        try {
-            return request.bodyStream().readAllBytes();
-        } catch (IOException e) {
-            LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
-            return new byte[0];
-        }
+        return request.bodyStream().readAllBytes();
     }
 
     /**
@@ -483,13 +485,26 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private Response createTable(AzureRequest request) {
         TableModel.TableCreateRequest req;
         try {
-            req = objectMapper.readValue(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
-                    TableModel.TableCreateRequest.class);
+            // An OData client may send more than the name, such as odata.type.
+            req = objectMapper.readerFor(TableModel.TableCreateRequest.class)
+                    .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .readValue(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT));
         } catch (StorageControlBody.TooLargeException e) {
             return e.toODataResponse();
-        } catch (IOException | JacksonException e) {
+        } catch (JacksonException e) {
+            LOGGER.debugv("Create Table body cannot be parsed: {0}", e.getMessage());
+            return unreadableBody();
+        } catch (IOException e) {
             LOGGER.debugv("Create Table body cannot be read: {0}", e.getMessage());
             return Response.serverError().build();
+        }
+        // A JSON null body parses to no request at all.
+        if (req == null) {
+            return unreadableBody();
+        }
+        if (req.TableName() == null) {
+            return new AzureErrorResponse("TableNameEmpty", "The specified table name is empty.")
+                    .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
         return mutate(() -> createTable(request, req.TableName()));
     }
@@ -669,6 +684,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return StorageAccountGate.refusal().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
     }
 
+    /** Azure's answer to an entity body with a value it cannot read; its answer to broken JSON has not been probed. */
+    private static Response unreadableBody() {
+        return new AzureErrorResponse("InvalidInput", "An error occurred while processing this request.")
+                .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
     private static AzureErrorResponse tableNotFound() {
         return new AzureErrorResponse("TableNotFound", "The table specified does not exist.");
     }
@@ -677,9 +698,25 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     // Entity CRUD
     // -------------------------------------------------------------------------
 
-    private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
+    /** The entity a request body holds, or empty when the body is missing, malformed or not a JSON object. */
+    private Optional<Map<String, Object>> parseEntityBody(byte[] body) {
         try {
-            Map<String, Object> entity = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> entity = objectMapper.readValue(body, Map.class);
+            return Optional.ofNullable(entity);
+        } catch (JacksonException e) {
+            LOGGER.debugv("Entity body cannot be parsed: {0}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
+        Optional<Map<String, Object>> parsed = parseEntityBody(body);
+        if (parsed.isEmpty()) {
+            return unreadableBody();
+        }
+        try {
+            Map<String, Object> entity = new LinkedHashMap<>(parsed.get());
             String pk = (String) entity.get("PartitionKey");
             String rk = (String) entity.get("RowKey");
             if (pk == null || rk == null) {
@@ -916,8 +953,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response updateEntity(AzureRequest request, String tableName, String pkRkPart, String method,
                                   byte[] body) {
+        Optional<Map<String, Object>> parsed = parseEntityBody(body);
+        if (parsed.isEmpty()) {
+            return unreadableBody();
+        }
         try {
-            Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
+            Map<String, Object> incoming = new LinkedHashMap<>(parsed.get());
             // Azure keeps the path's keys and ignores any the body names; the body's serve only a path without them.
             BatchKeys path = pathKeys(pkRkPart);
             String pk = Objects.requireNonNullElse(path.partitionKey(), "");
@@ -970,6 +1011,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .header("ETag", etag)
                     .build();
         } catch (JacksonException e) {
+            // The request parsed, so this is the stored entity: the emulator's fault and not the client's.
+            LOGGER.errorf(e, "Cannot read or write the stored entity in table %s", tableName);
             return Response.serverError().build();
         }
     }

@@ -1,11 +1,15 @@
 package io.floci.az.services;
 
+import io.floci.az.core.StoredObject;
 import io.floci.az.services.table.TableServiceHandler;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -18,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -37,6 +42,9 @@ public class TableServiceTest {
 
     @Inject
     TableServiceHandler tables;
+
+    @Inject
+    StorageFactory storageFactory;
 
     @BeforeEach
     void reset() {
@@ -181,6 +189,98 @@ public class TableServiceTest {
             .body("not json")
             .when().put("/{account}/NeverCreated(PartitionKey='p',RowKey='r')", ACCOUNT)
             .then().statusCode(404).body("'odata.error'.code", equalTo("TableNotFound"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{", "not json", "", "null", "[]", "{\"TableName\":{}}"})
+    void aCreateTableBodyThatCannotBeReadIsInvalidInputAndCreatesNothing(String body) {
+        assertInvalidInput(given()
+            .contentType("application/json")
+            .body(body)
+            .when().post("/{account}/Tables", ACCOUNT));
+
+        assertNoTables();
+    }
+
+    @Test
+    void aCreateTableWithoutABodyIsInvalidInput() {
+        assertInvalidInput(given().when().post("/{account}/Tables", ACCOUNT));
+
+        assertNoTables();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"TableName\":null}", "{\"Name\":\"x\"}"})
+    void aCreateTableWithoutATableNameIsTableNameEmptyAndCreatesNothing(String body) {
+        given()
+            .contentType("application/json")
+            .body(body)
+            .when().post("/{account}/Tables", ACCOUNT)
+            .then().statusCode(400)
+            .header("x-ms-error-code", "TableNameEmpty")
+            .contentType(containsString("odata=minimalmetadata"))
+            .body("'odata.error'.code", equalTo("TableNameEmpty"))
+            .body("'odata.error'.message.value", equalTo("The specified table name is empty."));
+
+        assertNoTables();
+    }
+
+    @Test
+    void aCreateTableBodyMayHoldMoreThanTheTableName() {
+        given()
+            .contentType("application/json")
+            .body("{\"odata.type\":\"devstoreaccount1.Tables\",\"TableName\":\"Extra\"}")
+            .when().post("/{account}/Tables", ACCOUNT)
+            .then().statusCode(201);
+
+        given()
+            .when().get("/{account}/Tables", ACCOUNT)
+            .then().statusCode(200).body("value.TableName", contains("Extra"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{", "not json", "", "null", "[]"})
+    void anInsertedEntityThatCannotBeReadIsInvalidInputAndStoresNothing(String body) {
+        createTable("BadInsert");
+
+        assertInvalidInput(insertEntity("BadInsert", body));
+
+        given()
+            .when().get("/{account}/BadInsert()", ACCOUNT)
+            .then().statusCode(200).body("value.size()", equalTo(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PUT", "MERGE", "PATCH"})
+    void anEntityUpdateThatCannotBeReadIsInvalidInputAndStoresNothing(String method) {
+        createTable("BadUpdate");
+        String etag = insertEntity("BadUpdate", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\",\"v\":1}")
+            .then().statusCode(201)
+            .extract().header("ETag");
+
+        for (String body : List.of("{", "not json", "", "null", "[]")) {
+            assertInvalidInput(writeEntity(method, "BadUpdate(PartitionKey='p',RowKey='r')", body));
+            assertInvalidInput(writeEntity(method, "BadUpdate(PartitionKey='p',RowKey='absent')", body));
+        }
+
+        given()
+            .when().get("/{account}/BadUpdate()", ACCOUNT)
+            .then().statusCode(200)
+            .body("value.size()", equalTo(1))
+            .body("value[0].'odata.etag'", equalTo(etag))
+            .body("value[0].v", equalTo(1));
+    }
+
+    @Test
+    void aMergeIntoAStoredEntityThatCannotBeReadIsAServerError() {
+        createTable("Corrupt");
+        insertEntity("Corrupt", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}").then().statusCode(201);
+        String key = "devstoreaccount1/corrupt/1:p_r";
+        StoredObject stored = storageFactory.<StoredObject>create("table").get(key).orElseThrow();
+        storageFactory.create("table").put(key, new StoredObject(stored.key(), "{".getBytes(StandardCharsets.UTF_8),
+            stored.metadata(), stored.lastModified(), stored.etag()));
+
+        writeEntity("MERGE", "Corrupt(PartitionKey='p',RowKey='r')", "{\"v\":2}").then().statusCode(500);
     }
 
     @Test
@@ -1010,6 +1110,28 @@ public class TableServiceTest {
             .contentType("application/json")
             .body(entityJson)
             .when().post("/{account}/{table}", ACCOUNT, table);
+    }
+
+    private static Response writeEntity(String method, String path, String entityJson) {
+        return given()
+            .contentType("application/json")
+            .body(entityJson)
+            .when().request(method, "/" + ACCOUNT + "/" + path);
+    }
+
+    private static void assertInvalidInput(Response response) {
+        response.then().statusCode(400)
+            .header("x-ms-error-code", "InvalidInput")
+            .contentType(containsString("odata=minimalmetadata"))
+            .body("'odata.error'.code", equalTo("InvalidInput"))
+            .body("'odata.error'.message.lang", equalTo("en-US"))
+            .body("'odata.error'.message.value", equalTo("An error occurred while processing this request."));
+    }
+
+    private static void assertNoTables() {
+        given()
+            .when().get("/{account}/Tables", ACCOUNT)
+            .then().statusCode(200).body("value.size()", equalTo(0));
     }
 
     private static String batchOperation(String method, String path, String entityJson) {
