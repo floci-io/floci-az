@@ -38,7 +38,7 @@ public class UserDelegationKeyService {
     public Response create(AzureRequest request) {
         String body;
         try {
-            body = new String(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
+            body = new String(StorageControlBody.read(request, StorageControlBody.DELEGATION_KEY_LIMIT),
                     StandardCharsets.UTF_8);
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();

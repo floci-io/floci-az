@@ -293,7 +293,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         }
         byte[] body;
         try {
-            body = readBody(request);
+            body = StorageControlBody.read(request, StorageControlBody.TABLE_JSON_LIMIT);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toODataResponse();
         } catch (IOException e) {
             LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
             return Response.serverError().build();
@@ -334,13 +336,6 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      */
     private static boolean pathNamesEntity(String pkRkPart) {
         return pathKeys(pkRkPart).complete();
-    }
-
-    private static byte[] readBody(AzureRequest request) throws IOException {
-        if (request.bodyStream() == null) {
-            return new byte[0];
-        }
-        return request.bodyStream().readAllBytes();
     }
 
     /**
@@ -483,30 +478,37 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     // -------------------------------------------------------------------------
 
     private Response createTable(AzureRequest request) {
-        TableModel.TableCreateRequest req;
+        byte[] body;
         try {
-            // An OData client may send more than the name, such as odata.type.
-            req = objectMapper.readerFor(TableModel.TableCreateRequest.class)
-                    .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-                    .readValue(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT));
+            body = StorageControlBody.read(request, StorageControlBody.TABLE_JSON_LIMIT);
         } catch (StorageControlBody.TooLargeException e) {
             return e.toODataResponse();
-        } catch (JacksonException e) {
-            LOGGER.debugv("Create Table body cannot be parsed: {0}", e.getMessage());
-            return unreadableBody();
         } catch (IOException e) {
             LOGGER.debugv("Create Table body cannot be read: {0}", e.getMessage());
             return Response.serverError().build();
         }
-        // A JSON null body parses to no request at all.
-        if (req == null) {
+        Optional<Map<String, Object>> parsed = parseWholeBody(body);
+        if (parsed.isEmpty()) {
             return unreadableBody();
         }
-        if (req.TableName() == null) {
-            return new AzureErrorResponse("TableNameEmpty", "The specified table name is empty.")
-                    .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        Map<String, Object> properties = parsed.get();
+        if (!properties.keySet().stream().allMatch(TableServiceHandler::isCreateTableProperty)) {
+            return invalidRequestInput();
         }
-        return mutate(() -> createTable(request, req.TableName()));
+        Object tableName = properties.get("TableName");
+        if (tableName == null) {
+            return propertiesNeedValue();
+        }
+        // Azure answers a number with 500 InternalError; the emulator refuses it as a bad input instead.
+        if (!(tableName instanceof String name) || name.isEmpty()) {
+            return invalidRequestInput();
+        }
+        return mutate(() -> createTable(request, name));
+    }
+
+    /** Whether a Create Table body may hold the property: the table's name, or an OData annotation, which is ignored. */
+    private static boolean isCreateTableProperty(String property) {
+        return "TableName".equals(property) || property.startsWith("odata.") || property.contains("@odata.");
     }
 
     /** Create Table, once its body is read; runs inside the write lock. */
@@ -648,7 +650,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
             identifiers = SignedIdentifiers.parse(new String(
-                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+                    StorageControlBody.read(request, StorageControlBody.ACL_LIMIT), StandardCharsets.UTF_8));
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
@@ -684,9 +686,22 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return StorageAccountGate.refusal().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
     }
 
-    /** Azure's answer to an entity body with a value it cannot read; its answer to broken JSON has not been probed. */
+    /** Azure's answer to a table or entity body that is missing, not JSON or not a JSON object. */
     private static Response unreadableBody() {
         return new AzureErrorResponse("InvalidInput", "An error occurred while processing this request.")
+                .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
+    /** Azure's answer to a body it can parse that holds a property or value the operation does not take. */
+    private static Response invalidRequestInput() {
+        return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
+                .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
+    /** Azure's answer to a new table without a name and to a new entity without any property. */
+    private static Response propertiesNeedValue() {
+        return new AzureErrorResponse("PropertiesNeedValue",
+                "The values are not specified for all properties in the entity.")
                 .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
     }
 
@@ -710,10 +725,34 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         }
     }
 
+    /** As {@link #parseEntityBody}, but empty too when anything but whitespace follows the JSON object. */
+    private Optional<Map<String, Object>> parseWholeBody(byte[] body) {
+        try {
+            Map<String, Object> properties = objectMapper.readerFor(Map.class)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readValue(body);
+            return Optional.ofNullable(properties);
+        } catch (JacksonException e) {
+            LOGGER.debugv("Body cannot be parsed: {0}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Whether an entity key is absent, null or a string; a key of any other JSON type is refused. */
+    private static boolean isStringOrAbsent(Object key) {
+        return key == null || key instanceof String;
+    }
+
     private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
-        Optional<Map<String, Object>> parsed = parseEntityBody(body);
+        Optional<Map<String, Object>> parsed = parseWholeBody(body);
         if (parsed.isEmpty()) {
             return unreadableBody();
+        }
+        if (parsed.get().isEmpty()) {
+            return propertiesNeedValue();
+        }
+        if (!isStringOrAbsent(parsed.get().get("PartitionKey")) || !isStringOrAbsent(parsed.get().get("RowKey"))) {
+            return invalidRequestInput();
         }
         try {
             Map<String, Object> entity = new LinkedHashMap<>(parsed.get());

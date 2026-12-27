@@ -647,7 +647,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private Response setBlobServiceProperties(AzureRequest request) {
         Optional<List<BlobCorsRules.CorsRule>> rules;
         try {
-            String body = new String(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT),
+            String body = new String(StorageControlBody.read(request, StorageControlBody.SERVICE_PROPERTIES_LIMIT),
                     StandardCharsets.UTF_8);
             // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
             rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
@@ -846,7 +846,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
             identifiers = SignedIdentifiers.parse(new String(
-                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+                    StorageControlBody.read(request, StorageControlBody.ACL_LIMIT), StandardCharsets.UTF_8));
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
@@ -3906,7 +3906,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     StorageControlBody.read(request, StorageControlBody.BATCH_LIMIT), request.accountName(),
                     containerName, pathAddressed);
         } catch (StorageControlBody.TooLargeException e) {
-            return e.toResponse();
+            return batchErrorPart(request, e.toResponse());
         } catch (IOException | JacksonException e) {
             return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
@@ -3914,14 +3914,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (e.requiresDirectResponse()) {
                 return e.toResponse();
             }
-            Response.ResponseBuilder errorPart = Response.fromResponse(e.toResponse())
-                    .header("x-ms-request-id", UUID.randomUUID().toString())
-                    .header("Date", RFC1123_DATE_TIME.format(Instant.now()));
-            String version = request.headers().getHeaderString("x-ms-version");
-            if (version != null) {
-                errorPart.header("x-ms-version", version);
-            }
-            return BlobBatch.accepted(List.of(new BlobBatch.Part(null, errorPart.build())));
+            return batchErrorPart(request, e.toResponse());
         }
 
         List<BlobBatch.Part> parts = new ArrayList<>(subRequests.size());
@@ -3929,6 +3922,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             parts.add(new BlobBatch.Part(subRequest.contentId(), batchDelete(request, subRequest)));
         }
         return BlobBatch.accepted(parts);
+    }
+
+    /** A batch refused whole: {@code 202 Accepted} with the refusal as its only part, without a {@code Content-ID}. */
+    private static Response batchErrorPart(AzureRequest request, Response refusal) {
+        Response.ResponseBuilder errorPart = Response.fromResponse(refusal)
+                .header("x-ms-request-id", UUID.randomUUID().toString())
+                .header("Date", RFC1123_DATE_TIME.format(Instant.now()));
+        String version = request.headers().getHeaderString("x-ms-version");
+        if (version != null) {
+            errorPart.header("x-ms-version", version);
+        }
+        return BlobBatch.accepted(List.of(new BlobBatch.Part(null, errorPart.build())));
     }
 
     /**
@@ -4302,9 +4307,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Map<String, String> tags;
         try {
             tags = BlobTags.fromXml(new String(
-                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+                    StorageControlBody.read(request, StorageControlBody.TAGS_LIMIT), StandardCharsets.UTF_8));
         } catch (StorageControlBody.TooLargeException e) {
-            return e.toResponse();
+            return BlobTags.tagsTooLarge().toResponse();
         } catch (BlobTagException e) {
             return e.toResponse();
         } catch (IOException e) {
@@ -5080,7 +5085,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     StorageControlBody.read(request, StorageControlBody.BLOCK_LIST_LIMIT));
             if (entries.size() > MAX_COMMITTED_BLOCKS) {
                 return new AzureErrorResponse("BlockListTooLong",
-                        "The blocklist may not contain more than 50,000 blocks.")
+                        "The block list may not contain more than 50,000 blocks.")
                         .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
             }
 

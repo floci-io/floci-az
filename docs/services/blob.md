@@ -196,7 +196,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   account (`/{account}/{container}/{blob}`) on the path-addressed endpoint and drops it (`/{container}/{blob}`)
   on the host-addressed one, which is what the SDKs derive from each blob URL. An invalid boundary, a
   sub-request addressed elsewhere, and an over-long batch are rejected whole with a Storage error part:
-  `InvalidHeaderValue`, `InvalidInput` or `ExceedsMaxBatchRequestCount`
+  `InvalidHeaderValue`, `InvalidInput` or `ExceedsMaxBatchRequestCount`. So is a body over 4 MiB, whose part is
+  `413 RequestBodyTooLarge` ([Request body limits](#request-body-limits))
 - **ARM containers and queues**: `.../blobServices/default/containers/{name}` and
   `.../queueServices/default/queues/{name}` answer from the data plane's own containers and queues, so a
   container or queue made on either plane is read on the other, and an ARM delete removes it with its blobs or
@@ -554,14 +555,26 @@ above gets Azure's `AuthorizationPermissionMismatch`, not Azurite's `Authorizati
 `strict-storage-keys` ([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch
 ([Queue](queue.md#access-checks), [Table](table.md#access-checks)).
 
+## Request body limits
+
+The operations that take a document refuse one that is too large, at the sizes and with the codes a live probe against
+Azure on 2026-12-27 got for a declared `Content-Length` (chunked bodies were not probed and get the same limits here).
+The size is that of the whole body, markup and whitespace included. Blob content does not have these limits.
+For Blob Batch the probe recorded the part's status, not its error code.
+
+| Operation | Largest body, bytes | A larger one |
+|---|---|---|
+| Set Blob Service Properties | 51,200 | `413 RequestBodyTooLarge` |
+| Set Container ACL | 10,000 | `413 RequestBodyTooLarge` |
+| Get User Delegation Key | 300 | `413 RequestBodyTooLarge` |
+| Set Blob Tags | 10,240 | `400 TagsTooLarge` |
+| Put Block List | 12,800,000 | `413 RequestBodyTooLarge` |
+| Blob Batch | 4,194,304 | `202` with one `413 RequestBodyTooLarge` part |
+
+A block list of 50,000 entries is accepted, and one of more gets `400 BlockListTooLong`.
+
 ## Intentional deviations
 
-- **Control documents have a size limit of the emulator's own**: Set Blob Service Properties, Get User Delegation
-  Key, Set Container ACL and Set Blob Tags refuse a body over 1 MiB, Blob Batch one over 4 MiB and Put Block List one
-  over 16 MiB, with `413 RequestBodyTooLarge`. The limits are there so that a huge body does not exhaust the heap, and
-  the largest valid block list (50,000 blocks) fits. Azure documents 4 MB for Blob Batch; the sizes at which it
-  refuses the others, and whether each answers with this code, have not been probed. Blob content is not affected.
-  A block list of more than 50,000 blocks gets Azure's `400 BlockListTooLong`.
 - **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and
   setting a tier on a blob version are not implemented. An upload requesting Archive now returns
   `501` instead of accepting and ignoring the tier. Tier behavior is not gated by `x-ms-version`.

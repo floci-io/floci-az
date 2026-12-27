@@ -192,7 +192,8 @@ public class TableServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{", "not json", "", "null", "[]", "{\"TableName\":{}}"})
+    @ValueSource(strings = {"{", "not json", "", "null", "[]", "{\"TableName\":\"Junk\"} x",
+        "{\"TableName\":\"Junk\"}{}"})
     void aCreateTableBodyThatCannotBeReadIsInvalidInputAndCreatesNothing(String body) {
         assertInvalidInput(given()
             .contentType("application/json")
@@ -210,23 +211,31 @@ public class TableServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"TableName\":null}", "{\"Name\":\"x\"}"})
-    void aCreateTableWithoutATableNameIsTableNameEmptyAndCreatesNothing(String body) {
-        given()
+    @ValueSource(strings = {"{}", "{\"TableName\":null}"})
+    void aCreateTableWithoutATableNameNeedsAValueAndCreatesNothing(String body) {
+        assertPropertiesNeedValue(given()
             .contentType("application/json")
             .body(body)
-            .when().post("/{account}/Tables", ACCOUNT)
-            .then().statusCode(400)
-            .header("x-ms-error-code", "TableNameEmpty")
-            .contentType(containsString("odata=minimalmetadata"))
-            .body("'odata.error'.code", equalTo("TableNameEmpty"))
-            .body("'odata.error'.message.value", equalTo("The specified table name is empty."));
+            .when().post("/{account}/Tables", ACCOUNT));
+
+        assertNoTables();
+    }
+
+    // Azure answers the number with a 500; the emulator refuses it like the other bad inputs.
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Name\":\"x\"}", "{\"TableName\":\"Extra\",\"Name\":\"x\"}", "{\"TableName\":\"\"}",
+        "{\"TableName\":5}", "{\"TableName\":{}}"})
+    void aCreateTableWithAnInputItDoesNotTakeIsRefusedAndCreatesNothing(String body) {
+        assertBadRequestInput(given()
+            .contentType("application/json")
+            .body(body)
+            .when().post("/{account}/Tables", ACCOUNT));
 
         assertNoTables();
     }
 
     @Test
-    void aCreateTableBodyMayHoldMoreThanTheTableName() {
+    void aCreateTableBodyMayHoldAnODataAnnotation() {
         given()
             .contentType("application/json")
             .body("{\"odata.type\":\"devstoreaccount1.Tables\",\"TableName\":\"Extra\"}")
@@ -239,15 +248,53 @@ public class TableServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{", "not json", "", "null", "[]"})
+    @ValueSource(strings = {"{", "not json", "", "null", "[]", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\"} x"})
     void anInsertedEntityThatCannotBeReadIsInvalidInputAndStoresNothing(String body) {
         createTable("BadInsert");
 
         assertInvalidInput(insertEntity("BadInsert", body));
 
-        given()
-            .when().get("/{account}/BadInsert()", ACCOUNT)
-            .then().statusCode(200).body("value.size()", equalTo(0));
+        assertNoEntities("BadInsert");
+    }
+
+    @Test
+    void anInsertedEntityWithoutPropertiesNeedsValuesAndStoresNothing() {
+        createTable("BadInsert");
+
+        assertPropertiesNeedValue(insertEntity("BadInsert", "{}"));
+
+        assertNoEntities("BadInsert");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"PartitionKey\":5,\"RowKey\":\"r\"}", "{\"PartitionKey\":\"p\",\"RowKey\":5}"})
+    void anInsertedEntityWithANumberAsAKeyIsRefusedAndStoresNothing(String body) {
+        createTable("BadInsert");
+
+        assertBadRequestInput(insertEntity("BadInsert", body));
+
+        assertNoEntities("BadInsert");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"PartitionKey\":\"p\"}", "{\"RowKey\":\"r\"}"})
+    void anInsertedEntityThatLacksOneKeyIsRefusedAndStoresNothing(String body) {
+        createTable("BadInsert");
+
+        insertEntity("BadInsert", body)
+            .then().statusCode(400).header("x-ms-error-code", "PropertiesNeedValue");
+
+        assertNoEntities("BadInsert");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PUT", "MERGE", "PATCH"})
+    void anEntityUpdateWithoutPropertiesIsAccepted(String method) {
+        createTable("EmptyUpdate");
+        insertEntity("EmptyUpdate", "{\"PartitionKey\":\"p\",\"RowKey\":\"r\"}").then().statusCode(201);
+
+        writeEntity(method, "EmptyUpdate(PartitionKey='p',RowKey='r')", "{}").then().statusCode(204);
+        writeEntity(method, "EmptyUpdate(PartitionKey='p',RowKey='absent')", "{}").then().statusCode(204);
     }
 
     @ParameterizedTest
@@ -1120,12 +1167,31 @@ public class TableServiceTest {
     }
 
     private static void assertInvalidInput(Response response) {
+        assertBadRequest(response, "InvalidInput", "An error occurred while processing this request.");
+    }
+
+    private static void assertBadRequestInput(Response response) {
+        assertBadRequest(response, "InvalidInput", "One of the request inputs is not valid.");
+    }
+
+    private static void assertPropertiesNeedValue(Response response) {
+        assertBadRequest(response, "PropertiesNeedValue",
+            "The values are not specified for all properties in the entity.");
+    }
+
+    private static void assertBadRequest(Response response, String code, String message) {
         response.then().statusCode(400)
-            .header("x-ms-error-code", "InvalidInput")
+            .header("x-ms-error-code", code)
             .contentType(containsString("odata=minimalmetadata"))
-            .body("'odata.error'.code", equalTo("InvalidInput"))
+            .body("'odata.error'.code", equalTo(code))
             .body("'odata.error'.message.lang", equalTo("en-US"))
-            .body("'odata.error'.message.value", equalTo("An error occurred while processing this request."));
+            .body("'odata.error'.message.value", equalTo(message));
+    }
+
+    private static void assertNoEntities(String table) {
+        given()
+            .when().get("/{account}/{table}()", ACCOUNT, table)
+            .then().statusCode(200).body("value.size()", equalTo(0));
     }
 
     private static void assertNoTables() {

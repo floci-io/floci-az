@@ -8,29 +8,41 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Reads the storage data plane's control documents (access policies, tags, block lists and the like), which are small
- * by nature, without letting a body of any size into memory. Blob content and table entities do not go through here.
+ * Reads the storage data plane's size-limited bodies (access policies, tags, block lists, queue messages, table entities
+ * and the like) without letting a body of any size into memory. Blob content does not go through here.
  *
- * <p>The limits are the emulator's own, set well above the largest valid document of each kind. The size at which
- * Azure refuses each of them has not been probed.
+ * <p>The limits are the largest bodies Azure did not refuse for their size, each refused with one byte more, in a live
+ * probe on 2026-12-27 (StorageV2, {@code x-ms-version: 2021-12-02}, declared {@code Content-Length}). They count bytes
+ * on the wire, markup and padding included. Chunked bodies were not probed and get the same limits here.
  */
 public final class StorageControlBody {
 
-    /**
-     * For access policies, tags, service properties, key info, new tables and queue messages. The largest of these is a queue
-     * message: 64 KiB of text, at most 384 KiB once every character is escaped.
-     */
-    public static final int DOCUMENT_LIMIT = 1024 * 1024;
+    /** Set Blob Service Properties. */
+    public static final int SERVICE_PROPERTIES_LIMIT = 51_200;
 
-    /** Blob Batch: Azure documents that "the size of the body for a batch request can't exceed 4 MB". */
+    /** Set Container ACL, Set Queue ACL and Set Table ACL. */
+    public static final int ACL_LIMIT = 10_000;
+
+    /** Get User Delegation Key. */
+    public static final int DELEGATION_KEY_LIMIT = 300;
+
+    /** Set Blob Tags, which Azure refuses with {@code 400 TagsTooLarge} rather than a {@code 413}. */
+    public static final int TAGS_LIMIT = 10_240;
+
+    /**
+     * Put Message. A message whose text grows past this once escaped is refused although the text itself is within the
+     * 64 KiB a message may hold. The size limit of Update Message was not probed.
+     */
+    public static final int MESSAGE_LIMIT = 131_584;
+
+    /** Create Table and Insert Entity. The size limit of the other entity writes was not probed. */
+    public static final int TABLE_JSON_LIMIT = 4 * 1024 * 1024;
+
+    /** Blob Batch, which Azure refuses with a {@code 413} part inside a {@code 202} batch response. */
     public static final int BATCH_LIMIT = 4 * 1024 * 1024;
 
-    /**
-     * Put Block List: a blob has at most 50,000 committed blocks, and an ID of 64 bytes, the longest allowed, is 88
-     * Base64 characters. In {@code <Uncommitted>} tags that is 115 bytes an entry and 5.75 MB in all, so 16 MiB
-     * leaves some 220 bytes an entry for indentation.
-     */
-    public static final int BLOCK_LIST_LIMIT = 16 * 1024 * 1024;
+    /** Put Block List. The probe recorded that a body of this size gets no {@code 413}, not that it was committed. */
+    public static final int BLOCK_LIST_LIMIT = 12_800_000;
 
     private static final int BUFFER_SIZE = 8 * 1024;
 
@@ -95,7 +107,7 @@ public final class StorageControlBody {
         /**
          * {@code 413 RequestBodyTooLarge}, from Azure's
          * <a href="https://learn.microsoft.com/rest/api/storageservices/common-rest-api-error-codes">common storage
-         * error codes</a>, with the message Azurite gives it.
+         * error codes</a>, with the message Azurite gives it. The live probe recorded the code, not the message.
          */
         public Response toResponse() {
             return error().toXmlResponse(Response.Status.REQUEST_ENTITY_TOO_LARGE.getStatusCode());

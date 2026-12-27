@@ -25,9 +25,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.dataformat.xml.XmlMapper;
 
-import javax.xml.stream.XMLStreamConstants;
+import javax.xml.namespace.QName;
+import javax.xml.stream.XMLEventReader;
 import javax.xml.stream.XMLStreamException;
-import javax.xml.stream.XMLStreamReader;
+import javax.xml.stream.events.StartElement;
+import javax.xml.stream.events.XMLEvent;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -76,6 +78,8 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     // Permission letters a queue's stored access policy may grant: read, add, update, process.
     private static final String QUEUE_SAS_PERMISSIONS = "raup";
     private static final int MESSAGE_LOCK_COUNT = 64;
+    private static final QName QUEUE_MESSAGE = new QName("QueueMessage");
+    private static final QName MESSAGE_TEXT = new QName("MessageText");
 
     private final StorageBackend<String, StoredObject> store;
     private final XmlMapper xmlMapper = XmlMappers.xmlMapperBuilder().build();
@@ -578,7 +582,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
             identifiers = SignedIdentifiers.parse(new String(
-                    StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), StandardCharsets.UTF_8));
+                    StorageControlBody.read(request, StorageControlBody.ACL_LIMIT), StandardCharsets.UTF_8));
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
@@ -649,7 +653,7 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
         }
         String text;
         try {
-            text = parseMessage(StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT), 0).MessageText();
+            text = parseMessageText(StorageControlBody.read(request, StorageControlBody.MESSAGE_LIMIT));
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
         } catch (XMLStreamException e) {
@@ -657,9 +661,6 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
             return invalidXmlDocument();
         } catch (IOException e) {
             return unreadableBody(queueName, e);
-        }
-        if (text == null) {
-            return invalidXmlDocument();
         }
 
         Instant now = Instant.now();
@@ -952,50 +953,87 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * The message text of an Update Message body, or empty when it gives none. The body is optional
-     * (Azure, x-ms-version 2011-08-18 and later): an update without one keeps the message text and only
-     * moves the visibility timeout, which is how SDK clients extend a lease
-     * (updateMessage(id, popReceipt, undefined, timeout)). A {@code QueueMessage} without a {@code MessageText}
-     * keeps the text too, as Azurite does.
+     * The message text of an Update Message request, or empty when it has no body: an update without one keeps the
+     * message text and only moves the visibility timeout, which is how SDK clients extend a lease
+     * (updateMessage(id, popReceipt, undefined, timeout)). A body that is there follows the rules of Put Message.
      */
     private Optional<String> readMessageText(AzureRequest request) throws IOException, XMLStreamException {
-        byte[] body = StorageControlBody.read(request, StorageControlBody.DOCUMENT_LIMIT);
-        // An XML declaration parses only at the very start, so whitespace a client sent before it is skipped.
-        int start = 0;
-        while (start < body.length && Character.isWhitespace(body[start])) {
-            start++;
-        }
-        if (start == body.length) {
+        byte[] body = StorageControlBody.read(request, StorageControlBody.MESSAGE_LIMIT);
+        if (body.length == 0) {
             return Optional.empty();
         }
-        return Optional.ofNullable(parseMessage(body, start).MessageText());
+        return Optional.of(parseMessageText(body));
     }
 
     /**
-     * The {@code QueueMessage} document from {@code start} on, with a null text when it has no {@code MessageText}.
-     * Data binding would accept another root, content after the document and markup inside the text, and store an
-     * empty text for the last. The parser gets the bytes, so it honours a declared encoding and refuses invalid ones.
+     * The text of the first {@code MessageText} of a {@code QueueMessage} document. Both names must match in case and
+     * have no namespace, and whatever else the root holds is ignored. The parser gets the bytes, so it honours a
+     * declared encoding and refuses invalid ones.
      *
-     * @throws XMLStreamException when the body is not a well-formed {@code QueueMessage} document
+     * @throws XMLStreamException when the body is not a well-formed {@code QueueMessage} document with a text
      */
-    private QueueModels.QueueMessageRequest parseMessage(byte[] body, int start) throws XMLStreamException {
-        XMLStreamReader reader = xmlMapper.tokenStreamFactory().getXMLInputFactory()
-                .createXMLStreamReader(new ByteArrayInputStream(body, start, body.length - start));
+    private String parseMessageText(byte[] body) throws XMLStreamException {
+        // Not a stream reader: Woodstox parses its text lazily and reports a malformed one from getText() unchecked.
+        XMLEventReader reader = xmlMapper.tokenStreamFactory().getXMLInputFactory()
+                .createXMLEventReader(new ByteArrayInputStream(body));
         try {
-            reader.nextTag();
-            reader.require(XMLStreamConstants.START_ELEMENT, null, "QueueMessage");
-            String text = null;
-            while (reader.nextTag() == XMLStreamConstants.START_ELEMENT) {
-                reader.require(XMLStreamConstants.START_ELEMENT, null, "MessageText");
-                text = reader.getElementText();
+            if (!QUEUE_MESSAGE.equals(reader.nextTag().asStartElement().getName())) {
+                throw new XMLStreamException("The root element is not QueueMessage");
             }
+            String text = firstMessageText(reader);
+            // Reads to the end of the document, so that content after the root is refused.
             while (reader.hasNext()) {
-                reader.next();
+                reader.nextEvent();
             }
-            return new QueueModels.QueueMessageRequest(text);
+            if (text == null) {
+                throw new XMLStreamException("The document has no MessageText");
+            }
+            return text;
         } finally {
             reader.close();
         }
+    }
+
+    /** Reads up to the end of the root element; null when none of its children is a {@code MessageText}. */
+    private static String firstMessageText(XMLEventReader reader) throws XMLStreamException {
+        String text = null;
+        XMLEvent event = reader.nextEvent();
+        while (!event.isEndElement()) {
+            if (event.isStartElement()) {
+                text = messageTextOr(text, event.asStartElement(), reader);
+            }
+            event = reader.nextEvent();
+        }
+        return text;
+    }
+
+    /** Reads {@code child} to its end; its text when it is the first {@code MessageText}, else {@code found}. */
+    private static String messageTextOr(String found, StartElement child, XMLEventReader reader)
+            throws XMLStreamException {
+        String content = joinedText(reader);
+        if (found == null && MESSAGE_TEXT.equals(child.getName())) {
+            return content;
+        }
+        return found;
+    }
+
+    /** Reads the open element to its end, joining its text with that of any markup inside it. */
+    private static String joinedText(XMLEventReader reader) throws XMLStreamException {
+        StringBuilder text = new StringBuilder();
+        int depth = 1;
+        while (depth > 0) {
+            XMLEvent event = reader.nextEvent();
+            if (event.isCharacters()) {
+                text.append(event.asCharacters().getData());
+            }
+            if (event.isStartElement()) {
+                depth++;
+            }
+            if (event.isEndElement()) {
+                depth--;
+            }
+        }
+        return text.toString();
     }
 
     private Response clearMessages(AzureRequest request, String queueName) {
