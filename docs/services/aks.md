@@ -71,7 +71,7 @@ curl -s -X PUT \
   }'
 ```
 
-In real mode, `provisioningState` is `"Creating"` until k3s is ready (30–90 s). Poll with GET until `"Succeeded"`.
+In real mode, `provisioningState` is `"Creating"` until k3s answers and its `default` namespace and service account exist (30 to 90 s). Poll with GET until `"Succeeded"`.
 In mocked mode, the response immediately shows `"Succeeded"`.
 
 ### 2: Poll until ready (real mode only)
