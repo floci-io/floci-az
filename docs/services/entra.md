@@ -425,7 +425,9 @@ floci-az:
 > `validate-tokens: true` turns on [token verification](arm.md#token-verification) for ARM requests. Data planes
 > still accept any Bearer token whatever its value, except Blob, Queue and Table under
 > `parity-overrides.strict-storage-access`, which take only tokens this Entra issued for storage
-> ([Blob access checks](blob.md#access-checks)).
+> ([Blob access checks](blob.md#access-checks)), and Key Vault and Managed HSM under
+> `parity-overrides.strict-keyvault-access`, which take only tokens this Entra issued for the vault
+> ([Key Vault access checks](key-vault.md#access-checks)).
 
 > **Keep `enabled: true` unless you have a reason not to.** The OAuth2 token endpoint
 > (`/{tenant}/oauth2/v2.0/token`) is served by this service. Disabling Entra makes that endpoint
@@ -468,6 +470,8 @@ Mount the file into the container and use its container path in the environment 
     "userPrincipalName": "reader@example.test",
     "displayName": "Local Reader",
     "mail": "reader@example.test",
+    "jobTitle": "Analyst",
+    "officeLocation": "Building 1",
     "accountEnabled": true,
     "passwordProfile": {
       "password": "local-user-development-only",
@@ -490,6 +494,9 @@ appId/UPN, `mail` and `clientSecret` are optional, and `securityEnabled` default
 Users optionally accept boolean `accountEnabled` (default true) and `passwordProfile`, whose
 optional fields are a nonblank `password` and the booleans `forceChangePasswordNextSignIn` and
 `forceChangePasswordNextSignInWithMfa` (both default false). Omit the profile for browser-only users.
+They also accept the profile properties Graph answers on `/v1.0/users` and `/v1.0/me`: the nonblank
+strings `givenName`, `surname`, `jobTitle`, `officeLocation`, `mobilePhone` and `preferredLanguage`, and
+`businessPhones`, an array with at most one number. An omitted one is `null` there (`[]` for `businessPhones`).
 The top-level `tenantId` defaults to `default-tenant-id`. Memberships must reference users or
 groups in that tenant, either already present or included in the file. Configure the tenant
 resolver appropriately when seeding a directory other than the default.

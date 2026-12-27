@@ -374,6 +374,14 @@ public class ServiceBusArmService implements StoreIndexSource, GlobalNameSource,
         return ok(Map.of("value", value));
     }
 
+    Optional<String> namespaceArmId(AzureRequest req, String name) {
+        // A name can be reserved before the namespace has been stored.
+        return names.owner(cloud(req), CloudSuffix.SERVICEBUS, name)
+                .flatMap(namespaces::get)
+                .filter(stored -> stored.value().name().equals(name))
+                .map(stored -> stored.value().id());
+    }
+
     /**
      * {@code Namespaces_CheckNameAvailability}: {@code InvalidName} for a name outside the namespace rule,
      * {@code NameInUse} for one a namespace in any subscription holds.

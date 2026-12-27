@@ -26,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.time.Duration;
@@ -290,6 +291,84 @@ class EventHubPartitionPluginTest {
         } finally {
             otherConnection.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("a hub configured while the broker runs gets its partitions, and one removed starts its streams again")
+    void hubsChangeWhileTheBrokerRuns() throws Exception {
+        ActiveMQServerPlugin running = newPlugin(IOCallback::done);
+        change(running, "configure", "late:3");
+        Set<Object> partitions = Set.of(stampedPartition(running), stampedPartition(running), stampedPartition(running));
+        assertEquals(Set.of("0", "1", "2"), partitions);
+        long first = sequenceNumber(send(running, "late/Partitions/0"));
+        assertEquals(first + 1, sequenceNumber(send(running, "late/Partitions/0")));
+
+        change(running, "remove", "late");
+        change(running, "configure", "late:1");
+        assertEquals(0, sequenceNumber(send(running, "late/Partitions/0")));
+    }
+
+    /**
+     * The hub is removed while one send holds the partition's turn and another waits for it. The hub created again
+     * starts at 0, so no event with a number of the old one may enter it.
+     */
+    @Test
+    @DisplayName("removing a hub waits for the send in progress, and a send that waited starts in the new hub's stream")
+    void aRemovedHubsNumbersAreNotUsedAgain() throws Exception {
+        List<IOCallback> pending = new CopyOnWriteArrayList<>();
+        ActiveMQServerPlugin running = newPlugin(pending::add);
+        AMQPMessage first = send(running, "eh2");
+        AtomicReference<AMQPMessage> waited = new AtomicReference<>();
+        Thread sender = new Thread(() -> {
+            try {
+                waited.set(send(running, "eh2"));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        ExecutorService management = Executors.newSingleThreadExecutor();
+        try {
+            sender.start();
+            awaitWaiting(sender);
+
+            Future<?> replaced = management.submit(() -> {
+                change(running, "remove", "eh2");
+                change(running, "configure", "eh2:1");
+                return null;
+            });
+            assertThrows(TimeoutException.class, () -> replaced.get(WAITING_MS, TimeUnit.MILLISECONDS),
+                    "the hub was removed while a send to it was in progress");
+            pending.removeFirst().done();
+            replaced.get(DONE_MS, TimeUnit.MILLISECONDS);
+            sender.join(DONE_MS);
+
+            assertEquals(0, sequenceNumber(first));
+            // The send that waited reached the hub in the gap, and has no number, or the new hub, and has its first.
+            Object number = annotations(waited.get()).get("x-opt-sequence-number");
+            assertTrue(number == null || number.equals(0L), "numbered in the removed hub's stream: " + number);
+            pending.forEach(IOCallback::done);
+            assertEquals(number == null ? 0L : 1L, sequenceNumber(send(running, "eh2")));
+        } finally {
+            management.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a hub whose send does not finish in time is not removed")
+    void aRemovalDoesNotWaitForEver() throws Exception {
+        ActiveMQServerPlugin running = newPlugin(callback -> { }, SHORT_TURN_TIMEOUT);
+        send(running, "eh2");
+        InvocationTargetException refused =
+                assertThrows(InvocationTargetException.class, () -> change(running, "remove", "eh2"));
+        assertInstanceOf(IllegalStateException.class, refused.getCause());
+    }
+
+    private static Object stampedPartition(ActiveMQServerPlugin running) throws Exception {
+        return brokerProperty(send(running, "late"), "floci_partition");
+    }
+
+    private static void change(ActiveMQServerPlugin running, String operation, String argument) throws Exception {
+        running.getClass().getMethod(operation, String.class).invoke(running, argument);
     }
 
     /** A send whose thread is interrupted while it waits fails as well, and keeps the interrupt. */

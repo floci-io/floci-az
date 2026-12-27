@@ -244,7 +244,9 @@ With `floci-az.parity-overrides.strict-search-keys` (on from `parity: strict`):
 - a service that ARM does not hold answers `403`
 - a request with no credential answers `401` with no body and the challenge
   `Bearer authorization="{login}/{tenant}/oauth2/authorize" resource="https://search.azure.com"`, as
-  Azure does. The authority is the emulator's own login endpoint, and the audience is the cloud's
+  Azure does. The authority is the emulator's own login endpoint: the base URL the caller reached,
+  or, for a request to `{service}.search.windows.net` (a host that routes to search, not Entra), the
+  configured base URL, in HTTPS when the caller used HTTPS. The audience is the cloud's
   (`https://search.azure.us` and `https://search.azure.cn` in the national clouds)
 - an `api-key` must be the primary or secondary admin key of the service. An unknown key answers
   `403` with Azure's message, "The given API key doesn't match service's internal, primary or

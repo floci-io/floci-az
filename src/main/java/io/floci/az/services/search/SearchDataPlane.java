@@ -31,7 +31,7 @@ public class SearchDataPlane {
     /** A keyed OData segment, {@code indexes('name')}. The plain form {@code indexes/name} is served too. */
     private static final Pattern KEYED = Pattern.compile("([^(]+)\\('(.*)'\\)");
     /** Set by the routing filter on a path-style request, {@code /{service}-search/...}. */
-    private static final String ACCOUNT_SUFFIX_HEADER = "x-floci-account-suffix";
+    static final String ACCOUNT_SUFFIX_HEADER = "x-floci-account-suffix";
     private static final String SERVICE_STATS = "servicestats";
     private static final String INDEXES = "indexes";
     private static final String SYNONYM_MAPS = "synonymmaps";

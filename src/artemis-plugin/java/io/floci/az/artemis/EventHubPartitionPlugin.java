@@ -14,9 +14,9 @@ import org.apache.activemq.artemis.protocol.amqp.exceptions.ActiveMQAMQPExceptio
 import org.apache.activemq.artemis.utils.collections.TypedProperties;
 import org.apache.qpid.proton.amqp.Symbol;
 
+import javax.management.JMException;
 import java.time.Duration;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -58,7 +58,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * the client retries it. The failed send takes no sequence number, so the partition's sequence has
  * no gap and its events stay in order.
  */
-public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
+public final class EventHubPartitionPlugin implements ActiveMQServerPlugin, EventHubPartitionPluginMBean {
+
+    /** The MBean floci-az changes the hubs through. */
+    public static final String OBJECT_NAME = "io.floci.az.artemis:type=EventHubPartitions";
 
     /** Property the generated partition diverts filter on. */
     public static final String PARTITION_PROPERTY = "floci_partition";
@@ -95,7 +98,7 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     private static final System.Logger LOG =
             System.getLogger(EventHubPartitionPlugin.class.getName());
 
-    private final Map<String, Integer> partitionCounts = new HashMap<>();
+    private final Map<String, Integer> partitionCounts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicInteger> roundRobin = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, PartitionStream> streams = new ConcurrentHashMap<>();
     /** The turn the send on this thread holds, from {@code beforeSend} to {@code afterSend}. */
@@ -125,9 +128,13 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     @Override
     public void init(Map<String, String> properties) {
         String entities = properties.get(ENTITIES_PROPERTY);
-        if (entities == null || entities.isBlank()) {
-            return;
+        if (entities != null && !entities.isBlank()) {
+            configure(entities);
         }
+    }
+
+    @Override
+    public void configure(String entities) {
         for (String token : entities.split(",")) {
             String[] parts = token.trim().split(":", 2);
             if (parts.length != 2 || parts[0].isBlank()) {
@@ -143,8 +150,58 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     }
 
     @Override
+    public void remove(String hub) {
+        // From here on no send takes a number: one that already waits for a turn finds the hub gone when it gets it.
+        partitionCounts.remove(hub);
+        long deadline = System.nanoTime() + turnTimeout.toNanos();
+        // A send to a namespace-carrying address counts under that address, whose last segment is the hub.
+        for (String key : streams.keySet()) {
+            if (names(key.substring(0, key.lastIndexOf('#')), hub)) {
+                forget(key, deadline);
+            }
+        }
+        roundRobin.keySet().removeIf(address -> names(address, hub));
+    }
+
+    /**
+     * Drops a partition's stream once the send that holds its turn is done, so that no event numbered in it can enter
+     * the partition of a hub created again under the name.
+     */
+    private void forget(String key, long deadline) {
+        PartitionStream stream = streams.get(key);
+        if (stream == null) {
+            return;
+        }
+        try {
+            if (!stream.turn().tryAcquire(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                throw new IllegalStateException("A send to " + key + " did not finish within "
+                        + turnTimeout.toMillis() + " ms");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while a send to " + key + " finished", e);
+        }
+        streams.remove(key, stream);
+        stream.turn().release();
+    }
+
+    private static boolean names(String address, String hub) {
+        return address.equals(hub) || address.endsWith("/" + hub);
+    }
+
+    @Override
     public void registered(ActiveMQServer registeredWith) {
         server = registeredWith;
+        PluginMBeans.register(registeredWith, this, OBJECT_NAME);
+    }
+
+    @Override
+    public void unregistered(ActiveMQServer registeredWith) {
+        try {
+            PluginMBeans.unregister(registeredWith, OBJECT_NAME);
+        } catch (JMException e) {
+            LOG.log(System.Logger.Level.WARNING, "Could not unregister " + OBJECT_NAME + " during broker shutdown", e);
+        }
     }
 
     /**
@@ -161,9 +218,14 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
     public void beforeSend(ServerSession session, Transaction tx, Message message,
                            boolean direct, boolean noAutoCreateQueue) throws ActiveMQAMQPException {
         String address = message.getAddress();
-        if (address == null || !namesAHub(address)) {
-            return;
+        // Again when the hub was removed while the send waited for its turn: it may be back with other partitions.
+        while (address != null && namesAHub(address) && !stamp(message, address)) {
+            LOG.log(System.Logger.Level.DEBUG, "The hub of " + address + " changed while a send waited for its turn");
         }
+    }
+
+    /** Gives the message a partition and its next number; false when the hub was removed before its turn came. */
+    private boolean stamp(Message message, String address) throws ActiveMQAMQPException {
         String hub = hubOf(address);
         int partitionCount = partitionCounts.getOrDefault(hub, 1);
         // A partition named in the address outranks everything: the caller pinned it, and the
@@ -173,17 +235,24 @@ public final class EventHubPartitionPlugin implements ActiveMQServerPlugin {
         int partition = pinnedByAddress >= 0 && pinnedByAddress < partitionCount ? pinnedByAddress
                 : partitionCount <= 1 ? 0
                 : choosePartition(message, hub, partitionCount);
-        // Stamped as a string, and compared as one by the generated divert filters.
-        putBrokerProperty(message, PARTITION_PROPERTY, Integer.toString(partition));
         // Keyed by the hub, not the address: a send pinned to {hub}/Partitions/{id} and one to
         // {hub} land in the same partition queue, so they have to draw from the same counter or
         // consumers would see the offset go backwards.
-        PartitionStream stream = streams.computeIfAbsent(hub + "#" + partition, k -> new PartitionStream());
+        String key = hub + "#" + partition;
+        PartitionStream stream = streams.computeIfAbsent(key, k -> new PartitionStream());
         takeTurn(stream.turn(), hub, partition);
+        if (streams.get(key) != stream || !namesAHub(address)) {
+            turnHeld.remove();
+            stream.turn().release();
+            return false;
+        }
+        // Stamped as a string, and compared as one by the generated divert filters.
+        putBrokerProperty(message, PARTITION_PROPERTY, Integer.toString(partition));
         stampStreamPosition(message, partition, stream.nextSequence().getAndIncrement());
         // An AMQP message is sent from its encoded form, so the annotations set here reach the
         // consumer only once the message is encoded again.
         message.reencode();
+        return true;
     }
 
     /**

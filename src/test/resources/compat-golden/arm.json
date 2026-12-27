@@ -1660,6 +1660,21 @@
           "capabilities" : "None",
           "locations" : [ ],
           "resourceType" : "namespaces/networkRuleSets"
+        }, {
+          "apiVersions" : [ "2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "namespaces/eventhubs"
+        }, {
+          "apiVersions" : [ "2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "namespaces/eventhubs/consumergroups"
+        }, {
+          "apiVersions" : [ "2026-07-01-preview", "2026-01-01", "2025-05-01-preview", "2024-05-01-preview", "2024-01-01", "2023-01-01-preview", "2022-10-01-preview", "2022-01-01-preview", "2021-11-01", "2021-06-01-preview", "2021-01-01-preview", "2018-01-01-preview", "2017-04-01", "2015-08-01", "2014-09-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "namespaces/eventhubs/authorizationRules"
         } ]
       }, {
         "id" : "/subscriptions/c0a7c0a7-0000-4000-8000-000000000001/providers/Microsoft.Insights",

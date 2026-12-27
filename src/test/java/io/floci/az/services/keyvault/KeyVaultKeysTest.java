@@ -317,6 +317,48 @@ class KeyVaultKeysTest {
     }
 
     @Test
+    @DisplayName("key operation segments match in any case: Create, Rotate, Versions, RotationPolicy, Backup, Recover")
+    void keyOperationSegmentsMatchCaseInsensitively() {
+        Response created = given().header("Authorization", AUTH)
+                .contentType(ContentType.JSON)
+                .body("{\"kty\":\"RSA\",\"key_size\":2048}")
+                .when().post(BASE + "/keys/mixed1/Create" + API);
+        created.then().statusCode(200);
+        String firstKid = created.jsonPath().getString("key.kid");
+
+        String rotatedKid = given().header("Authorization", AUTH)
+                .when().post(BASE + "/keys/mixed1/Rotate" + API)
+                .then().statusCode(200)
+                .body("key.kid", startsWith("https://devstoreaccount1.vault.azure.net/keys/mixed1/"))
+                .extract().jsonPath().getString("key.kid");
+        assertNotEquals(firstKid, rotatedKid);
+
+        given().header("Authorization", AUTH)
+                .when().get(BASE + "/keys/mixed1/Versions" + API)
+                .then().statusCode(200)
+                .body("value", hasSize(2));
+
+        given().header("Authorization", AUTH)
+                .when().get(BASE + "/keys/mixed1/RotationPolicy" + API)
+                .then().statusCode(200)
+                .body("id", equalTo("https://devstoreaccount1.vault.azure.net/keys/mixed1/rotationpolicy"));
+
+        given().header("Authorization", AUTH)
+                .when().post(BASE + "/keys/mixed1/Backup" + API)
+                .then().statusCode(200)
+                .body("value", not(emptyOrNullString()));
+
+        given().header("Authorization", AUTH)
+                .when().delete(BASE + "/keys/mixed1" + API)
+                .then().statusCode(200);
+
+        given().header("Authorization", AUTH)
+                .when().post(BASE + "/deletedkeys/mixed1/Recover" + API)
+                .then().statusCode(200)
+                .body("key.kid", equalTo(rotatedKid));
+    }
+
+    @Test
     @DisplayName("backup → restore round-trip; restore over existing is 409")
     void backupRestoreRoundTrip() {
         Response created = given().header("Authorization", AUTH)
@@ -436,6 +478,16 @@ class KeyVaultKeysTest {
                 .when().get("/secrets/foo" + API)
                 .then().statusCode(401)
                 .header("WWW-Authenticate", containsString("resource=\"https://managedhsm.azure.net\""));
+
+        // An emulator host names its own parent, port included: the SDKs compare it with the host they called.
+        given().header("Host", "kv1.vault.localhost:4577")
+                .when().get("/secrets/foo" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", containsString("resource=\"https://vault.localhost:4577\""));
+        given().header("Host", "hsm1.managedhsm.localhost:4577")
+                .when().get("/keys/foo" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", containsString("resource=\"https://managedhsm.localhost:4577\""));
 
         given().header("Authorization", AUTH)
                 .when().get(BASE + API)
@@ -638,13 +690,17 @@ class KeyVaultKeysTest {
         // Azure host suffix and host-service-marker forms in mixed/upper case must stay on the HSM flavor.
         for (String host : List.of(
                 "mhsm-case.ManagedHSM.azure.net:4577",
-                "MHSM-CASE.MANAGEDHSM.AZURE.NET:4577",
-                "mhsm-case.ManagedHsm.localhost:4577")) {
+                "MHSM-CASE.MANAGEDHSM.AZURE.NET:4577")) {
             given().header("Host", host)
                     .when().get("/keys" + API)
                     .then().statusCode(401)
                     .header("WWW-Authenticate", equalTo(bearerChallenge(hsmTenant, true)));
         }
+        given().header("Host", "mhsm-case.ManagedHsm.localhost:4577")
+                .when().get("/keys" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + hsmTenant + "\", resource=\"https://managedhsm.localhost:4577\""));
 
         // Authenticated requests on a mixed-case Managed HSM host keep HSM probe identity and block vault-only surfaces.
         given().header("Authorization", AUTH)

@@ -9,6 +9,8 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -150,6 +152,19 @@ class BlobServiceSasTest {
     }
 
     @Test
+    void serviceSasAcceptsDateOnlyStartAndExpiryAsMidnightUtc() throws Exception {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        given().queryParams(sas("r", "b", "file", "2020-12-06",
+                        Map.of("st", today.toString(), "se", today.plusDays(1).toString())))
+                .get(BASE + "/file").then().statusCode(200).body(equalTo("original"));
+        given().queryParams(sas("r", "b", "file", "2020-12-06", Map.of("se", today.toString())))
+                .get(BASE + "/file").then().statusCode(403);
+        given().queryParams(sas("r", "b", "file", "2020-12-06",
+                        Map.of("st", today.plusDays(1).toString(), "se", today.plusDays(2).toString())))
+                .get(BASE + "/file").then().statusCode(403);
+    }
+
+    @Test
     void incompleteDelegationTokenCannotFallBackToServiceSigning() throws Exception {
         var sas = sas("r", "b", "file", "2020-12-06");
         sas.put("sktid", "incomplete-delegation");
@@ -162,9 +177,10 @@ class BlobServiceSasTest {
 
     private Map<String, String> sas(String permissions, String resource, String path, String version,
                                     Map<String, String> overrides) throws Exception {
-        String expiry = Instant.now().plusSeconds(3600).toString();
+        String start = overrides.getOrDefault("st", "");
+        String expiry = overrides.getOrDefault("se", Instant.now().plusSeconds(3600).toString());
         String canonical = "/blob/devstoreaccount1/service-sas" + (path == null ? "" : "/" + path);
-        String fields = permissions + "\n\n" + expiry + "\n" + canonical + "\n\n\n\n" + version
+        String fields = permissions + "\n" + start + "\n" + expiry + "\n" + canonical + "\n\n\n\n" + version
                 + "\n" + resource + "\n";
         if (version.compareTo("2020-12-06") >= 0) {
             fields += "\n";

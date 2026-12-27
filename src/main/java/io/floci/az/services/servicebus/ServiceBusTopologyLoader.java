@@ -16,6 +16,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Applies a declarative Service Bus topology at startup from the official emulator's
@@ -214,7 +216,7 @@ public class ServiceBusTopologyLoader {
         ServiceBusTopologyFile.EntityProperties p = properties(subscription.properties());
         String path = topicName + "/" + subscription.name();
         warnOnForwarding("subscription", path, p);
-        RulePlan rulePlan = prepareRules(topicName, subscription);
+        RulePlan rulePlan = prepareRules(namespace, topicName, subscription);
         ServiceBusModels.RuleEntity initialRule = rulePlan.desiredRules().isEmpty()
                 ? ServiceBusModels.RuleEntity.trueFilter(topicName, subscription.name(), DEFAULT_RULE)
                 : rulePlan.desiredRules().getFirst();
@@ -238,7 +240,7 @@ public class ServiceBusTopologyLoader {
         return result.succeeded();
     }
 
-    private RulePlan prepareRules(String topicName,
+    private RulePlan prepareRules(String namespace, String topicName,
                                   ServiceBusTopologyFile.Subscription subscription) {
         List<ServiceBusTopologyFile.Rule> declaredRules = orEmpty(subscription.rules());
         List<ServiceBusModels.RuleEntity> desiredRules = new ArrayList<>();
@@ -248,6 +250,9 @@ public class ServiceBusTopologyLoader {
             desiredRules.add(ServiceBusModels.RuleEntity.trueFilter(
                     topicName, subscription.name(), DEFAULT_RULE));
         } else {
+            Set<String> storedNames = handler.loadRules(ACCOUNT, namespace, topicName, subscription.name()).stream()
+                    .map(ServiceBusModels.RuleEntity::name)
+                    .collect(Collectors.toUnmodifiableSet());
             for (ServiceBusTopologyFile.Rule rule : declaredRules) {
                 if (!hasName("rule", rule == null ? null : rule.name())) {
                     rejected = true;
@@ -255,6 +260,9 @@ public class ServiceBusTopologyLoader {
                 }
                 String path = topicName + "/" + subscription.name() + "/" + rule.name();
                 try {
+                    if (!storedNames.contains(rule.name())) {
+                        ServiceBusEntityXml.checkSubscriptionOrRuleName(rule.name());
+                    }
                     ServiceBusModels.RuleEntity entity = toRuleEntity(
                             topicName, subscription.name(), rule);
                     ServiceBusRuleSelector.forRule(entity);

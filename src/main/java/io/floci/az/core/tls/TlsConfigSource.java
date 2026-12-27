@@ -3,10 +3,10 @@ package io.floci.az.core.tls;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
-import io.floci.az.core.dns.EmbeddedDnsServer;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.DockerClientProducer;
 import io.floci.core.config.PreCdiConfig;
+import io.floci.core.dns.EmulatorNamesResolver;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.tls.CertificateMetadata;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -125,10 +125,10 @@ public class TlsConfigSource implements ConfigSource {
     static final List<String> PERMITTED_DNS = permittedDns();
 
     /**
-     * The wildcard domain the embedded DNS server answers ({@link EmbeddedDnsServer#DEFAULT_SUFFIX}), shared
+     * The wildcard domain the embedded DNS server answers ({@link EmulatorNamesResolver#DEFAULT_SUFFIX}), shared
      * by every Floci emulator. The certificate names it and every name under it.
      */
-    static final String WILDCARD_DOMAIN = EmbeddedDnsServer.DEFAULT_SUFFIX;
+    static final String WILDCARD_DOMAIN = EmulatorNamesResolver.DEFAULT_SUFFIX;
 
     /**
      * The wildcard domain earlier releases put in the certificate. Still named, next to {@link #WILDCARD_DOMAIN},
@@ -344,6 +344,8 @@ public class TlsConfigSource implements ConfigSource {
                 "*." + publicSuffix(CloudSuffix.ACR),
                 "*." + publicSuffix(CloudSuffix.BLOB), "*." + publicSuffix(CloudSuffix.DFS),
                 "*." + publicSuffix(CloudSuffix.QUEUE), "*." + publicSuffix(CloudSuffix.TABLE)));
+        // {account}.vault.localhost is one label deeper than *.localhost, and the Key Vault SDKs only call HTTPS.
+        all.addAll(List.of("*.vault.localhost", "*.managedhsm.localhost"));
         // A hub's service API answers on the hostName its own cloud gives it.
         iotHubSuffixes().forEach(suffix -> all.add("*." + suffix));
         // An App Service site answers on its own cloud's defaultHostName, and on {site}.azurewebsites.localhost,

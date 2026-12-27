@@ -92,6 +92,29 @@ class EventHubRetentionPluginTest {
         verify(unlisted, never()).peekFirstMessage();
     }
 
+    @Test
+    @DisplayName("a queue configured while the broker runs is swept, and one removed no longer is")
+    void queuesChangeWhileTheBrokerRuns() throws Exception {
+        try (URLClassLoader loader = new URLClassLoader(
+                new URL[]{getClass().getResource(EventHubNamespaceManager.ARTEMIS_EXTENSION_RESOURCE)},
+                getClass().getClassLoader())) {
+            Class<?> type = Class.forName("io.floci.az.artemis.EventHubRetentionPlugin", true, loader);
+            Object plugin = type.getDeclaredConstructor().newInstance();
+            Method sweep = type.getDeclaredMethod("sweep", ActiveMQServer.class);
+            sweep.setAccessible(true);
+            Queue queue = mock(Queue.class);
+            ActiveMQServer server = server();
+            when(server.locateQueue(SimpleString.of(QUEUE))).thenReturn(queue);
+
+            type.getMethod("configure", String.class).invoke(plugin, QUEUE + "=60000");
+            sweep.invoke(plugin, server);
+            verify(queue, times(1)).peekFirstMessage();
+            type.getMethod("remove", String.class).invoke(plugin, QUEUE + ",other");
+            sweep.invoke(plugin, server);
+            verify(queue, times(1)).peekFirstMessage();
+        }
+    }
+
     private static ActiveMQServer server() {
         ActiveMQServer server = mock(ActiveMQServer.class);
         when(server.getStorageManager()).thenReturn(new NullStorageManager());

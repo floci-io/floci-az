@@ -5,7 +5,7 @@ import {
   NetworkResponse,
   PublicClientApplication,
 } from "@azure/msal-node";
-import { Client } from "@microsoft/microsoft-graph-client";
+import { AuthenticationHandler, Client, Context } from "@microsoft/microsoft-graph-client";
 
 const BASE = process.env.FLOCI_AZ_ENDPOINT ?? "http://localhost:4577";
 const TENANT = "00000000-0000-0000-0000-000000000002";
@@ -100,13 +100,25 @@ test("MSAL renews a PKCE session from its refresh-token cache", async () => {
   expect(graph.scopes.map((scope) => scope.toLowerCase())).toContain(GRAPH_SCOPE.toLowerCase());
   const graphClaims = JSON.parse(Buffer.from(graph.accessToken.split(".")[1], "base64url").toString("utf8"));
   expect(graphClaims.scp.toLowerCase()).toContain(GRAPH_SCOPE.toLowerCase());
-  const graphClient = Client.init({
-    baseUrl: BASE,
-    customHosts: new Set([new URL(BASE).host]),
-    authProvider: (done) => done(null, graph.accessToken),
+  // The Graph SDK sends its token to HTTPS hosts only, so its requests are mapped to the local transport too.
+  const authentication = new AuthenticationHandler({ getAccessToken: async () => graph.accessToken });
+  authentication.setNext({
+    execute: async (context: Context) => {
+      context.response = await fetch(localUrl(String(context.request)), context.options as RequestInit);
+    },
+  });
+  const graphClient = Client.initWithMiddleware({
+    baseUrl: authority.origin,
+    customHosts: new Set([authority.hostname]),
+    middleware: authentication,
   });
   const groups = await graphClient.api(`/users/${graphClaims.oid}/getMemberGroups`).post({ securityEnabledOnly: false });
   expect(groups.value).toContain("44444444-4444-4444-4444-444444444444");
+  const me = await graphClient.api("/me").select(["id", "officeLocation"]).get();
+  expect(me.id).toBe(graphClaims.oid);
+  expect(me).toHaveProperty("officeLocation");
+  const memberOf = await graphClient.api("/me/memberOf").get();
+  expect(memberOf.value.map((group: { id: string }) => group.id)).toContain("44444444-4444-4444-4444-444444444444");
 
   const arm = await client.acquireTokenSilent({ account: graph.account!, scopes: SCOPES, forceRefresh: true });
   expect(usedRefreshTokens).toHaveLength(4);

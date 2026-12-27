@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -73,7 +74,7 @@ final class KeyVaultCertificates {
             if (deleted) {
                 return deleted(account, name, parts, method);
             }
-            if (parts.length == 3 && "create".equals(parts[2]) && "POST".equals(method)) {
+            if (parts.length == 3 && "create".equalsIgnoreCase(parts[2]) && "POST".equals(method)) {
                 return create(request, account, name);
             }
             if (parts.length > 3) {
@@ -88,7 +89,7 @@ final class KeyVaultCertificates {
             }
             String operation = parts.length == 3 ? parts[2] : "";
             if ("GET".equals(method)) {
-                return switch (operation) {
+                return switch (operation.toLowerCase(Locale.ROOT)) {
                     case "" -> ok(read(current));
                     case "versions" -> ok(Map.of("value", versions(account, name).stream()
                             .map(value -> item(read(value))).toList()));
@@ -312,7 +313,7 @@ final class KeyVaultCertificates {
         if (parts.length == 2 && "GET".equals(method)) {
             return ok(read(deleted.get()));
         }
-        boolean recover = parts.length == 3 && "recover".equals(parts[2]) && "POST".equals(method);
+        boolean recover = parts.length == 3 && "recover".equalsIgnoreCase(parts[2]) && "POST".equals(method);
         if (!recover && !(parts.length == 2 && "DELETE".equals(method))) {
             return error(405, "MethodNotAllowed", "Method not allowed");
         }

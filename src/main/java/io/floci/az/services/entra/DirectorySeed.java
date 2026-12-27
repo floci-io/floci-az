@@ -17,11 +17,21 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** The public startup seed format, translated into directory objects before anything is written. */
 final class DirectorySeed {
 
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+
+    /** The optional string properties of a seeded user's Graph profile. */
+    private static final List<String> USER_PROFILE = List.of("givenName", "jobTitle", "mobilePhone", "officeLocation",
+            "preferredLanguage", "surname");
+    private static final String BUSINESS_PHONES = "businessPhones";
+    private static final Set<String> USER_FIELDS = Stream.concat(USER_PROFILE.stream(), Stream.of("id",
+            "userPrincipalName", "displayName", "mail", "accountEnabled", BUSINESS_PHONES,
+            GraphDirectoryStore.PASSWORD_PROFILE)).collect(Collectors.toUnmodifiableSet());
 
     private DirectorySeed() {
     }
@@ -55,10 +65,19 @@ final class DirectorySeed {
                     optional(application, "displayName", appId), credentials));
         }
         for (JsonNode user : array(root, "users")) {
-            fields(user, Set.of("id", "userPrincipalName", "displayName", "mail", "accountEnabled", "passwordProfile"));
+            fields(user, USER_FIELDS);
             String upn = required(user, "userPrincipalName");
             DirectoryObject object = GraphDirectoryStore.user(tenant, id(user), upn,
                     optional(user, "displayName", upn), optional(user, "mail", null));
+            for (String property : USER_PROFILE) {
+                String value = optional(user, property, null);
+                if (value != null) {
+                    object.props().put(property, value);
+                }
+            }
+            if (user.has(BUSINESS_PHONES)) {
+                object.props().set(BUSINESS_PHONES, businessPhones(user));
+            }
             validateOptionalBoolean(user, "accountEnabled");
             if (user.has("accountEnabled")) {
                 object.props().put("accountEnabled", user.get("accountEnabled").asBoolean());
@@ -187,6 +206,20 @@ final class DirectorySeed {
 
     private static String optional(JsonNode object, String field, String fallback) {
         return object.has(field) && !object.path(field).isNull() ? required(object, field) : fallback;
+    }
+
+    /** Graph types this property as a collection but holds a single number in it. */
+    private static JsonNode businessPhones(JsonNode user) {
+        JsonNode phones = array(user, BUSINESS_PHONES);
+        if (phones.size() > 1) {
+            throw new IllegalArgumentException("Seed user businessPhones accepts a single number.");
+        }
+        for (JsonNode phone : phones) {
+            if (!phone.isString() || phone.asString().isBlank()) {
+                throw new IllegalArgumentException("Seed user businessPhones must contain a non-empty string.");
+            }
+        }
+        return phones.deepCopy();
     }
 
     private static void validateOptionalBoolean(JsonNode object, String field) {

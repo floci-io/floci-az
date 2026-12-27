@@ -27,6 +27,7 @@ floci-az:
   #   strict-resource-groups: true # default: on from strict
   #   strict-storage-keys: true    # default: on from strict
   #   strict-storage-access: true  # default: on from strict
+  #   strict-keyvault-access: true # default: on from strict
 
   # Cloud of the default tenant: AzureCloud | AzureUSGovernment | AzureChinaCloud
   cloud:
@@ -163,7 +164,8 @@ floci-az:
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_RESOURCE_GROUPS` | _(on from `strict`)_ | Refuse a request for a resource under a missing group with `404 ResourceGroupNotFound`; groups persist in the directory store |
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | _(on from `strict`)_ | Refuse a Shared Key, Shared Key Lite or account SAS no current account key signed, and on Queue and Table a SAS outside its start and expiry time |
 | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` | _(on from `strict`)_ | Blob, Queue and Table refuse anonymous requests (Blob serves what the container's public access level allows) and check every SAS and Bearer token |
-| `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | Cloud of the default tenant. Endpoints, issuers and DNS suffixes stay the public cloud's for now |
+| `FLOCI_AZ_PARITY_OVERRIDES_STRICT_KEYVAULT_ACCESS` | _(on from `strict`)_ | Key Vault and Managed HSM refuse a Bearer token the emulator's Entra did not sign, an expired one, one for another audience, or one from another tenant than the vault's |
+| `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | Cloud of the default tenant. Endpoints, issuers and DNS suffixes stay the public cloud's for now, except the resource a Key Vault or Managed HSM challenge names and strict-keyvault-access accepts, which follows the cloud |
 | `FLOCI_AZ_STORAGE_MODE` | `memory` | Global storage mode |
 | `FLOCI_AZ_STORAGE_PATH` | `/app/data` | Persistence directory |
 | `FLOCI_AZ_STORAGE_SERVICES_BLOB_MODE` | _(global)_ | Per-service blob mode |

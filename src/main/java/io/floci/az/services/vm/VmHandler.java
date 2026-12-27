@@ -69,6 +69,7 @@ import java.util.stream.Stream;
  *   PUT    .../diskEncryptionSets/{set}        create/update; also GET, PATCH, DELETE
  *   GET    .../diskEncryptionSets/{set}/associatedResources                                      (the disks that name it)
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/operations/{opId}   (LRO status; &amp;monitor=true for the Location form)
+ *   GET    subscriptions/{sub}/providers/Microsoft.Compute/locations/{loc}/publishers[/...]      (extension images, {@link VmExtensionImages})
  *   GET    subscriptions/{sub}/providers/Microsoft.Compute/skus                                  (Resource SKUs: always empty)
  * </pre>
  *
@@ -219,6 +220,13 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         // ── LRO operation status: the outcome the power action recorded ─────────
         if (tail.matches("locations/[^/]+/operation(?:s|Results)/[^/?]+.*")) {
             return operationStatus(req, segment(tail, 3));
+        }
+
+        // ── Extension images ────────────────────────────────────────────────────
+        Matcher images = VmExtensionImages.PATH.matcher(tail);
+        if (images.matches() && !ArmPaths.containsIgnoreCase(fullPath, "/resourceGroups/")) {
+            return VmExtensionImages.handle(req, method, extractSubscriptionId(fullPath), images.group(1),
+                    images.group(2));
         }
 
         // ── Managed disks ───────────────────────────────────────────────────────

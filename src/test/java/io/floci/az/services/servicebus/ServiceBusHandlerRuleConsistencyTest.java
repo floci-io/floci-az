@@ -68,6 +68,25 @@ class ServiceBusHandlerRuleConsistencyTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void ruleStoredUnderATooLongNameCanStillBeUpdated() throws Exception {
+        String name = "r".repeat(51);
+        String key = "sb/account/namespace/topics/topic/subscriptions/subscription/rules/" + name;
+        ServiceBusModels.RuleEntity rule = ServiceBusModels.RuleEntity.trueFilter("topic", "subscription", name);
+        StoredObject stored = new StoredObject(
+                key, MAPPER.writeValueAsBytes(rule), Map.of(), Instant.now(), key);
+        StorageBackend<String, StoredObject> store = mock(StorageBackend.class);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.<StoredObject>create("servicebus")).thenReturn(store);
+        when(store.get(key)).thenReturn(Optional.of(stored));
+        when(store.scan(any())).thenReturn(List.of(stored));
+        ServiceBusHandler handler = new ServiceBusHandler(
+                mock(EmulatorConfig.class), mock(ServiceBusNamespaceManager.class), storageFactory);
+
+        assertEquals(200, handler.putRule("account", "namespace", rule).getStatus());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void replacementCommitsStorageAfterBrokerUpdate() throws Exception {
         String oldKey = "sb/account/namespace/topics/topic/subscriptions/subscription/rules/old";
         String newKey = "sb/account/namespace/topics/topic/subscriptions/subscription/rules/new";

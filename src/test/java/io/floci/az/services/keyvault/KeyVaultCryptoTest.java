@@ -363,6 +363,111 @@ class KeyVaultCryptoTest {
                 .body("value", equalTo(pt));
     }
 
+    @Test
+    @DisplayName("camelCase wrapKey/unwrapKey on a versioned kid round-trips (the .NET SDK path)")
+    void camelCaseWrapUnwrapRoundTrip() {
+        Response created = createKey("wrapcamel", "RSA", null, 2048);
+        String kid = created.jsonPath().getString("key.kid");
+        String pt = b64Url("wrap-me-camel");
+
+        String wrapped = given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP-256\",\"value\":\"" + pt + "\"}")
+                .when().post(kidPath(kid) + "/wrapKey" + API)
+                .then().statusCode(200)
+                .body("kid", equalTo(kid))
+                .extract().jsonPath().getString("value");
+
+        given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP-256\",\"value\":\"" + wrapped + "\"}")
+                .when().post(kidPath(kid) + "/unwrapKey" + API)
+                .then().statusCode(200)
+                .body("kid", equalTo(kid))
+                .body("value", equalTo(pt));
+    }
+
+    @Test
+    void camelCaseOperationKeepsTheCaseOfTheKeyName() {
+        Response created = createKey("MixedCaseName", "RSA", null, 2048);
+        String kid = created.jsonPath().getString("key.kid");
+
+        given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP-256\",\"value\":\"" + b64Url("keep-case") + "\"}")
+                .when().post(kidPath(kid) + "/wrapKey" + API)
+                .then().statusCode(200)
+                .body("kid", equalTo(kid))
+                .body("kid", containsString("/keys/MixedCaseName/"));
+    }
+
+    @Test
+    @DisplayName("camelCase wrapKey/unwrapKey without a version resolves the latest version")
+    void camelCaseVersionlessWrapUnwrapRoundTrip() {
+        Response created = createKey("wrapcamellatest", "RSA", null, 2048);
+        String kid = created.jsonPath().getString("key.kid");
+        String pt = b64Url("wrap-me-latest");
+
+        String wrapped = given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP-256\",\"value\":\"" + pt + "\"}")
+                .when().post(BASE + "/keys/wrapcamellatest/wrapKey" + API)
+                .then().statusCode(200)
+                .body("kid", equalTo(kid))
+                .extract().jsonPath().getString("value");
+
+        given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP-256\",\"value\":\"" + wrapped + "\"}")
+                .when().post(BASE + "/keys/wrapcamellatest/unwrapKey" + API)
+                .then().statusCode(200)
+                .body("value", equalTo(pt));
+    }
+
+    @Test
+    @DisplayName("operation names match in any case: Sign, VERIFY, Encrypt, DeCrypt")
+    void operationNamesMatchCaseInsensitively() {
+        Response created = createKey("anycase", "RSA", null, 2048);
+        String kid = created.jsonPath().getString("key.kid");
+        String digest = b64Url(sha256("anycase".getBytes(StandardCharsets.UTF_8)));
+
+        String signature = given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RS256\",\"value\":\"" + digest + "\"}")
+                .when().post(kidPath(kid) + "/Sign" + API)
+                .then().statusCode(200)
+                .body("kid", equalTo(kid))
+                .extract().jsonPath().getString("value");
+
+        given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RS256\",\"digest\":\"" + digest + "\",\"value\":\"" + signature + "\"}")
+                .when().post(kidPath(kid) + "/VERIFY" + API)
+                .then().statusCode(200)
+                .body("value", equalTo(true));
+
+        String pt = b64Url("any-case");
+        String ct = given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP\",\"value\":\"" + pt + "\"}")
+                .when().post(kidPath(kid) + "/Encrypt" + API)
+                .then().statusCode(200).extract().jsonPath().getString("value");
+
+        given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP\",\"value\":\"" + ct + "\"}")
+                .when().post(kidPath(kid) + "/DeCrypt" + API)
+                .then().statusCode(200)
+                .body("value", equalTo(pt));
+    }
+
+    @Test
+    @DisplayName("key_ops still gate a camelCase operation: wrapKey on a key without wrapKey is 403")
+    void camelCaseOperationHonoursKeyOps() {
+        Response created = given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"kty\":\"RSA\",\"key_size\":2048,\"key_ops\":[\"encrypt\",\"decrypt\"]}")
+                .when().post(BASE + "/keys/nowrap/create" + API);
+        created.then().statusCode(200);
+        String kid = created.jsonPath().getString("key.kid");
+
+        given().header("Authorization", AUTH).contentType(ContentType.JSON)
+                .body("{\"alg\":\"RSA-OAEP-256\",\"value\":\"" + b64Url("x") + "\"}")
+                .when().post(kidPath(kid) + "/wrapKey" + API)
+                .then().statusCode(403)
+                .body("error.code", equalTo("Forbidden"));
+    }
+
     // ── Error mapping ──────────────────────────────────────────────────────────
 
     @Test

@@ -60,11 +60,15 @@ public class EventHubManagementResponder {
     private volatile Reactor currentReactor;
     private Thread thread;
 
+    /**
+     * @param entities the namespace's hubs, read on every request: a hub added to or removed from the map later is
+     *                 answered for from then on
+     */
     public EventHubManagementResponder(String host, int port,
                                        Map<String, ArtemisConfigGenerator.EntitySpec> entities) {
         this.host = host;
         this.port = port;
-        this.entities = Map.copyOf(entities);
+        this.entities = entities;
     }
 
     public void start() {

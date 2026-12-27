@@ -5,8 +5,10 @@ import io.floci.az.core.RouteOutcome.Handled;
 import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmPaths;
 import io.floci.az.core.arm.ArmRequestGate;
+import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.ScopeResolver;
 import io.floci.az.services.arm.ArmHandler;
+import io.floci.az.services.keyvault.KeyVaultAccessGate;
 import io.floci.az.services.keyvault.KeyVaultArmService;
 import io.floci.az.services.monitor.MonitorHandler;
 import io.floci.az.services.monitor.activitylog.ActivityLogScope;
@@ -84,6 +86,7 @@ public class ArmRouter {
     private final RouteDispatcher dispatcher;
     private final ArmHandler armHandler;
     private final KeyVaultArmService keyVaultArm;
+    private final KeyVaultAccessGate keyVaultAccessGate;
     private final ArmRequestGate gate;
     private final ScopeResolver scopeResolver;
     private final RouteDispatcher.Invocation gated;
@@ -107,11 +110,13 @@ public class ArmRouter {
 
     @Inject
     public ArmRouter(AzureServiceRegistry serviceRegistry, RouteDispatcher dispatcher, ArmHandler armHandler,
-                     KeyVaultArmService keyVaultArm, ArmRequestGate gate, ScopeResolver scopeResolver) {
+                     KeyVaultArmService keyVaultArm, KeyVaultAccessGate keyVaultAccessGate, ArmRequestGate gate,
+                     ScopeResolver scopeResolver) {
         this.serviceRegistry = serviceRegistry;
         this.dispatcher = dispatcher;
         this.armHandler = armHandler;
         this.keyVaultArm = keyVaultArm;
+        this.keyVaultAccessGate = keyVaultAccessGate;
         this.gate = gate;
         this.scopeResolver = scopeResolver;
         this.gated = (handler, request) -> this.gate.serve(request, handler::handle);
@@ -226,15 +231,16 @@ public class ArmRouter {
     /**
      * Reads a secret of the named vault through the Key Vault data plane on behalf of {@code origin}, the way a
      * template deployment resolves a Key Vault parameter reference. An ARM path cannot name a vault's data plane, so
-     * this is the one internal request that does not start from one. The data plane challenges a request with no
-     * credentials, so one sent for an origin without any carries a placeholder: the origin already passed the gate.
+     * this is the one internal request that does not start from one. It carries a vault token of floci-az's own rather
+     * than the origin's credentials, whose audience is ARM: the origin already passed the gate.
      *
      * @param version the secret's version, or null for the current one
      */
     public Response readKeyVaultSecret(String vault, String secret, String version, AzureRequest origin) {
         String path = "secrets/" + secret + (version == null ? "" : "/" + version);
-        Map<String, String> headers = authorization(origin) == null
-            ? Map.of(HttpHeaders.AUTHORIZATION, "Bearer floci-internal") : Map.of();
+        CloudProfile cloud = scopeResolver.resolve(path, origin.host(), authorization(origin)).cloud();
+        Map<String, String> headers = Map.of(HttpHeaders.AUTHORIZATION,
+            keyVaultAccessGate.internalAuthorization(cloud, vault));
         RoutingContext ctx = internalContext("GET", path, Map.of("api-version", KEY_VAULT_DATA_PLANE_VERSION), headers,
             null, origin);
         RouteOutcome outcome = dispatcher.dispatchOrServiceDisabled(ctx, vault, "keyvault", path);

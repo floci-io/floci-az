@@ -42,7 +42,8 @@ class ParityConfigTest {
         Map.entry("strict-search-keys", ParityLevel.STRICT),
         Map.entry("strict-storage-keys", ParityLevel.STRICT),
         Map.entry("strict-diagnostic-settings", ParityLevel.STRICT),
-        Map.entry("strict-storage-access", ParityLevel.STRICT));
+        Map.entry("strict-storage-access", ParityLevel.STRICT),
+        Map.entry("strict-keyvault-access", ParityLevel.STRICT));
 
     private record Override(String name, Predicate<EmulatorConfig> resolver) {
     }
@@ -62,7 +63,8 @@ class ParityConfigTest {
         new Override("strict-search-keys", EmulatorConfig::strictSearchKeys),
         new Override("strict-storage-keys", EmulatorConfig::strictStorageKeys),
         new Override("strict-diagnostic-settings", EmulatorConfig::strictDiagnosticSettings),
-        new Override("strict-storage-access", EmulatorConfig::strictStorageAccess));
+        new Override("strict-storage-access", EmulatorConfig::strictStorageAccess),
+        new Override("strict-keyvault-access", EmulatorConfig::strictKeyVaultAccess));
 
     private static EmulatorConfig config(ParityLevel level, Map<String, Boolean> explicit, String authMode) {
         return config(level, explicit, authMode, false);
@@ -99,6 +101,7 @@ class ParityConfigTest {
         when(overrides.strictStorageKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-keys")));
         when(overrides.strictDiagnosticSettings()).thenReturn(Optional.ofNullable(explicit.get("strict-diagnostic-settings")));
         when(overrides.strictStorageAccess()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-access")));
+        when(overrides.strictKeyVaultAccess()).thenReturn(Optional.ofNullable(explicit.get("strict-keyvault-access")));
         return config;
     }
 
@@ -111,6 +114,11 @@ class ParityConfigTest {
         assertTrue(config(ParityLevel.COMPAT, Map.of(), "dev", true).strictTokens());
         assertFalse(config(ParityLevel.COMPAT, Map.of("strict-tokens", false), "dev", true).strictTokens());
         assertFalse(config(ParityLevel.COMPAT).strictTokens());
+    }
+
+    @Test
+    void validateTokensDoesNotTurnStrictKeyVaultAccessOn() {
+        assertFalse(config(ParityLevel.COMPAT, Map.of(), "dev", true).strictKeyVaultAccess());
     }
 
     @Test

@@ -147,4 +147,24 @@ class KeyVaultCertificatesTest {
         given().header("Authorization", "Bearer test").get(vault + "/certificates/signing/" + version)
                 .then().statusCode(200).body("id", equalTo(id));
     }
+
+    @Test
+    void certificateOperationSegmentsMatchInAnyCase() {
+        String vault = "/cert" + UUID.randomUUID().toString().replace("-", "") + "-keyvault";
+        String auth = "Bearer test";
+        String policy = """
+                {"policy":{"issuer":{"name":"Self"},"key_props":{"kty":"RSA"},"x509_props":{"subject":"CN=mixed"}}}
+                """;
+        given().header("Authorization", auth).contentType("application/json").body(policy)
+                .post(vault + "/certificates/mixed/Create").then().statusCode(202);
+        given().header("Authorization", auth).get(vault + "/certificates/mixed/Pending")
+                .then().statusCode(200).body("status", equalTo("completed"));
+        given().header("Authorization", auth).get(vault + "/certificates/mixed/Policy")
+                .then().statusCode(200).body("x509_props.subject", equalTo("CN=mixed"));
+        given().header("Authorization", auth).get(vault + "/certificates/mixed/VERSIONS")
+                .then().statusCode(200).body("value", hasSize(1));
+        given().header("Authorization", auth).delete(vault + "/certificates/mixed").then().statusCode(200);
+        given().header("Authorization", auth).post(vault + "/deletedcertificates/mixed/Recover")
+                .then().statusCode(200);
+    }
 }
