@@ -4,6 +4,7 @@ import io.floci.az.services.acr.AcrRegistryManager;
 import io.floci.az.services.postgres.PostgresServerManager;
 import io.floci.az.services.postgres.PostgresState;
 import io.floci.az.services.redis.RedisCacheManager;
+import io.quarkus.arc.Arc;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -76,11 +77,7 @@ class GlobalNameLifecycleRaceTest {
     void aRegistryDeletedWhileTheSharedRegistryStartsStaysDeleted() throws Exception {
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            starting.countDown();
-            release.await(10, TimeUnit.SECONDS);
-            return null;
-        }).when(registryManager).ensureStarted();
+        holdRegistryStartOfTheCreate(starting, release);
 
         String registry = "/subscriptions/" + SUB + "/resourceGroups/" + RG
                 + "/providers/Microsoft.ContainerRegistry/registries/lifecycleacr?api-version=2023-07-01";
@@ -124,11 +121,7 @@ class GlobalNameLifecycleRaceTest {
     void aRegistryUpdatedWhileTheSharedRegistryStartsKeepsTheUpdate() throws Exception {
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            starting.countDown();
-            release.await(10, TimeUnit.SECONDS);
-            return null;
-        }).when(registryManager).ensureStarted();
+        holdRegistryStartOfTheCreate(starting, release);
 
         String registry = "/subscriptions/" + SUB + "/resourceGroups/" + RG
                 + "/providers/Microsoft.ContainerRegistry/registries/updatedacr?api-version=2023-07-01";
@@ -184,6 +177,20 @@ class GlobalNameLifecycleRaceTest {
 
         given().get(second).then().statusCode(200);
         given().get(first).then().statusCode(404);
+    }
+
+    /**
+     * Holds the shared registry's start for the create request only. The readiness poller calls it too, for any
+     * registry an earlier test left {@code Creating}, and would report a start before the create stored its registry.
+     */
+    private void holdRegistryStartOfTheCreate(CountDownLatch starting, CountDownLatch release) {
+        doAnswer(invocation -> {
+            if (Arc.container().requestContext().isActive()) {
+                starting.countDown();
+                release.await(10, TimeUnit.SECONDS);
+            }
+            return null;
+        }).when(registryManager).ensureStarted();
     }
 
     private static void assertUpdateDuringStartupSurvives(String url, String body, String updateMethod,
