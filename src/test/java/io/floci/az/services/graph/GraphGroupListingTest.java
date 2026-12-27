@@ -21,6 +21,7 @@ class GraphGroupListingTest {
 
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
     private static final String OTHER_TENANT = "different-tenant";
+    private final String shortIdGroup = "1-2-3-4-5";
     private final String group = UUID.randomUUID().toString();
     private final String emptyGroup = UUID.randomUUID().toString();
     private final String user = UUID.randomUUID().toString();
@@ -33,6 +34,7 @@ class GraphGroupListingTest {
     void seedGroups() {
         store.put(GraphDirectoryStore.group(TENANT, group, "Reviewer's role", true));
         store.put(GraphDirectoryStore.group(TENANT, emptyGroup, "Empty role", true));
+        store.put(GraphDirectoryStore.group(TENANT, shortIdGroup, "Short id", true));
         DirectoryObject member = GraphDirectoryStore.user(
                 TENANT, user, "reviewer@example.test", "Reviewer", "reviewer@example.test");
         member.props().put("internalToken", "must-not-be-returned");
@@ -46,6 +48,7 @@ class GraphGroupListingTest {
         store.removeLink(TENANT, group, GraphDirectoryStore.MEMBERS, user);
         store.delete(TENANT, DirectoryEntitySet.GROUPS, group);
         store.delete(TENANT, DirectoryEntitySet.GROUPS, emptyGroup);
+        store.delete(TENANT, DirectoryEntitySet.GROUPS, shortIdGroup);
         store.delete(TENANT, DirectoryEntitySet.USERS, user);
         store.delete(OTHER_TENANT, DirectoryEntitySet.GROUPS, otherGroup);
     }
@@ -57,6 +60,28 @@ class GraphGroupListingTest {
                 .body("value.id", hasItems(group, emptyGroup))
                 .body("value.id", not(hasItem(otherGroup)))
                 .body("value.find { it.id == '" + group + "' }", not(hasKey("members")));
+    }
+
+    @Test
+    void groupLookupReturnsGraphNotFoundForMissinGroup() {
+        String id = UUID.randomUUID().toString();
+        given().when().get("/v1.0/groups/{id}", id).then().statusCode(404)
+                .contentType(containsString("application/json"))
+                .body("error.code", is("Request_ResourceNotFound"))
+                .body("error.message", is("Resource '" + id
+                        + "' does not exist or one of its queried reference-property objects are not present."))
+                .body("error.innerError.'request-id'", notNullValue());
+    }
+
+    @Test
+    void shortFormGroupIdHasNoSecurityIdentifierAndDoesNotBreakReads() {
+        given().when().get("/v1.0/groups/{id}", shortIdGroup).then().statusCode(200)
+                .body("id", is(shortIdGroup))
+                .body("securityIdentifier", nullValue());
+        given().queryParam("$filter", "id eq '" + shortIdGroup + "'")
+                .when().get("/v1.0/groups").then().statusCode(200)
+                .body("value[0].id", is(shortIdGroup))
+                .body("value[0].securityIdentifier", nullValue());
     }
 
     @Test

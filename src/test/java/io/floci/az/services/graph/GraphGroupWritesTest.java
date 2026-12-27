@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -113,6 +114,122 @@ class GraphGroupWritesTest {
     }
 
     @Test
+    void createdGroupCanBeReadWithItsStoredProperties() {
+        Map<String, Object> body = securityGroup();
+        body.put("description", "A stored description");
+        body.put("groupTypes", List.of("DynamicMembership"));
+        body.put("visibility", "Private");
+        Response createdResponse = given().contentType("application/json").body(body)
+                .when().post("/v1.0/groups").then().statusCode(201).extract().response();
+        String id = createdResponse.path("id");
+        created.add(id);
+
+        Map<String, Object> read = given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
+                .contentType(containsString("application/json")).extract().jsonPath().getMap("");
+        assertEquals(createdResponse.jsonPath().getMap(""), read);
+    }
+
+    @Test
+    void patch() {
+        Map<String, Object> body = securityGroup();
+        body.put("description", "Original description");
+        body.put("preferredDataLocation", "EUR");
+        body.put("members@odata.bind", List.of(GRAPH + "users/" + user));
+        String id = create(body);
+        String createdAt = given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
+                .extract().path("createdDateTime");
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("displayName", "Updated " + run);
+        update.put("mailNickname", "updated-" + run);
+        update.put("securityEnabled", false);
+        update.put("visibility", "Private");
+        update.put("description", null);
+
+        given().contentType("application/json").body(update)
+                .when().patch("/v1.0/groups/{id}", id).then().statusCode(204).body(emptyString());
+
+        given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
+                .body("id", is(id))
+                .body("displayName", is("Updated " + run))
+                .body("mailNickname", is("updated-" + run))
+                .body("securityEnabled", is(false))
+                .body("preferredDataLocation", is("EUR"))
+                .body("visibility", is("Private"))
+                .body("description", nullValue())
+                .body("mailEnabled", is(false))
+                .body("createdDateTime", is(createdAt));
+        assertTrue(store.links(TENANT, id, GraphDirectoryStore.MEMBERS).contains(user));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"Private", "Public"})
+    void patchVisibilityAcceptsSupportedValues(String visibility) {
+        Map<String, Object> body = securityGroup();
+        body.put("visibility", "Private");
+        String id = create(body);
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("visibility", visibility);
+        update.put("description", "42");
+        given().contentType("application/json").body(update)
+                .when().patch("/v1.0/groups/{id}", id).then().statusCode(204);
+        given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
+                .body("visibility", equalTo(visibility))
+                .body("description", is("42"));
+    }
+
+    @Test
+    void patchInvalidPropertyIsRejected() {
+        Map<String, Object> body = securityGroup();
+        body.put("visibility", "Private");
+        body.put("preferredDataLocation", "EUR");
+        String id = create(body);
+        Map<String, Object> nullDisplayName = new LinkedHashMap<>();
+        nullDisplayName.put("displayName", null);
+        List<Map<String, Object>> updates = List.of(
+                nullDisplayName,
+                Map.of("displayName", "Would change", "securityEnabled", "true"),
+                Map.of("displayName", "Would change", "description", 42),
+                Map.of("displayName", "Would change", "visibility", "HiddenMembership"),
+                Map.of("displayName", "Would change", "mailNickname", "invalid.alias"),
+                Map.of("displayName", "Would change", "preferredDataLocation", 42),
+                Map.of("mailNickname", "invalid alias"),
+                Map.of("id", "another-id"));
+        for (Map<String, Object> update : updates) {
+            given().contentType("application/json").body(update)
+                    .when().patch("/v1.0/groups/{id}", id).then().statusCode(400)
+                    .body("error.code", is("Request_BadRequest"));
+            given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
+                    .body("displayName", is("Operations " + run))
+                    .body("mailNickname", is("ops-" + run))
+                    .body("description", nullValue())
+                    .body("visibility", is("Private"))
+                    .body("preferredDataLocation", is("EUR"))
+                    .body("securityEnabled", is(true));
+        }
+    }
+
+    @Test
+    void patchInvalidRequestIsRejected() {
+        String id = create(securityGroup());
+        given().contentType("application/json").body("[1,2]")
+                .when().patch("/v1.0/groups/{id}", id).then().statusCode(400)
+                .body("error.code", is("Request_BadRequest"));
+        given().when().get("/v1.0/groups/{id}", id).then().statusCode(200)
+                .body("displayName", is("Operations " + run))
+                .body("mailNickname", is("ops-" + run))
+                .body("securityEnabled", is(true));
+    }
+
+    @Test
+    void patchMissingGroupReturnsNotFound() {
+        String id = UUID.randomUUID().toString();
+        given().contentType("application/json").body("{\"displayName\":\"Updated\"}")
+                .when().patch("/v1.0/groups/{id}", id).then().statusCode(404)
+                .body("error.code", is("Request_ResourceNotFound"));
+    }
+
+    @Test
     void theSecurityIdentifierIsDerivedFromTheObjectIdAsEntraDoes() {
         // The pair Graph's group-post-groups reference shows for a created security group.
         assertEquals("S-1-12-1-567301463-1099937718-295959174-3827004813",
@@ -134,6 +251,16 @@ class GraphGroupWritesTest {
                 .when().post("/v1.0/groups").then().statusCode(400)
                 .body("error.code", is("Request_BadRequest"))
                 .body("error.message", is("A value is required for property '" + property + "' of resource 'Group'."));
+        assertNoGroupNamed("Operations " + run);
+    }
+
+    @Test
+    void creatingAGroupWithANonStringDescriptionIsRejected() {
+        Map<String, Object> body = securityGroup();
+        body.put("description", 42);
+        given().contentType("application/json").body(body)
+                .when().post("/v1.0/groups").then().statusCode(400)
+                .body("error.message", is("Invalid value specified for property 'description' of resource 'Group'."));
         assertNoGroupNamed("Operations " + run);
     }
 
