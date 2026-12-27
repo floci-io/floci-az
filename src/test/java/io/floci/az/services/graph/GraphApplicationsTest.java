@@ -6,6 +6,8 @@ import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -252,6 +254,11 @@ class GraphApplicationsTest {
         String withSlash = body.replace(uri, uri + "/");
         given().contentType("application/json").body(withSlash.formatted("second"))
                 .post("/v1.0/applications").then().statusCode(400);
+        given().contentType("application/json").body(body.replace("api://taken", "API://Taken").formatted("second"))
+                .post("/v1.0/applications").then().statusCode(400);
+        String ownerAppId = given().get("/v1.0/applications/" + owner).then().statusCode(200).extract().path("appId");
+        given().contentType("application/json").body(body.replace(uri, ownerAppId).formatted("second"))
+                .post("/v1.0/applications").then().statusCode(400);
         String other = given().contentType("application/json").body("{\"displayName\": \"other\"}")
                 .post("/v1.0/applications").then().statusCode(201).extract().path("id");
         given().contentType("application/json").body(body.formatted("other"))
@@ -264,5 +271,25 @@ class GraphApplicationsTest {
         given().contentType("application/json").body(body.formatted("other"))
                 .patch("/v1.0/applications/" + other).then().statusCode(204);
         given().delete("/v1.0/applications/" + other).then().statusCode(204);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"x\": \"api://typed\"}", "\"api://typed\"", "[1]", "[null]"})
+    void identifierUrisMustBeAnArrayOfStrings(String uris) {
+        given().contentType("application/json").body("{\"displayName\": \"typed\", \"identifierUris\": " + uris + "}")
+                .post("/v1.0/applications").then().statusCode(400);
+        String id = given().contentType("application/json").body("{\"displayName\": \"typed\"}")
+                .post("/v1.0/applications").then().statusCode(201).extract().path("id");
+        given().contentType("application/json").body("{\"identifierUris\": " + uris + "}")
+                .patch("/v1.0/applications/" + id).then().statusCode(400);
+        given().delete("/v1.0/applications/" + id).then().statusCode(204);
+    }
+
+    @Test
+    void aNullBodyIsReadAsAnEmptyOne() {
+        given().contentType("application/json").body("null")
+                .post("/v1.0/users/" + EntraStore.DEV_USER_OBJECT_ID + "/getMemberGroups").then().statusCode(200);
+        given().contentType("application/json").body("null")
+                .post("/v1.0/groups/" + EntraStore.DEV_GROUP_OBJECT_ID + "/members/$ref").then().statusCode(400);
     }
 }

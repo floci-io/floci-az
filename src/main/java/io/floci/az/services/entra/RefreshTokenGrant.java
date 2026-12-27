@@ -58,8 +58,8 @@ public class RefreshTokenGrant implements GrantHandler {
      * grant's resource. A v2 request that names the grant's resource gets every permission the grant holds and the ID
      * token its consent allows, whichever of them it names: live Entra answered a Graph session holding
      * {@code User.Read Mail.Read} with both, and an {@code id_token}, for a refresh asking {@code User.Read} alone.
-     * Any other grant mints a token for the client: at v2 for its scopes, at v1 as a sign-in, which live Entra
-     * answered with no {@code resource} or {@code scope}.
+     * Any other grant mints a token at v2 for the resource its scopes name, and at v1 for the client as a sign-in,
+     * which live Entra answered with no {@code resource} or {@code scope}.
      */
     private Access access(RefreshToken grant, TokenRequest request) {
         String resource = resource(grant, request);

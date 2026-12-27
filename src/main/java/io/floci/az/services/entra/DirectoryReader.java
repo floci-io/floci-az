@@ -111,27 +111,32 @@ public class DirectoryReader {
 
     /**
      * The application {@code resource} names, by its {@code appId} or one of its {@code identifierUris}, compared
-     * without case or a trailing slash.
+     * without case or a trailing slash. An {@code appId} comes first, whatever URIs other applications hold.
      */
     Optional<ResourceApplication> resourceApplication(String tenantId, String resource) {
+        DirectoryObject byUri = null;
         for (DirectoryObject app : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
-            boolean named = sameResource(resource, app.text("appId"));
+            if (sameResource(resource, app.text("appId"))) {
+                return Optional.of(resourceApplication(app));
+            }
             for (JsonNode uri : app.props().path("identifierUris")) {
-                named |= uri.isString() && sameResource(resource, uri.asString());
-            }
-            if (!named) {
-                continue;
-            }
-            List<String> scopes = new ArrayList<>();
-            for (JsonNode scope : app.props().path("api").path("oauth2PermissionScopes")) {
-                String value = textOrNull(scope, "value");
-                if (value != null && scope.path("isEnabled").asBoolean(true)) {
-                    scopes.add(value);
+                if (byUri == null && uri.isString() && sameResource(resource, uri.asString())) {
+                    byUri = app;
                 }
             }
-            return Optional.of(new ResourceApplication(app.text("appId"), List.copyOf(scopes)));
         }
-        return Optional.empty();
+        return Optional.ofNullable(byUri).map(DirectoryReader::resourceApplication);
+    }
+
+    private static ResourceApplication resourceApplication(DirectoryObject app) {
+        List<String> scopes = new ArrayList<>();
+        for (JsonNode scope : app.props().path("api").path("oauth2PermissionScopes")) {
+            String value = textOrNull(scope, "value");
+            if (value != null && scope.path("isEnabled").asBoolean(true)) {
+                scopes.add(value);
+            }
+        }
+        return new ResourceApplication(app.text("appId"), List.copyOf(scopes));
     }
 
     /** Whether two resource names are the same one: compared without case or a trailing slash. */
@@ -220,6 +225,6 @@ public class DirectoryReader {
 
     private static String textOrNull(JsonNode node, String property) {
         JsonNode value = node.get(property);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() || !value.isValueNode() ? null : value.asString();
     }
 }

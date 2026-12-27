@@ -403,7 +403,8 @@ public class GraphServiceHandler implements AzureServiceHandler {
             if (bytes.length == 0) {
                 return Map.of();
             }
-            return mapper.readValue(bytes, Map.class);
+            Map<String, Object> body = mapper.readValue(bytes, Map.class);
+            return body == null ? Map.of() : body;
         } catch (JacksonException | IOException e) {
             return Map.of();
         }

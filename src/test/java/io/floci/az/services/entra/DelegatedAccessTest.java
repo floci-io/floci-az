@@ -73,6 +73,26 @@ class DelegatedAccessTest {
     }
 
     @Test
+    void clientCredentialsNameTheApiByItsStoredApplicationId() throws Exception {
+        for (String resource : new String[]{apiAppId.toUpperCase(Locale.ROOT), apiUri.toUpperCase(Locale.ROOT)}) {
+            Response response = given().formParam("grant_type", "client_credentials")
+                    .formParam("client_id", EntraStore.DEV_CLIENT_ID).formParam("client_secret", "any")
+                    .formParam("scope", resource + "/.default").post(TOKEN).then().statusCode(200).extract().response();
+            assertEquals(apiAppId, claims(response, "access_token").path("aud").asString(), resource);
+        }
+    }
+
+    @Test
+    void aPermissionScopeWithoutATextValueIsSkipped() throws Exception {
+        String uri = "api://odd-scope-" + UUID.randomUUID();
+        given().contentType("application/json").body("""
+                {"displayName": "odd scope", "identifierUris": ["%s"],
+                 "api": {"oauth2PermissionScopes": [{"value": {}}, {"value": "read"}]}}
+                """.formatted(uri)).post("/v1.0/applications").then().statusCode(201);
+        assertEquals("read", claims(password(uri + "/.default"), "access_token").path("scp").asString());
+    }
+
+    @Test
     void theResponseReportsOnlyTheScopesTheTokenCovers() {
         String scope = "openid offline_access " + apiUri + "/access_as_user https://graph.microsoft.com/User.Read";
         Response code = code(scope);

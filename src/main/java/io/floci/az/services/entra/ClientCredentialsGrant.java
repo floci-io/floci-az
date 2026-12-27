@@ -41,8 +41,8 @@ public class ClientCredentialsGrant implements GrantHandler {
     @Override
     public Response handle(TokenRequest request) {
         String resource = Scopes.clientCredentialsAudience(request.scope(), request.baseUrl());
-        // A v2.0 token names a registered API by its application id, even when the scope used its App ID URI.
-        String audience = request.v2() && resource.contains("://")
+        // A v2.0 token names a registered API by its application id, however the scope named it.
+        String audience = request.v2()
                 ? directory.resourceApplication(request.directoryTenantId(), resource)
                         .map(DirectoryReader.ResourceApplication::appId).orElse(resource)
                 : resource;

@@ -156,7 +156,7 @@ public class AuthorizationCodeGrant implements GrantHandler {
      * scopes name (see {@link Scopes#v1Resource}); a v1 code's bare scopes name none, since live Entra ignored
      * {@code User.Read} on the v1 authorize request. A v1 redemption for no resource at all is a sign-in: live Entra
      * returned an opaque access token there with no {@code resource} or {@code scope}, so the emulator's token is for
-     * the client and the response leaves both out. A v2 redemption keeps the client id audience.
+     * the client and the response leaves both out. A v2 redemption is for the resource its scopes name.
      */
     private AccessGrant accessGrant(AuthorizationCode authCode, TokenRequest request) {
         String resource = tokenResource(authCode, request);
