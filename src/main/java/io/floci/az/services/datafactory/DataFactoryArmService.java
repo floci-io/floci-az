@@ -59,12 +59,6 @@ public class DataFactoryArmService {
     private static final String DEFAULT_NETWORK = "default";
     private static final String RUNTIME_SEGMENT = "integrationruntimes";
     private static final String NETWORK_SEGMENT = "managedvirtualnetworks";
-    private static final String PUBLIC_NETWORK_ACCESS = "publicNetworkAccess";
-    private static final String REPO_CONFIGURATION = "repoConfiguration";
-
-    /** Properties only the service sets: the spec's read-only ones and the two a read of a factory adds. */
-    private static final List<String> READ_ONLY_PROPERTIES = List.of("provisioningState", "createTime", "version",
-            "factoryStatistics", "trustModeClaimForMi");
 
     /** The runtime versions Azure reported when it was recorded. */
     private static final String LATEST_RUNTIME_VERSION = "5.71.9776.1";
@@ -171,22 +165,31 @@ public class DataFactoryArmService {
                     + id.resourceGroup() + "'. A resource with the same name cannot be created in location '"
                     + location + "'. Please select a new resource name.");
         }
+        Optional<Response> unbound = FactoryProperties.unbound(body);
+        if (unbound.isPresent()) {
+            return unbound.get();
+        }
         if (!NAME.accepts(id.name())) {
             return DataFactoryErrors.invalidName(id.name());
         }
-        Optional<Response> invalid = invalidPublicNetworkAccess(body);
+        Map<String, Object> properties = FactoryProperties.withoutEmptyRepo(FactoryProperties.writable(body));
+        Optional<Response> invalid = FactoryProperties.invalid(properties);
         if (invalid.isPresent()) {
             return invalid.get();
         }
         if (failsIfMatch(req, existing.map(Factory::etag))) {
             return DataFactoryErrors.etagConflict(id.name());
         }
+        if (existing.isPresent() && existing.get().properties().containsKey(FactoryProperties.ENCRYPTION)
+                && !properties.containsKey(FactoryProperties.ENCRYPTION)) {
+            return DataFactoryErrors.encryptionRemoved();
+        }
         Factory base = existing.orElseGet(() -> new Factory(id.id(), id.name(), location, null, Map.of(), Map.of(),
                 now(), newEtag()));
         Map<String, Object> tags = body.get("tags") != null ? ArmJson.cast(body.get("tags"))
                 : existing.isPresent() ? null : Map.of();
         Factory sent = new Factory(base.id(), base.name(), base.location(), identity(req, body, base), tags,
-                writable(body), base.createTime(), base.etag());
+                properties, base.createTime(), base.etag());
         Factory stored = store(base, sent);
         LOG.infov("ARM: {0} data factory {1}", existing.isPresent() ? "updated" : "created", stored.id());
         return ok(stored.toArm());
@@ -203,7 +206,12 @@ public class DataFactoryArmService {
         if (existing.isEmpty()) {
             return DataFactoryErrors.factoryNotFound(id);
         }
-        Optional<Response> invalid = invalidPublicNetworkAccess(body);
+        Optional<Response> unbound = FactoryProperties.unbound(body);
+        if (unbound.isPresent()) {
+            return unbound.get();
+        }
+        Map<String, Object> sentProperties = FactoryProperties.writable(body);
+        Optional<Response> invalid = FactoryProperties.invalid(sentProperties);
         if (invalid.isPresent()) {
             return invalid.get();
         }
@@ -212,7 +220,10 @@ public class DataFactoryArmService {
         }
         Factory base = existing.get();
         Map<String, Object> properties = new LinkedHashMap<>(base.properties());
-        properties.putAll(writable(body));
+        properties.putAll(sentProperties);
+        // Inferred: an empty repository configuration removes the stored one. Azure wrote the factory for it, and
+        // answered none.
+        FactoryProperties.withoutEmptyRepo(properties);
         Factory sent = new Factory(base.id(), base.name(), base.location(), identity(req, body, base),
                 body.get("tags") != null ? ArmJson.cast(body.get("tags")) : base.tags(), properties,
                 base.createTime(), base.etag());
@@ -239,10 +250,15 @@ public class DataFactoryArmService {
 
     /**
      * {@code Factories_ConfigureFactoryRepo}: stores the Git repository settings on the factory the body names,
-     * without looking at them.
+     * without looking for the repository.
      */
     private Response configureFactoryRepo(AzureRequest req) {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
+        Object repo = body.get(FactoryProperties.REPO_CONFIGURATION);
+        Optional<Response> unbound = FactoryProperties.unboundRepo(repo);
+        if (unbound.isPresent()) {
+            return unbound.get();
+        }
         Optional<ArmResourceId> id = ArmResourceId.parse(ArmJson.string(body, "factoryResourceId", ""))
                 .filter(parsed -> DataFactoryModels.FACTORIES.equalsIgnoreCase(parsed.typePath())
                         && parsed.name() != null);
@@ -259,10 +275,14 @@ public class DataFactoryArmService {
             return DataFactoryErrors.error(404, "DataFactoryNotFound", "Data factory not found.");
         }
         Map<String, Object> properties = new LinkedHashMap<>(existing.get().properties());
-        if (body.get(REPO_CONFIGURATION) == null) {
-            properties.remove(REPO_CONFIGURATION);
+        if (repo == null) {
+            properties.remove(FactoryProperties.REPO_CONFIGURATION);
         } else {
-            properties.put(REPO_CONFIGURATION, body.get(REPO_CONFIGURATION));
+            Optional<Response> invalid = FactoryProperties.invalidRepo(ArmJson.cast(repo));
+            if (invalid.isPresent()) {
+                return invalid.get();
+            }
+            properties.put(FactoryProperties.REPO_CONFIGURATION, repo);
         }
         return ok(store(existing.get(), existing.get().withProperties(properties)).toArm());
     }
@@ -278,12 +298,6 @@ public class DataFactoryArmService {
                 : identities.resolve(body.get("identity"), base.identity(), req.scope());
     }
 
-    private static Map<String, Object> writable(Map<String, Object> body) {
-        Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(body.get("properties")));
-        READ_ONLY_PROPERTIES.forEach(properties::remove);
-        return properties;
-    }
-
     /** What ARM refuses before it hands a factory to Data Factory: a section that is not of its type. */
     private static Optional<Response> malformed(Map<String, Object> body) {
         for (String section : List.of("properties", "tags")) {
@@ -294,13 +308,6 @@ public class DataFactoryArmService {
             }
         }
         return ArmIdentities.malformed(body.get("identity"), "a data factory").map(DataFactoryErrors::unreadable);
-    }
-
-    /** Only text outside the enum is refused: Azure takes a number and answers it. */
-    private static Optional<Response> invalidPublicNetworkAccess(Map<String, Object> body) {
-        return ArmJson.cast(body.get("properties")).get(PUBLIC_NETWORK_ACCESS) instanceof String access
-                && !access.equalsIgnoreCase("Enabled") && !access.equalsIgnoreCase("Disabled")
-                ? Optional.of(DataFactoryErrors.invalidPublicNetworkAccess(access)) : Optional.empty();
     }
 
     // ── Integration runtimes ─────────────────────────────────────────────────

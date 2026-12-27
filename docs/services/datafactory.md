@@ -18,8 +18,8 @@ update and destroy it.
 
 - **Factories**: `Microsoft.DataFactory/factories` CreateOrUpdate, Update (`PATCH`), Get, Delete, and List by resource
   group and by subscription. A factory is `Succeeded` as soon as the `PUT` answers
-- **Git repository**: `configureFactoryRepo` stores a GitHub or Azure DevOps configuration on the factory. It is not
-  checked, and nothing is read from or written to the repository
+- **Git repository**: `configureFactoryRepo` stores a GitHub or Azure DevOps configuration on the factory. The
+  repository is not looked up, and nothing is read from or written to the repository
 - **Managed virtual network**: the one network a factory can have, `default`. A `Managed` runtime that names it needs
   it to exist
 - **Integration runtimes**: `Managed` (Azure) and `SelfHosted`, with CreateOrUpdate, Update, Get, Delete and List.
@@ -109,7 +109,13 @@ providers in a few places:
 - `If-Match` with another ETag is refused on a `PUT` or `PATCH` of a factory (`412 EntityUpdateFailedOnPrecondition`)
   and on a `PUT` of a managed virtual network (`412 PreconditionFailed`). A runtime ignores the header
 - `factoryStatistics` and `trustModeClaimForMi` are only on a `GET` of one factory, not on a write or a list
-- Global parameters, compute types, core counts and runtime locations are stored without being checked
+- `encryption`, `globalParameters`, `purviewConfiguration` and `repoConfiguration` must be objects. The answer is one
+  problem document that names every property that is not, and nothing is written. `null` counts as not sent
+- What those objects hold is checked too: a global parameter needs a `type` and a `value`
+  (`400 InvalidGlobalParameterFormat`), and a repository configuration its required properties
+  (`400 MissingRequiredProperty`). Whether a parameter's value fits its type is not checked
+- A `PUT` without `encryption` on a factory that has it is refused with `400 RemovedCMKToExistingFactory`
+- Compute types, core counts and runtime locations are stored without being checked
 - The id and type of a runtime and of a managed virtual network have the child segment in lowercase
   (`factories/integrationruntimes`), and a `GET` of a runtime answers the name in the casing of the request
 - The type of a runtime cannot change: `409 DataFactoryPropertyUpdateNotSupported`
@@ -122,7 +128,8 @@ providers in a few places:
   `eastus2`, and has no public list of them
 - The runtime versions in `getStatus` are the ones Azure reported in December 2026
 - A `Managed` runtime with SSIS properties is stored like any other, and cannot be started or stopped
-- The messages of `400 InvalidRequestContent` do not name Azure's internal .NET types
+- The messages of `400 InvalidRequestContent` and `400 InvalidEncryptionProperty` do not name Azure's internal .NET types
+- An encryption key name that is not text is refused with `400 InvalidEncryptionProperty`. Azure answers `500`
 - An unknown location is refused only under [`strict-locations`](arm.md), with the error every other service gives
 - The host names of the US Government and China clouds are not known, so those clouds answer the public one
   (`datafactory.azure.net`)

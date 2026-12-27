@@ -8,6 +8,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -79,15 +80,29 @@ final class DataFactoryErrors {
                 "The request content was invalid and could not be deserialized: '" + reason + "'.");
     }
 
+    static Response invalidPropertyValue(String name) {
+        return error(400, "InvalidPropertyValue", "Invalid value for property '" + name + "'");
+    }
+
+    /** Azure's own text goes on with the .NET type it failed to read into. */
+    static Response invalidEncryption(String path) {
+        return error(400, "InvalidEncryptionProperty", "Invalid encryption request property. Path '" + path + "'.");
+    }
+
+    static Response encryptionRemoved() {
+        return error(400, "RemovedCMKToExistingFactory",
+                "Update factory failed. You cannot remove CMK settings to existing factory");
+    }
+
     /**
-     * The problem document for a {@code publicNetworkAccess} outside its enum. Azure's message ends with the line and
-     * position of the value in the body, which are not reproduced.
+     * The problem document of model binding, with the message of each property it could not read. Azure's messages end
+     * with the line and position of the value in the body, which are not reproduced.
      */
-    static Response invalidPublicNetworkAccess(String value) {
-        String field = "properties.publicNetworkAccess";
+    static Response validation(Map<String, String> messages) {
+        Map<String, Object> errors = new TreeMap<>();
+        messages.forEach((path, message) -> errors.put(path, List.of(message)));
         Map<String, Object> problem = new LinkedHashMap<>();
-        problem.put("errors", Map.of(field, List.of("Error converting value \"" + value + "\" to type "
-                + "'System.Nullable`1[Microsoft.ADF.Contract.PublicNetworkAccessOption]'. Path '" + field + "'.")));
+        problem.put("errors", errors);
         problem.put("type", "https://tools.ietf.org/html/rfc9110#section-15.5.1");
         problem.put("title", "One or more validation errors occurred.");
         problem.put("status", 400);

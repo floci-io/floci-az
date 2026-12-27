@@ -292,6 +292,148 @@ class DataFactoryArmServiceTest {
             .then().statusCode(200).body("properties.publicNetworkAccess", equalTo(5));
     }
 
+    private static String withProperties(String properties) {
+        return "{\"location\": \"eastus2\", \"properties\": " + properties + "}";
+    }
+
+    private static final String KEPT = """
+        {"publicNetworkAccess": "Enabled", "globalParameters": {"keep": {"type": "String", "value": "x"}},
+         "encryption": {"keyName": "k", "vaultBaseUrl": "https://v.vault.azure.net"},
+         "purviewConfiguration": {"purviewResourceId":
+             "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Purview/accounts/p"},
+         "repoConfiguration": """ + REPO + "}";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"encryption", "globalParameters", "purviewConfiguration", "repoConfiguration"})
+    void anObjectPropertyOfAnotherShapeIsRefusedAndLeavesTheFactoryAlone(String property) {
+        String path = "properties." + property;
+        put("adf-new", withProperties("{\"" + property + "\": []}")).then().statusCode(400);
+        get("adf-new").then().statusCode(404);
+        put("adf-one", withProperties(KEPT)).then().statusCode(200);
+        String stored = get("adf-one").asString();
+
+        for (String value : List.of("[]", "[\"x\"]", "\"x\"", "\"\"", "5", "true")) {
+            String properties = "{\"" + property + "\": " + value + "}";
+            String type = value.startsWith("[") ? "JArray" : "JValue";
+            for (Response refused : List.of(put("adf-one", withProperties(properties)),
+                    patch("adf-one", "{\"properties\": " + properties + "}"))) {
+                refused.then().statusCode(400)
+                    .contentType(startsWith("application/problem+json"))
+                    .body("title", equalTo("One or more validation errors occurred."))
+                    .body("errors", equalTo(Map.of(path, List.of("Deserialized JSON type 'Newtonsoft.Json.Linq."
+                        + type + "' is not compatible with expected type 'Newtonsoft.Json.Linq.JObject'. Path '"
+                        + path + "'."))));
+            }
+            assertEquals(stored, get("adf-one").asString());
+        }
+    }
+
+    @Test
+    void everyPropertyOfAnotherShapeIsNamedBeforeTheNameAndTheEtagAreLookedAt() {
+        put("adf-one", MINIMAL).then().statusCode(200);
+        String two = withProperties("{\"publicNetworkAccess\": \"Bogus\", \"encryption\": []}");
+
+        put("adf-one", two).then().statusCode(400)
+            .body("errors.keySet()", contains("properties.encryption", "properties.publicNetworkAccess"));
+        put("bad_name", two).then().statusCode(400).body("errors", hasKey("properties.encryption"));
+        json(two).header("If-Match", "\"stale\"").when().put(factory("adf-one") + API).then().statusCode(400);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{'globalParameters': {'p': 5}} | InvalidGlobalParameterFormat | parameters do not have \"type\" and \"value\" fields: p",
+        "{'globalParameters': {'p': null}} | InvalidGlobalParameterFormat | fields: p",
+        "{'globalParameters': {'p': {'type': 'Int'}}} | InvalidGlobalParameterFormat | fields: p",
+        "{'globalParameters': {'p': {'type': {}, 'value': 1}}} | InvalidGlobalParameterFormat | fields: p",
+        "{'repoConfiguration': {'accountName': 'a'}} | MissingRequiredProperty | Missing required property 'type' on repoConfiguration",
+        "{'repoConfiguration': {'type': 'Bogus'}} | InvalidPropertyValue | Invalid value for property 'type'",
+        "{'repoConfiguration': {'type': 'FactoryGitHubConfiguration'}} | MissingRequiredProperty | property 'accountName' on",
+        "{'repoConfiguration': {'type': 'FactoryVSTSConfiguration', 'accountName': []}} | InvalidPropertyValue | 'accountName'",
+        "{'purviewConfiguration': {'purviewResourceId': 5}} | InvalidPropertyValue | Invalid value for property 'purviewResourceId'",
+        "{'purviewConfiguration': {'purviewResourceId': 'x'}} | InvalidPropertyValue | 'purviewResourceId'",
+        "{'encryption': {'keyName': 'k', 'identity': []}} | InvalidEncryptionProperty | Path 'identity'.",
+        "{'encryption': {'keyName': {}}} | InvalidEncryptionProperty | Path 'keyName'."})
+    void whatAnObjectPropertyHoldsIsCheckedBeforeAnythingIsWritten(String properties, String code, String message) {
+        String sent = properties.replace('\'', '"');
+        put("adf-new", withProperties(sent)).then().statusCode(400);
+        get("adf-new").then().statusCode(404);
+        put("adf-one", withProperties(KEPT)).then().statusCode(200);
+        String stored = get("adf-one").asString();
+
+        for (Response refused : List.of(put("adf-one", withProperties(sent)),
+                patch("adf-one", "{\"properties\": " + sent + "}"))) {
+            refused.then().statusCode(400)
+                .body("error.code", equalTo(code))
+                .body("error.message", containsString(message));
+        }
+        assertEquals(stored, get("adf-one").asString());
+    }
+
+    @Test
+    void aNullPropertyCountsAsNotSent() {
+        String nulls = "{\"globalParameters\": null, \"encryption\": null, \"purviewConfiguration\": null, "
+            + "\"repoConfiguration\": null}";
+        put("adf-new", withProperties(nulls)).then().statusCode(200)
+            .body("properties.keySet()", contains("provisioningState", "createTime", "version"));
+
+        put("adf-one", withProperties(KEPT)).then().statusCode(200);
+        String stored = get("adf-one").asString();
+        patch("adf-one", "{\"properties\": " + nulls + "}").then().statusCode(200);
+        patch("adf-one", "{\"properties\": {\"encryption\": {}}}").then().statusCode(200);
+        assertEquals(stored, get("adf-one").asString());
+    }
+
+    @Test
+    void anEmptyEncryptionOrRepositoryIsTakenAndNotAnswered() {
+        put("adf-one", withProperties("{\"globalParameters\": {}, \"encryption\": {}, \"purviewConfiguration\": {}, "
+            + "\"repoConfiguration\": {}}")).then().statusCode(200)
+            .body("properties.globalParameters", equalTo(Map.of()))
+            .body("properties.purviewConfiguration", equalTo(Map.of()))
+            .body("properties", not(hasKey("encryption")))
+            .body("properties", not(hasKey("repoConfiguration")));
+
+        put("adf-one", withProperties("{\"repoConfiguration\": " + REPO + "}")).then().statusCode(200);
+        patch("adf-one", "{\"properties\": {\"repoConfiguration\": {}}}").then().statusCode(200)
+            .body("properties", not(hasKey("repoConfiguration")));
+    }
+
+    @Test
+    void aPutCannotRemoveTheEncryptionOfAFactory() {
+        put("adf-one", withProperties("{\"encryption\": {\"keyName\": \"k\"}}")).then().statusCode(200)
+            .body("properties.encryption", equalTo(Map.of("keyName", "k")));
+        String stored = get("adf-one").asString();
+
+        put("adf-one", MINIMAL).then().statusCode(400)
+            .body("error.code", equalTo("RemovedCMKToExistingFactory"))
+            .body("error.message", equalTo("Update factory failed. You cannot remove CMK settings to existing factory"));
+        assertEquals(stored, get("adf-one").asString());
+    }
+
+    @Test
+    void configuringTheRepositoryChecksItBeforeWriting() {
+        put("adf-one", withProperties("{\"repoConfiguration\": " + REPO + "}")).then().statusCode(200);
+        String stored = get("adf-one").asString();
+
+        for (String repo : List.of("[]", "\"x\"", "5")) {
+            for (String name : List.of("adf-one", "adf-none")) {
+                configureRepo(name, repo).then().statusCode(400)
+                    .contentType(startsWith("application/problem+json"))
+                    .body("errors.keySet()", contains("repoConfiguration"));
+            }
+        }
+        configureRepo("adf-one", "{}").then().statusCode(400)
+            .body("error.code", equalTo("MissingRequiredProperty"))
+            .body("error.message", equalTo("Missing required property 'type' on repoConfiguration"));
+        configureRepo("adf-one", "{\"type\": \"Bogus\"}").then().statusCode(400)
+            .body("error.code", equalTo("InvalidPropertyValue"));
+        assertEquals(stored, get("adf-one").asString());
+    }
+
+    private static Response configureRepo(String name, String repo) {
+        return json("{\"factoryResourceId\": \"" + factory(name) + "\", \"repoConfiguration\": " + repo + "}")
+            .when().post(CONFIGURE_REPO);
+    }
+
     @Test
     void ifMatchTakesTheStoredEtagOrAnyAndRefusesAnother() {
         String etag = put("adf-one", MINIMAL).path("eTag");
