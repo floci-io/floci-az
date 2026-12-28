@@ -27,7 +27,8 @@ public record AzureRequest(
     String rawQuery,         // original encoded query string, without the leading "?"; null when absent
     String authority,        // host[:port] the client addressed (HTTP/1.1 Host, HTTP/2 :authority); null when unknown
     ScopeContext scope,      // cloud, tenant, subscription and resource group, resolved once by the routing filter; may be null
-    ArmCall armCall          // set while the request is inside the ARM request gate; null otherwise
+    ArmCall armCall,         // set while the request is inside the ARM request gate; null otherwise
+    boolean hostAddressed    // true when the routing filter read the account from the host, not from the path
 ) {
 
     /**
@@ -39,7 +40,7 @@ public record AzureRequest(
                         Map<String, List<String>> queryParamsMulti, AuthContext authContext, boolean secure,
                         String host, String remoteAddress, String rawPath, String rawQuery, String authority) {
         this(method, accountName, serviceType, resourcePath, headers, bodyStream, queryParams, queryParamsMulti,
-             authContext, secure, host, remoteAddress, rawPath, rawQuery, authority, null, null);
+             authContext, secure, host, remoteAddress, rawPath, rawQuery, authority, null, null, false);
     }
 
     /**
@@ -52,7 +53,7 @@ public record AzureRequest(
                         Map<String, List<String>> queryParamsMulti, AuthContext authContext, boolean secure,
                         String host, String remoteAddress, String rawPath, String rawQuery) {
         this(method, accountName, serviceType, resourcePath, headers, bodyStream, queryParams, queryParamsMulti,
-             authContext, secure, host, remoteAddress, rawPath, rawQuery, null, null, null);
+             authContext, secure, host, remoteAddress, rawPath, rawQuery, null, null, null, false);
     }
 
     public AzureRequest(String method, String accountName, String serviceType, String resourcePath,
@@ -101,7 +102,7 @@ public record AzureRequest(
     public AzureRequest withAuthContext(AuthContext resolved) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
              queryParams, queryParamsMulti, resolved, secure, host, remoteAddress, rawPath, rawQuery, authority, scope,
-             armCall);
+             armCall, hostAddressed);
     }
 
     /**
@@ -116,7 +117,7 @@ public record AzureRequest(
     public AzureRequest withScope(ScopeContext resolved) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
              queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
-             resolved, armCall);
+             resolved, armCall, hostAddressed);
     }
 
     /**
@@ -140,7 +141,7 @@ public record AzureRequest(
              InputStream.nullInputStream(), queryParams, queryParamsMulti, authContext, secure, host, remoteAddress,
              rawPath, rawQuery, RequestUrls.resolveAuthority(this), scope, armCall == null ? null
                  : new ArmCall(armCall.scope(), armCall.id(), armCall.type(), armCall.method(),
-                     armCall.normalizedLocation()));
+                     armCall.normalizedLocation()), hostAddressed);
     }
 
     /** Returns a copy of this request marked as inside the ARM request gate with {@code call}. */
@@ -152,6 +153,16 @@ public record AzureRequest(
     public AzureRequest withArm(ArmCall call, InputStream body) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, body,
              queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
-             scope, call);
+             scope, call, hostAddressed);
+    }
+
+    /**
+     * Returns a copy of this request that records whether routing read the account from the host
+     * ({@code {account}.blob...}). The routing filter sets it; a request derived from another one copies it.
+     */
+    public AzureRequest withHostAddressed(boolean addressedByHost) {
+        return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
+             queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
+             scope, armCall, addressedByHost);
     }
 }

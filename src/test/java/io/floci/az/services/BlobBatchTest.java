@@ -316,6 +316,25 @@ class BlobBatchTest {
         given().when().get("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, "dir").then().statusCode(200);
     }
 
+    /** A container named like the account makes the host-addressed path look path-addressed; only the host tells. */
+    @Test
+    void hostAddressedBatchDeletesFromAContainerNamedLikeTheAccount() {
+        createContainer(ACCOUNT);
+        uploadBlob(ACCOUNT, "dir/file.txt");
+
+        String boundary = "batch_host_same_name";
+        Response response = given()
+                .header("Host", ACCOUNT + ".blob.core.windows.net")
+                .header("Content-Type", "multipart/mixed; boundary=" + boundary)
+                .body(bytes(batch(boundary,
+                        part(boundary, 1, "DELETE", "/" + ACCOUNT + "/dir/file.txt"))))
+                .when().post("/{container}?restype=container&comp=batch", ACCOUNT);
+
+        assertBatchAccepted(response, 1);
+        assertThat(subResponses(response), everyItem(startsWith("HTTP/1.1 202 Accepted")));
+        assertBlobMissing(ACCOUNT, "dir/file.txt");
+    }
+
     private static void createContainer(String container) {
         given().put("/{account}/{container}?restype=container", ACCOUNT, container).then().statusCode(201);
     }
