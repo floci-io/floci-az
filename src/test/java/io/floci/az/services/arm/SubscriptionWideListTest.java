@@ -86,6 +86,12 @@ class SubscriptionWideListTest {
     }
 
     @Test
+    void dataFactoriesAreListedAcrossTheSubscription() {
+        assertListedAcrossGroups("Microsoft.DataFactory/factories", "2018-06-01", "{\"location\":\"eastus\"}",
+            "wide-adf");
+    }
+
+    @Test
     void cosmosAccountsAreListedAcrossTheSubscription() {
         assertListedAcrossGroups("Microsoft.DocumentDB/databaseAccounts", "2024-05-15",
             "{\"location\":\"eastus\",\"properties\":{\"databaseAccountOfferType\":\"Standard\"}}", "wide-cosmos");

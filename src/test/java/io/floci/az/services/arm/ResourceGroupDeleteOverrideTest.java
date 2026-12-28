@@ -278,6 +278,28 @@ class ResourceGroupDeleteOverrideTest {
         given().when().get("/cascade-cosmos-cosmos/dbs/shop").then().statusCode(404);
     }
 
+    /** A data factory is listed with its group and deleted with it, its runtimes too, and its name is free again. */
+    @Test
+    void theCascadeDeletesADataFactoryAndFreesItsName() {
+        String adfApi = "?api-version=2018-06-01";
+        String body = "{\"location\":\"eastus\"}";
+        json(body).when().put(group("rg-adf") + API).then().statusCode(201);
+        String factory = group("rg-adf") + "/providers/Microsoft.DataFactory/factories/cascade-adf";
+        json(body).when().put(factory + adfApi).then().statusCode(200);
+        json("{\"properties\":{\"type\":\"SelfHosted\"}}").when().put(factory + "/integrationRuntimes/ir1" + adfApi)
+            .then().statusCode(200);
+
+        given().when().get(group("rg-adf") + "/resources" + API)
+            .then().statusCode(200)
+            .body("value.id", hasItem(factory));
+
+        given().when().delete(group("rg-adf") + API).then().statusCode(202);
+
+        given().when().get(factory + adfApi).then().statusCode(404);
+        json(body).when().put(group("rg-other") + "/providers/Microsoft.DataFactory/factories/cascade-adf" + adfApi)
+            .then().statusCode(200);
+    }
+
     /**
      * An IoT hub is listed with its group and deleted with it, its devices too, and its global name is free again: a
      * hub created again under the name has an empty registry.

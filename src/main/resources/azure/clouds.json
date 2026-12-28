@@ -827,6 +827,10 @@
           "source": "go-azure-sdk/sdk/environments/azure_public.go; azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Azure Cosmos DB, Azure Public)",
           "value": "documents.azure.com"
         },
+        "DATAFACTORY": {
+          "source": "azure-rest-api-specs/specification/datafactory/resource-manager/Microsoft.DataFactory/DataFactory/stable/2018-06-01/examples/GetPrivateLinkResources.json (private link zone privatelink.datafactory.azure.net)",
+          "value": "datafactory.azure.net"
+        },
         "DFS": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "dfs.core.windows.net"
@@ -1219,6 +1223,10 @@
           "source": "go-azure-sdk/sdk/environments/azure_gov.go; azure-docs/articles/azure-government/compare-azure-government-global-azure.md (Azure Cosmos DB, Azure Government)",
           "value": "documents.azure.us"
         },
+        "DATAFACTORY": {
+          "source": "UNSETTLED: DATAFACTORY host suffix in AzureUSGovernment; no local source",
+          "value": null
+        },
         "DFS": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",
           "value": "dfs.core.usgovcloudapi.net"
@@ -1609,6 +1617,10 @@
         "COSMOS": {
           "source": "go-azure-sdk/sdk/environments/azure_china.go",
           "value": "documents.azure.cn"
+        },
+        "DATAFACTORY": {
+          "source": "UNSETTLED: DATAFACTORY host suffix in AzureChinaCloud; no local source",
+          "value": null
         },
         "DFS": {
           "source": "azure-cli/src/azure-cli-core/azure/cli/core/cloud.py storage_endpoint + azure-cli/src/azure-cli/azure/cli/command_modules/storage/_client_factory.py get_account_url ('https://{account}.{service}.{storage_endpoint}')",

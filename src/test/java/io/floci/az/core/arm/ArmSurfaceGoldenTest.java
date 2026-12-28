@@ -58,6 +58,9 @@ class ArmSurfaceGoldenTest {
         Microsoft.ContainerRegistry/registries/replications                            RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.ContainerService/managedClusters                                     RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.ContainerService/managedClusters/agentPools                          RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DataFactory/factories                                                RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.DataFactory/factories/integrationRuntimes                            RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DataFactory/factories/managedVirtualNetworks                         RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMariaDB/servers                                                 RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.DBforMariaDB/servers/configurations                                  RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DBforMariaDB/servers/databases                                       RESOURCE_GROUP  OPTIONAL  FILTER
@@ -200,6 +203,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.ContainerRegistry/registries    5-50    ACR    409    AlreadyInUse
         Microsoft.ContainerService/managedClusters               1-63    null    0    null
         Microsoft.ContainerService/managedClusters/agentPools    1-12    null    0    null
+        Microsoft.DataFactory/factories    0-2147483647    DATAFACTORY    409    DataFactoryNameInUse
         Microsoft.DBforMariaDB/servers    3-63    MARIADB    409    ServerNameAlreadyExists
         Microsoft.DBforMySQL/flexibleServers    3-63    MYSQL    409    ServerNameAlreadyExists
         Microsoft.DBforPostgreSQL/flexibleServers    3-63    POSTGRES    409    ServerNameAlreadyExists

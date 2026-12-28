@@ -379,6 +379,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         ServiceStorageConfig search();
         ServiceStorageConfig iothub();
         ServiceStorageConfig cognitiveServices();
+        ServiceStorageConfig dataFactory();
         ServiceStorageConfig directory();
         ServiceStorageConfig botService();
     }
@@ -394,6 +395,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface EmailServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    /** Azure Data Factory: Microsoft.DataFactory factories and integration runtimes on ARM. */
+    interface DataFactoryServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -562,6 +569,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
         IotHubServiceConfig iothub();
 
         CognitiveServicesServiceConfig cognitiveServices();
+
+        DataFactoryServiceConfig dataFactory();
     }
 
     /**
