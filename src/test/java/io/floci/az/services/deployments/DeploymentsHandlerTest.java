@@ -1208,6 +1208,33 @@ class DeploymentsHandlerTest {
         return id;
     }
 
+    @Test
+    void aTemplateDeploysAVaultWithASecretTheDataPlaneServes() throws Exception {
+        String vault = "kvsecret" + UUID.randomUUID().toString().substring(0, 8);
+
+        assertEquals("Succeeded", awaitTerminal(put("kvsecret", """
+            {"properties": {"mode": "Incremental",
+              "parameters": {"password": {"value": "s3cr3t-value"}},
+              "template": {
+                "parameters": {"password": {"type": "securestring"}},
+                "resources": [
+                  {"type": "Microsoft.KeyVault/vaults/secrets", "apiVersion": "2024-11-01", "name": "%1$s/greeting",
+                   "dependsOn": ["[resourceId('Microsoft.KeyVault/vaults', '%1$s')]"],
+                   "properties": {"value": "[parameters('password')]"}},
+                  {"type": "Microsoft.KeyVault/vaults", "apiVersion": "2024-11-01", "name": "%1$s",
+                   "location": "westeurope",
+                   "properties": {"tenantId": "00000000-0000-0000-0000-000000000000",
+                                  "sku": {"family": "A", "name": "standard"}, "accessPolicies": []}}],
+                "outputs": {"uri": {"type": "string",
+                  "value": "[reference(resourceId('Microsoft.KeyVault/vaults/secrets', '%1$s', 'greeting')).secretUri]"}}}}}
+            """.formatted(vault))), () -> given().when().get(DEPLOYMENTS + "/kvsecret" + API).asString());
+
+        given().when().get(DEPLOYMENTS + "/kvsecret" + API).then().statusCode(200)
+            .body("properties.outputs.uri.value", equalTo("https://" + vault + ".vault.azure.net/secrets/greeting"));
+        given().header("Authorization", "Bearer test").when().get("/" + vault + "-keyvault/secrets/greeting")
+            .then().statusCode(200).body("value", equalTo("s3cr3t-value"));
+    }
+
     private static String referenceDeployment(String vaultId, String extra) {
         return """
             {"properties": {"mode": "Incremental",

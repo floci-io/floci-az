@@ -22,6 +22,7 @@ import io.floci.az.core.directory.AzureDirectory;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -93,6 +94,16 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         ".*/providers/Microsoft\\.KeyVault/vaults/([^/?]+)/accessPolicies/([^/?]+)/?([?].*)?",
         Pattern.CASE_INSENSITIVE);
 
+    /** A vault's secrets, in any case: group 1 the vault name, group 2 the secret name, absent for the list. */
+    private static final Pattern SECRETS_PATH = Pattern.compile(
+        ".*/providers/Microsoft\\.KeyVault/vaults/([^/?]+)/secrets(?:/([^/?]+))?/?([?].*)?",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final String SECRET_TYPE = VAULT_TYPE + "/secrets";
+
+    /** The spec's {@code SecretAttributes}, which lacks the recovery level the data plane adds. */
+    private static final List<String> SECRET_ATTRIBUTES = List.of("enabled", "nbf", "exp", "created", "updated");
+
     private static final String ACCESS_POLICY_TYPE = VAULT_TYPE + "/accessPolicies";
 
     /** A deleted vault's id type, which {@link #deletedVaults} is keyed by. */
@@ -139,6 +150,8 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
 
     private final CloudDefaults defaults;
     private final EmulatorConfig config;
+    /** Looked up on use: the data plane's access gate already depends on this service. */
+    private final Instance<KeyVaultHandler> dataPlane;
     /** The purges handed out, by operation id, oldest first. */
     private final Map<String, CompletedPurge> completedPurges = new LinkedHashMap<>();
 
@@ -148,7 +161,8 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
 
     @Inject
     public KeyVaultArmService(StorageFactory storageFactory, GlobalNameRegistry names, AzureDirectory directory,
-                              CloudDefaults defaults, EmulatorConfig config) {
+                              CloudDefaults defaults, EmulatorConfig config, Instance<KeyVaultHandler> dataPlane) {
+        this.dataPlane = dataPlane;
         this.defaults = defaults;
         this.config = config;
         this.vaults = ArmResourceStore.create(storageFactory, STORE, VAULT_TYPE, documentType(),
@@ -243,10 +257,10 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
 
     /**
      * Only a vault's or managed HSM's own path reaches the resource handlers, plus a vault's
-     * {@code accessPolicies/{operationKind}}, which updates a vault that exists in the request's own scope. Any other
-     * path under one is a child operation floci-az does not serve, so it answers ARM 404 rather than writing, reading
-     * or deleting the parent: the gate owns names for the declared types only, so a child PUT treated as the parent's
-     * create would write a vault whose name another subscription owns.
+     * {@code accessPolicies/{operationKind}} and {@code secrets}, which need a vault that exists in the request's own
+     * scope. Any other path under one is a child operation floci-az does not serve, so it answers ARM 404 rather than
+     * writing, reading or deleting the parent: the gate owns names for the declared types only, so a child PUT treated
+     * as the parent's create would write a vault whose name another subscription owns.
      */
     private Response handleResourceGroupPath(AzureRequest req, String path, String method, String sub, String rg) {
         if (path.matches(".*/providers/(?i:Microsoft\\.KeyVault)/vaults([?].*)?")) {
@@ -264,6 +278,10 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             return "PUT".equals(method)
                 ? updateAccessPolicy(req, resourceId(sub, rg, "vaults", accessPolicy.group(1)), kind.get())
                 : Response.status(405).build();
+        }
+        Matcher secrets = SECRETS_PATH.matcher(path);
+        if (secrets.matches()) {
+            return secrets(req, method, resourceId(sub, rg, "vaults", secrets.group(1)), secrets.group(2));
         }
         Matcher resource = RESOURCE_PATH.matcher(path);
         if (!resource.matches()) {
@@ -287,6 +305,157 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             default       -> Response.status(405).build();
         };
     }
+
+    // ── Secrets ─────────────────────────────────────────────────────────────
+
+    /**
+     * {@code Secrets_CreateOrUpdate}, {@code Secrets_Get} and {@code Secrets_List}. The secrets are the data plane's
+     * own, kept under the vault's name, so both planes show the same ones. The spec declares no delete.
+     */
+    private Response secrets(AzureRequest req, String method, ArmResourceId vaultId, String secretName) {
+        Optional<Map<String, Object>> found = vaults.get(vaultId).map(Stored::value);
+        if (found.isEmpty()) {
+            return ArmErrors.error(404, "ParentResourceNotFound", "Failed to perform the operation on resource(s) of"
+                + " type 'vaults/secrets', because the parent resource '" + vaultId.id() + "' could not be found.");
+        }
+        Map<String, Object> vault = found.get();
+        String vaultName = String.valueOf(vault.get("name"));
+        if ("GET".equals(method) && secretName == null) {
+            return listSecrets(req, vault, vaultName);
+        }
+        if ("GET".equals(method)) {
+            return dataPlane.get().currentSecret(vaultName, secretName)
+                .map(bundle -> Response.ok(secretDocument(vault, secretName, bundle)).build())
+                .orElseGet(() -> armNotFound("vaults/" + vaultName + "/secrets/" + secretName));
+        }
+        return "PUT".equals(method) && secretName != null
+            ? putSecret(req, vault, vaultName, secretName)
+            : Response.status(405).build();
+    }
+
+    /**
+     * At most {@code $top} secrets by name, all without it, and a {@code nextLink} while some are left. Its
+     * {@code $skiptoken} is the last name served, so a secret written or deleted between pages shifts nothing.
+     */
+    private Response listSecrets(AzureRequest req, Map<String, Object> vault, String vaultName) {
+        String top = req.queryParams().get("$top");
+        int limit = top == null ? Integer.MAX_VALUE : positiveInt32(top);
+        if (limit < 1) {
+            return ArmErrors.error(400, "BadRequest", "The value '" + top
+                + "' of '$top' is not an integer from 1 to " + Integer.MAX_VALUE + ".");
+        }
+        String after = req.queryParams().getOrDefault("$skiptoken", "");
+        List<String> names = dataPlane.get().secretNames(vaultName).stream()
+            .filter(name -> name.compareTo(after) > 0).toList();
+        List<String> page = names.subList(0, Math.min(limit, names.size()));
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("value", page.stream()
+            .flatMap(name -> dataPlane.get().currentSecret(vaultName, name).stream()
+                .map(bundle -> secretDocument(vault, name, bundle)))
+            .toList());
+        if (page.size() < names.size()) {
+            body.put("nextLink", RequestUrls.resolveBaseUrl(req, config) + idOf(vault) + "/secrets?api-version="
+                + URLEncoder.encode(req.queryParams().getOrDefault("api-version", ""), StandardCharsets.UTF_8)
+                + "&$top=" + top + "&$skiptoken="
+                + URLEncoder.encode(page.getLast(), StandardCharsets.UTF_8));
+        }
+        return Response.ok(body).build();
+    }
+
+    /** The value, or 0 when it is not a positive {@code int32}. */
+    private static int positiveInt32(String value) {
+        try {
+            return Math.max(0, Integer.parseInt(value));
+        } catch (NumberFormatException expected) {
+            return 0;
+        }
+    }
+
+    /**
+     * Writes a new version of the secret. No public source gives Azure's answer to a member of the wrong shape, so
+     * ARM's generic {@code BadRequest} stands in.
+     */
+    private Response putSecret(AzureRequest req, Map<String, Object> vault, String vaultName, String secretName) {
+        Map<String, Object> body = ArmJson.parseBodyLenient(req);
+        Map<String, Object> properties = ArmJson.cast(body.get("properties"));
+        Optional<String> misshapen = misshapenMember(properties, body.get("tags"));
+        if (misshapen.isPresent()) {
+            return ArmErrors.error(400, "BadRequest", "The secret '" + secretName + "' needs " + misshapen.get() + ".");
+        }
+        Optional<KeyVaultHandler.SecretWrite> stored = dataPlane.get().storeSecret(vaultName, secretName, Map.of(
+            "value", properties.get("value"),
+            "contentType", ArmJson.string(properties, "contentType", ""),
+            "attributes", ArmJson.cast(properties.get("attributes")),
+            "tags", ArmJson.cast(body.get("tags"))));
+        if (stored.isEmpty()) {
+            return ArmErrors.error(409, "Conflict", KeyVaultHandler.deletedNameMessage(secretName));
+        }
+        KeyVaultHandler.SecretWrite write = stored.get();
+        LOG.infov("ARM: wrote secret {0} of key vault {1}", secretName, vaultName);
+        return Response.status(write.created() ? 201 : 200)
+            .entity(secretDocument(vault, secretName, write.bundle())).build();
+    }
+
+    /** What the first member that departs from {@code SecretCreateOrUpdateParameters} should be, or empty. */
+    private static Optional<String> misshapenMember(Map<String, Object> properties, Object tags) {
+        if (!(properties.get("value") instanceof String)) {
+            return Optional.of("a string in 'properties.value'");
+        }
+        if (!isAbsentOr(String.class, properties.get("contentType"))) {
+            return Optional.of("a string in 'properties.contentType'");
+        }
+        if (!isAbsentOr(Map.class, properties.get("attributes"))) {
+            return Optional.of("an object in 'properties.attributes'");
+        }
+        Map<String, Object> attributes = ArmJson.cast(properties.get("attributes"));
+        if (!isAbsentOr(Boolean.class, attributes.get("enabled"))) {
+            return Optional.of("a boolean in 'properties.attributes.enabled'");
+        }
+        for (String date : List.of("nbf", "exp")) {
+            Object seconds = attributes.get(date);
+            if (!isAbsentOr(Integer.class, seconds) && !(seconds instanceof Long)) {
+                return Optional.of("an integer in 'properties.attributes." + date + "'");
+            }
+        }
+        return isAbsentOr(Map.class, tags) && ArmJson.cast(tags).values().stream().allMatch(String.class::isInstance)
+            ? Optional.empty() : Optional.of("an object of strings in 'tags'");
+    }
+
+    private static boolean isAbsentOr(Class<?> shape, Object value) {
+        return value == null || shape.isInstance(value);
+    }
+
+    /** The {@code Secret} the spec's examples show: the vault's location, both URIs, and never the value. */
+    private static Map<String, Object> secretDocument(Map<String, Object> vault, String name,
+                                                      Map<String, Object> bundle) {
+        Map<String, Object> attributes = new LinkedHashMap<>(ArmJson.cast(bundle.get("attributes")));
+        attributes.keySet().retainAll(SECRET_ATTRIBUTES);
+        String versionUri = String.valueOf(bundle.get("id"));
+
+        Map<String, Object> properties = new LinkedHashMap<>();
+        String contentType = ArmJson.string(bundle, "contentType", "");
+        if (!contentType.isEmpty()) {
+            properties.put("contentType", contentType);
+        }
+        properties.put("attributes", attributes);
+        properties.put("secretUri", versionUri.substring(0, versionUri.lastIndexOf('/')));
+        properties.put("secretUriWithVersion", versionUri);
+
+        Map<String, Object> document = new LinkedHashMap<>();
+        document.put("id", idOf(vault) + "/secrets/" + name);
+        document.put("name", name);
+        document.put("type", SECRET_TYPE);
+        document.put("location", vault.get("location"));
+        Map<String, Object> tags = ArmJson.cast(bundle.get("tags"));
+        if (!tags.isEmpty()) {
+            document.put("tags", tags);
+        }
+        document.put("properties", properties);
+        return document;
+    }
+
+    // ── Managed HSMs ────────────────────────────────────────────────────────
 
     private Response managedHsm(AzureRequest req, String method, ArmResourceId id, String hsmName) {
         return switch (method) {

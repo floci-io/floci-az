@@ -9,7 +9,7 @@ Self-signed certificate issuance also supports the Key Vault Certificates SDK.
 
 - **Secrets CRUD**: set, get, delete, list secrets
 - **Versioning**: each `set_secret` creates a new immutable version; latest pointer tracks the most recent
-- **Soft-delete lifecycle**: delete moves a secret to the deleted namespace; recover or purge it
+- **Soft-delete lifecycle**: delete moves a secret to the deleted namespace; recover or purge it. Writing the name before that, here or through ARM, answers `409 Conflict`
 - **Properties update**: update `content_type`, `tags`, `enabled`, `nbf`, `exp` without changing the value
 - **Attributes**: `enabled`, `not_before`, `expires_on`; disabled secrets return 403 on get
 - **Optional timestamps**: unset `nbf` and `exp` attributes are omitted from responses; supplied values remain numeric Unix timestamps
@@ -133,7 +133,14 @@ letter, ending with a letter or digit and with no consecutive hyphens is refused
 as they are, and `remove` takes the listed permissions away and drops an entry left with none. The
 vault must exist in the request's own subscription and resource group. A vault PUT stores the
 `properties.accessPolicies` it carries, and a re-PUT that omits the array keeps the vault's current list. Access policies are recorded, not enforced:
-the data plane does not check them. Any other path under a vault or managed HSM answers `404`.
+the data plane does not check them.
+
+`PUT .../vaults/{name}/secrets/{secret}`, on its own or in a template or Bicep deployment, writes a new version of the
+secret that the data plane serves, and `GET` on it or on `.../secrets` returns its `secretUri`,
+`secretUriWithVersion`, `contentType` and `attributes`, never the value. The list pages by `$top` with a `nextLink`.
+A body member of the wrong type answers `400` and writes nothing. The vault must exist, or the answer is
+`404 ParentResourceNotFound`. `PATCH` is not served, and Azure has no ARM delete for a secret: delete it through the
+data plane. Any other path under a vault or managed HSM answers `404`.
 
 ## Connection String
 

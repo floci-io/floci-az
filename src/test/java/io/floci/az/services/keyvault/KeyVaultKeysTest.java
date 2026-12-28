@@ -749,7 +749,7 @@ class KeyVaultKeysTest {
         when(sources.iterator()).thenAnswer(ignored -> List.<GlobalNameSource>of(serviceRef.get()).iterator());
         GlobalNameRegistry isolatedNames = new GlobalNameRegistry(sources, directory, armTypes);
         KeyVaultArmService isolated = new KeyVaultArmService(factory, isolatedNames, directory,
-                CloudDefaults.catalogOnly(), mock(EmulatorConfig.class));
+                CloudDefaults.catalogOnly(), mock(EmulatorConfig.class), mock(Instance.class));
         serviceRef.set(isolated);
 
         // First call populates the registry once from persisted storage.

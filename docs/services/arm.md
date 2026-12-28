@@ -560,6 +560,7 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.Insights/metricAlerts` | 1 to 260 characters without `*#&+:<>?@%{}\/`, a vertical bar or control characters, not ending with a space or a period |
 | `Microsoft.KeyVault/managedHSMs` | 3 to 24 letters, digits and hyphens, starting with a letter, ending with a letter or digit, no consecutive hyphens |
 | `Microsoft.KeyVault/vaults` | 3 to 24 letters, digits and hyphens, starting with a letter, ending with a letter or digit, no consecutive hyphens |
+| `Microsoft.KeyVault/vaults/secrets` | 1 to 127 letters, digits and hyphens |
 | `Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials` | 3 to 120 letters, digits, hyphens and underscores, starting with a letter or digit |
 | `Microsoft.ManagedIdentity/userAssignedIdentities` | 3 to 128 letters, digits, hyphens and underscores, starting with a letter or digit |
 | `Microsoft.Network/networkInterfaces` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
