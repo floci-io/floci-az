@@ -386,6 +386,18 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: mysql Entra administrator reads back, so a second plan leaves it unchanged" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DBforMySQL/flexibleServers/${MYSQL_NAME}/administrators/ActiveDirectory"
+    assert_success
+    assert_output --partial '"login":"floci-test-mysql-admin"'
+
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode \
+        -target=azurerm_mysql_flexible_server_active_directory_administrator.mysql_entra_admin
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: search service created in the succeeded state with its endpoint" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Search/searchServices/${SEARCH_NAME}?api-version=2025-05-01"
     assert_success
@@ -1000,6 +1012,53 @@ setup() {
 @test "OpenTofu: a plan after apply leaves the Log Analytics workspace and solution unchanged" {
     cd "$TOFU_DIR"
     run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_log_analytics_workspace.law -target=azurerm_log_analytics_solution.containers
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "OpenTofu: data factory keeps its identity, global parameter and managed virtual network" {
+    adf="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DataFactory/factories/${ADF_NAME}"
+    run arm_get "${adf}?api-version=2018-06-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.DataFactory/factories"
+    assert_equal "$(echo "$output" | jq -r '.identity.type')" "SystemAssigned"
+    assert_equal "$(echo "$output" | jq -r '.properties.publicNetworkAccess')" "Disabled"
+    assert_equal "$(echo "$output" | jq -r '.properties.globalParameters.environment.value')" "test"
+
+    run arm_get "${adf}/managedVirtualNetworks/default?api-version=2018-06-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.alias')" "${ADF_NAME}"
+
+    run arm_get "${adf}/integrationRuntimes?api-version=2018-06-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '[.value[].properties.type] | sort | join(",")')" "Managed,SelfHosted"
+}
+
+@test "OpenTofu: the self-hosted runtime's authorization key is the one the service lists" {
+    run curl -sf -X POST -H "Authorization: Bearer fake" \
+        "${FLOCI_AZ_ENDPOINT}/subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DataFactory/factories/${ADF_NAME}/integrationRuntimes/floci-test-ir-self/listAuthKeys?api-version=2018-06-01"
+    assert_success
+    listed="$(echo "$output" | jq -r '.authKey1')"
+    run tofu -chdir="$TOFU_DIR" output -raw data_factory_runtime_key
+    assert_success
+    assert_equal "$output" "$listed"
+}
+
+@test "OpenTofu: a plan after apply leaves the data factory and its runtimes unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_data_factory_integration_runtime_azure.adf_azure -target=azurerm_data_factory_integration_runtime_self_hosted.adf_self_hosted
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "OpenTofu: an imported data factory plans no changes" {
+    cd "$TOFU_DIR"
+    adf_id="$(tofu output -raw data_factory_id)"
+    run tofu state rm azurerm_data_factory.adf
+    assert_success
+    run tofu import -input=false -no-color azurerm_data_factory.adf "$adf_id"
+    assert_success
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_data_factory.adf
     assert_success
     assert_output --partial "No changes"
 }

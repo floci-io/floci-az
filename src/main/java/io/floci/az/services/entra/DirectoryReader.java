@@ -105,6 +105,49 @@ public class DirectoryReader {
                 .map(this::toApplication);
     }
 
+    /** An application as a token's resource: its {@code appId} and the values of its enabled delegated scopes. */
+    record ResourceApplication(String appId, List<String> scopes) {
+    }
+
+    /**
+     * The application {@code resource} names, by its {@code appId} or one of its {@code identifierUris}, compared
+     * without case or a trailing slash. An {@code appId} comes first, whatever URIs other applications hold.
+     */
+    Optional<ResourceApplication> resourceApplication(String tenantId, String resource) {
+        DirectoryObject byUri = null;
+        for (DirectoryObject app : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
+            if (sameResource(resource, app.text("appId"))) {
+                return Optional.of(resourceApplication(app));
+            }
+            for (JsonNode uri : app.props().path("identifierUris")) {
+                if (byUri == null && uri.isString() && sameResource(resource, uri.asString())) {
+                    byUri = app;
+                }
+            }
+        }
+        return Optional.ofNullable(byUri).map(DirectoryReader::resourceApplication);
+    }
+
+    private static ResourceApplication resourceApplication(DirectoryObject app) {
+        List<String> scopes = new ArrayList<>();
+        for (JsonNode scope : app.props().path("api").path("oauth2PermissionScopes")) {
+            String value = textOrNull(scope, "value");
+            if (value != null && scope.path("isEnabled").asBoolean(true)) {
+                scopes.add(value);
+            }
+        }
+        return new ResourceApplication(app.text("appId"), List.copyOf(scopes));
+    }
+
+    /** Whether two resource names are the same one: compared without case or a trailing slash. */
+    public static boolean sameResource(String a, String b) {
+        return a != null && b != null && withoutTrailingSlash(a).equalsIgnoreCase(withoutTrailingSlash(b));
+    }
+
+    private static String withoutTrailingSlash(String value) {
+        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+    }
+
     boolean hasRedirectUri(String tenantId, String appId, String platform, String redirectUri) {
         return store.findByAlternateKey(tenantId, DirectoryEntitySet.APPLICATIONS, "appId", appId)
                 .map(app -> {
@@ -182,6 +225,6 @@ public class DirectoryReader {
 
     private static String textOrNull(JsonNode node, String property) {
         JsonNode value = node.get(property);
-        return value == null || value.isNull() ? null : value.asString();
+        return value == null || value.isNull() || !value.isValueNode() ? null : value.asString();
     }
 }

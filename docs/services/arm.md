@@ -566,6 +566,10 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.Storage/storageAccounts` | 3 to 24 lowercase letters and digits; checked with or without `strict-names`, answered `400 AccountNameInvalid` as floci-az always has, before any name conflict |
 | `Microsoft.Web/sites` | 2 to 60 letters, digits and hyphens, not starting or ending with a hyphen (the Unicode characters Azure maps to Punycode are refused) |
 
+Data factories and their integration runtimes (3 to 63 letters, digits and hyphens, starting and ending with a letter
+or digit, no consecutive hyphens) are checked with or without `strict-names` and answered `400 InvalidName`, as Azure
+does.
+
 The other types declare theirs as they move to the shared resource store. The code is an emulator choice: no local
 source records Azure's answer for a name outside the rule.
 
@@ -596,6 +600,7 @@ Concurrent creates of one name from several subscriptions leave exactly one owne
 | `Microsoft.Communication/communicationServices` | `409 Conflict` (see below) |
 | `Microsoft.Search/searchServices` | `409 Conflict` (see below) |
 | `Microsoft.Devices/IotHubs` | `409 Conflict` (see below) |
+| `Microsoft.DataFactory/factories` | `409 DataFactoryNameInUse`, as Azure answers it |
 | `Microsoft.DocumentDB/databaseAccounts` | `409 Conflict` (see below) |
 | `Microsoft.ServiceBus/namespaces`, `Microsoft.EventHub/namespaces` | `409 Conflict` (see below); the two share `servicebus.windows.net`, so a name either one holds is taken for both |
 

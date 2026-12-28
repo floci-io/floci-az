@@ -78,6 +78,31 @@ class PasswordGrantIntegrationTest {
         return passwordRequest(PASSWORD, SCOPE).post(TOKEN);
     }
 
+    private static Response onBehalfOf(String assertion) {
+        return client().formParam("grant_type", OnBehalfOfGrant.GRANT_TYPE).formParam("client_secret", "any")
+                .formParam("requested_token_use", "on_behalf_of").formParam("assertion", assertion)
+                .formParam("scope", "User.Read").post(TOKEN);
+    }
+
+    @Test
+    void onBehalfOfChecksTheUserAsARefreshDoes() {
+        // The scope's API is not registered, so the token is for the client, which may exchange it.
+        String token = password().then().statusCode(200).extract().path("access_token");
+        onBehalfOf(token).then().statusCode(200);
+
+        user.props().put("accountEnabled", false);
+        directory.put(user);
+        onBehalfOf(token).then().statusCode(400).body("error", is("invalid_grant")).body("error_codes", contains(50057));
+
+        user.props().put("accountEnabled", true);
+        user.props().withObject("passwordProfile").put("password", PASSWORD).put("forceChangePasswordNextSignIn", true);
+        directory.put(user);
+        onBehalfOf(token).then().statusCode(400).body("error", is("invalid_grant")).body("error_codes", contains(50055));
+
+        directory.delete(TENANT, DirectoryEntitySet.USERS, user.id());
+        onBehalfOf(token).then().statusCode(400).body("error", is("invalid_grant")).body("error_codes", contains(50013));
+    }
+
     private static Response refresh(String token) {
         return client().formParam("grant_type", "refresh_token").formParam("refresh_token", token).post(TOKEN);
     }
@@ -101,6 +126,31 @@ class PasswordGrantIntegrationTest {
     void wrongPasswordsAreRejectedWhenUserValidationIsEnabled() {
         passwordRequest("wrong-password", SCOPE).post(TOKEN).then().statusCode(400)
                 .body("error", is("invalid_grant")).body("error_codes", contains(50126));
+    }
+
+    @Test
+    void graphCreatedUserCanSignIn() {
+        String principal = UUID.randomUUID() + "@local.invalid";
+        String password = UUID.randomUUID().toString();
+        String id = given().contentType("application/json")
+                .body(Map.of("accountEnabled", true, "displayName", "Graph user", "mailNickname", "graphuser",
+                        "userPrincipalName", principal, "passwordProfile", Map.of("password", password)))
+                .when().post("/v1.0/users").then().statusCode(201).extract().path("id");
+        try {
+            client().formParam("grant_type", "password").formParam("username", principal)
+                    .formParam("password", password).formParam("scope", SCOPE)
+                    .post(TOKEN).then().statusCode(200);
+        } finally {
+            directory.delete(TENANT, DirectoryEntitySet.USERS, id);
+        }
+    }
+
+    @Test
+    void userCanSignInAfterGraphPasswordUpdate() {
+        String password = UUID.randomUUID().toString();
+        given().contentType("application/json").body(Map.of("passwordProfile", Map.of("password", password)))
+                .when().patch("/v1.0/users/{id}", user.id()).then().statusCode(204);
+        passwordRequest(password, SCOPE).post(TOKEN).then().statusCode(200);
     }
 
     @ParameterizedTest

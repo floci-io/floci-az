@@ -69,4 +69,12 @@ class StorageLadderWiringTest {
                 "storage.services.iothub must exist for the per-service override to be reachable");
         assertEquals(InMemoryStorage.class, storageFactory.create("iothub").getClass());
     }
+
+    @Test
+    @DisplayName("datafactory resolves its own ServiceStorageConfig and follows the global mode by default")
+    void dataFactoryIsWiredIntoTheLadder() {
+        assertNotNull(config.storage().services().dataFactory(),
+                "storage.services.data-factory must exist for the per-service override to be reachable");
+        assertEquals(InMemoryStorage.class, storageFactory.create("datafactory").getClass());
+    }
 }

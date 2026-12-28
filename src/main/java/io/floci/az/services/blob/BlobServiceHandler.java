@@ -3865,10 +3865,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response submitBatch(AzureRequest request, String containerName) {
         List<BlobBatch.SubRequest> subRequests;
+        // A sub-request repeats the batch endpoint's own addressing, because the SDKs take each sub-request's target
+        // from the path of the blob URL they were given, not from the account.
+        boolean pathAddressed = !request.hostAddressed();
         try {
             subRequests = BlobBatch.parse(request.headers().getHeaderString(HttpHeaders.CONTENT_TYPE),
                     request.bodyStream().readAllBytes(), request.accountName(), containerName,
-                    pathAddressed(request));
+                    pathAddressed);
         } catch (IOException | JacksonException e) {
             return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
@@ -3894,24 +3897,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * Whether the caller addressed this account by path ({@code /{account}/{container}/{blob}}) rather than by
-     * host ({@code /{container}/{blob}}, as {@code {account}.blob.core.windows.net} does). A sub-request repeats
-     * the batch endpoint's own addressing, because the SDKs take each sub-request's target from the path of the
-     * blob URL they were given, not from the account.
-     */
-    private static boolean pathAddressed(AzureRequest request) {
-        String rawPath = request.rawPath();
-        if (rawPath == null) {
-            return false;
-        }
-        String account = request.accountName();
-        // The account is the path's own first segment, alone at the account's root and followed by the rest of
-        // the URL otherwise. Host addressing puts the container there instead, so the path never starts with it.
-        return rawPath.equalsIgnoreCase(account)
-                || rawPath.regionMatches(true, 0, account + "/", 0, account.length() + 1);
-    }
-
-    /**
      * Runs one sub-request's Blob Delete as the standalone operation, in the batch's account and with the
      * batch's authorization: the sub-request's own headers and query carry its conditions, its
      * {@code x-ms-delete-snapshots} and its snapshot, exactly as they would on a plain delete. A sub-request has no
@@ -3925,7 +3910,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 new SyntheticHttpHeaders(withoutForwardedProto(subRequest.headers())), InputStream.nullInputStream(),
                 subRequest.singleQuery(), subRequest.query(), null, secure,
                 request.host(), request.remoteAddress(), subRequest.rawPath(), null, request.authority())
-                .withScope(request.scope());
+                .withScope(request.scope()).withHostAddressed(request.hostAddressed());
         AzureRequest subRequestScope = unauthenticated.withAuthContext(subRequestAuth(request, unauthenticated));
         Response deleted = subRequestRefusal(subRequestScope, path)
                 .orElseGet(() -> deleteBlob(subRequestScope, subRequest.container(), subRequest.blob()));

@@ -38,6 +38,8 @@ public enum CloudSuffix {
     COGNITIVE(false),
     COGNITIVE_REGIONAL(false),
     COSMOS(false),
+    /** The zone of a data factory's own host, {@code {factory}.{location}.<suffix>}. */
+    DATAFACTORY(false),
     /** The zone of a public IP address's DNS name, {@code {domainNameLabel}.{location}.<suffix>}. */
     CLOUDAPP(false);
 

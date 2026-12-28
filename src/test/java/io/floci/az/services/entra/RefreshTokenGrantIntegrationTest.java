@@ -189,7 +189,8 @@ class RefreshTokenGrantIntegrationTest {
                 .body("scope", is(graph)).body("id_token", notNullValue()).extract().response();
         JsonNode before = claims(original.path("access_token"));
         JsonNode after = claims(renewed.path("access_token"));
-        assertEquals("openid " + graph, after.path("scp").asString());
+        assertEquals("openid User.Read", after.path("scp").asString());
+        assertEquals(Scopes.GRAPH_APP_ID, after.path("aud").asString());
         assertEquals(before.path("sub"), after.path("sub"));
         assertEquals(before.path("tid"), after.path("tid"));
         assertNotEquals(token, renewed.path("refresh_token"));

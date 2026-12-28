@@ -84,11 +84,13 @@ SPEC_COGNITIVE = ("azure-rest-api-specs/specification/cognitiveservices/resource
                   "stable/2026-03-01/examples/GetAccount.json")
 SPEC_PUBLIC_IP = ("azure-rest-api-specs/specification/network/resource-manager/Microsoft.Network/Network/stable/"
                   "2025-09-01/examples/PublicIpAddressCreateDns.json")
+SPEC_DATAFACTORY = ("azure-rest-api-specs/specification/datafactory/resource-manager/Microsoft.DataFactory/"
+                    "DataFactory/stable/2018-06-01/examples/GetPrivateLinkResources.json")
 
 REQUIRED_SOURCES = [CLI_CLOUD, CLI_STORAGE_FACTORY, CLI_CONTAINER_TEST, *GO_ENV.values(), GO_METADATA_TEST,
                     JAVA_REGION, JAVA_AUTHORITY_HOSTS, NET_LOCATION, REGIONS_LIST, GOV_WELCOME, GOV_COMPARE,
                     ENTRA_NATIONAL, SPEC_SIGNALR, SPEC_EVENTGRID, SPEC_COMMUNICATION, SPEC_CONTAINERAPPS, SPEC_AKS,
-                    SPEC_COGNITIVE, SPEC_PUBLIC_IP]
+                    SPEC_COGNITIVE, SPEC_PUBLIC_IP, SPEC_DATAFACTORY]
 
 CLOUDS = ["AzureCloud", "AzureUSGovernment", "AzureChinaCloud"]
 CLI_CLOUD_VARS = {"AzureCloud": "AZURE_PUBLIC_CLOUD", "AzureUSGovernment": "AZURE_US_GOV_CLOUD",
@@ -108,7 +110,7 @@ API_VERSIONS = ["2018-01-01", "2019-05-01", "2022-09-01"]
 SUFFIX_KEYS = ["BLOB", "DFS", "QUEUE", "TABLE", "KEYVAULT", "MHSM", "ACR", "SERVICEBUS", "SIGNALR", "APPCONFIG",
                "SQL", "POSTGRES", "MYSQL", "MARIADB", "REDIS", "EVENTGRID", "CONTAINERAPPS", "COMMUNICATION", "AKS",
                "ACI", "APIM", "WEB", "SEARCH", "IOTHUB", "OPENAI", "COGNITIVE",
-               "COGNITIVE_REGIONAL", "COSMOS", "CLOUDAPP"]
+               "COGNITIVE_REGIONAL", "COSMOS", "DATAFACTORY", "CLOUDAPP"]
 STORAGE_SERVICES = {"BLOB": "blob", "DFS": "dfs", "QUEUE": "queue", "TABLE": "table"}
 # CloudSuffix -> (cloud.py CloudSuffixes attribute, go-azure-sdk environment field). Either may be None.
 SDK_SUFFIXES = {
@@ -153,6 +155,8 @@ PUBLIC_EVIDENCE = {
     "COGNITIVE_REGIONAL": (SPEC_COGNITIVE, "api.cognitive.microsoft.com",
                            "endpoint https://{location}.api.cognitive.microsoft.com/ without customSubDomainName"),
     "CLOUDAPP": (SPEC_PUBLIC_IP, "cloudapp.azure.com", "public IP fqdn {domainNameLabel}.{location}.cloudapp.azure.com"),
+    "DATAFACTORY": (SPEC_DATAFACTORY, "datafactory.azure.net",
+                    "private link zone privatelink.datafactory.azure.net"),
 }
 UNSETTLED_SUFFIX_HINTS = {
     "EVENTGRID": "the .NET Event Grid WebJobs extension accepts webhook origins eventgrid.azure.us and "

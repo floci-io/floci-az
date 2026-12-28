@@ -71,9 +71,9 @@ public class TokenEndpoint implements EntraEndpoint {
         return byType;
     }
 
-    /** The registered grant types, in a stable (sorted) order. */
-    public List<String> grantTypes() {
-        return List.copyOf(grants.keySet());
+    /** The grant types the v1.0 or the v2.0 endpoint serves, in a stable (sorted) order. */
+    private List<String> grantTypes(boolean v1) {
+        return grants.values().stream().filter(grant -> !v1 || grant.servedAtV1()).map(GrantHandler::grantType).toList();
     }
 
     @Override
@@ -85,7 +85,7 @@ public class TokenEndpoint implements EntraEndpoint {
     public void advertise(EntraRequest request, Map<String, Object> document) {
         document.put("token_endpoint", request.tenantBase() + "/" + (request.v1() ? V1_PATH : V2_PATH));
         document.put("token_endpoint_auth_methods_supported", AUTH_METHODS);
-        document.put("grant_types_supported", grantTypes());
+        document.put("grant_types_supported", grantTypes(request.v1()));
     }
 
     @Override

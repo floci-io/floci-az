@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class StorageLadderOverrideTest {
 
     /**
-     * Email, search and IoT Hub are pinned to {@code persistent} while the global mode stays {@code memory}.
+     * Email, search, IoT Hub, Cosmos DB and Data Factory are pinned to {@code persistent} while the global mode stays {@code memory}.
      * {@code persistent-path} is redirected to the build directory because the shipped default
      * is {@code ./data}, which would write into the working tree during a test run.
      */
@@ -46,6 +46,7 @@ public class StorageLadderOverrideTest {
                 "floci-az.storage.services.search.mode", "persistent",
                 "floci-az.storage.services.iothub.mode", "persistent",
                 "floci-az.storage.services.cosmos.mode", "persistent",
+                "floci-az.storage.services.data-factory.mode", "persistent",
                 "floci-az.storage.persistent-path", Path.of("target", "storage-ladder-test").toString());
         }
     }
@@ -73,6 +74,12 @@ public class StorageLadderOverrideTest {
     @DisplayName("iothub follows its own mode, not the global one")
     void iotHubOverrideTakesEffect() {
         assertEquals(PersistentStorage.class, storageFactory.create("iothub").getClass());
+    }
+
+    @Test
+    @DisplayName("datafactory follows its own mode, not the global one")
+    void dataFactoryOverrideTakesEffect() {
+        assertEquals(PersistentStorage.class, storageFactory.create("datafactory").getClass());
     }
 
     @Test

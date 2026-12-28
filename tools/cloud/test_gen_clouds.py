@@ -496,6 +496,7 @@ def test_doc_only_suffixes_read_the_government_comparison_rows():
     assert suffixes["COGNITIVE"] == {"source": f"{g.GOV_COMPARE} (Computer Vision, Azure Government)",
                                      "value": "cognitiveservices.azure.us"}
     assert suffixes["COGNITIVE_REGIONAL"]["value"] is None
+    assert suffixes["DATAFACTORY"]["value"] is None
     without_web = {row: pair for row, pair in gov_compare.items() if row != "App Service"}
     with pytest.raises(g.SourceError, match="no App Service row"):
         g.build_suffixes("AzureUSGovernment", cli, go_env, without_web)

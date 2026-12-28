@@ -2042,6 +2042,63 @@
       ]
     },
     {
+      "namespace": "Microsoft.DataFactory",
+      "resourceTypes": [
+        {
+          "resourceType": "factories",
+          "apiVersions": ["2018-06-01", "2017-09-01-preview"]
+        },
+        {
+          "resourceType": "factories/adfcdcs",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/credentials",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/dataflows",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/datasets",
+          "apiVersions": ["2018-06-01", "2017-09-01-preview"]
+        },
+        {
+          "resourceType": "factories/globalParameters",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/integrationRuntimes",
+          "apiVersions": ["2018-06-01", "2017-09-01-preview"]
+        },
+        {
+          "resourceType": "factories/linkedservices",
+          "apiVersions": ["2018-06-01", "2017-09-01-preview"]
+        },
+        {
+          "resourceType": "factories/managedVirtualNetworks",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/managedVirtualNetworks/managedPrivateEndpoints",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/pipelines",
+          "apiVersions": ["2018-06-01", "2017-09-01-preview"]
+        },
+        {
+          "resourceType": "factories/privateEndpointConnections",
+          "apiVersions": ["2018-06-01"]
+        },
+        {
+          "resourceType": "factories/triggers",
+          "apiVersions": ["2018-06-01", "2017-09-01-preview"]
+        }
+      ]
+    },
+    {
       "namespace": "Microsoft.Devices",
       "resourceTypes": [
         {

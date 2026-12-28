@@ -140,4 +140,23 @@ class AdminResetTest {
         given().when().get(hub).then().statusCode(404);
         given().contentType("application/json").body(body).when().put(hub).then().statusCode(201);
     }
+
+    @Test
+    void resetClearsDataFactoriesAndFreesTheirNames() {
+        String factories = "/providers/Microsoft.DataFactory/factories/reset-adf";
+        String factory = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-reset" + factories;
+        String api = "?api-version=2018-06-01";
+        String body = "{\"location\": \"eastus\"}";
+        given().contentType("application/json").body(body).when().put(factory + api).then().statusCode(200);
+
+        given().when().post("/_floci/state/reset")
+                .then().statusCode(200);
+
+        given().when().get(factory + api).then().statusCode(404);
+        // Another resource group can take the name: a create of a factory answers 200 as an update does.
+        given().contentType("application/json").body(body)
+                .when().put("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-reset-2" + factories
+                        + api)
+                .then().statusCode(200);
+    }
 }

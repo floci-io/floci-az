@@ -389,6 +389,14 @@ resource "azurerm_mysql_flexible_server" "mysql" {
   }
 }
 
+resource "azurerm_mysql_flexible_server_active_directory_administrator" "mysql_entra_admin" {
+  server_id   = azurerm_mysql_flexible_server.mysql.id
+  identity_id = azurerm_user_assigned_identity.rbac.id
+  login       = "floci-test-mysql-admin"
+  object_id   = "33333333-3333-3333-3333-333333333333"
+  tenant_id   = var.tenant_id
+}
+
 resource "azurerm_subnet" "pe_subnet" {
   name                 = "floci-test-pe-subnet"
   resource_group_name  = azurerm_resource_group.rg.name
@@ -1166,4 +1174,49 @@ resource "azurerm_log_analytics_solution" "containers" {
   tags = {
     purpose = "compat"
   }
+}
+
+# A data factory with everything azurerm manages on it: a system-assigned identity, a global parameter, the managed
+# virtual network, and an integration runtime of each kind. The self-hosted one exposes its registration keys.
+resource "azurerm_data_factory" "adf" {
+  name                            = "floci-test-adf"
+  location                        = azurerm_resource_group.rg.location
+  resource_group_name             = azurerm_resource_group.rg.name
+  public_network_enabled          = false
+  managed_virtual_network_enabled = true
+
+  identity {
+    type = "SystemAssigned"
+  }
+
+  global_parameter {
+    name  = "environment"
+    type  = "String"
+    value = "test"
+  }
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
+resource "azurerm_data_factory_integration_runtime_azure" "adf_azure" {
+  name                    = "floci-test-ir-azure"
+  data_factory_id         = azurerm_data_factory.adf.id
+  location                = azurerm_resource_group.rg.location
+  virtual_network_enabled = true
+}
+
+resource "azurerm_data_factory_integration_runtime_self_hosted" "adf_self_hosted" {
+  name            = "floci-test-ir-self"
+  data_factory_id = azurerm_data_factory.adf.id
+}
+
+output "data_factory_id" {
+  value = azurerm_data_factory.adf.id
+}
+
+output "data_factory_runtime_key" {
+  value     = azurerm_data_factory_integration_runtime_self_hosted.adf_self_hosted.primary_authorization_key
+  sensitive = true
 }

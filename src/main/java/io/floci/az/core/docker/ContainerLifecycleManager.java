@@ -36,6 +36,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -870,6 +871,18 @@ public class ContainerLifecycleManager {
      * environment, so they never appear in the argv.
      */
     public ExecResult execInContainer(String containerId, List<String> env, String... cmd) {
+        return exec(containerId, env, Duration.ofSeconds(60), cmd);
+    }
+
+    /**
+     * Like {@link #execInContainer(String, String...)}, but waits no longer than {@code wait} for the command, for a
+     * caller that polls. The result is unfinished when the wait runs out.
+     */
+    public ExecResult execInContainerWithin(Duration wait, String containerId, String... cmd) {
+        return exec(containerId, List.of(), wait, cmd);
+    }
+
+    private ExecResult exec(String containerId, List<String> env, Duration wait, String... cmd) {
         try {
             String execId = dockerClient.execCreateCmd(containerId)
                     .withCmd(cmd)
@@ -887,7 +900,7 @@ public class ContainerLifecycleManager {
                             output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
                         }
                     })
-                    .awaitCompletion(60, TimeUnit.SECONDS);
+                    .awaitCompletion(wait.toMillis(), TimeUnit.MILLISECONDS);
 
             Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
             return new ExecResult(exitCode == null ? UNFINISHED_EXIT_CODE : exitCode.intValue(), output.toString());

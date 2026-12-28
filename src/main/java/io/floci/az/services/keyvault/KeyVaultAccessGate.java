@@ -22,9 +22,10 @@ import java.util.Optional;
 /**
  * {@code parity-overrides.strict-keyvault-access} for the Key Vault and Managed HSM data planes: the token check
  * Key Vault makes before any operation runs. A request passes with a Bearer token this emulator's Entra signed,
- * still within its lifetime, issued for the vault's (or managed HSM's) resource in the request's cloud, and naming
- * the vault's tenant. Every refusal is the 401 real Key Vault answers: an {@code Unauthorized} error and the same
- * challenge as the bodiless probe, so an SDK retries once and then surfaces the failure.
+ * still within its lifetime, issued for the vault's (or managed HSM's) resource in the request's cloud or the one its
+ * challenge names, and naming the vault's tenant. Every refusal is the 401 real Key Vault answers: an
+ * {@code Unauthorized} error and the same challenge as the bodiless probe, so an SDK retries once and then surfaces
+ * the failure.
  *
  * <p>Authentication only: a valid token still reaches every operation, whatever the vault's access policies or
  * role assignments say. Without the switch every request passes, as before.
@@ -70,11 +71,11 @@ public class KeyVaultAccessGate {
 
     /**
      * The {@code WWW-Authenticate} value for {@code account}: the vault's own tenant as the authority and the
-     * resource the gate accepts tokens for.
+     * resource {@link KeyVaultAudiences#challengeResource} gives, which the gate accepts tokens for.
      */
     public String challenge(AzureRequest request, String account, boolean hsm) {
-        String resource = KeyVaultAudiences.resource(KeyVaultAudiences.cloudOf(request, config.cloud().defaultCloud()),
-                hsm);
+        String resource = KeyVaultAudiences.challengeResource(request,
+                KeyVaultAudiences.cloudOf(request, config.cloud().defaultCloud()), hsm);
         return "Bearer authorization=\"" + LOGIN_AUTHORITY + armService.dataPlaneTenant(account, hsm) + "\", "
                 + "resource=\"" + resource + "\"";
     }
@@ -98,11 +99,11 @@ public class KeyVaultAccessGate {
         String authorization = request.headers().getHeaderString("Authorization");
         CloudProfile cloud = KeyVaultAudiences.cloudOf(request, config.cloud().defaultCloud());
         Optional<TokenValidator.Rejection> rejection = tokenValidator.validate(authorization,
-                audience -> KeyVaultAudiences.accepts(cloud, hsm, audience));
+                audience -> KeyVaultAudiences.accepts(request, cloud, hsm, audience));
         Map<String, String> claims = BearerClaims.parse(authorization).claims();
         if (rejection.isPresent() && rejection.get().reason() == TokenValidator.Reason.AUDIENCE) {
-            return Optional.of("AKV10022: Invalid audience. Expected " + KeyVaultAudiences.resource(cloud, hsm)
-                    + ", found: "
+            return Optional.of("AKV10022: Invalid audience. Expected "
+                    + KeyVaultAudiences.challengeResource(request, cloud, hsm) + ", found: "
                     + claims.getOrDefault("aud", "") + ".");
         }
         if (rejection.isPresent()) {

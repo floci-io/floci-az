@@ -55,6 +55,7 @@ NAMESPACES = [
     "Microsoft.DBforMariaDB",
     "Microsoft.DBforMySQL",
     "Microsoft.DBforPostgreSQL",
+    "Microsoft.DataFactory",
     "Microsoft.Devices",
     "Microsoft.DocumentDB",
     "Microsoft.EventGrid",

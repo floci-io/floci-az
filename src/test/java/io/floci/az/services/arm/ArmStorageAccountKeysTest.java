@@ -211,7 +211,7 @@ class ArmStorageAccountKeysTest {
                 false, null, null, path, null, null,
                 new ScopeContext(CloudCatalog.forNameOrPublic(null), null, "sub-list-keys", "rg-list-keys", null,
                         null),
-                null);
+                null, false);
 
         service.handleArm(rotation, path, "POST", "sub-list-keys");
         assertEquals(200, deleted.get(5, TimeUnit.SECONDS));

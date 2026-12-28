@@ -407,7 +407,8 @@ public class AzureRoutingFilter {
             return Fallthrough.TO_NEXT_STAGE;
         }
         // Suffixes are mutually exclusive: on an absent handler, fall through rather than retry.
-        return dispatchOrServiceDisabled(ctx, stripSuffix(ctx.host(), route), route.serviceType(), ctx.path());
+        return dispatcher.dispatchOrServiceDisabled(ctx, stripSuffix(ctx.host(), route), route.serviceType(),
+            ctx.path(), RouteDispatcher.HOST_ADDRESSED);
     }
 
     /**
@@ -430,7 +431,8 @@ public class AzureRoutingFilter {
             return Fallthrough.TO_NEXT_STAGE;
         }
         String account = host.substring(0, host.indexOf('.'));
-        return dispatchOrServiceDisabled(ctx, account, serviceType, ctx.path());
+        return dispatcher.dispatchOrServiceDisabled(ctx, account, serviceType, ctx.path(),
+            RouteDispatcher.HOST_ADDRESSED);
     }
 
     /** The service type of {@code {account}.{marker}.{at least one more label}}, or null. */
