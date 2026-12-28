@@ -1,6 +1,6 @@
 package io.floci.az.services.blob;
 
-import io.floci.az.core.XmlBuilder;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 

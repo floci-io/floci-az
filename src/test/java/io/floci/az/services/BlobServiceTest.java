@@ -1,10 +1,10 @@
 package io.floci.az.services;
 
 import io.floci.az.core.StoredObject;
-import io.floci.az.core.XmlParser;
 import io.floci.az.core.auth.UserDelegationKeyMaterial;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.core.storage.StorageFactory;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
