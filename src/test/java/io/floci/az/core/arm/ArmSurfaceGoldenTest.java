@@ -158,6 +158,8 @@ class ArmSurfaceGoldenTest {
         Microsoft.ServiceBus/namespaces/topics/subscriptions                           RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.ServiceBus/namespaces/topics/subscriptions/rules                     RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers                                                          RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.Sql/servers/administrators                                           RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.Sql/servers/azureADOnlyAuthentications                               RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers/connectionPolicies                                       RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers/databases                                                RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.Sql/servers/databases/backupLongTermRetentionPolicies                RESOURCE_GROUP  OPTIONAL  FILTER

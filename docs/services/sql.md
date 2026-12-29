@@ -18,6 +18,9 @@ against a real SQL Server 2025 container.
   encryption, security alert policy, short and long term backup retention and geo backup policies of a database.
   Each reads Azure's defaults until it is written, is stored on its server or database, and goes with it on delete.
   None of them changes how the data plane behaves
+- **Microsoft Entra administrator**: create, get, list and delete `administrators/ActiveDirectory`, and
+  `azureADOnlyAuthentications/Default`; also reported as `properties.administrators` on the server (see
+  [Microsoft Entra administrator](#microsoft-entra-administrator)). Metadata only: it cannot sign in to SQL Server
 - **Restorable dropped databases**: always an empty list, since a deleted database is not kept
 - **Terraform**: `azurerm_mssql_server` and `azurerm_mssql_database` apply, refresh with no changes, and destroy
 - **Name availability check**: `POST .../checkNameAvailability`
@@ -367,6 +370,23 @@ properties and answers `200`; `GET` on the collection lists the one setting.
 | `.../databases/{db}/geoBackupPolicies/Default` | `state: Enabled` | no |
 
 A security alert policy's `storageAccountAccessKey` is accepted and never read back, as in Azure.
+
+### Microsoft Entra administrator
+
+A server has one administrator, always named `ActiveDirectory`. It does not exist until written: `GET` is a `404` and
+the list is empty. A `PUT` needs a `login` and a `sid`; `administratorType` defaults to `ActiveDirectory`.
+
+| Method | Path | Description |
+|---|---|---|
+| PUT | `.../servers/{name}/administrators/ActiveDirectory` | Create or replace the administrator (`200`) |
+| GET | `.../servers/{name}/administrators/ActiveDirectory` | Get it, or `404` |
+| GET | `.../servers/{name}/administrators` | List it, or an empty list |
+| DELETE | `.../servers/{name}/administrators/ActiveDirectory` | Delete it (`204`, also when there is none) |
+| PUT, GET | `.../servers/{name}/azureADOnlyAuthentications/Default` | `azureADOnlyAuthentication`, `false` until set |
+
+The server reports the administrator as `properties.administrators` (`administratorType`, `login`, `sid`, `tenantId`,
+`azureADOnlyAuthentication`), the shape azurerm reads back. A server created with
+`properties.administrators` holds it as its administrator; an update that carries it ignores it, as Azure documents.
 
 ### Restorable Dropped Databases
 

@@ -386,6 +386,18 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: sql Entra administrator reads back, so a second plan leaves it unchanged" {
+    run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Sql/servers/${SQL_NAME}/administrators/ActiveDirectory"
+    assert_success
+    assert_output --partial '"login":"floci-test-sql-admin"'
+
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode \
+        -target=azurerm_mssql_server.sql
+    assert_success
+    assert_output --partial "No changes"
+}
+
 @test "OpenTofu: mysql Entra administrator reads back, so a second plan leaves it unchanged" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.DBforMySQL/flexibleServers/${MYSQL_NAME}/administrators/ActiveDirectory"
     assert_success

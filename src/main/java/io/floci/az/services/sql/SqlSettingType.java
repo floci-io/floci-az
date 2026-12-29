@@ -28,6 +28,25 @@ enum SqlSettingType {
         Set.of("connectionType"), false),
 
     /**
+     * {@code ServerAzureADAdministrators.json}: the server's one Microsoft Entra administrator. Unlike the other
+     * settings it does not exist until it is written: a GET of it is a 404, the list is empty, and a DELETE removes
+     * it. Metadata only: the administrator cannot sign in to the SQL Server container.
+     */
+    ADMINISTRATOR(Parent.SERVER, "administrators", "ActiveDirectory", "Microsoft.Sql/servers/administrators",
+        Map.of("administratorType", "ActiveDirectory"),
+        Set.of("administratorType", "login", "sid", "tenantId", "principalType"), false, true),
+
+    /**
+     * {@code ServerAzureADOnlyAuthentications.json}: whether SQL authentication is switched off in favour of
+     * Microsoft Entra. Azure SQL reports it as {@code properties.administrators.azureADOnlyAuthentication} on the
+     * server, which is where Resource Graph and the discovery function read it.
+     */
+    AZURE_AD_ONLY_AUTHENTICATION(Parent.SERVER, "azureADOnlyAuthentications", "Default",
+        "Microsoft.Sql/servers/azureADOnlyAuthentications",
+        Map.of("azureADOnlyAuthentication", false),
+        Set.of("azureADOnlyAuthentication"), false),
+
+    /**
      * {@code SqlVulnerabilityAssessmentsSettings.json}, Express vulnerability assessment; "Disabled" is azurerm's
      * {@code express_vulnerability_assessment_enabled = false}.
      */
@@ -91,9 +110,16 @@ enum SqlSettingType {
     private final Map<String, Object> defaults;
     private final Set<String> writable;
     private final boolean patchable;
+    private final boolean optional;
 
     SqlSettingType(Parent parent, String segment, String fixedName, String armType, Map<String, Object> defaults,
                    Set<String> writable, boolean patchable) {
+        this(parent, segment, fixedName, armType, defaults, writable, patchable, false);
+    }
+
+    SqlSettingType(Parent parent, String segment, String fixedName, String armType, Map<String, Object> defaults,
+                   Set<String> writable, boolean patchable, boolean optional) {
+        this.optional = optional;
         this.parent = parent;
         this.segment = segment;
         this.fixedName = fixedName;
@@ -131,6 +157,11 @@ enum SqlSettingType {
 
     boolean patchable() {
         return patchable;
+    }
+
+    /** Whether the setting exists only once written (and can be deleted), as the Entra administrator does. */
+    boolean optional() {
+        return optional;
     }
 
     /** The key a stored setting is kept under on its parent's record. */

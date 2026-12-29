@@ -56,6 +56,8 @@ public class SqlArmSurface implements ArmSurfaceProvider {
             ArmResourceType.resourceGroup(NAMESPACE, "servers", LocationPolicy.REQUIRED)
                 .withName(SERVER_NAME)
                 .withGlobalName(SERVER_DNS_NAME),
+            ArmResourceType.child(NAMESPACE, "servers/administrators"),
+            ArmResourceType.child(NAMESPACE, "servers/azureADOnlyAuthentications"),
             ArmResourceType.child(NAMESPACE, "servers/connectionPolicies"),
             ArmResourceType.child(NAMESPACE, "servers/databases")
                 .withName(DATABASE_NAME),
