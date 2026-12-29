@@ -1,6 +1,7 @@
 package io.floci.az.services.keyvault;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ class KeyVaultDeletedVaultsTest {
         + "/providers/Microsoft.KeyVault/vaults/" + NAME;
     private static final String DELETED = "/subscriptions/" + SUB
         + "/providers/Microsoft.KeyVault/locations/eastus/deletedVaults/" + NAME;
+    private static final String DATA_PLANE = "/" + NAME + "-keyvault/";
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
 
     @BeforeEach
@@ -41,6 +43,22 @@ class KeyVaultDeletedVaultsTest {
                 """.formatted(location, TENANT, properties))
             .when().put(VAULT + API)
             .then().statusCode(201);
+    }
+
+    private static RequestSpecification dataPlane() {
+        return given().header("Authorization", "Bearer test").contentType("application/json");
+    }
+
+    private static void putSecretAndKey() {
+        dataPlane().body("{\"value\": \"hello\"}")
+            .when().put(DATA_PLANE + "secrets/greeting").then().statusCode(200);
+        dataPlane().body("{\"kty\": \"EC\", \"crv\": \"P-256\"}")
+            .when().post(DATA_PLANE + "keys/signer/create").then().statusCode(200);
+    }
+
+    private static void assertSecretAndKeyAnswer(int status) {
+        dataPlane().when().get(DATA_PLANE + "secrets/greeting").then().statusCode(status);
+        dataPlane().when().get(DATA_PLANE + "keys/signer").then().statusCode(status);
     }
 
     private static void deleteVault() {
@@ -120,6 +138,31 @@ class KeyVaultDeletedVaultsTest {
             .body("error.code", equalTo("ResourceNotFound"));
     }
 
+    @Test
+    void aVaultCreatedAfterAPurgeStartsEmpty() {
+        putVault("eastus", ", \"accessPolicies\": []");
+        putSecretAndKey();
+        deleteVault();
+        given().when().post(DELETED + "/purge" + API).then().statusCode(202);
+
+        putVault("eastus", ", \"accessPolicies\": []");
+
+        assertSecretAndKeyAnswer(404);
+    }
+
+    @Test
+    void aPurgeKeepsTheKeysOfAManagedHsmOfTheSameName() {
+        String hsm = NAME + ".managedhsm.azure.net:4577";
+        dataPlane().header("Host", hsm).body("{\"kty\": \"RSA-HSM\"}")
+            .when().post("/keys/signer/create").then().statusCode(200);
+        putVault("eastus", ", \"accessPolicies\": []");
+        deleteVault();
+
+        given().when().post(DELETED + "/purge" + API).then().statusCode(202);
+
+        dataPlane().header("Host", hsm).when().get("/keys/signer").then().statusCode(200);
+    }
+
     /**
      * As Azure answers in the Java SDK's recording {@code VaultTests.canEnableSoftDeleteAndPurge}. azurerm 4.x polls
      * a purge answered with 200 as the deleted vault itself, which is gone by then.
@@ -188,6 +231,48 @@ class KeyVaultDeletedVaultsTest {
         deleteVault();
 
         given().when().get(DELETED + API).then().statusCode(404);
+    }
+
+    @Test
+    void aVaultWithoutSoftDeleteTakesItsDataWithIt() {
+        putVault("eastus", ", \"accessPolicies\": [], \"enableSoftDelete\": false");
+        putSecretAndKey();
+        deleteVault();
+
+        putVault("eastus", ", \"accessPolicies\": []");
+
+        assertSecretAndKeyAnswer(404);
+    }
+
+    @Test
+    void aRecoverKeepsTheData() {
+        putVault("eastus", ", \"accessPolicies\": []");
+        putSecretAndKey();
+        deleteVault();
+
+        putVault("eastus", ", \"createMode\": \"recover\"");
+
+        assertSecretAndKeyAnswer(200);
+    }
+
+    @Test
+    void anotherSubscriptionsVaultOfADeletedNameStartsEmptyAndIsNotPurgedWithTheOldOne() {
+        putVault("eastus", ", \"accessPolicies\": []");
+        putSecretAndKey();
+        deleteVault();
+
+        given().contentType("application/json")
+            .body("""
+                {"location": "eastus", "properties": {"tenantId": "%s",
+                  "sku": {"family": "A", "name": "standard"}, "createMode": "recover"}}
+                """.formatted(TENANT))
+            .when().put(VAULT.replace(SUB, SUB + "-other") + API)
+            .then().statusCode(201);
+
+        assertSecretAndKeyAnswer(404);
+        putSecretAndKey();
+        given().when().post(DELETED + "/purge" + API).then().statusCode(404);
+        assertSecretAndKeyAnswer(200);
     }
 
     @Test

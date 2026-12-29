@@ -114,7 +114,8 @@ whose operation has already succeeded: `GET .../locations/{location}/operationRe
 `status: Succeeded`. A PUT with `createMode: recover` restores it, keeping what the request
 does not set. Purging a vault with `enablePurgeProtection` is refused with `409 Conflict`. A deleted vault does not
 hold its name and is not purged when `scheduledPurgeDate` passes, and a plain PUT over its name succeeds and discards
-it. Managed HSMs have no deleted state, so `GET .../deletedManagedHSMs` is always empty.
+it. A vault's secrets, keys and certificates stay for a recover, and are removed when the vault is purged, deleted
+with `enableSoftDelete: false`, or discarded. Managed HSMs have no deleted state, so `GET .../deletedManagedHSMs` is always empty.
 
 A vault or managed HSM name is a global DNS name: the first subscription to create it owns it, and another
 subscription's create is refused (`409 VaultAlreadyExists` for a vault, `409 Conflict` for a managed HSM) until the

@@ -471,15 +471,16 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
 
     // ── Deleted vaults ──────────────────────────────────────────────────────
 
-    /** Records a vault just deleted, unless it was created with {@code enableSoftDelete: false}. */
+    /** Records a vault just deleted. One created with {@code enableSoftDelete: false} is gone with all it holds. */
     private void softDelete(AzureRequest req, Stored<Map<String, Object>> deleted) {
         Map<String, Object> vault = deleted.value();
         Map<String, Object> properties = ArmJson.cast(vault.get("properties"));
+        String name = String.valueOf(vault.get("name"));
         if (Boolean.FALSE.equals(properties.get("enableSoftDelete"))) {
+            dataPlane.get().forgetVault(name);
             return;
         }
         String location = String.valueOf(vault.get("location"));
-        String name = String.valueOf(vault.get("name"));
         int retentionDays = properties.get("softDeleteRetentionInDays") instanceof Number days
             ? days.intValue() : DEFAULT_RETENTION_DAYS;
         Instant deletedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
@@ -549,6 +550,7 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
                 + "' has purge protection enabled, so only the Key Vault service can purge it.");
         }
         deletedVaults.delete(id);
+        dataPlane.get().forgetVault(id.name());
         LOG.infov("ARM: purged deleted key vault {0}", id.name());
         // Built from the caller's own scheme and host: a client that reached us over TLS refuses to send
         // credentials to a downgraded http:// poll URL.
@@ -596,9 +598,9 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         return response;
     }
 
-    /** The subscription's deleted vaults of this name: a location is part of their ids, but a name is one vault. */
-    private List<Stored<Map<String, Object>>> deletedVaultsNamed(String sub, String name) {
-        return deletedVaults.list(new ArmScope(sub, null)).stream()
+    /** The deleted vaults of this name, in every subscription and location: a name is one vault. */
+    private List<Stored<Map<String, Object>>> deletedVaultsNamed(String name) {
+        return deletedVaults.all().stream()
             .filter(stored -> name.equalsIgnoreCase(stored.id().name()))
             .toList();
     }
@@ -652,13 +654,16 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
      * <p>{@code createMode: recover} restores a deleted vault of this name, keeping what the request does not set.
      * Either way the deleted record goes: no local source says what Azure answers to a plain create over a soft-deleted
      * name, so it is not refused, and a {@code createMode: recover} with nothing to recover is an ordinary create.
+     * A subscription recovers only its own vault. Any other create over a deleted name starts without its data.
      */
     private Response createOrUpdateVault(AzureRequest req, ArmResourceId id) {
         Map<String, Object> request = ArmJson.parseBodyLenient(req);
-        List<Stored<Map<String, Object>>> deleted = deletedVaultsNamed(id.subscriptionId(), id.name());
-        Map<String, Object> body = isRecover(request) && !deleted.isEmpty()
-            ? recovering(ArmJson.cast(deleted.getFirst().value().get(ORIGINAL_VAULT)), request)
-            : request;
+        List<Stored<Map<String, Object>>> deleted = deletedVaultsNamed(id.name());
+        Optional<Map<String, Object>> recovered = deleted.stream()
+            .filter(stored -> isRecover(request) && id.subscriptionId().equalsIgnoreCase(stored.id().subscriptionId()))
+            .findFirst()
+            .map(stored -> ArmJson.cast(stored.value().get(ORIGINAL_VAULT)));
+        Map<String, Object> body = recovered.map(vault -> recovering(vault, request)).orElse(request);
         Optional<List<Map<String, Object>>> listed = VaultAccessPolicies.listed(body);
         ArmResourceStore.Written<Map<String, Object>> write = vaults.createOrUpdate(id, existing -> vaultDocument(body,
             existing.map(KeyVaultArmService::idOf).orElse(id.id()),
@@ -667,6 +672,9 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
                 .orElse(List.of())), defaults.defaultLocation(req.scope())));
         Map<String, Object> written = write.stored().value();
         deleted.forEach(stored -> deletedVaults.delete(stored.id()));
+        if (!deleted.isEmpty() && recovered.isEmpty()) {
+            dataPlane.get().forgetVault(id.name());
+        }
         LOG.infov("ARM: {0} key vault {1} (vaultUri={2})", write.created() ? "created" : "updated",
             written.get("name"), ArmJson.cast(written.get("properties")).get("vaultUri"));
         // Vaults_CreateOrUpdate declares 201 for a create and 200 for an update. The document is already final

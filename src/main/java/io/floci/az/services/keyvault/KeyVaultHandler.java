@@ -985,6 +985,16 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         }
     }
 
+    /** Removes everything a vault holds, deleted objects included. A managed HSM of the same name keeps its keys. */
+    void forgetVault(String account) {
+        String prefix = account + "/";
+        synchronized (store) {
+            store.scan(key -> key.regionMatches(true, 0, prefix, 0, prefix.length())
+                            && !key.startsWith("hsm/", prefix.length()))
+                    .forEach(object -> store.delete(object.key()));
+        }
+    }
+
     /** Wipes all Key Vault data — used by {@code POST /_floci/state/reset}. */
     public void clear() {
         store.clear();
