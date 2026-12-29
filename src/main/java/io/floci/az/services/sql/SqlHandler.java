@@ -266,6 +266,13 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                 return badRequest("administratorLoginPassword is required");
             }
 
+            // properties.administrators is a create-time property (an update ignores it), so only a create checks it,
+            // and before anything is reserved, written or provisioned.
+            Optional<String> refusedAdministrators = current.isEmpty()
+                ? administratorsRefusal(props) : Optional.empty();
+            if (refusedAdministrators.isPresent()) {
+                return badRequest(refusedAdministrators.get());
+            }
             Map<String, String> tags = parseTags(body.path("tags"));
             Map<String, SqlState.SqlSetting> createSettings = createSettings(props);
             // A field the PUT leaves out keeps its stored value; azurerm reads minimalTlsVersion as "cannot be
@@ -596,8 +603,18 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             body.path("tags").isObject() ? parseTags(body.path("tags")) : null);
     }
 
-    private static boolean isBlank(Object value) {
-        return !(value instanceof String text) || text.isBlank();
+    /** Why {@code properties.administrators} of a server create must be refused, as the child PUTs would. */
+    private Optional<String> administratorsRefusal(JsonNode props) {
+        JsonNode administrators = props.path("administrators");
+        if (!administrators.isObject()) {
+            return Optional.empty();
+        }
+        Map<String, Object> requested = mapper.convertValue(administrators, PROPERTIES);
+        Optional<String> refused = SqlSettingType.ADMINISTRATOR.validate(requested);
+        if (refused.isEmpty() && requested.get("azureADOnlyAuthentication") != null) {
+            refused = SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.validate(requested);
+        }
+        return refused;
     }
 
     /**
@@ -793,9 +810,9 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                     yield methodNotAllowed(method);
                 }
                 Map<String, Object> requested = settingProperties(request);
-                if (replace && type == SqlSettingType.ADMINISTRATOR
-                        && (isBlank(requested.get("login")) || isBlank(requested.get("sid")))) {
-                    yield badRequest("The administrator needs a 'login' and a 'sid'.");
+                Optional<String> refused = replace ? type.validate(requested) : Optional.empty();
+                if (refused.isPresent()) {
+                    yield badRequest(refused.get());
                 }
                 Optional<SqlState.SqlSetting> written =
                     update.apply(latest -> type.write(type.properties(latest), requested, replace));

@@ -161,4 +161,64 @@ class SqlAdministratorTest {
             .then().statusCode(200);
         given().when().get(ADMIN + API).then().statusCode(404);
     }
+
+    private static void createServerRefused(String administrators) {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"properties\":{\"administratorLogin\":\"sqladmin\","
+                + "\"administratorLoginPassword\":\"FlociAz_Strong123!\",\"administrators\":" + administrators + "}}")
+            .when().put(SERVER + API)
+            .then().statusCode(400);
+        given().when().get(SERVER + API).then().statusCode(404);
+    }
+
+    @Test
+    @DisplayName("a server create with an incomplete administrator is refused and leaves nothing behind")
+    void createRefusesAnIncompleteAdministrator() {
+        createServerRefused("{\"login\":\"x@contoso.local\"}");
+        createServerRefused("{\"sid\":\"5a6f6ffd-bef5-5366-9b4f-3d1464ef5ec1\"}");
+        createServerRefused("{\"login\":\" \",\"sid\":\"5a6f6ffd-bef5-5366-9b4f-3d1464ef5ec1\"}");
+    }
+
+    @Test
+    @DisplayName("an administrator type other than ActiveDirectory is refused on create and on PUT; omitted is fine")
+    void unsupportedAdministratorType() {
+        createServerRefused("{\"administratorType\":\"SqlLogin\",\"login\":\"x@contoso.local\",\"sid\":\"s\"}");
+
+        createServer("");
+        given().contentType("application/json")
+            .body("{\"properties\":{\"administratorType\":\"Other\",\"login\":\"x@contoso.local\",\"sid\":\"s\"}}")
+            .when().put(ADMIN + API).then().statusCode(400);
+        given().when().get(ADMIN + API).then().statusCode(404);
+
+        given().contentType("application/json")
+            .body("{\"properties\":{\"administratorType\":\"activedirectory\",\"login\":\"x@contoso.local\","
+                + "\"sid\":\"s\"}}")
+            .when().put(ADMIN + API)
+            .then().statusCode(200).body("properties.administratorType", equalTo("ActiveDirectory"));
+    }
+
+    @Test
+    @DisplayName("an Entra-only PUT needs a boolean, and a refused one leaves the stored value alone")
+    void azureAdOnlyAuthenticationNeedsABoolean() {
+        createServer("");
+        String path = SERVER + "/azureADOnlyAuthentications/Default" + API;
+        given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":true}}")
+            .when().put(path).then().statusCode(200);
+
+        given().contentType("application/json").body("{\"properties\":{}}")
+            .when().put(path).then().statusCode(400);
+        given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":\"yes\"}}")
+            .when().put(path).then().statusCode(400);
+        given().contentType("application/json").body("{}")
+            .when().put(path).then().statusCode(400);
+
+        given().when().get(path)
+            .then().statusCode(200).body("properties.azureADOnlyAuthentication", equalTo(true));
+    }
+
+    @Test
+    @DisplayName("a server create with a non-boolean Entra-only flag is refused and leaves nothing behind")
+    void createRefusesANonBooleanEntraOnlyFlag() {
+        createServerRefused("{\"login\":\"x@contoso.local\",\"sid\":\"s\",\"azureADOnlyAuthentication\":\"yes\"}");
+    }
 }

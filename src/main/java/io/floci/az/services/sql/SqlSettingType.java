@@ -179,6 +179,28 @@ enum SqlSettingType {
     }
 
     /**
+     * Why a write of {@code body} must be refused, or empty when it may proceed: the Entra administrator needs a
+     * {@code login} and a {@code sid} and has one type, {@code ActiveDirectory} (omitted means that); the Entra-only
+     * setting needs a boolean {@code azureADOnlyAuthentication}. Every other setting takes what it is sent.
+     */
+    Optional<String> validate(Map<String, Object> body) {
+        if (this == ADMINISTRATOR) {
+            Object type = body.get("administratorType");
+            if (type != null && !(type instanceof String text && "ActiveDirectory".equalsIgnoreCase(text))) {
+                return Optional.of("The administrator type must be 'ActiveDirectory'.");
+            }
+            if (!(body.get("login") instanceof String login) || login.isBlank()
+                    || !(body.get("sid") instanceof String sid) || sid.isBlank()) {
+                return Optional.of("The administrator needs a 'login' and a 'sid'.");
+            }
+        }
+        if (this == AZURE_AD_ONLY_AUTHENTICATION && !(body.get("azureADOnlyAuthentication") instanceof Boolean)) {
+            return Optional.of("'azureADOnlyAuthentication' must be true or false.");
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The properties a write leaves: a PUT ({@code replace}) puts the body's writable properties over the defaults,
      * a PATCH over {@code current}. A property the type does not declare writable is dropped.
      */
@@ -189,6 +211,9 @@ enum SqlSettingType {
                 merged.put(name, value);
             }
         });
+        if (this == ADMINISTRATOR && merged.get("administratorType") != null) {
+            merged.put("administratorType", "ActiveDirectory"); // validated case-insensitively, stored canonically
+        }
         return new SqlState.SqlSetting(merged);
     }
 

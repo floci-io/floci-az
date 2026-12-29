@@ -346,6 +346,38 @@ class SqlStateTest {
     }
 
     @Test
+    @DisplayName("the Entra-only setting survives a reload, and both Entra settings go with the server or a reset")
+    void entraSettingsSurviveAReloadAndGoWithTheServer() {
+        InMemoryStorage<String, StoredObject> sharedBackend = new InMemoryStorage<>();
+        SqlState original = new SqlState(over(sharedBackend));
+        original.putServer(server("entra-srv"));
+        original.putServerSetting("entra-srv", SqlSettingType.ADMINISTRATOR,
+            new SqlState.SqlSetting(Map.of("administratorType", "ActiveDirectory", "login", "a@contoso.local")));
+        original.putServerSetting("entra-srv", SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION,
+            new SqlState.SqlSetting(Map.of("azureADOnlyAuthentication", true)));
+
+        SqlState reloaded = new SqlState(over(sharedBackend));
+        assertEquals(true, reloaded.getServerSetting("entra-srv", SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION)
+            .orElseThrow().properties().get("azureADOnlyAuthentication"));
+
+        assertTrue(reloaded.removeServer("entra-srv"));
+        SqlState afterDelete = new SqlState(over(sharedBackend));
+        assertTrue(afterDelete.getServerSetting("entra-srv", SqlSettingType.ADMINISTRATOR).isEmpty());
+        assertTrue(afterDelete.getServerSetting("entra-srv", SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION).isEmpty());
+
+        afterDelete.putServer(server("entra-srv"));
+        afterDelete.putServerSetting("entra-srv", SqlSettingType.ADMINISTRATOR,
+            new SqlState.SqlSetting(Map.of("login", "a@contoso.local")));
+        afterDelete.putServerSetting("entra-srv", SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION,
+            new SqlState.SqlSetting(Map.of("azureADOnlyAuthentication", true)));
+        afterDelete.clear();
+        SqlState afterReset = new SqlState(over(sharedBackend));
+        assertTrue(afterReset.getServer("entra-srv").isEmpty());
+        assertTrue(afterReset.getServerSetting("entra-srv", SqlSettingType.ADMINISTRATOR).isEmpty());
+        assertTrue(afterReset.getServerSetting("entra-srv", SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION).isEmpty());
+    }
+
+    @Test
     @DisplayName("a database create-or-update builds on the stored database in one step and keeps its settings")
     void createOrUpdateDatabaseBuildsOnTheStoredDatabase() {
         state.putServer(server("cou-srv"));

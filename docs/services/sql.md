@@ -374,7 +374,9 @@ A security alert policy's `storageAccountAccessKey` is accepted and never read b
 ### Microsoft Entra administrator
 
 A server has one administrator, always named `ActiveDirectory`. It does not exist until written: `GET` is a `404` and
-the list is empty. A `PUT` needs a `login` and a `sid`; `administratorType` defaults to `ActiveDirectory`.
+the list is empty. A `PUT` needs a `login` and a `sid` and answers `400` without them; `administratorType` defaults to
+`ActiveDirectory`, and any other value is a `400`. A `PUT` of `azureADOnlyAuthentications/Default` needs a boolean
+`azureADOnlyAuthentication`, and answers `400` for a missing or non-boolean one without changing the stored value.
 
 | Method | Path | Description |
 |---|---|---|
@@ -386,7 +388,8 @@ the list is empty. A `PUT` needs a `login` and a `sid`; `administratorType` defa
 
 The server reports the administrator as `properties.administrators` (`administratorType`, `login`, `sid`, `tenantId`,
 `azureADOnlyAuthentication`), the shape azurerm reads back. A server created with
-`properties.administrators` holds it as its administrator; an update that carries it ignores it, as Azure documents.
+`properties.administrators` holds it as its administrator, after the same checks (a refused create answers `400` and
+leaves no server); an update that carries it ignores it, as Azure documents.
 
 ### Restorable Dropped Databases
 
