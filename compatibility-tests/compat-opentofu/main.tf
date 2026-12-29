@@ -301,6 +301,59 @@ resource "azurerm_managed_disk" "encrypted" {
   disk_encryption_set_id = azurerm_disk_encryption_set.des.id
 }
 
+# A VM made from a SQL Server image and its SQL virtual machine, which azurerm names after the VM and reads back with
+# $expand=*. The secrets it sends are never answered.
+resource "azurerm_network_interface" "sqlvm" {
+  name                = "floci-test-sqlvm-nic"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+
+  ip_configuration {
+    name                          = "internal"
+    subnet_id                     = azurerm_subnet.subnet.id
+    private_ip_address_allocation = "Dynamic"
+  }
+}
+
+resource "azurerm_windows_virtual_machine" "sqlvm" {
+  name                  = "floci-sqlvm"
+  resource_group_name   = azurerm_resource_group.rg.name
+  location              = azurerm_resource_group.rg.location
+  size                  = "Standard_D2s_v3"
+  admin_username        = "azureuser"
+  admin_password        = "FlociAz_Strong123!"
+  network_interface_ids = [azurerm_network_interface.sqlvm.id]
+
+  os_disk {
+    caching              = "ReadWrite"
+    storage_account_type = "Standard_LRS"
+  }
+
+  source_image_reference {
+    publisher = "MicrosoftSQLServer"
+    offer     = "sql2022-ws2022"
+    sku       = "sqldev-gen2"
+    version   = "latest"
+  }
+}
+
+resource "azurerm_mssql_virtual_machine" "sqlvm" {
+  virtual_machine_id               = azurerm_windows_virtual_machine.sqlvm.id
+  sql_license_type                 = "PAYG"
+  sql_connectivity_port            = 1433
+  sql_connectivity_type            = "PRIVATE"
+  sql_connectivity_update_username = "sqladmin"
+  sql_connectivity_update_password = "FlociAz_Strong123!"
+
+  sql_instance {
+    max_dop = 2
+  }
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
 resource "azurerm_redis_cache" "redis" {
   name                 = "floci-test-redis"
   resource_group_name  = azurerm_resource_group.rg.name

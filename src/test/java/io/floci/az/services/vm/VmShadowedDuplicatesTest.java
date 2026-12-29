@@ -60,7 +60,8 @@ class VmShadowedDuplicatesTest {
         VmDiskEncryptionSets sets = new VmDiskEncryptionSets(config, factory, mock(ArmIdentities.class),
             mock(AzureDirectory.class));
         VmHandler handler = new VmHandler(config, containers, factory, CloudDefaults.catalogOnly(),
-                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets);
+                new VmDisks(config, factory, mock(AzureDirectory.class), sets), sets,
+                new VmSqlVirtualMachines(config, factory, mock(AzureDirectory.class)));
 
         handler.dropShadowedVms();
 

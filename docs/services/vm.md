@@ -1,8 +1,8 @@
 # Azure Virtual Machines (VM)
 
 Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azurerm_linux_virtual_machine`,
-`azurerm_virtual_machine_extension`, `azurerm_managed_disk`, `azurerm_virtual_machine_data_disk_attachment` and
-`azurerm_disk_encryption_set`, and any ARM-speaking client.
+`azurerm_virtual_machine_extension`, `azurerm_managed_disk`, `azurerm_virtual_machine_data_disk_attachment`,
+`azurerm_disk_encryption_set` and `azurerm_mssql_virtual_machine`, and any ARM-speaking client.
 
 > **Mocked mode (default): no Docker required.** VMs are emulated as pure ARM control-plane
 > resources: they provision instantly and report power state.
@@ -31,6 +31,8 @@ Compatible with the `azure-mgmt-compute` SDK, the `az vm` CLI, Terraform's `azur
 - **Disk encryption sets** (`diskEncryptionSets`): CreateOrUpdate, Get, Update, Delete, List (by subscription and by
   resource group) and ListAssociatedResources, named by a disk's `encryption.diskEncryptionSetId`; see
   [Disk encryption sets](#disk-encryption-sets)
+- **SQL virtual machines** (`Microsoft.SqlVirtualMachine/sqlVirtualMachines`): CreateOrUpdate, Get, Update, Delete and
+  List (by subscription and by resource group); see [SQL virtual machines](#sql-virtual-machines)
 - **Resource SKUs** (`skus`): List, answered with no SKUs; see [Resource SKUs](#resource-skus)
 - **Network integration**: VM ARM resources can reference `Microsoft.Network` network
   interfaces. The Network emulator supplies VNet, subnet, NIC, public IP, and NSG ARM resources
@@ -85,6 +87,12 @@ GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/disk
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/diskEncryptionSets
 GET    /subscriptions/{sub}/providers/Microsoft.Compute/diskEncryptionSets
 GET    /subscriptions/{sub}/providers/Microsoft.Compute/skus
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/{vm}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/{vm}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/{vm}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/{vm}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines
+GET    /subscriptions/{sub}/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines
 
 # Network resources are handled by the Microsoft.Network emulator.
 ```
@@ -289,6 +297,50 @@ Every other answer below is the one Azure gave for the same request.
 - A PATCH of a disk's `encryption` replaces it whole, so `{"type": "EncryptionAtRestWithPlatformKey"}` drops the set.
 - Not reproduced: key access checks, key rotation, `ConfidentialVmEncryptedWithCustomerKey` sets used by a VM's OS
   disk, and a VM's OS disk naming a set.
+
+---
+
+## SQL virtual machines
+
+`Microsoft.SqlVirtualMachine/sqlVirtualMachines`, at the shapes of 2023-10-01, the version azurerm calls. A SQL virtual
+machine is the record that registers a VM with Azure's SQL Server agent, and carries the agent's settings. The emulator
+stores both: no SQL Server is run, configured, patched or backed up. The type is served with the VM service and turned
+off with it. Unless marked as inferred, every answer below is one Azure gave for the same request.
+
+- A create answers `201` and an update `200`, with the finished resource and `provisioningState: Succeeded`. Azure
+  answers them while the work, which takes minutes, is still running. A DELETE answers `200`, where Azure answers `202`,
+  and `204` when there is none. It leaves the VM; deleting the VM deletes its SQL virtual machine.
+- It has its VM's name and location, and the VM must exist: `400 MismatchSqlVmAndVmName`, `400 VmLocationMismatch` and
+  `404 ResourceDoesNotExist`. A `virtualMachineResourceId` that is missing, is not a string, is not a resource id or is
+  not a VM's answers `400`. One in another resource group answers `400 MismatchSqlVmAndVmRgName` whether or not that VM
+  exists, so an update cannot move a registration to another VM; the same answer for one in another subscription, and
+  for a create, is inferred.
+- A VM made from a `MicrosoftSQLServer` marketplace image has its `sqlImageOffer` and `sqlImageSku` (the edition) read
+  from the image, and a `sqlServerLicenseType` of `PAYG` when none is sent. On any other VM a write with no license type
+  answers `400 SqlLicenseTypeMissing`; that a write with one is taken there is inferred.
+- An update to `AHUB` on a Developer, Express or Web edition answers `400 CannotConvertToFreeBenefit` and leaves
+  `provisioningState: Failed` until the next write. Azure was not asked for a create with it, which is taken here.
+- `sqlManagement` is `LightWeight` until a write sends settings, and `Full` from then on, whatever value is sent. A PUT
+  keeps the settings it leaves out, but not the `tags`. That it also keeps the groups left out of the server or storage
+  settings it does send, and the `collation` left out of the instance settings, is inferred.
+- Settings are answered only to a GET with `$expand=*`, with Azure's defaults for those never sent. That a GET without
+  it leaves them out is inferred from the answers to writes and from azurerm, which always sends it.
+- Never answered: passwords, keys and secrets, the SQL login, `wsfcDomainCredentials`, and the storage account and key
+  vault they are for. That comes from azurerm, which keeps them from its configuration.
+- Settings turned on with a missing or out-of-range member answer `400 InvalidArgument` or `400 ArgumentNotInRange`, and
+  a value outside its enum `400 InvalidResourceIdSegment`. So does a value that cannot be read as its member's type.
+  Azure reads them leniently: `"true"` and `5` turn `enableAutomaticUpgrade` on, an hour of `2.5` is `2`, and a number
+  or an empty string as `leastPrivilegeMode` changes nothing. The same reading of the other booleans and integers, and
+  the refusal of an integer past 32 bits, are inferred.
+- `leastPrivilegeMode: Enabled` needs the `Full` mode: `400 LeastPrivilegeModeEnableNotSupported`. That a create, or a
+  write that also sends settings, follows the same rule is inferred.
+- The `collation` cannot be changed by an update
+  (`400 SqlServerSettingCollationNotAllowedToUpdate`); that the stored one can be sent again is inferred from azurerm.
+- A PATCH replaces the `tags` and takes nothing else: `400 MissingPatchParameters`.
+- Not reproduced: `sqlVirtualMachineGroups` and their listeners, so a `sqlVirtualMachineGroupResourceId` answers the
+  `404 SubscriptionDoesNotHaveSqlVMGroupInResourceGroup` Azure gives for one that does not exist; `additionalVmPatch` in
+  a PATCH; the assessment, redeploy and troubleshoot actions; and the `SqlIaasExtension` Azure lists among the VM's
+  extensions while the VM is registered.
 
 ---
 
