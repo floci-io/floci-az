@@ -20,6 +20,8 @@ import org.apache.qpid.proton.amqp.messaging.AmqpValue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import javax.management.MBeanServerFactory;
 import java.lang.reflect.InvocationTargetException;
@@ -185,6 +187,24 @@ class ServiceBusDeferralSupportTest {
 
         assertEquals(200, status(reply));
         verify(queue).sendMessageToDeadLetterAddress(SEQUENCE_NUMBER);
+        assertEquals("poison", reference.getMessage().getObjectProperty("DeadLetterReason"));
+        assertEquals("bad payload", reference.getMessage().getObjectProperty("DeadLetterErrorDescription"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"deadletterreason, deadlettererrordescription", "DEADLETTERREASON, DEADLETTERERRORDESCRIPTION",
+            "deadLetterReason, deadLetterErrorDescription"})
+    void explicitReasonWinsOverAPropertyUpdateInAnotherCase(String reason, String description) throws Exception {
+        defer(queue);
+        UUID lockToken = (UUID) onlyMessage(receive(Map.of("sequence-numbers", new long[]{SEQUENCE_NUMBER})))
+                .get("lock-token");
+
+        Object reply = updateDisposition(Map.of("disposition-status", "suspended",
+                "lock-tokens", new UUID[]{lockToken}, "deadletter-reason", "poison",
+                "deadletter-description", "bad payload",
+                "properties-to-modify", Map.of(reason, "other", description, "other")));
+
+        assertEquals(200, status(reply));
         assertEquals("poison", reference.getMessage().getObjectProperty("DeadLetterReason"));
         assertEquals("bad payload", reference.getMessage().getObjectProperty("DeadLetterErrorDescription"));
     }

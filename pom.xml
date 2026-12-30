@@ -355,6 +355,11 @@
                                     value="if (objAzureScheduledTime instanceof java.util.Date date) { this.scheduledTime = date.getTime(); } else if (objAzureScheduledTime instanceof Number number) { this.scheduledTime = number.longValue(); } else if (objscheduledTime != null &amp;&amp; objscheduledTime instanceof Number number) {"
                                     failOnNoReplacements="true" />
                                 <replace
+                                    file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/broker/AMQPMessage.java"
+                                    token="value = extra.getProperty(key);&#10;         }&#10;      }"
+                                    value="value = extra.getProperty(key);&#10;         }&#10;      }&#10;      if (value == null) {&#10;         value = ServiceBusPropertyNames.find(getApplicationPropertiesMap(false), key);&#10;      }"
+                                    failOnNoReplacements="true" />
+                                <replace
                                     file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/DefaultSenderController.java"
                                     token="selector = filter.getValue().getDescribed().toString();"
                                     value="selector = EventHubFilterSupport.rewriteSelector(filter.getValue().getDescribed().toString());"

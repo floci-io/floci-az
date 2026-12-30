@@ -22,6 +22,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -102,6 +103,21 @@ class ServiceBusDeadLetterPluginTest {
 
         assertEquals("poison", copy.getObjectProperty("DeadLetterReason"));
         assertEquals("invalid payload", copy.getObjectProperty("DeadLetterErrorDescription"));
+    }
+
+    @Test
+    void theBrokerReasonReplacesPropertiesSentInAnotherCase() throws Exception {
+        AMQPStandardMessage copy = deadLetterCopy(Map.of(
+                "deadletterreason", "sent", "deadlettererrordescription", "sent"));
+
+        routeFromRedeliveryCheck(copy);
+
+        Message received = copy.copy(7);
+        assertEquals(Set.of(SimpleString.of("DeadLetterReason"), SimpleString.of("DeadLetterErrorDescription")),
+                received.getPropertyNames());
+        assertEquals("MaxDeliveryCountExceeded", received.getObjectProperty("DeadLetterReason"));
+        assertEquals("Message could not be consumed after 3 delivery attempts.",
+                received.getObjectProperty("DeadLetterErrorDescription"));
     }
 
     @Test
