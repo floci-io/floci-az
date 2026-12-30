@@ -2110,6 +2110,16 @@
           "locations" : [ "East US", "East US 2", "South Central US", "West US 2", "Central US", "North Central US", "West US", "West Central US", "West US 3", "Canada Central", "Canada East", "Brazil South", "Brazil Southeast", "Mexico Central", "North Europe", "UK South", "West Europe", "France Central", "Germany West Central", "Norway East", "Switzerland North", "Sweden Central", "France South", "Germany North", "Norway West", "Switzerland West", "UK West", "Italy North", "Spain Central", "Poland Central", "Australia East", "Southeast Asia", "Central India", "East Asia", "Japan East", "Korea Central", "Australia Central", "Australia Central 2", "Australia Southeast", "Japan West", "Korea South", "South India", "West India", "Indonesia Central", "New Zealand North", "UAE North", "UAE Central", "Israel Central", "Qatar Central", "South Africa North", "South Africa West" ],
           "resourceType" : "servers"
         }, {
+          "apiVersions" : [ "2026-08-01-preview", "2025-08-01-preview", "2025-02-01-preview", "2025-01-01", "2024-11-01-preview", "2024-05-01-preview", "2023-08-01", "2023-08-01-preview", "2023-05-01-preview", "2023-02-01-preview", "2022-11-01-preview", "2022-08-01-preview", "2022-05-01-preview", "2022-02-01-preview", "2021-11-01", "2021-11-01-preview", "2021-08-01-preview", "2021-05-01-preview", "2021-02-01-preview", "2020-11-01-preview", "2020-08-01-preview", "2020-02-02-preview", "2019-06-01-preview", "2018-06-01-preview", "2014-04-01" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "servers/administrators"
+        }, {
+          "apiVersions" : [ "2026-08-01-preview", "2025-08-01-preview", "2025-02-01-preview", "2025-01-01", "2024-11-01-preview", "2024-05-01-preview", "2023-08-01", "2023-08-01-preview", "2023-05-01-preview", "2023-02-01-preview", "2022-11-01-preview", "2022-08-01-preview", "2022-05-01-preview", "2022-02-01-preview", "2021-11-01", "2021-11-01-preview", "2021-08-01-preview", "2021-05-01-preview", "2021-02-01-preview", "2020-11-01-preview", "2020-08-01-preview", "2020-02-02-preview" ],
+          "capabilities" : "None",
+          "locations" : [ ],
+          "resourceType" : "servers/azureADOnlyAuthentications"
+        }, {
           "apiVersions" : [ "2026-08-01-preview", "2025-08-01-preview", "2025-02-01-preview", "2025-01-01", "2024-11-01-preview", "2024-05-01-preview", "2023-08-01", "2023-08-01-preview", "2023-05-01-preview", "2023-02-01-preview", "2022-11-01-preview", "2022-08-01-preview", "2022-05-01-preview", "2022-02-01-preview", "2021-11-01", "2021-11-01-preview", "2021-08-01-preview", "2021-05-01-preview", "2014-04-01" ],
           "capabilities" : "None",
           "locations" : [ ],

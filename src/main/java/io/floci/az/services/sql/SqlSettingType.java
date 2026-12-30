@@ -28,6 +28,25 @@ enum SqlSettingType {
         Set.of("connectionType"), false),
 
     /**
+     * {@code ServerAzureADAdministrators.json}: the server's one Microsoft Entra administrator. Unlike the other
+     * settings it does not exist until it is written: a GET of it is a 404, the list is empty, and a DELETE removes
+     * it. Metadata only: the administrator cannot sign in to the SQL Server container.
+     */
+    ADMINISTRATOR(Parent.SERVER, "administrators", "ActiveDirectory", "Microsoft.Sql/servers/administrators",
+        Map.of("administratorType", "ActiveDirectory"),
+        Set.of("administratorType", "login", "sid", "tenantId", "principalType"), false, true),
+
+    /**
+     * {@code ServerAzureADOnlyAuthentications.json}: whether SQL authentication is switched off in favour of
+     * Microsoft Entra. Azure SQL reports it as {@code properties.administrators.azureADOnlyAuthentication} on the
+     * server, which is where Resource Graph and the discovery function read it.
+     */
+    AZURE_AD_ONLY_AUTHENTICATION(Parent.SERVER, "azureADOnlyAuthentications", "Default",
+        "Microsoft.Sql/servers/azureADOnlyAuthentications",
+        Map.of("azureADOnlyAuthentication", false),
+        Set.of("azureADOnlyAuthentication"), false),
+
+    /**
      * {@code SqlVulnerabilityAssessmentsSettings.json}, Express vulnerability assessment; "Disabled" is azurerm's
      * {@code express_vulnerability_assessment_enabled = false}.
      */
@@ -91,9 +110,16 @@ enum SqlSettingType {
     private final Map<String, Object> defaults;
     private final Set<String> writable;
     private final boolean patchable;
+    private final boolean optional;
 
     SqlSettingType(Parent parent, String segment, String fixedName, String armType, Map<String, Object> defaults,
                    Set<String> writable, boolean patchable) {
+        this(parent, segment, fixedName, armType, defaults, writable, patchable, false);
+    }
+
+    SqlSettingType(Parent parent, String segment, String fixedName, String armType, Map<String, Object> defaults,
+                   Set<String> writable, boolean patchable, boolean optional) {
+        this.optional = optional;
         this.parent = parent;
         this.segment = segment;
         this.fixedName = fixedName;
@@ -133,6 +159,11 @@ enum SqlSettingType {
         return patchable;
     }
 
+    /** Whether the setting exists only once written (and can be deleted), as the Entra administrator does. */
+    boolean optional() {
+        return optional;
+    }
+
     /** The key a stored setting is kept under on its parent's record. */
     String key() {
         return segment.toLowerCase(Locale.ROOT);
@@ -148,6 +179,28 @@ enum SqlSettingType {
     }
 
     /**
+     * Why a write of {@code body} must be refused, or empty when it may proceed: the Entra administrator needs a
+     * {@code login} and a {@code sid} and has one type, {@code ActiveDirectory} (omitted means that); the Entra-only
+     * setting needs a boolean {@code azureADOnlyAuthentication}. Every other setting takes what it is sent.
+     */
+    Optional<String> validate(Map<String, Object> body) {
+        if (this == ADMINISTRATOR) {
+            Object type = body.get("administratorType");
+            if (type != null && !(type instanceof String text && "ActiveDirectory".equalsIgnoreCase(text))) {
+                return Optional.of("The administrator type must be 'ActiveDirectory'.");
+            }
+            if (!(body.get("login") instanceof String login) || login.isBlank()
+                    || !(body.get("sid") instanceof String sid) || sid.isBlank()) {
+                return Optional.of("The administrator needs a 'login' and a 'sid'.");
+            }
+        }
+        if (this == AZURE_AD_ONLY_AUTHENTICATION && !(body.get("azureADOnlyAuthentication") instanceof Boolean)) {
+            return Optional.of("'azureADOnlyAuthentication' must be true or false.");
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The properties a write leaves: a PUT ({@code replace}) puts the body's writable properties over the defaults,
      * a PATCH over {@code current}. A property the type does not declare writable is dropped.
      */
@@ -158,6 +211,9 @@ enum SqlSettingType {
                 merged.put(name, value);
             }
         });
+        if (this == ADMINISTRATOR && merged.get("administratorType") != null) {
+            merged.put("administratorType", "ActiveDirectory"); // validated case-insensitively, stored canonically
+        }
         return new SqlState.SqlSetting(merged);
     }
 

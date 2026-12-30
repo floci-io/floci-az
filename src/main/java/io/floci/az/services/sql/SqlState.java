@@ -245,6 +245,17 @@ public class SqlState {
         });
     }
 
+    /** Removes the stored server setting of {@code type}; empty when the server is not stored. */
+    public synchronized Optional<Boolean> removeServerSetting(String serverName, SqlSettingType type) {
+        return getServer(serverName).map(s -> {
+            boolean removed = s.settings().remove(type.key()) != null;
+            if (removed) {
+                putServer(s);
+            }
+            return removed;
+        });
+    }
+
     public synchronized void putServerSetting(String serverName, SqlSettingType type, SqlSetting setting) {
         getServer(serverName).ifPresent(s -> {
             s.settings().put(type.key(), setting);

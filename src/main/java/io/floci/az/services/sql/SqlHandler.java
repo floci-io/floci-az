@@ -59,6 +59,9 @@ import static io.floci.az.config.EmulatorConfig.SqlDataPlaneProvider.NONE;
  *   <li>Servers: create (PUT), get, list, delete, checkNameAvailability</li>
  *   <li>Databases: create (PUT), update (PATCH), get, list, delete</li>
  *   <li>Firewall rules: create, get, list, delete</li>
+ *   <li>Microsoft Entra administrator ({@code administrators/ActiveDirectory}, create, get, list, delete) and
+ *       {@code azureADOnlyAuthentications/Default} of a server, both also reported as
+ *       {@code properties.administrators} on the server itself</li>
  *   <li>Settings ({@link SqlSettingType}): the connection policy and Express vulnerability assessment of a server;
  *       the transparent data encryption, security alert policy, short and long term retention policies and geo
  *       backup policy of a database. Each is stored on its parent's record and read with its defaults until
@@ -263,7 +266,15 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                 return badRequest("administratorLoginPassword is required");
             }
 
+            // properties.administrators is a create-time property (an update ignores it), so only a create checks it,
+            // and before anything is reserved, written or provisioned.
+            Optional<String> refusedAdministrators = current.isEmpty()
+                ? administratorsRefusal(props) : Optional.empty();
+            if (refusedAdministrators.isPresent()) {
+                return badRequest(refusedAdministrators.get());
+            }
             Map<String, String> tags = parseTags(body.path("tags"));
+            Map<String, SqlState.SqlSetting> createSettings = createSettings(props);
             // A field the PUT leaves out keeps its stored value; azurerm reads minimalTlsVersion as "cannot be
             // removed once set".
             SqlState.SqlServerAccess access = new SqlState.SqlServerAccess(
@@ -299,7 +310,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                     Optional<SqlState.SqlServerEntry> named = current;
                     boolean created = state.createOrUpdateServer(id, existing -> {
                         SqlState.SqlServerEntry ready = desiredEntry(existing.or(() -> named), serverName, sub, rg,
-                            location, login, password, tags, access, "Ready");
+                            location, login, password, tags, access, "Ready", createSettings);
                         ready.databases().putIfAbsent("master", SqlState.SqlDatabaseEntry.master(serverName));
                         return ready;
                     });
@@ -343,14 +354,14 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                         }
                     }
                     SqlState.SqlServerEntry updated = desiredEntry(current, serverName, sub, rg,
-                        location, login, password, tags, access, "Ready");
+                        location, login, password, tags, access, "Ready", createSettings);
                     state.updateServer(updated);
                     holdName(request, id);
                     return Response.ok(serverResponse(updated)).build();
                 }
 
                 SqlState.SqlServerEntry desired = desiredEntry(current, serverName, sub, rg,
-                    location, login, password, tags, access, "Creating");
+                    location, login, password, tags, access, "Creating", createSettings);
                 state.updateServer(desired);
                 holdName(request, id);
                 SqlProvisioningService.SqlProvisioningOperation operation =
@@ -429,7 +440,8 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
     private static SqlState.SqlServerEntry desiredEntry(
             Optional<SqlState.SqlServerEntry> current, String serverName, String subscriptionId,
             String resourceGroup, String location, String login, String password,
-            Map<String, String> tags, SqlState.SqlServerAccess access, String provisioningState) {
+            Map<String, String> tags, SqlState.SqlServerAccess access, String provisioningState,
+            Map<String, SqlState.SqlSetting> createSettings) {
         Map<String, SqlState.SqlDatabaseEntry> databases = current
             .map(SqlState.SqlServerEntry::databases)
             .orElseGet(ConcurrentHashMap::new);
@@ -438,7 +450,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             .orElseGet(ConcurrentHashMap::new);
         Map<String, SqlState.SqlSetting> settings = current
             .map(SqlState.SqlServerEntry::settings)
-            .orElseGet(ConcurrentHashMap::new);
+            .orElseGet(() -> new ConcurrentHashMap<>(createSettings));
         Instant createdAt = current.map(SqlState.SqlServerEntry::createdAt).orElseGet(Instant::now);
         String containerId = current.map(SqlState.SqlServerEntry::containerId).orElse(null);
         int hostPort = current.map(SqlState.SqlServerEntry::hostPort).orElse(0);
@@ -591,6 +603,40 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             body.path("tags").isObject() ? parseTags(body.path("tags")) : null);
     }
 
+    /** Why {@code properties.administrators} of a server create must be refused, as the child PUTs would. */
+    private Optional<String> administratorsRefusal(JsonNode props) {
+        JsonNode administrators = props.path("administrators");
+        if (!administrators.isObject()) {
+            return Optional.empty();
+        }
+        Map<String, Object> requested = mapper.convertValue(administrators, PROPERTIES);
+        Optional<String> refused = SqlSettingType.ADMINISTRATOR.validate(requested);
+        if (refused.isEmpty() && requested.get("azureADOnlyAuthentication") != null) {
+            refused = SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.validate(requested);
+        }
+        return refused;
+    }
+
+    /**
+     * The settings a server is created with: {@code properties.administrators}, "only ... at server create time"
+     * ({@code Servers.json}; an update ignores it), becomes the Entra administrator and, when it carries
+     * {@code azureADOnlyAuthentication}, that setting.
+     */
+    private Map<String, SqlState.SqlSetting> createSettings(JsonNode props) {
+        JsonNode administrators = props.path("administrators");
+        if (!administrators.isObject()) {
+            return Map.of();
+        }
+        Map<String, Object> requested = mapper.convertValue(administrators, PROPERTIES);
+        Map<String, SqlState.SqlSetting> settings = new ConcurrentHashMap<>();
+        settings.put(SqlSettingType.ADMINISTRATOR.key(), SqlSettingType.ADMINISTRATOR.write(Map.of(), requested, true));
+        if (requested.get("azureADOnlyAuthentication") != null) {
+            settings.put(SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.key(),
+                SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.write(Map.of(), requested, true));
+        }
+        return settings;
+    }
+
     private static String textOrNull(JsonNode node) {
         return node.isString() && !node.asString().isBlank() ? node.asString() : null;
     }
@@ -700,8 +746,27 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             return notFound("Server '" + serverName + "' not found");
         }
         SqlState.SqlServerEntry entry = server.get();
+        boolean deleteOfNamed = "DELETE".equals(method) && name != null && type.isNamed(name);
+        if (deleteOfNamed && type == SqlSettingType.ADMINISTRATOR) {
+            // ServerAzureADAdministrators_Delete: 204 whether or not there was one, but not while Entra-only is on.
+            if (isEntraOnly(entry)) {
+                return ArmErrors.error(400, "InvalidServerAzureADAdminDeleteOperation",
+                    "User tried to delete server Azure Active Azure admin when AzureADOnlyAuthentication is set, "
+                        + "please use azureADOnlyAuthentications API first.");
+            }
+            state.removeServerSetting(serverName, type);
+            return Response.status(204).build();
+        }
+        if (deleteOfNamed && type == SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION) {
+            // ServerAzureADOnlyAuthentications_Delete: back to the default (false), 204 whether or not it was set.
+            // azurerm calls it when azuread_authentication_only goes from true to false.
+            state.removeServerSetting(serverName, type);
+            return Response.status(204).build();
+        }
         return handleSetting(method, request, type, name, entry.armId(), entry.location(),
             entry.settings().get(type.key()),
+            requested -> entraOnlyWithoutAdministrator(type, requested,
+                state.getServer(serverName).orElse(entry)),
             change -> state.updateServerSetting(serverName, type, change));
     }
 
@@ -719,6 +784,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         return handleSetting(method, request, type, name,
             server.get().armId() + "/databases/" + database.get().databaseName(), server.get().location(),
             stored == null ? null : stored.get(type.key()),
+            requested -> Optional.empty(),
             change -> state.updateDatabase(serverName, dbName, db -> db.withSetting(type,
                     change.apply(db.settings() == null ? null : db.settings().get(type.key()))))
                 .map(db -> db.settings().get(type.key())));
@@ -732,13 +798,18 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
      */
     private Response handleSetting(String method, AzureRequest request, SqlSettingType type, String name,
                                    String parentId, String location, SqlState.SqlSetting stored,
+                                   Function<Map<String, Object>, Optional<Response>> guard,
                                    Function<UnaryOperator<SqlState.SqlSetting>, Optional<SqlState.SqlSetting>> update) {
         Map<String, Object> current = type.properties(stored);
+        // A setting that exists only once written (the Entra administrator) is not there before that.
+        boolean absent = type.optional() && stored == null;
         if (name == null) {
             if (!"GET".equals(method)) {
                 return methodNotAllowed(method);
             }
-            return Response.ok(Map.of("value", List.of(settingResponse(type, parentId, location, current)))).build();
+            List<Map<String, Object>> value = absent ? List.of()
+                : List.of(settingResponse(type, parentId, location, current));
+            return Response.ok(Map.of("value", value)).build();
         }
         if (!type.isNamed(name)) {
             return notFound("The resource '" + type.armType() + "/" + name + "' under '" + parentId
@@ -746,12 +817,23 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         }
         boolean replace = "PUT".equals(method);
         return switch (method) {
-            case "GET" -> Response.ok(settingResponse(type, parentId, location, current)).build();
+            case "GET" -> absent
+                ? notFound("The resource '" + type.armType() + "/" + type.fixedName() + "' under '" + parentId
+                    + "' was not found.")
+                : Response.ok(settingResponse(type, parentId, location, current)).build();
             case "PUT", "PATCH" -> {
                 if (!replace && !type.patchable()) {
                     yield methodNotAllowed(method);
                 }
                 Map<String, Object> requested = settingProperties(request);
+                Optional<String> refused = replace ? type.validate(requested) : Optional.empty();
+                if (refused.isPresent()) {
+                    yield badRequest(refused.get());
+                }
+                Optional<Response> blocked = guard.apply(requested);
+                if (blocked.isPresent()) {
+                    yield blocked.get();
+                }
                 Optional<SqlState.SqlSetting> written =
                     update.apply(latest -> type.write(type.properties(latest), requested, replace));
                 if (written.isEmpty()) {
@@ -762,6 +844,27 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             }
             default -> methodNotAllowed(method);
         };
+    }
+
+    private static boolean isEntraOnly(SqlState.SqlServerEntry server) {
+        SqlState.SqlSetting stored = server.settings().get(SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.key());
+        return Boolean.TRUE.equals(SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.properties(stored)
+            .get("azureADOnlyAuthentication"));
+    }
+
+    /**
+     * Entra-only cannot be switched on or off for a server with no Microsoft Entra administrator: Learn documents
+     * {@code InvalidServerAADOnlyAuthNoAADAdminPropertyName} as "AAD Admin must be set before enabling/disabling".
+     */
+    private static Optional<Response> entraOnlyWithoutAdministrator(SqlSettingType type, Map<String, Object> requested,
+                                                                    SqlState.SqlServerEntry server) {
+        if (type == SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION
+                && !server.settings().containsKey(SqlSettingType.ADMINISTRATOR.key())) {
+            return Optional.of(ArmErrors.error(400, "InvalidServerAADOnlyAuthNoAADAdminPropertyName",
+                "AAD Admin is not configured, AAD Admin must be set before enabling/disabling AAD Only "
+                    + "Authentication."));
+        }
+        return Optional.empty();
     }
 
     private Map<String, Object> settingProperties(AzureRequest request) {
@@ -837,6 +940,14 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         props.put("minimalTlsVersion", s.access().minimalTlsVersion());
         props.put("publicNetworkAccess", s.access().publicNetworkAccess());
         props.put("restrictOutboundNetworkAccess", s.access().restrictOutboundNetworkAccess());
+        SqlState.SqlSetting administrator = s.settings().get(SqlSettingType.ADMINISTRATOR.key());
+        if (administrator != null) {
+            Map<String, Object> administrators = new LinkedHashMap<>(administrator.properties());
+            administrators.put("azureADOnlyAuthentication", SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION
+                .properties(s.settings().get(SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.key()))
+                .get("azureADOnlyAuthentication"));
+            props.put("administrators", administrators);
+        }
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("id", s.armId());

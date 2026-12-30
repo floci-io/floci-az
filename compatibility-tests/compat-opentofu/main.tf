@@ -750,6 +750,12 @@ resource "azurerm_mssql_server" "sql" {
   administrator_login          = "sqladmin"
   administrator_login_password = "FlociAz_Strong123!"
   minimum_tls_version          = "1.2"
+
+  azuread_administrator {
+    login_username = "floci-test-sql-admin"
+    object_id      = "44444444-4444-4444-4444-444444444444"
+    tenant_id      = var.tenant_id
+  }
 }
 
 resource "azurerm_mssql_database" "sqldb" {
