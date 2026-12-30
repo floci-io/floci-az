@@ -143,13 +143,18 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `GET /{container}?restype=container&comp=blobs&where=...` within one container, with `=`, `>`,
   `>=`, `<`, `<=`, `AND`, parentheses and `@container`, and `maxresults`/`marker` paging. Each result
   lists the blob's values for the tags the expression names. Snapshots are not indexed
+- **Blob versioning**: once `isVersioningEnabled` is `true` on the account's `blobServices/default`
+  ([ARM](arm.md)), Put Blob, Put Block List, Copy Blob, Set Blob Metadata and Snapshot Blob make a new version, named by
+  `x-ms-version-id`, and keep the one before. Deleting a blob leaves its versions and no current one. `?versionid=`
+  reads, copies, deletes, tiers or tags one version, and `include=versions` lists them, oldest first and the current one
+  last with `IsCurrentVersion`. Turning versioning off keeps the versions there are and makes no new ones
 - **Set Blob Properties**: `PUT ?comp=properties` replaces the blob's HTTP headers (`x-ms-blob-content-type`,
   `x-ms-blob-cache-control`, and the other `x-ms-blob-content-*` headers)
 - **`x-ms-if-tags` conditions**: honored on Get Blob, Get Blob Properties, Put Blob, Append Block,
   Delete Blob, Get/Set Blob Metadata, Snapshot Blob and Get/Set Blob Tags (which also take `x-ms-blob-if-match` and
   `x-ms-blob-if-none-match`); the expression also accepts `OR` and `<>`
 - **Copy Blob and Copy Blob From URL**: `PUT` with `x-ms-copy-source` (and `x-ms-requires-sync: true`
-  for Copy Blob From URL) copies a blob, or a snapshot of one with `?snapshot=`, from any container or
+  for Copy Blob From URL) copies a blob, or a snapshot (`?snapshot=`) or version (`?versionid=`) of one, from any container or
   account in the emulator. The source may be a path-style URL, a host-style URL
   (`{account}.blob.{host}`) or a bare `/{account}/{container}/{blob}` path. Metadata is the source's,
   or the `x-ms-meta-*` headers when the request sends any; destination conditions and leases are
@@ -208,8 +213,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 - **ARM management policy and blob service properties**: `.../managementPolicies/default` keeps the
   lifecycle `policy` as sent, with a generated `lastModifiedTime`; its `PUT` and `GET` answer `200`, a `GET`
   before one is set answers `404`, and a `DELETE` answers `200`, or `204` when there was none.
-  `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, delete retention, CORS and
-  the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
+  `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, which takes effect, delete
+  retention, CORS and the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
 - **Blob service properties (data plane)**: Set Blob Service Properties keeps the `<Cors>` rules per account, and
   Get Blob Service Properties returns them after `<MinuteMetrics>`, in the order sent; with no rules it returns an empty
@@ -541,8 +546,9 @@ and blob scope). A user delegation SAS follows the same rule, and a source whose
 `?timeout=30`) counts as bare (live probe, 2026-12-13: with a user delegation SAS on the destination, a bare source
 and `?timeout=30` got that `403`, and a user delegation SAS on the source renamed). A rename authorized by Shared Key or Bearer takes a bare source. A
 SAS that is short of the permission gets
-`403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
-Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
+`403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Deleting a
+blob version needs Delete Version (`x`), with or without the switch. Permanent Delete (`y`) and immutability policies
+(`i`) are not modeled, so those letters are never needed.
 
 The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
@@ -575,8 +581,8 @@ A block list of 50,000 entries is accepted, and one of more gets `400 BlockListT
 
 ## Intentional deviations
 
-- **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and
-  setting a tier on a blob version are not implemented. An upload requesting Archive now returns
+- **Access tiers**: Archive and Smart tiers, archive rehydration and premium page blob tiers
+  are not implemented. An upload requesting Archive now returns
   `501` instead of accepting and ignoring the tier. Tier behavior is not gated by `x-ms-version`.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
   `parity-overrides.strict-storage-access`**: by default any well-formed `Authorization` header is honored, and
@@ -609,15 +615,14 @@ A block list of 50,000 entries is accepted, and one of more gets `400 BlockListT
   `Authorization` header behavior above.
   Shared-key service SAS supports directory scope (`sr=d`). Directory service SAS requires
   `sdd` and version 2020-02-10 or later. SDK-generated user delegation SAS tokens
-  for container (`sr=c`), blob (`sr=b`), Blob snapshot (`sr=bs`), and ADLS directory (`sr=d`)
+  for container (`sr=c`), blob (`sr=b`), blob snapshot (`sr=bs`), blob version (`sr=bv`) and ADLS directory (`sr=d`)
   resources are validated.
   A service SAS that names a stored access policy (`si`) takes its start, expiry and permissions from
   the container's policy ([Container ACL](#features)). It is refused when the container no longer holds
   that policy, so removing a policy revokes the SAS, and when the SAS repeats a field the policy sets.
   A user delegation SAS that names one gets `403 AuthorizationFailure`: Learn says stored access policies are not
   supported for a user delegation SAS, and the code is Azurite's.
-  A blob version SAS (`sr=bv`) is refused with `403 AuthenticationFailed`, since blob versions are not
-  served. The signed protocol (`spr`) is checked only with `strict-storage-access` ([Access checks](#access-checks)),
+  The signed protocol (`spr`) is checked only with `strict-storage-access` ([Access checks](#access-checks)),
   the signed IP range (`sip`) never.
   User delegation keys are protected by a process-local secret, so SAS
   tokens issued by a previous emulator process are invalid after restart.
@@ -631,8 +636,18 @@ A block list of 50,000 entries is accepted, and one of more gets `400 BlockListT
   listing with `include=snapshots` on List Blobs (ordered oldest to newest before the base blob,
   with snapshot metadata when `include=metadata` is also set), and deletion. Deleting a base blob
   with snapshots requires `x-ms-delete-snapshots: include` or `only`; mutations other than
-  deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`. Blob
-  versioning is not modeled.
+  deletion, tag updates and tier changes directed at a snapshot return `SnapshotsPresent`.
+- **Blob versions follow [Blob versioning](https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview),
+  without a live probe of Azure.** These points are inferred, as Learn does not settle them: deleting the current
+  version by its version ID is `403 OperationNotAllowedOnRootBlob`; a write other than a tier or tags change that names
+  a version, a request that names a version and a snapshot, and a Data Lake request that names a version are
+  `400 InvalidQueryParameterValue`; and an account with a hierarchical namespace keeps the property and makes no
+  versions. Set Blob Properties changes the current version in place: Learn leaves it out of the operations that make a
+  version, and Azure's SDKs read no `x-ms-version-id` from its answer. All versions of a blob have one blob type, as
+  Learn requires: a write that would change it is `409 InvalidBlobType` until the blob and its versions are deleted.
+- **Blob versions, not supported:** the Data Lake endpoint makes no versions (Learn: versioning isn't supported for
+  blobs uploaded with the Data Lake Storage APIs), so what it overwrites, renames or deletes is not kept. Soft delete
+  does not apply: `deleteRetentionPolicy` is stored but has no effect, so a deleted version is gone.
 - **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
   and support acquire/renew/change/release/break. Acquire needs `x-ms-lease-duration` (15-60, or `-1`
   for infinite), else `400 MissingRequiredHeader`. A change to the ID the lease already has answers `200`, so a

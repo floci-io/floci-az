@@ -183,8 +183,29 @@ public class StorageAccountArmService
             blobHandler.setHierarchicalNamespaceEnabled(stored.id().name(),
                 Boolean.TRUE.equals(properties.get("isHnsEnabled")));
             syncAccountSettings(stored.id().name(), properties);
+            blobServices.get(blobServiceId(stored.id()))
+                    .ifPresent(service -> syncVersioning(stored.id(), service.value()));
             gate.reopen(String.valueOf(stored.value().get("name")));
         }
+    }
+
+    private static ArmResourceId blobServiceId(ArmResourceId accountId) {
+        return childId(accountId.id() + "/blobServices/default");
+    }
+
+    /**
+     * Turns the account's blob versioning on or off. "Storage accounts with a hierarchical namespace enabled for use
+     * with Azure Data Lake Storage aren't currently supported"
+     * (<a href="https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview">Microsoft Learn</a>), so
+     * on such an account the property is kept and makes no versions.
+     */
+    private void syncVersioning(ArmResourceId accountId, Map<String, Object> blobService) {
+        Map<String, Object> properties = ArmJson.cast(blobService.get("properties"));
+        boolean hierarchical = accounts.get(accountId)
+                .map(account -> ArmJson.cast(account.value().get("properties")))
+                .filter(account -> Boolean.TRUE.equals(account.get("isHnsEnabled"))).isPresent();
+        blobHandler.setVersioningEnabled(accountId.name(),
+                Boolean.TRUE.equals(properties.get("isVersioningEnabled")) && !hierarchical);
     }
 
     @Override
@@ -362,8 +383,13 @@ public class StorageAccountArmService
                     yield invalidContent("properties must be an object.");
                 }
                 Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(requested));
+                Object versioning = properties.get("isVersioningEnabled");
+                if (versioning != null && !(versioning instanceof Boolean)) {
+                    yield invalidContent("isVersioningEnabled must be true or false.");
+                }
                 Map<String, Object> written = blobServices.createOrUpdate(id,
                         ignored -> childDocument(id.id(), BLOB_SERVICE_TYPE, properties)).stored().value();
+                syncVersioning(accountId, written);
                 yield Response.ok(written).build();
             }
             case "GET" -> blobServices.get(id)
@@ -735,11 +761,12 @@ public class StorageAccountArmService
             queueHandler.deleteQueues(account);
             tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
+            blobHandler.setVersioningEnabled(account, false);
             keys.forget(id.name());
         });
         accounts.delete(id);
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
-        blobServices.delete(childId(id.id() + "/blobServices/default"));
+        blobServices.delete(blobServiceId(id));
         return Response.ok().build();
     }
 

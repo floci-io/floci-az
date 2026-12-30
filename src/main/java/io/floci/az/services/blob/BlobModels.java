@@ -58,6 +58,8 @@ public class BlobModels {
     public record BlobItem(
         @JacksonXmlProperty(localName = "Name") String Name,
         @JacksonXmlProperty(localName = "Snapshot") String Snapshot,
+        @JacksonXmlProperty(localName = "VersionId") String VersionId,
+        @JacksonXmlProperty(localName = "IsCurrentVersion") Boolean IsCurrentVersion,
         @JacksonXmlProperty(localName = "Properties") BlobProperties Properties,
         @JacksonXmlProperty(localName = "Metadata") Map<String, String> Metadata
     ) {}
