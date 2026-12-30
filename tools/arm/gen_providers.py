@@ -68,6 +68,7 @@ NAMESPACES = [
     "Microsoft.OperationalInsights",
     "Microsoft.OperationsManagement",
     "Microsoft.PolicyInsights",
+    "Microsoft.RecoveryServices",
     "Microsoft.ResourceGraph",
     "Microsoft.Resources",
     "Microsoft.Search",

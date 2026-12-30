@@ -77,4 +77,12 @@ class StorageLadderWiringTest {
                 "storage.services.data-factory must exist for the per-service override to be reachable");
         assertEquals(InMemoryStorage.class, storageFactory.create("datafactory").getClass());
     }
+
+    @Test
+    @DisplayName("recoveryservices resolves its own ServiceStorageConfig and follows the global mode by default")
+    void recoveryServicesIsWiredIntoTheLadder() {
+        assertNotNull(config.storage().services().recoveryServices(),
+                "storage.services.recovery-services must exist for the per-service override to be reachable");
+        assertEquals(InMemoryStorage.class, storageFactory.create("recoveryservices").getClass());
+    }
 }

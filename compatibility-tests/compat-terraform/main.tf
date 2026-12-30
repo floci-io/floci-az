@@ -1226,3 +1226,85 @@ output "data_factory_runtime_key" {
   value     = azurerm_data_factory_integration_runtime_self_hosted.adf_self_hosted.primary_authorization_key
   sensitive = true
 }
+
+# A Recovery Services vault with its settings away from their defaults, and a VM backup policy of each type: a standard
+# one (V1) with every retention, and an enhanced one (V2) that backs up several times a day.
+resource "azurerm_recovery_services_vault" "rsv" {
+  name                         = "floci-test-rsv"
+  location                     = azurerm_resource_group.rg.location
+  resource_group_name          = azurerm_resource_group.rg.name
+  sku                          = "Standard"
+  storage_mode_type            = "GeoRedundant"
+  cross_region_restore_enabled = true
+  immutability                 = "Unlocked"
+
+  identity {
+    type = "SystemAssigned"
+  }
+
+  monitoring {
+    alerts_for_all_job_failures_enabled            = false
+    alerts_for_critical_operation_failures_enabled = false
+  }
+
+  tags = {
+    purpose = "compat"
+  }
+}
+
+resource "azurerm_backup_policy_vm" "standard" {
+  name                           = "floci-test-standard"
+  resource_group_name            = azurerm_resource_group.rg.name
+  recovery_vault_name            = azurerm_recovery_services_vault.rsv.name
+  timezone                       = "Pacific Standard Time"
+  instant_restore_retention_days = 3
+
+  backup {
+    frequency = "Daily"
+    time      = "23:00"
+  }
+
+  retention_daily {
+    count = 10
+  }
+
+  retention_weekly {
+    count    = 42
+    weekdays = ["Sunday", "Wednesday"]
+  }
+
+  retention_monthly {
+    count    = 7
+    weekdays = ["Sunday"]
+    weeks    = ["First", "Last"]
+  }
+
+  retention_yearly {
+    count             = 7
+    months            = ["January"]
+    days              = [1]
+    include_last_days = true
+  }
+}
+
+resource "azurerm_backup_policy_vm" "enhanced" {
+  name                = "floci-test-enhanced"
+  resource_group_name = azurerm_resource_group.rg.name
+  recovery_vault_name = azurerm_recovery_services_vault.rsv.name
+  policy_type         = "V2"
+
+  backup {
+    frequency     = "Hourly"
+    time          = "08:00"
+    hour_interval = 4
+    hour_duration = 12
+  }
+
+  retention_daily {
+    count = 14
+  }
+}
+
+output "recovery_services_vault_id" {
+  value = azurerm_recovery_services_vault.rsv.id
+}

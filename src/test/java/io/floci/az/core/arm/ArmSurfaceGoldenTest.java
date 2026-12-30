@@ -142,6 +142,11 @@ class ArmSurfaceGoldenTest {
         Microsoft.OperationalInsights/workspaces                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.OperationsManagement/solutions                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.PolicyInsights/policyMetadata                                        TENANT          NONE      FILTER
+        Microsoft.RecoveryServices/vaults                                              RESOURCE_GROUP  REQUIRED  FILTER
+        Microsoft.RecoveryServices/vaults/backupconfig                                 RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.RecoveryServices/vaults/backupPolicies                               RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.RecoveryServices/vaults/backupstorageconfig                          RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.RecoveryServices/vaults/replicationVaultSettings                     RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.ResourceGraph/queries                                                RESOURCE_GROUP  GLOBAL    FILTER
         Microsoft.Resources/deployments                                                RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.Resources/resourceGroups                                             SUBSCRIPTION    REQUIRED  ARM_HANDLER

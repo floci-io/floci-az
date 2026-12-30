@@ -319,6 +319,26 @@ class ResourceGroupDeleteOverrideTest {
             .then().statusCode(200);
     }
 
+    /** A Recovery Services vault is listed with its group and deleted with it, its policies too. */
+    @Test
+    void theCascadeDeletesARecoveryServicesVault() {
+        String vaultApi = "?api-version=2025-08-01";
+        String body = "{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"},"
+                + "\"properties\":{\"publicNetworkAccess\":\"Enabled\"}}";
+        json("{\"location\":\"eastus\"}").when().put(group("rg-rsv") + API).then().statusCode(201);
+        String vault = group("rg-rsv") + "/providers/Microsoft.RecoveryServices/vaults/cascade-rsv";
+        json(body).when().put(vault + vaultApi).then().statusCode(201);
+
+        given().when().get(group("rg-rsv") + "/resources" + API)
+            .then().statusCode(200)
+            .body("value.id", hasItem(vault));
+
+        given().when().delete(group("rg-rsv") + API).then().statusCode(202);
+
+        given().when().get(vault + vaultApi).then().statusCode(404);
+        given().when().get(vault + "/backupPolicies" + vaultApi).then().statusCode(404);
+    }
+
     /**
      * An IoT hub is listed with its group and deleted with it, its devices too, and its global name is free again: a
      * hub created again under the name has an empty registry.

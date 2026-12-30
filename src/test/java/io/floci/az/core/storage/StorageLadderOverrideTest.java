@@ -47,6 +47,7 @@ public class StorageLadderOverrideTest {
                 "floci-az.storage.services.iothub.mode", "persistent",
                 "floci-az.storage.services.cosmos.mode", "persistent",
                 "floci-az.storage.services.data-factory.mode", "persistent",
+                "floci-az.storage.services.recovery-services.mode", "persistent",
                 "floci-az.storage.persistent-path", Path.of("target", "storage-ladder-test").toString());
         }
     }
@@ -80,6 +81,12 @@ public class StorageLadderOverrideTest {
     @DisplayName("datafactory follows its own mode, not the global one")
     void dataFactoryOverrideTakesEffect() {
         assertEquals(PersistentStorage.class, storageFactory.create("datafactory").getClass());
+    }
+
+    @Test
+    @DisplayName("recoveryservices follows its own mode, not the global one")
+    void recoveryServicesOverrideTakesEffect() {
+        assertEquals(PersistentStorage.class, storageFactory.create("recoveryservices").getClass());
     }
 
     @Test

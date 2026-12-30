@@ -248,6 +248,9 @@ public class BannerLogger {
         if (config.services().dataFactory().enabled()) {
             sb.append(serviceStatus("datafactory", true, getStorageMode("datafactory")));
         }
+        if (config.services().recoveryServices().enabled()) {
+            sb.append(serviceStatus("recoveryservices", true, getStorageMode("recoveryservices")));
+        }
         LOGGER.info(sb.toString());
         LOGGER.info(webConsoleLine(config));
         LOGGER.info(tlsLine(config));
@@ -363,6 +366,8 @@ public class BannerLogger {
             case "cognitiveservices" -> config.storage().services().cognitiveServices().mode()
                     .orElse(config.storage().mode());
             case "datafactory" -> config.storage().services().dataFactory().mode().orElse(config.storage().mode());
+            case "recoveryservices" -> config.storage().services().recoveryServices().mode()
+                    .orElse(config.storage().mode());
             case "bot-service" -> config.storage().services().botService().mode().orElse(config.storage().mode());
             case "directory" -> config.storage().services().directory().mode().orElse(config.storage().mode());
             default          -> config.storage().mode();

@@ -90,6 +90,9 @@ class CrossSubscriptionIsolationTest {
                         "{\"location\":\"eastus\",\"properties\":{\"osType\":\"Linux\",\"containers\":[{\"name\":\"c\","
                                 + "\"properties\":{\"image\":\"nginx\",\"resources\":{\"requests\":{\"cpu\":1,\"memoryInGB\":1}}}}]}}"),
                 new Kind("Container Apps environment", "Microsoft.App/managedEnvironments", "xsub-env", "2024-03-01", LOC),
+                new Kind("Recovery Services vault", "Microsoft.RecoveryServices/vaults", "xsub-rsv", "2025-08-01",
+                        "{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"},"
+                                + "\"properties\":{\"publicNetworkAccess\":\"Enabled\"}}"),
                 new Kind("email service", "Microsoft.Communication/emailServices", "xsub-email", "2023-04-01",
                         "{\"location\":\"global\",\"properties\":{\"dataLocation\":\"United States\"}}"));
     }
