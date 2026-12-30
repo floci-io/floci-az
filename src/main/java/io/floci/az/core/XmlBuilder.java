@@ -13,6 +13,9 @@ package io.floci.az.core;
  *     .end("Response")
  *     .build();
  * }</pre>
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-az/issues/1089">#1089</a>.
  */
 public final class XmlBuilder {
 

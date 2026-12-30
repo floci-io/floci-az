@@ -96,6 +96,9 @@ from [floci-core](https://github.com/floci-io/floci-core), the library every Flo
 builds on. Fix a bug in those classes there, not with a local copy; floci-az keeps only its own
 side (`core/storage/`: its settings and the factory producer).
 
+Before you write infrastructure code, look for it there. [AGENTS.md](AGENTS.md#shared-code-floci-core) says what to
+do when floci-core has it, will have it in its next release, or does not have it yet.
+
 ## Adding a New Azure Service
 
 1. Create a package under `src/main/java/io/floci/az/services/<service>/`

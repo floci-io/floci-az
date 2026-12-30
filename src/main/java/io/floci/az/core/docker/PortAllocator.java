@@ -16,6 +16,9 @@ import java.util.concurrent.ConcurrentSkipListSet;
 
 /**
  * Finds free TCP ports for Docker container port bindings without TOCTOU races.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-az/issues/1089">#1089</a>.
  */
 @ApplicationScoped
 public class PortAllocator {

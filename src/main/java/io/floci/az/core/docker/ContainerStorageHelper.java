@@ -28,6 +28,9 @@ import java.util.Map;
  *   <li>Host-path (legacy) — active when {@code host-persistent-path} is set to an absolute path;
  *       callers use bind-mounts to the specified directory instead.</li>
  * </ul>
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 public final class ContainerStorageHelper {
 

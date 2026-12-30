@@ -14,6 +14,9 @@ import java.time.Duration;
 
 /**
  * CDI producer for the DockerClient singleton bean.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @ApplicationScoped
 public class DockerClientProducer {
