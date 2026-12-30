@@ -3,16 +3,20 @@ package io.floci.az.services.cosmos;
 import io.floci.core.json.CoreJackson;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -31,6 +35,7 @@ import java.util.stream.Stream;
  * <ul>
  *   <li>SELECT * / SELECT c.field1, c.field2 / SELECT VALUE c.field</li>
  *   <li>SELECT TOP n</li>
+ *   <li>FROM c.items i, FROM i IN c.items, FROM (SELECT ...) AS i, and JOIN of any of them</li>
  *   <li>SELECT VALUE COUNT(1) / SUM / AVG / MIN / MAX — scalar aggregates</li>
  *   <li>SELECT DISTINCT c.field</li>
  *   <li>SELECT c.field, COUNT(1) AS alias FROM c GROUP BY c.field</li>
@@ -53,9 +58,11 @@ public class CosmosQueryEngine {
 
     private static final Logger LOG = Logger.getLogger(CosmosQueryEngine.class);
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+    private static final ObjectReader STRING_READER = MAPPER.readerFor(String.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** A property that is not there, as opposed to one set to null. */
     private static final Object UNDEFINED = new Object();
-    private static final String QUOTED_STRING = "'(?:\\\\.|''|[^'\\\\])*'|\"(?:\\\\.|\"\"|[^\"\\\\])*\"";
+    static final String QUOTED_STRING = "'(?:\\\\.|''|[^'\\\\])*'|\"(?:\\\\.|\"\"|[^\"\\\\])*\"";
 
     public record OrderByField(String path, boolean asc) {}
 
@@ -77,7 +84,8 @@ public class CosmosQueryEngine {
             List<String> groupBy,        // GROUP BY field expressions (empty = no GROUP BY)
             boolean wrappedCountProjection,
             String rootAlias,
-            boolean aggregateObject      // SELECT COUNT(1) AS n, MAX(c.x) AS m (no VALUE, no GROUP BY)
+            boolean aggregateObject,     // SELECT COUNT(1) AS n, MAX(c.x) AS m (no VALUE, no GROUP BY)
+            CosmosFromClause from        // null = no FROM clause
     ) {}
 
     public record QueryResult(List<Object> items, int count) {}
@@ -96,7 +104,9 @@ public class CosmosQueryEngine {
      * {@link #execute(ParsedQuery, List)} without re-parsing.
      */
     public ParsedQuery prepare(String sql, List<Map<String, Object>> params) {
-        return parse(normalizeWhitespace(substituteParams(sql, params)));
+        ParsedQuery query = parse(normalizeWhitespace(substituteParams(sql, params)));
+        requireDeclaredNames(query, null);
+        return query;
     }
 
     public QueryResult execute(String sql, List<Map<String, Object>> params, List<Map<String, Object>> documents) {
@@ -104,7 +114,11 @@ public class CosmosQueryEngine {
     }
 
     public QueryResult execute(ParsedQuery q, List<Map<String, Object>> documents) {
-        List<Map<String, Object>> filtered = documents.stream()
+        return executeRows(q, sourceRows(q.from(), documents));
+    }
+
+    private QueryResult executeRows(ParsedQuery q, List<Map<String, Object>> rows) {
+        List<Map<String, Object>> filtered = rows.stream()
                 .filter(doc -> q.whereClause() == null || evalExpr(doc, q.whereClause()))
                 .collect(Collectors.toCollection(ArrayList::new));
 
@@ -144,7 +158,7 @@ public class CosmosQueryEngine {
 
         // GROUP BY — group and aggregate
         if (!q.groupBy().isEmpty()) {
-            List<Object> grouped = applyGroupBy(filtered, q);
+            List<Object> grouped = limited(applyGroupBy(filtered, q), q);
             return new QueryResult(grouped, grouped.size());
         }
 
@@ -152,22 +166,76 @@ public class CosmosQueryEngine {
             filtered.sort(buildComparator(q.orderBy()));
         }
 
+        if (q.distinct()) {
+            List<Object> distinct = limited(projectResults(q, filtered).items(), q);
+            return new QueryResult(distinct, distinct.size());
+        }
+        return projectResults(q, limited(filtered, q));
+    }
+
+    /** What TOP and OFFSET LIMIT leave of {@code results}. */
+    private static <T> List<T> limited(List<T> results, ParsedQuery q) {
+        Stream<T> stream = results.stream();
         if (q.top() >= 0) {
-            filtered = filtered.stream().limit(q.top()).collect(Collectors.toCollection(ArrayList::new));
+            stream = stream.limit(q.top());
         }
-
-        if (q.offset() > 0 || q.limit() >= 0) {
-            Stream<Map<String, Object>> stream = filtered.stream().skip(q.offset());
-            if (q.limit() >= 0) stream = stream.limit(q.limit());
-            filtered = stream.collect(Collectors.toCollection(ArrayList::new));
+        stream = stream.skip(q.offset());
+        if (q.limit() >= 0) {
+            stream = stream.limit(q.limit());
         }
+        return stream.collect(Collectors.toCollection(ArrayList::new));
+    }
 
-        return projectResults(q, filtered);
+    /** The documents themselves, or one row for each combination of values when FROM names more than the container. */
+    private List<Map<String, Object>> sourceRows(CosmosFromClause from, List<Map<String, Object>> documents) {
+        if (from == null || from.isContainer()) {
+            return documents;
+        }
+        CosmosFromClause.Source first = from.first();
+        List<Object> values = first.subquery() != null
+                ? execute(first.subquery(), documents).items()
+                : documents.stream().flatMap(document -> first.walk(document).stream()).toList();
+        return joinRows(from.joined(), bindRows(first, values, new QueryScope()));
+    }
+
+    /** The rows of a subquery, whose FROM clause starts from a name the outer row declares. */
+    private List<Map<String, Object>> subqueryRows(ParsedQuery q, QueryScope outer) {
+        return q.from() == null ? List.of(outer) : joinRows(q.from().sources(), List.of(outer));
+    }
+
+    private List<Map<String, Object>> joinRows(List<CosmosFromClause.Source> sources, List<QueryScope> rows) {
+        List<QueryScope> joined = rows;
+        for (CosmosFromClause.Source source : sources) {
+            joined = joined.stream()
+                    .flatMap(row -> bindRows(source, sourceValues(source, row), row).stream())
+                    .toList();
+        }
+        return new ArrayList<>(joined);
+    }
+
+    private List<Object> sourceValues(CosmosFromClause.Source source, QueryScope row) {
+        if (source.subquery() != null) {
+            return executeRows(source.subquery(), subqueryRows(source.subquery(), row)).items();
+        }
+        if (!row.hasBinding(source.root())) {
+            throw unresolved(source.root());
+        }
+        return source.walk(row.binding(source.root()));
+    }
+
+    private List<QueryScope> bindRows(CosmosFromClause.Source source, List<Object> values, QueryScope row) {
+        Stream<?> bound = source.iterated()
+                ? values.stream().flatMap(value -> value instanceof List<?> list ? list.stream() : Stream.empty())
+                : values.stream();
+        return bound.map(value -> row.with(source.alias(), value)).toList();
     }
 
     QueryPage executePage(ParsedQuery q, List<Map<String, Object>> documents,
                           QueryContinuation continuation, int maxItemCount) {
         long consumed = continuation == null ? 0 : continuation.consumed();
+        if (q.from() != null && !q.from().isContainer()) {
+            return rowPage(q, documents, consumed, maxItemCount);
+        }
         // Legacy tokens must keep their original ordering, including ties, until the query completes.
         boolean legacyOffset = continuation != null && continuation.rid() == null;
         // Documents written by an older build, or stripped by a patch, may carry no _rid. Rid bookmarks
@@ -192,13 +260,7 @@ public class CosmosQueryEngine {
         if (legacyOffset || ridless > 0
                 || q.countQuery() || q.aggregateObject() || q.aggregateType() != null
                 || !q.groupBy().isEmpty() || q.distinct()) {
-            List<Object> items = execute(q, documents).items();
-            int start = (int) Math.min(consumed, items.size());
-            int size = pageSize(items.size() - start, maxItemCount);
-            List<Object> page = items.subList(start, start + size);
-            QueryContinuation next = start + size < items.size()
-                    ? new QueryContinuation(consumed + size, null, List.of()) : null;
-            return new QueryPage(new QueryResult(page, size), next);
+            return offsetPage(execute(q, documents).items(), consumed, maxItemCount);
         }
 
         // Keep source identities and sort values until after pagination, even for scalar projections.
@@ -225,6 +287,22 @@ public class CosmosQueryEngine {
         return new QueryPage(projectResults(q, rows.subList(0, size)), next);
     }
 
+    /** One document can give many rows, so its {@code _rid} cannot say where the next page starts and a count does. */
+    private QueryPage rowPage(ParsedQuery q, List<Map<String, Object>> documents, long consumed, int maxItemCount) {
+        List<Map<String, Object>> ordered = documents.stream()
+                .sorted(Comparator.comparing(CosmosQueryEngine::ridOf)).toList();
+        return offsetPage(execute(q, ordered).items(), consumed, maxItemCount);
+    }
+
+    private QueryPage offsetPage(List<Object> items, long consumed, int maxItemCount) {
+        int start = (int) Math.min(consumed, items.size());
+        int size = pageSize(items.size() - start, maxItemCount);
+        List<Object> page = items.subList(start, start + size);
+        QueryContinuation next = start + size < items.size()
+                ? new QueryContinuation(consumed + size, null, List.of()) : null;
+        return new QueryPage(new QueryResult(page, size), next);
+    }
+
     private int pageSize(int available, int maxItemCount) {
         return maxItemCount > 0 ? Math.min(available, maxItemCount) : available;
     }
@@ -248,12 +326,15 @@ public class CosmosQueryEngine {
     private QueryResult projectResults(ParsedQuery q, List<Map<String, Object>> filtered) {
         List<Object> results;
         if (q.selectValue() && q.selectFields() != null && q.selectFields().size() == 1) {
-            String path = q.selectFields().get(0);
+            String expr = q.selectFields().get(0);
             results = filtered.stream()
-                    .map(doc -> path.equals(q.rootAlias()) ? doc : resolve(doc, path))
+                    .map(doc -> selectsDocument(doc, expr, q.rootAlias()) ? doc : resolveExprOrUndefined(doc, expr))
+                    .filter(value -> value != UNDEFINED)
                     .collect(Collectors.toCollection(ArrayList::new));
         } else if (q.selectFields() == null) {
-            results = new ArrayList<>(filtered);
+            results = filtered.stream()
+                    .map(doc -> doc instanceof QueryScope row ? row.binding(q.rootAlias()) : doc)
+                    .collect(Collectors.toCollection(ArrayList::new));
         } else {
             results = filtered.stream()
                     .map(doc -> (Object) projectDoc(doc, q.selectFields(), q.rootAlias()))
@@ -273,7 +354,16 @@ public class CosmosQueryEngine {
     // -----------------------------------------------------------------------
 
     private static final Pattern TOP_PATTERN =
-            Pattern.compile("(?i)\\bSELECT\\s+TOP\\s+(\\d+)");
+            Pattern.compile("(?i)\\s*SELECT\\s+TOP\\s+(\\d+)");
+    private static final Pattern SELECT_VALUE_PATTERN = Pattern.compile(
+            "(?i)\\s*SELECT\\s+(?:DISTINCT\\s+)?(?:TOP\\s+\\S+\\s+)?VALUE\\b");
+    private static final Pattern SUBQUERY_PATTERN = Pattern.compile("(?i)\\(\\s*SELECT\\b");
+    private static final Pattern LEADING_IDENTIFIER = Pattern.compile("^[a-zA-Z_][a-zA-Z0-9_]*");
+    private static final Pattern STRING_LITERAL = Pattern.compile(QUOTED_STRING);
+    private static final Pattern NAME = Pattern.compile("(?U)(?<![\\w@])[a-zA-Z_]\\w*");
+    /** What an expression spells as a name and is not one, besides the functions, which their parenthesis tells. */
+    private static final Set<String> RESERVED = Set.of(
+            "AND", "OR", "NOT", "IN", "BETWEEN", "LIKE", "ESCAPE", "NULL", "TRUE", "FALSE", "UNDEFINED", "UDF");
     private static final Pattern OFFSET_LIMIT_PATTERN =
             Pattern.compile("(?i)\\bOFFSET\\s+(\\d+)\\s+LIMIT\\s+(\\d+)");
     private static final Pattern CORRELATED_EXISTS_PATTERN = Pattern.compile(
@@ -284,21 +374,141 @@ public class CosmosQueryEngine {
     private static final Pattern DOTNET_WRAPPED_COUNT_PATTERN = Pattern.compile(
             "(?i)^SELECT\\s+VALUE\\s+\\[\\{\\s*\"item\"\\s*:\\s*COUNT\\s*\\((?:1|\\*)\\)\\s*}]\\s+FROM\\b");
 
+    /** Whether the query, and not one of its subqueries, projects bare values ({@code SELECT VALUE}). */
+    static boolean selectsValue(String sql) {
+        return SELECT_VALUE_PATTERN.matcher(sql).lookingAt();
+    }
+
+    /** A query the service refuses, in the shape its SDKs read; {@code code} is null when it is not known. */
+    static IllegalArgumentException refused(String code, String message) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("severity", "Error");
+        if (code != null) {
+            error.put("code", code);
+        }
+        error.put("message", message);
+        return new IllegalArgumentException(
+                "Message: " + MAPPER.writeValueAsString(Map.of("errors", List.of(error))));
+    }
+
+    private static IllegalArgumentException unresolved(String identifier) {
+        return refused("SC2001", "Identifier '" + identifier + "' could not be resolved.");
+    }
+
+    private ParsedQuery parseSubquery(String sql) {
+        ParsedQuery subquery = parse(sql);
+        if (!subquery.orderBy().isEmpty()) {
+            throw refused("SC2202", "'ORDER BY' is not supported in subqueries.");
+        }
+        if (subquery.top() >= 0) {
+            throw refused("SC2203", "'TOP' is not supported in subqueries.");
+        }
+        if (subquery.offset() > 0 || subquery.limit() >= 0) {
+            throw refused("SC2204", "'OFFSET LIMIT' clause is not supported in subqueries.");
+        }
+        if (subquery.from() == null) {
+            validateSources(null, subquery);
+        }
+        return subquery;
+    }
+
+    /** Refuses what a FROM clause with rows of its own cannot serve. */
+    private static void validateSources(CosmosFromClause from, ParsedQuery q) {
+        boolean selectsAll = q.selectFields() == null && !q.countQuery() && q.aggregateType() == null;
+        if (selectsAll && (from == null || from.sources().size() > 1 || from.first().alias() == null)) {
+            throw refused("SC2042", "'SELECT *' is only valid with a single input set.");
+        }
+        if (!q.groupBy().isEmpty() && !q.orderBy().isEmpty()) {
+            throw refused(null, "'ORDER BY' is not supported with 'GROUP BY'.");
+        }
+        for (OrderByField field : q.orderBy()) {
+            Matcher identifier = LEADING_IDENTIFIER.matcher(field.path());
+            if (!identifier.find()) {
+                continue;
+            }
+            if (!from.declares(identifier.group())) {
+                throw unresolved(identifier.group());
+            }
+            if (from.isCorrelated(identifier.group())) {
+                throw refused(null, "Order-by over correlated collections is not supported.");
+            }
+        }
+    }
+
+    /**
+     * Refuses a name that no FROM clause in reach declares, whether or not there are rows to evaluate it for.
+     *
+     * @param outer the names the enclosing query declares, or {@code null} for a query that reads the container
+     */
+    private void requireDeclaredNames(ParsedQuery q, Set<String> outer) {
+        if (outer == null && (q.from() == null || q.from().isContainer())) {
+            return;
+        }
+        Set<String> declared = outer == null ? new HashSet<>() : new HashSet<>(outer);
+        List<CosmosFromClause.Source> sources = q.from() == null ? List.of() : q.from().sources();
+        for (CosmosFromClause.Source source : sources) {
+            boolean readsContainer = outer == null && source == sources.getFirst();
+            if (source.subquery() != null) {
+                requireDeclaredNames(source.subquery(), readsContainer ? null : declared);
+            } else if (!readsContainer && !declared.contains(source.root())) {
+                throw unresolved(source.root());
+            }
+            if (source.alias() != null) {
+                declared.add(source.alias());
+            }
+        }
+        List<String> expressions = new ArrayList<>(q.groupBy());
+        if (q.selectFields() != null) {
+            expressions.addAll(q.selectFields());
+        }
+        if (q.aggregateField() != null) {
+            expressions.add(q.aggregateField());
+        }
+        if (q.whereClause() != null) {
+            expressions.add(q.whereClause());
+        }
+        expressions.forEach(expression -> requireDeclaredNames(expression, declared));
+    }
+
+    /** Checks every name {@code expression} reads, those of its subqueries with what they declare themselves. */
+    private void requireDeclaredNames(String expression, Set<String> declared) {
+        String text = STRING_LITERAL.matcher(expression)
+                .replaceAll(literal -> "'" + "#".repeat(literal.group().length() - 2) + "'");
+        Matcher subquery = SUBQUERY_PATTERN.matcher(text);
+        while (subquery.find()) {
+            int start = subquery.start() + 1;
+            int end = matchingCloseParen(text, subquery.start());
+            if (end < 0) {
+                throw unsupported(expression);
+            }
+            requireDeclaredNames(parse(expression.substring(start, end).trim()), declared);
+            text = text.substring(0, start) + " ".repeat(end - start) + text.substring(end);
+            subquery.reset(text);
+        }
+        Matcher name = NAME.matcher(text);
+        while (name.find()) {
+            String before = text.substring(0, name.start()).stripTrailing();
+            String after = text.substring(name.end()).stripLeading();
+            if ("AS".equalsIgnoreCase(name.group())) {
+                return;
+            }
+            boolean member = before.endsWith(".");
+            boolean function = after.startsWith("(");
+            boolean key = after.startsWith(":") && (before.endsWith("{") || before.endsWith(","));
+            if (!member && !function && !key && !declared.contains(name.group())
+                    && !RESERVED.contains(name.group().toUpperCase(Locale.ROOT))) {
+                throw unresolved(name.group());
+            }
+        }
+    }
+
     ParsedQuery parse(String sql) {
         String upper = sql.toUpperCase();
 
         // TOP
         int top = -1;
         Matcher topM = TOP_PATTERN.matcher(sql);
-        if (topM.find()) top = Integer.parseInt(topM.group(1));
-
-        // OFFSET … LIMIT …
-        int offset = 0, limit = -1;
-        Matcher olM = OFFSET_LIMIT_PATTERN.matcher(sql);
-        if (olM.find()) {
-            offset = Integer.parseInt(olM.group(1));
-            limit  = Integer.parseInt(olM.group(2));
-        }
+        if (topM.lookingAt()) top = Integer.parseInt(topM.group(1));
 
         // Locate all clause keyword positions
         int fromIdx    = indexOfKeyword(upper, "FROM",     0);
@@ -306,18 +516,21 @@ public class CosmosQueryEngine {
         int groupByIdx = fromIdx >= 0 ? indexOfKeyword(upper, "GROUP BY", fromIdx) : -1;
         int orderIdx   = indexOfKeyword(upper, "ORDER BY", Math.max(fromIdx, 0));
         int offsetIdx  = indexOfKeyword(upper, "OFFSET",   Math.max(Math.max(orderIdx, groupByIdx), 0));
+
+        // OFFSET … LIMIT …
+        int offset = 0, limit = -1;
+        Matcher olM = OFFSET_LIMIT_PATTERN.matcher(sql);
+        if (offsetIdx >= 0 && olM.find(offsetIdx)) {
+            offset = Integer.parseInt(olM.group(1));
+            limit  = Integer.parseInt(olM.group(2));
+        }
+
+        CosmosFromClause from = null;
         String rootAlias = "c";
         if (fromIdx >= 0) {
             int fromEnd = minPositive(whereIdx, groupByIdx, orderIdx, offsetIdx, sql.length());
-            String[] fromTokens = sql.substring(fromIdx + 4, fromEnd).trim().split("\\s+");
-            if (fromTokens.length > 0 && !fromTokens[0].isBlank()) {
-                rootAlias = fromTokens[0];
-                if (fromTokens.length > 2 && "AS".equalsIgnoreCase(fromTokens[1])) {
-                    rootAlias = fromTokens[2];
-                } else if (fromTokens.length == 2) {
-                    rootAlias = fromTokens[1];
-                }
-            }
+            from = CosmosFromClause.parse(sql.substring(fromIdx + 4, fromEnd).trim(), this::parseSubquery);
+            rootAlias = from.first().alias();
         }
 
         // WHERE clause text — ends at the first of: GROUP BY, ORDER BY, OFFSET, or end
@@ -356,7 +569,7 @@ public class CosmosQueryEngine {
 
         // COUNT query: only true when there is no GROUP BY
         boolean countQuery = groupBy.isEmpty() && aggregateItems == null
-                && (upper.contains("COUNT(1)") || upper.contains("COUNT(*)"));
+                && selectsCount(upper.substring(0, fromIdx >= 0 ? fromIdx : upper.length()));
         boolean wrappedCountProjection = countQuery && DOTNET_WRAPPED_COUNT_PATTERN.matcher(sql).find();
 
         // SELECT clause
@@ -403,9 +616,18 @@ public class CosmosQueryEngine {
             }
         }
 
-        return new ParsedQuery(countQuery, selectValue, selectFields, where, orderBy, top, offset, limit,
+        ParsedQuery parsed = new ParsedQuery(countQuery, selectValue, selectFields, where, orderBy, top, offset, limit,
                 aggregateType, aggregateField, distinct, groupBy, wrappedCountProjection, rootAlias,
-                aggregateItems != null);
+                aggregateItems != null, from);
+        if (from != null && !from.isContainer()) {
+            validateSources(from, parsed);
+        }
+        return parsed;
+    }
+
+    /** Whether the SELECT list counts rows itself, rather than in a subquery. */
+    private static boolean selectsCount(String upperSelect) {
+        return indexOfKeyword(upperSelect, "COUNT(1)", 0) >= 0 || indexOfKeyword(upperSelect, "COUNT(*)", 0) >= 0;
     }
 
     /** The SELECT items when every one of them is an aggregate and there is no VALUE, else null. */
@@ -611,6 +833,9 @@ public class CosmosQueryEngine {
 
     private boolean evalExistsItem(Map<String, Object> outerDocument, Object item, String itemAlias,
                                    String outerAlias, String where) {
+        if (outerDocument instanceof QueryScope outer) {
+            return evalExpr(outer.with(itemAlias, item), where);
+        }
         QueryScope scope = new QueryScope(outerDocument);
         scope.bind(itemAlias, item);
         if (outerAlias != null) {
@@ -664,8 +889,13 @@ public class CosmosQueryEngine {
         Object current = doc;
         if (alias.find() && doc instanceof QueryScope scope && scope.hasBinding(alias.group())) {
             current = scope.binding(alias.group());
+        } else if (doc instanceof QueryScope scope && scope.isRow()) {
+            return unboundInRow(path);
         }
         List<String> names = propertyNames(path);
+        if (names.isEmpty() && doc instanceof QueryScope scope && scope.isRow()) {
+            throw unsupported(path);
+        }
         for (String name : names) {
             if (!(current instanceof Map<?, ?> map) || !map.containsKey(name)) {
                 return UNDEFINED;
@@ -673,6 +903,22 @@ public class CosmosQueryEngine {
             current = map.get(name);
         }
         return names.isEmpty() ? UNDEFINED : current;
+    }
+
+    /** A row has no properties of its own, so a name it does not declare is an error and not a missing property. */
+    private static Object unboundInRow(String path) {
+        if ("undefined".equalsIgnoreCase(path)) {
+            return UNDEFINED;
+        }
+        Matcher identifier = LEADING_IDENTIFIER.matcher(path);
+        if (identifier.find() && (identifier.end() == path.length() || !propertyNames(path).isEmpty())) {
+            throw unresolved(identifier.group());
+        }
+        throw unsupported(path);
+    }
+
+    private static IllegalArgumentException unsupported(String expression) {
+        return new IllegalArgumentException("The expression is not supported by floci-az: " + expression);
     }
 
     /** Shared by evaluation and composite-index validation so quoted dots stay within a member. */
@@ -689,7 +935,7 @@ public class CosmosQueryEngine {
             if (key == null) {
                 String literal = member.group(2);
                 try {
-                    key = literal.startsWith("\"") ? MAPPER.readValue(literal, String.class) : stripQuotes(literal);
+                    key = stringLiteral(literal);
                 } catch (JacksonException e) {
                     return List.of();
                 }
@@ -700,11 +946,39 @@ public class CosmosQueryEngine {
         return end == members.length() ? names : List.of();
     }
 
+    static String stringLiteral(String literal) {
+        return literal.startsWith("\"") ? STRING_READER.readValue(literal) : stripQuotes(literal);
+    }
+
     private static final class QueryScope extends LinkedHashMap<String, Object> {
         private final Map<String, Object> bindings = new HashMap<>();
+        private final boolean row;
 
         private QueryScope(Map<String, Object> document) {
+            this(document, false);
+        }
+
+        /** A row of a FROM clause: only the aliases it declares can be read. */
+        private QueryScope() {
+            this(Map.of(), true);
+        }
+
+        private QueryScope(Map<String, Object> document, boolean row) {
             super(document);
+            this.row = row;
+        }
+
+        private QueryScope with(String alias, Object value) {
+            QueryScope next = new QueryScope(this, row);
+            next.bindings.putAll(bindings);
+            if (alias != null) {
+                next.bind(alias, value);
+            }
+            return next;
+        }
+
+        private boolean isRow() {
+            return row;
         }
 
         private void bind(String alias, Object value) {
@@ -723,6 +997,11 @@ public class CosmosQueryEngine {
     // -----------------------------------------------------------------------
     // Projection
     // -----------------------------------------------------------------------
+
+    /** Whether {@code expr} is the whole document; a row holds its documents under their aliases instead. */
+    private static boolean selectsDocument(Map<String, Object> doc, String expr, String rootAlias) {
+        return !(doc instanceof QueryScope) && expr.equals(rootAlias);
+    }
 
     private Map<String, Object> projectDoc(Map<String, Object> doc, List<String> fields, String rootAlias) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -746,7 +1025,7 @@ public class CosmosQueryEngine {
                     alias = expr.contains(".") ? expr.substring(expr.indexOf('.') + 1) : expr;
                 }
             }
-            Object val = expr.equals(rootAlias) ? doc : resolveExpr(doc, expr);
+            Object val = selectsDocument(doc, expr, rootAlias) ? doc : resolveExpr(doc, expr);
             setNested(result, alias, val);
         }
         return result;
@@ -970,9 +1249,11 @@ public class CosmosQueryEngine {
         return -1;
     }
 
-    private int indexOfKeyword(String upperSql, String keyword, int from) {
+    /** The first {@code keyword} at or after {@code from} that is outside string literals and parentheses, or -1. */
+    static int indexOfKeyword(String upperSql, String keyword, int from) {
         // String-literal state must be tracked from position 0 — `from` may
         // otherwise land inside a quoted value (e.g. WHERE c.x = 'order by').
+        int depth = 0;
         boolean inStr = false;
         char strCh = 0;
         for (int i = 0; i < upperSql.length(); i++) {
@@ -982,22 +1263,37 @@ public class CosmosQueryEngine {
                 continue;
             }
             if (c == '\'' || c == '"') { inStr = true; strCh = c; continue; }
-            if (i < from) continue;
-            if (upperSql.regionMatches(i, keyword, 0, keyword.length())) {
+            if (depth == 0 && i >= from && upperSql.regionMatches(i, keyword, 0, keyword.length())) {
                 int end = i + keyword.length();
-                boolean beforeOk = i == 0 || !Character.isLetterOrDigit(upperSql.charAt(i - 1));
-                boolean afterOk  = end >= upperSql.length() || !Character.isLetterOrDigit(upperSql.charAt(end));
+                boolean beforeOk = i == 0 || !isNamePart(upperSql.charAt(i - 1)) && upperSql.charAt(i - 1) != '.';
+                boolean afterOk  = end >= upperSql.length() || !isNamePart(upperSql.charAt(end));
                 if (beforeOk && afterOk) return i;
             }
+            if (c == '(') { depth++; } else if (c == ')') { depth = Math.max(0, depth - 1); }
         }
         return -1;
     }
 
-    private int matchingCloseParen(String s, int start) {
+    private static boolean isNamePart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    static int matchingCloseParen(String s, int start) {
         int depth = 0;
+        boolean inStr = false;
+        char strCh = 0;
         for (int i = start; i < s.length(); i++) {
-            if (s.charAt(i) == '(') depth++;
-            else if (s.charAt(i) == ')') { if (--depth == 0) return i; }
+            char c = s.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; } else if (c == strCh) { inStr = false; }
+            } else if (c == '\'' || c == '"') {
+                inStr = true;
+                strCh = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return i;
+            }
         }
         return -1;
     }
@@ -1041,6 +1337,12 @@ public class CosmosQueryEngine {
      * string/null/boolean/numeric literals, function calls, IIF, field paths.
      */
     Object resolveExpr(Map<String, Object> doc, String expr) {
+        Object value = resolveExprOrUndefined(doc, expr);
+        return value == UNDEFINED ? null : value;
+    }
+
+    /** Like resolveExpr, but a property that is not there is UNDEFINED, not null. */
+    private Object resolveExprOrUndefined(Map<String, Object> doc, String expr) {
         expr = expr.trim();
         if (expr.isEmpty()) return null;
 
@@ -1093,6 +1395,9 @@ public class CosmosQueryEngine {
             if (c == '\'' || c == '"') { inStr = true; strCh = c; continue; }
             if (c == '(') { parenIdx = i; break; }
         }
+        if (parenIdx == 0 && SUBQUERY_PATTERN.matcher(expr).lookingAt()) {
+            throw unsupported(expr);
+        }
         if (parenIdx > 0 && expr.endsWith(")")) {
             String fname   = expr.substring(0, parenIdx).trim().toUpperCase();
             String argsStr = expr.substring(parenIdx + 1, expr.length() - 1);
@@ -1102,17 +1407,30 @@ public class CosmosQueryEngine {
                 List<String> parts = splitTopLevel(argsStr, ',');
                 if (parts.size() == 3) {
                     boolean cond = evalExpr(doc, parts.get(0).trim());
-                    return resolveExpr(doc, cond ? parts.get(1).trim() : parts.get(2).trim());
+                    return resolveExprOrUndefined(doc, cond ? parts.get(1) : parts.get(2));
                 }
                 return null;
             }
 
             List<String> argExprs = splitTopLevel(argsStr, ',');
+            if (!acceptsUndefined(fname)
+                    && argExprs.stream().anyMatch(argument -> resolveExprOrUndefined(doc, argument) == UNDEFINED)) {
+                return UNDEFINED;
+            }
             return applyFunction(fname, argExprs, doc);
         }
 
         // Field path (default)
-        return resolve(doc, expr);
+        return resolveOrUndefined(doc, expr);
+    }
+
+    /**
+     * Whether the function has a value for an argument that is not there. For any other it is undefined too, as in
+     * <a href="https://github.com/Azure/azure-cosmos-dotnet-v3/blob/dddf3cbc510a2f0f3c801248fcd1e29bb549808c/Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Query/OfflineEngine/BuiltinFunctionEvaluator.cs#L96">
+     * the query evaluator of the .NET SDK's tests</a>.
+     */
+    private static boolean acceptsUndefined(String function) {
+        return function.startsWith("IS_") || "ARRAY_CONTAINS".equals(function);
     }
 
     /**
@@ -1271,7 +1589,10 @@ public class CosmosQueryEngine {
         return switch (type) {
             case "SUM" -> {
                 double sum = values.stream().mapToDouble(Double::doubleValue).sum();
-                yield isWholeNumber(sum) ? (long) sum : sum;
+                if (isWholeNumber(sum)) {
+                    yield (long) sum;
+                }
+                yield sum;
             }
             case "AVG" -> values.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
             default -> null;

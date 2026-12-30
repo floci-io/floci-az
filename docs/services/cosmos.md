@@ -11,6 +11,7 @@ Compatible with the `azure-cosmos` SDK (Java, Python, JavaScript, .NET).
 - **Time to live (TTL)**: container `defaultTtl` (set on create or replace) with per-document `ttl` overrides; expired documents disappear from reads, lists, queries, and batches
 - **Queries**: in-process SQL engine with full Cosmos DB SQL dialect support:
   - `SELECT *`, `SELECT c.field1, c.field2`, `SELECT VALUE c.field`, `SELECT TOP n`
+  - `FROM` over the container, a property of each item (`FROM c.address a`) or the elements of an array (`FROM s IN c.sizes`), and `JOIN` between an item and its arrays: see [Self-joins](#self-joins)
   - `WHERE` with `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, `IN`, `BETWEEN`, `NOT`, `AND`, `OR`, and correlated `EXISTS` over arrays
   - Logical precedence follows Cosmos DB: `NOT` binds before `AND`, then `OR`; parentheses override that order
   - `WHERE` functions: `IS_DEFINED`, `IS_NULL`, `IS_STRING`, `IS_NUMBER`, `IS_BOOL`, `IS_ARRAY`, `IS_OBJECT`, `CONTAINS`, `STARTSWITH`, `ENDSWITH`, `ARRAY_CONTAINS`
@@ -352,6 +353,29 @@ curl -X POST .../docs \
 
 Response: `{"_rid": "...", "_count": 1, "Documents": [2]}`
 
+## Self-joins
+
+`JOIN` combines an item with the elements of its own arrays, and never with other items, as described in
+[Self-joins](https://learn.microsoft.com/en-us/cosmos-db/query/join):
+
+```sql
+SELECT p.name, s.key AS size
+FROM products p
+JOIN s IN p.sizes
+WHERE s.description LIKE "%Large"
+```
+
+- Several joins give the cross product, and a join can start from an earlier one (`JOIN pet IN child.pets`).
+- An item whose property is missing, or is not an array after `IN`, gives no rows.
+- A subquery can take the place of an array: `JOIN (SELECT VALUE s FROM s IN p.sizes WHERE s["order"] >= 3) AS s`.
+  As in Azure, it cannot use `ORDER BY` (`SC2202`), `TOP` (`SC2203`) or `OFFSET LIMIT` (`SC2204`).
+- Without `IN` (`JOIN p.sizes`), the array is one value and gives one row for each item that has it.
+- `ORDER BY` takes a property of the item, not of a joined or iterated value, and cannot be used with `GROUP BY`.
+
+These queries fail with `400 BadRequest`: `SELECT *` over more than one source, and a name the `FROM` clause does not
+declare (`SC2001`). So does an expression over a joined value that floci-az does not evaluate, such as arithmetic, once
+there is a row to evaluate it for.
+
 ## Supported SQL functions
 
 Full [Azure Cosmos DB SQL grammar](https://learn.microsoft.com/en-us/azure/cosmos-db/nosql/query/overview) implemented in-process.
@@ -625,7 +649,7 @@ Azure Storage connection string format.
 ## Known Limitations
 
 - **Stored procedures, triggers, and UDFs** are stored but not executed (see [Server-side scripts](#server-side-scripts)).
-- **JOIN** with nested arrays is not supported.
+- **Subqueries** are supported in `FROM` and `JOIN` only: a scalar subquery or `ARRAY(...)` in `SELECT` or `WHERE` is not, and `EXISTS` covers `EXISTS(SELECT VALUE x FROM x IN c.items WHERE ...)`.
 - **Change feed** serves latest-version mode only: the all-versions-and-deletes (full fidelity) mode is not emulated.
 - **Full-text search, vector search, and geospatial queries** are not supported.
 - **RU/s throughput governance and multi-region replication** are out of scope.

@@ -69,4 +69,18 @@ class CosmosQueryEngineExistsTest {
                 .map(item -> ((Map<?, ?>) item).get("id"))
                 .toList());
     }
+
+    @Test
+    void nestedExistsReadsEveryOuterAlias() {
+        List<Map<String, Object>> documents = List.of(
+                Map.of("id", "matching", "min", 5, "lines", List.of(Map.of("lots", List.of(Map.of("n", 9))))),
+                Map.of("id", "non-matching", "min", 10, "lines", List.of(Map.of("lots", List.of(Map.of("n", 9))))));
+
+        CosmosQueryEngine.QueryResult result = new CosmosQueryEngine().execute(
+                "SELECT VALUE c.id FROM c WHERE EXISTS(SELECT VALUE line FROM line IN c.lines "
+                        + "WHERE EXISTS(SELECT VALUE lot FROM lot IN line.lots WHERE lot.n > c.min))",
+                List.of(), documents);
+
+        assertEquals(List.of("matching"), result.items());
+    }
 }
