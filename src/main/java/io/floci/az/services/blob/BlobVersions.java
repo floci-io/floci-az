@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Blob versioning
@@ -40,11 +42,13 @@ final class BlobVersions {
     private static final int ID_SUFFIX_LENGTH = 1 + ID_FORMAT.format(Instant.EPOCH).length();
 
     private final StorageBackend<String, StoredObject> store;
+    private final BlobSoftDelete softDelete;
     private final Set<String> accounts = ConcurrentHashMap.newKeySet();
     private Instant lastId = Instant.EPOCH;
 
-    BlobVersions(StorageBackend<String, StoredObject> store) {
+    BlobVersions(StorageBackend<String, StoredObject> store, BlobSoftDelete softDelete) {
         this.store = store;
+        this.softDelete = softDelete;
     }
 
     void setEnabled(String accountName, boolean enabled) {
@@ -78,11 +82,19 @@ final class BlobVersions {
                 && !isOfType(existing.get(), blobType)) {
             return false;
         }
+        return previousOf(blobKey).allMatch(version -> isOfType(version, blobType));
+    }
+
+    /** Undelete Blob, next to the blob and the versions that are there. */
+    void undelete(String blobKey) {
+        softDelete.restore(blobKey, store.get(blobKey).or(() -> previousOf(blobKey).findFirst()));
+    }
+
+    private Stream<StoredObject> previousOf(String blobKey) {
         String prefix = PREFIX + blobKey + ":";
         return store.keys().stream()
                 .filter(key -> key.startsWith(prefix) && ID.matcher(key.substring(prefix.length())).matches())
-                .flatMap(key -> store.get(key).stream())
-                .allMatch(version -> isOfType(version, blobType));
+                .flatMap(key -> store.get(key).stream());
     }
 
     private static boolean isOfType(StoredObject blob, String blobType) {
@@ -91,13 +103,34 @@ final class BlobVersions {
 
     /**
      * Writes {@code blob} as the current state of {@code blobKey} and keeps the state it replaces as a previous
-     * version, in one write with the deletion of {@code discarded}. Returns the stored blob.
+     * version, or without versioning as a soft-deleted snapshot, in one write with the deletion of {@code discarded}.
+     * Returns the stored blob.
      */
     StoredObject write(String accountName, String blobKey, Optional<StoredObject> existing, StoredObject blob,
                        Set<String> discarded) {
-        boolean enabled = enabled(accountName);
         Map<String, StoredObject> writes = new HashMap<>();
-        existing.ifPresent(replaced -> keep(blobKey, replaced, enabled, writes));
+        Set<String> deletes = new HashSet<>(discarded);
+        if (existing.isEmpty()) {
+            softDelete.makeWay(accountName, blobKey, blob, enabled(accountName), writes, deletes);
+        } else if (!isVersion(accountName, existing.get())) {
+            softDelete.keepOverwritten(accountName, blobKey, existing.get(), writes);
+        }
+        return write(accountName, blobKey, existing, blob, writes, deletes);
+    }
+
+    /**
+     * Writes {@code blob} over {@code existing} for an operation that leaves the content alone, which blob soft delete
+     * "doesn't protect against": the state it replaces is only kept as a version.
+     */
+    StoredObject update(String accountName, String blobKey, Optional<StoredObject> existing, StoredObject blob) {
+        return write(accountName, blobKey, existing, blob, new HashMap<>(), Set.of());
+    }
+
+    private StoredObject write(String accountName, String blobKey, Optional<StoredObject> existing, StoredObject blob,
+                               Map<String, StoredObject> writes, Set<String> discarded) {
+        boolean enabled = enabled(accountName);
+        existing.filter(replaced -> isVersion(accountName, replaced))
+                .ifPresent(replaced -> keep(blobKey, replaced, writes));
         StoredObject current = withId(blob, enabled ? nextId() : null);
         if (writes.isEmpty() && discarded.isEmpty()) {
             store.put(blobKey, current);
@@ -108,11 +141,18 @@ final class BlobVersions {
         return current;
     }
 
-    /** Deletes the current state of {@code blobKey}, which becomes a previous version when it is a version. */
-    void deleteCurrent(String accountName, String blobKey, StoredObject blob) {
+    /**
+     * Deletes the current state of {@code blobKey}, which becomes a previous version when it is a version. "The soft
+     * delete retention period doesn't apply to the deleted blob" then. Returns whether it is soft-deleted.
+     */
+    boolean deleteCurrent(String accountName, String blobKey, StoredObject blob) {
+        if (!isVersion(accountName, blob)) {
+            return softDelete.delete(accountName, Set.of(blobKey));
+        }
         Map<String, StoredObject> writes = new HashMap<>();
-        keep(blobKey, blob, enabled(accountName), writes);
+        keep(blobKey, blob, writes);
         store.apply(StorageBatch.of(writes, Set.of(blobKey)));
+        return false;
     }
 
     /**
@@ -145,15 +185,18 @@ final class BlobVersions {
                 .toList();
     }
 
+    /** Whether {@code blob} stays as a previous version once it is replaced or deleted. */
+    private boolean isVersion(String accountName, StoredObject blob) {
+        return idOf(blob) != null || enabled(accountName);
+    }
+
     /** A blob written before versioning was on has no version ID: it is kept under its creation time, as in Azure. */
-    private void keep(String blobKey, StoredObject blob, boolean enabled, Map<String, StoredObject> writes) {
+    private void keep(String blobKey, StoredObject blob, Map<String, StoredObject> writes) {
         String id = idOf(blob);
         if (id == null) {
-            if (!enabled) {
-                return;
-            }
             Instant created = BlobServiceHandler.creationTime(blob);
-            while (store.get(versionKey(blobKey, ID_FORMAT.format(created))).isPresent()) {
+            while (store.get(versionKey(blobKey, ID_FORMAT.format(created))).isPresent()
+                    || softDelete.holds(versionKey(blobKey, ID_FORMAT.format(created)))) {
                 created = created.plusNanos(TICK_NANOS);
             }
             id = ID_FORMAT.format(created);

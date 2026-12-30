@@ -148,6 +148,15 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `x-ms-version-id`, and keep the one before. Deleting a blob leaves its versions and no current one. `?versionid=`
   reads, copies, deletes, tiers or tags one version, and `include=versions` lists them, oldest first and the current one
   last with `IsCurrentVersion`. Turning versioning off keeps the versions there are and makes no new ones
+- **Blob soft delete**: once `deleteRetentionPolicy` is enabled, on the account's `blobServices/default` ([ARM](arm.md))
+  or with Set Blob Service Properties, a deleted blob, snapshot or version is kept for `days` (1 to 365). Every request
+  finds it gone, except List Blobs with `include=deleted`, which gives its `Deleted`, `DeletedTime` and
+  `RemainingRetentionDays`; add `snapshots` or `versions` to list those too. `PUT ?comp=undelete` restores a blob with
+  all its soft-deleted snapshots and versions. Without versioning, Put Blob, Put Block List and Copy Blob leave the
+  replaced state as a soft-deleted snapshot; with it, a deleted blob becomes a previous version, which is not
+  soft-deleted. The end of the retention is set at the delete, so changing or disabling the policy does not move it.
+  With `allowPermanentDelete`, `DELETE ?snapshot=` or `?versionid=` with `deletetype=permanent` removes a soft-deleted
+  snapshot or version at once. A deleted container takes its soft-deleted blobs with it
 - **Set Blob Properties**: `PUT ?comp=properties` replaces the blob's HTTP headers (`x-ms-blob-content-type`,
   `x-ms-blob-cache-control`, and the other `x-ms-blob-content-*` headers)
 - **`x-ms-if-tags` conditions**: honored on Get Blob, Get Blob Properties, Put Blob, Append Block,
@@ -213,17 +222,20 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 - **ARM management policy and blob service properties**: `.../managementPolicies/default` keeps the
   lifecycle `policy` as sent, with a generated `lastModifiedTime`; its `PUT` and `GET` answer `200`, a `GET`
   before one is set answers `404`, and a `DELETE` answers `200`, or `204` when there was none.
-  `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, which takes effect, delete
-  retention, CORS and the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
+  `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning and delete retention, which take
+  effect, CORS and the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
-- **Blob service properties (data plane)**: Set Blob Service Properties keeps the `<Cors>` rules per account, and
+- **Blob service properties (data plane)**: Set Blob Service Properties keeps the `<DeleteRetentionPolicy>`, which is
+  the ARM setting too: the last one set takes effect, but ARM's `GET` keeps answering what ARM was sent. `Days` out of
+  1 to 365 and a flag that is not `true` or `false` are `400 InvalidXmlNodeValue`; a missing `Enabled` and an unknown,
+  repeated or misplaced field are `400 InvalidXmlDocument`. It also keeps the `<Cors>` rules per account, and
   Get Blob Service Properties returns them after `<MinuteMetrics>`, in the order sent; with no rules it returns an empty
   `<Cors/>`. A Set without `<Cors>` keeps the rules already stored, an empty `<Cors/>` clears them, a Set with
   an empty body is accepted (`202`) and changes nothing. A refused Set stores nothing. As on Azure, an unknown
   or misplaced element, a second `<Cors>`, a rule with a missing, repeated or nested field, and a sixth rule are
   `400 InvalidXmlDocument`; an empty `AllowedOrigins`, an unknown method and a `MaxAgeInSeconds` that is not an
   integer are `400 InvalidXmlNodeValue`. Origins and headers are otherwise kept as sent, and the content of the
-  other sections is not checked. Deleting the storage account removes its rules.
+  other sections is not checked. Deleting the storage account removes its rules and its policy.
   These rules are separate from the ARM `blobServices/default` `properties.cors`: setting one
   does not change the other. The rules are stored, not enforced: every
   origin is still allowed, because the Quarkus CORS filter (`quarkus.http.cors` in `application.yml`) answers
@@ -547,8 +559,9 @@ and blob scope). A user delegation SAS follows the same rule, and a source whose
 and `?timeout=30` got that `403`, and a user delegation SAS on the source renamed). A rename authorized by Shared Key or Bearer takes a bare source. A
 SAS that is short of the permission gets
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Deleting a
-blob version needs Delete Version (`x`), with or without the switch. Permanent Delete (`y`) and immutability policies
-(`i`) are not modeled, so those letters are never needed.
+blob version needs Delete Version (`x`), a `deletetype=permanent` Permanent Delete (`y`), and Undelete Blob Write (`w`)
+on the container (`sr=c`, or `srt=c` in an account SAS), with or without the switch. Immutability policies (`i`) are not
+modeled, so that letter is never needed.
 
 The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
@@ -646,8 +659,20 @@ A block list of 50,000 entries is accepted, and one of more gets `400 BlockListT
   version, and Azure's SDKs read no `x-ms-version-id` from its answer. All versions of a blob have one blob type, as
   Learn requires: a write that would change it is `409 InvalidBlobType` until the blob and its versions are deleted.
 - **Blob versions, not supported:** the Data Lake endpoint makes no versions (Learn: versioning isn't supported for
-  blobs uploaded with the Data Lake Storage APIs), so what it overwrites, renames or deletes is not kept. Soft delete
-  does not apply: `deleteRetentionPolicy` is stored but has no effect, so a deleted version is gone.
+  blobs uploaded with the Data Lake Storage APIs), so what it overwrites, renames or deletes is not kept.
+- **Soft delete follows [Soft delete for blobs](https://learn.microsoft.com/en-us/azure/storage/blobs/soft-delete-blob-overview)
+  and Azure's answers recorded in the Azure CLI and Azure Storage for Python tests.** While it is on, the Data Lake
+  endpoint of an account without a hierarchical namespace answers `409 EndpointUnsupportedAccountFeatures`, as on Azure.
+  These points are inferred: a snapshot made from a soft-deleted blob that is written again keeps the retention the blob
+  had; Undelete Blob leaves versions of another type than the blob or version that is there soft-deleted, since
+  [all versions of a blob have the same type](https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview#versioning-on-write-operations);
+  a refused permanent delete is `409 BlobOperationNotSupported` (Learn gives the status only); an ARM policy with
+  `days` out of range is `400 InvalidValuesForRequestParameters`; and deleting a blob with versioning on sends no
+  `x-ms-delete-type-permanent`. A delete without a policy does not send that header either, where Azure sends `true`.
+- **Soft delete, not supported:** an account with a hierarchical namespace, `devstoreaccount1` by default, keeps the
+  policy without effect, and its Undelete Blob is `501`. Container soft delete (`containerDeleteRetentionPolicy`) is
+  stored without effect. `include=deletedwithversions` is ignored, and Put Block on a soft-deleted blob leaves it as it
+  is until the Put Block List, where Azure makes the snapshot at once.
 - **Blob leases, ADLS Path leases and container leases** share the emulator's in-memory lease state
   and support acquire/renew/change/release/break. Acquire needs `x-ms-lease-duration` (15-60, or `-1`
   for infinite), else `400 MissingRequiredHeader`. A change to the ID the lease already has answers `200`, so a
