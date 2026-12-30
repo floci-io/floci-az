@@ -201,6 +201,7 @@ class SqlAdministratorTest {
     @DisplayName("an Entra-only PUT needs a boolean, and a refused one leaves the stored value alone")
     void azureAdOnlyAuthenticationNeedsABoolean() {
         createServer("");
+        given().contentType("application/json").body(ADMIN_BODY).when().put(ADMIN + API).then().statusCode(200);
         String path = SERVER + "/azureADOnlyAuthentications/Default" + API;
         given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":true}}")
             .when().put(path).then().statusCode(200);
@@ -220,5 +221,51 @@ class SqlAdministratorTest {
     @DisplayName("a server create with a non-boolean Entra-only flag is refused and leaves nothing behind")
     void createRefusesANonBooleanEntraOnlyFlag() {
         createServerRefused("{\"login\":\"x@contoso.local\",\"sid\":\"s\",\"azureADOnlyAuthentication\":\"yes\"}");
+    }
+
+    @Test
+    @DisplayName("DELETE azureADOnlyAuthentications/Default resets it to false and answers 204")
+    void deletingEntraOnlyResetsIt() {
+        createServer("");
+        String path = SERVER + "/azureADOnlyAuthentications/Default" + API;
+        given().contentType("application/json").body(ADMIN_BODY).when().put(ADMIN + API).then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":true}}")
+            .when().put(path).then().statusCode(200);
+
+        given().when().delete(path).then().statusCode(204);
+        given().when().get(path)
+            .then().statusCode(200).body("properties.azureADOnlyAuthentication", equalTo(false));
+        given().when().delete(path).then().statusCode(204);
+    }
+
+    @Test
+    @DisplayName("Entra-only cannot be switched on or off without an administrator")
+    void entraOnlyNeedsAnAdministrator() {
+        createServer("");
+        given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":true}}")
+            .when().put(SERVER + "/azureADOnlyAuthentications/Default" + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidServerAADOnlyAuthNoAADAdminPropertyName"));
+        given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":false}}")
+            .when().put(SERVER + "/azureADOnlyAuthentications/Default" + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidServerAADOnlyAuthNoAADAdminPropertyName"));
+    }
+
+    @Test
+    @DisplayName("the administrator cannot be deleted while Entra-only is on, and can be once it is off")
+    void administratorSurvivesWhileEntraOnly() {
+        createServer("");
+        String only = SERVER + "/azureADOnlyAuthentications/Default" + API;
+        given().contentType("application/json").body(ADMIN_BODY).when().put(ADMIN + API).then().statusCode(200);
+        given().contentType("application/json").body("{\"properties\":{\"azureADOnlyAuthentication\":true}}")
+            .when().put(only).then().statusCode(200);
+
+        given().when().delete(ADMIN + API)
+            .then().statusCode(400).body("error.code", equalTo("InvalidServerAzureADAdminDeleteOperation"));
+        given().when().get(ADMIN + API).then().statusCode(200);
+
+        given().when().delete(only).then().statusCode(204);
+        given().when().delete(ADMIN + API).then().statusCode(204);
+        given().when().get(only)
+            .then().statusCode(200).body("properties.azureADOnlyAuthentication", equalTo(false));
     }
 }

@@ -746,13 +746,27 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             return notFound("Server '" + serverName + "' not found");
         }
         SqlState.SqlServerEntry entry = server.get();
-        if ("DELETE".equals(method) && type.optional() && name != null && type.isNamed(name)) {
-            // ServerAzureADAdministrators_Delete: 204 whether or not there was one.
+        boolean deleteOfNamed = "DELETE".equals(method) && name != null && type.isNamed(name);
+        if (deleteOfNamed && type == SqlSettingType.ADMINISTRATOR) {
+            // ServerAzureADAdministrators_Delete: 204 whether or not there was one, but not while Entra-only is on.
+            if (isEntraOnly(entry)) {
+                return ArmErrors.error(400, "InvalidServerAzureADAdminDeleteOperation",
+                    "User tried to delete server Azure Active Azure admin when AzureADOnlyAuthentication is set, "
+                        + "please use azureADOnlyAuthentications API first.");
+            }
+            state.removeServerSetting(serverName, type);
+            return Response.status(204).build();
+        }
+        if (deleteOfNamed && type == SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION) {
+            // ServerAzureADOnlyAuthentications_Delete: back to the default (false), 204 whether or not it was set.
+            // azurerm calls it when azuread_authentication_only goes from true to false.
             state.removeServerSetting(serverName, type);
             return Response.status(204).build();
         }
         return handleSetting(method, request, type, name, entry.armId(), entry.location(),
             entry.settings().get(type.key()),
+            requested -> entraOnlyWithoutAdministrator(type, requested,
+                state.getServer(serverName).orElse(entry)),
             change -> state.updateServerSetting(serverName, type, change));
     }
 
@@ -770,6 +784,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
         return handleSetting(method, request, type, name,
             server.get().armId() + "/databases/" + database.get().databaseName(), server.get().location(),
             stored == null ? null : stored.get(type.key()),
+            requested -> Optional.empty(),
             change -> state.updateDatabase(serverName, dbName, db -> db.withSetting(type,
                     change.apply(db.settings() == null ? null : db.settings().get(type.key()))))
                 .map(db -> db.settings().get(type.key())));
@@ -783,6 +798,7 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
      */
     private Response handleSetting(String method, AzureRequest request, SqlSettingType type, String name,
                                    String parentId, String location, SqlState.SqlSetting stored,
+                                   Function<Map<String, Object>, Optional<Response>> guard,
                                    Function<UnaryOperator<SqlState.SqlSetting>, Optional<SqlState.SqlSetting>> update) {
         Map<String, Object> current = type.properties(stored);
         // A setting that exists only once written (the Entra administrator) is not there before that.
@@ -814,6 +830,10 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
                 if (refused.isPresent()) {
                     yield badRequest(refused.get());
                 }
+                Optional<Response> blocked = guard.apply(requested);
+                if (blocked.isPresent()) {
+                    yield blocked.get();
+                }
                 Optional<SqlState.SqlSetting> written =
                     update.apply(latest -> type.write(type.properties(latest), requested, replace));
                 if (written.isEmpty()) {
@@ -824,6 +844,27 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             }
             default -> methodNotAllowed(method);
         };
+    }
+
+    private static boolean isEntraOnly(SqlState.SqlServerEntry server) {
+        SqlState.SqlSetting stored = server.settings().get(SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.key());
+        return Boolean.TRUE.equals(SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION.properties(stored)
+            .get("azureADOnlyAuthentication"));
+    }
+
+    /**
+     * Entra-only cannot be switched on or off for a server with no Microsoft Entra administrator: Learn documents
+     * {@code InvalidServerAADOnlyAuthNoAADAdminPropertyName} as "AAD Admin must be set before enabling/disabling".
+     */
+    private static Optional<Response> entraOnlyWithoutAdministrator(SqlSettingType type, Map<String, Object> requested,
+                                                                    SqlState.SqlServerEntry server) {
+        if (type == SqlSettingType.AZURE_AD_ONLY_AUTHENTICATION
+                && !server.settings().containsKey(SqlSettingType.ADMINISTRATOR.key())) {
+            return Optional.of(ArmErrors.error(400, "InvalidServerAADOnlyAuthNoAADAdminPropertyName",
+                "AAD Admin is not configured, AAD Admin must be set before enabling/disabling AAD Only "
+                    + "Authentication."));
+        }
+        return Optional.empty();
     }
 
     private Map<String, Object> settingProperties(AzureRequest request) {

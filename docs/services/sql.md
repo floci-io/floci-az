@@ -377,6 +377,9 @@ A server has one administrator, always named `ActiveDirectory`. It does not exis
 the list is empty. A `PUT` needs a `login` and a `sid` and answers `400` without them; `administratorType` defaults to
 `ActiveDirectory`, and any other value is a `400`. A `PUT` of `azureADOnlyAuthentications/Default` needs a boolean
 `azureADOnlyAuthentication`, and answers `400` for a missing or non-boolean one without changing the stored value.
+The two resources check each other as Azure does: switching Entra-only on or off with no administrator is a `400`
+(`InvalidServerAADOnlyAuthNoAADAdminPropertyName`), and deleting the administrator while Entra-only is on is a `400`
+(`InvalidServerAzureADAdminDeleteOperation`).
 
 | Method | Path | Description |
 |---|---|---|
@@ -384,7 +387,7 @@ the list is empty. A `PUT` needs a `login` and a `sid` and answers `400` without
 | GET | `.../servers/{name}/administrators/ActiveDirectory` | Get it, or `404` |
 | GET | `.../servers/{name}/administrators` | List it, or an empty list |
 | DELETE | `.../servers/{name}/administrators/ActiveDirectory` | Delete it (`204`, also when there is none) |
-| PUT, GET | `.../servers/{name}/azureADOnlyAuthentications/Default` | `azureADOnlyAuthentication`, `false` until set |
+| PUT, GET, DELETE | `.../servers/{name}/azureADOnlyAuthentications/Default` | `azureADOnlyAuthentication`, `false` until set |
 
 The server reports the administrator as `properties.administrators` (`administratorType`, `login`, `sid`, `tenantId`,
 `azureADOnlyAuthentication`), the shape azurerm reads back. A server created with
