@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,6 +40,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /** Azure Container Apps management plane and HTTP ingress. */
 @ApplicationScoped
@@ -787,19 +787,26 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     }
 
     private static Optional<RevisionState> latestRevision(ContainerAppState app) {
-        return app.getRevisions().stream().max(Comparator.comparing(RevisionState::getCreatedTime));
+        return newest(app.getRevisions().stream());
     }
 
     private static Optional<RevisionState> latestActiveRevision(ContainerAppState app) {
-        return app.getRevisions().stream().filter(RevisionState::isActive)
-                .max(Comparator.comparing(RevisionState::getCreatedTime));
+        return newest(app.getRevisions().stream().filter(RevisionState::isActive));
     }
 
     private static Optional<RevisionState> latestReadyRevision(ContainerAppState app) {
-        return app.getRevisions().stream()
+        return newest(app.getRevisions().stream()
                 .filter(revision -> "Provisioned".equals(revision.getProvisioningState()))
-                .filter(revision -> "Healthy".equals(revision.getHealthState()))
-                .max(Comparator.comparing(RevisionState::getCreatedTime));
+                .filter(revision -> "Healthy".equals(revision.getHealthState())));
+    }
+
+    /**
+     * Revisions are listed in creation order, so the later one wins when two share a created time.
+     * {@code Stream.max} would keep the earlier one.
+     */
+    private static Optional<RevisionState> newest(Stream<RevisionState> revisions) {
+        return revisions.reduce((earlier, later) ->
+                later.getCreatedTime().isBefore(earlier.getCreatedTime()) ? earlier : later);
     }
 
     private static String activeRevisionsMode(JsonNode document) {

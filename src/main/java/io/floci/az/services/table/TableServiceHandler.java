@@ -6,10 +6,12 @@ import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
+import io.floci.az.core.StorageControlBody;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.auth.AuthenticationFailed;
 import io.floci.az.core.auth.StorageAccessRefusal;
+import io.floci.az.core.auth.StorageAccountGate;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -20,6 +22,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -68,12 +71,15 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
     private final EmulatorConfig config;
     private final TableAccessGate accessGate;
+    private final StorageAccountGate accountGate;
     private final Object writeLock = new Object();
 
 
     @Inject
-    public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config, TableAccessGate accessGate) {
+    public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config, TableAccessGate accessGate,
+                               StorageAccountGate accountGate) {
         this.config = config;
+        this.accountGate = accountGate;
         this.accessGate = accessGate;
         this.store = storageFactory.create("table");
         TableEntityKeys.migrateLegacyKeys(store, NS_PREFIX, objectMapper);
@@ -103,6 +109,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
     @Override
     public Response handle(AzureRequest request) {
+        return handleAdmitted(request.withStorageAdmission(accountGate.admit(request.accountName())));
+    }
+
+    private Response handleAdmitted(AzureRequest request) {
         String path = request.resourcePath();
         String method = request.method();
         Map<String, String> query = request.queryParams();
@@ -154,7 +164,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 String tableName = extractTableNameFromTablesPath(path);
                 response = tableName.isEmpty() ? listTables(request) : getTable(request, tableName);
             } else if ("POST".equalsIgnoreCase(method)) {
-                response = mutate(() -> createTable(request));
+                response = createTable(request);
             } else if ("DELETE".equalsIgnoreCase(method)) {
                 response = mutate(() -> deleteTable(request, extractTableNameFromTablesPath(path)));
             } else {
@@ -281,8 +291,21 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         if ("DELETE".equalsIgnoreCase(method)) {
             return mutate(() -> deleteEntityInTable(request, tableName, pkRkPart));
         }
-        byte[] body = readBody(request);
-        return mutate(() -> writeEntityInTable(request, tableName, pkRkPart, method, body));
+        byte[] body;
+        try {
+            body = StorageControlBody.read(request, StorageControlBody.TABLE_JSON_LIMIT);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toODataResponse();
+        } catch (IOException e) {
+            LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
+            return Response.serverError().build();
+        }
+        return mutate(() -> {
+            if (!accountGate.admits(request.storageAdmission())) {
+                return accountNotFound();
+            }
+            return writeEntityInTable(request, tableName, pkRkPart, method, body);
+        });
     }
 
     /**
@@ -313,18 +336,6 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      */
     private static boolean pathNamesEntity(String pkRkPart) {
         return pathKeys(pkRkPart).complete();
-    }
-
-    private static byte[] readBody(AzureRequest request) {
-        if (request.bodyStream() == null) {
-            return new byte[0];
-        }
-        try {
-            return request.bodyStream().readAllBytes();
-        } catch (IOException e) {
-            LOGGER.debugv("Could not read the entity body: {0}", e.getMessage());
-            return new byte[0];
-        }
     }
 
     /**
@@ -426,7 +437,9 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      * Runs a write under the handler's write lock. Each write is a read-check-write against the
      * store (existence for Insert, ETag for If-Match), and the store offers no compare-and-set, so
      * concurrent writers must be serialised for those checks to hold. {@code $batch} takes the same
-     * lock itself, after parsing, around its snapshot, execution and rollback.
+     * lock itself, after parsing, around its snapshot, execution and rollback. An account's sweep
+     * takes it too, so a write that adds data asks the account gate inside it, and reads its body
+     * before it, so a slow client does not hold up the sweep.
      */
     private Response mutate(Supplier<Response> write) {
         synchronized (writeLock) {
@@ -465,32 +478,65 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     // -------------------------------------------------------------------------
 
     private Response createTable(AzureRequest request) {
+        byte[] body;
         try {
-            TableModel.TableCreateRequest req = objectMapper.readValue(request.bodyStream(), TableModel.TableCreateRequest.class);
-            String key = nsKey(request.accountName(), req.TableName());
-            if (store.get(key).isPresent()) {
-                return new AzureErrorResponse("TableAlreadyExists", "The table specified already exists.")
-                        .toODataResponse(Response.Status.CONFLICT.getStatusCode());
-            }
-            // Azure table names "preserve the case with which they were created, but are case-insensitive when
-            // used": the key is lowercase, and the record keeps the created spelling for Query Tables.
-            store.put(key, new StoredObject(req.TableName(), new byte[0], Map.of(), Instant.EPOCH, ""));
-            // Create Table honours Prefer as Insert Entity does: return-no-content answers 204, which is what
-            // azurerm's azurerm_storage_table asks for and accepts.
-            String prefer = request.headers().getHeaderString("Prefer");
-            if ("return-no-content".equalsIgnoreCase(prefer != null ? prefer.trim() : "")) {
-                return Response.noContent()
-                        .header("Preference-Applied", "return-no-content")
-                        .build();
-            }
-            return Response.status(Response.Status.CREATED)
-                    .type(MediaType.APPLICATION_JSON)
-                    .entity(new TableModel.TableItem(req.TableName()))
-                    .header("Preference-Applied", "return-content")
-                    .build();
-        } catch (JacksonException e) {
+            body = StorageControlBody.read(request, StorageControlBody.TABLE_JSON_LIMIT);
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toODataResponse();
+        } catch (IOException e) {
+            LOGGER.debugv("Create Table body cannot be read: {0}", e.getMessage());
             return Response.serverError().build();
         }
+        Optional<Map<String, Object>> parsed = parseWholeBody(body);
+        if (parsed.isEmpty()) {
+            return unreadableBody();
+        }
+        Map<String, Object> properties = parsed.get();
+        if (!properties.keySet().stream().allMatch(TableServiceHandler::isCreateTableProperty)) {
+            return invalidRequestInput();
+        }
+        Object tableName = properties.get("TableName");
+        if (tableName == null) {
+            return propertiesNeedValue();
+        }
+        // Azure answers a number with 500 InternalError; the emulator refuses it as a bad input instead.
+        if (!(tableName instanceof String name) || name.isEmpty()) {
+            return invalidRequestInput();
+        }
+        return mutate(() -> createTable(request, name));
+    }
+
+    /** Whether a Create Table body may hold the property: the table's name, or an OData annotation, which is ignored. */
+    private static boolean isCreateTableProperty(String property) {
+        return "TableName".equals(property) || property.startsWith("odata.") || property.contains("@odata.");
+    }
+
+    /** Create Table, once its body is read; runs inside the write lock. */
+    private Response createTable(AzureRequest request, String tableName) {
+        if (!accountGate.admits(request.storageAdmission())) {
+            return accountNotFound();
+        }
+        String key = nsKey(request.accountName(), tableName);
+        if (store.get(key).isPresent()) {
+            return new AzureErrorResponse("TableAlreadyExists", "The table specified already exists.")
+                    .toODataResponse(Response.Status.CONFLICT.getStatusCode());
+        }
+        // Azure table names "preserve the case with which they were created, but are case-insensitive when
+        // used": the key is lowercase, and the record keeps the created spelling for Query Tables.
+        store.put(key, new StoredObject(tableName, new byte[0], Map.of(), Instant.EPOCH, ""));
+        // Create Table honours Prefer as Insert Entity does: return-no-content answers 204, which is what
+        // azurerm's azurerm_storage_table asks for and accepts.
+        String prefer = request.headers().getHeaderString("Prefer");
+        if ("return-no-content".equalsIgnoreCase(prefer != null ? prefer.trim() : "")) {
+            return Response.noContent()
+                    .header("Preference-Applied", "return-no-content")
+                    .build();
+        }
+        return Response.status(Response.Status.CREATED)
+                .type(MediaType.APPLICATION_JSON)
+                .entity(new TableModel.TableItem(tableName))
+                .header("Preference-Applied", "return-content")
+                .build();
     }
 
     /**
@@ -582,7 +628,7 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             return getTableAcl(request, tableName);
         }
         if ("PUT".equalsIgnoreCase(request.method())) {
-            return mutate(() -> setTableAcl(request, tableName));
+            return setTableAcl(request, tableName);
         }
         return new AzureErrorResponse("NotImplemented", "The requested operation is not implemented.")
                 .toXmlResponse(501);
@@ -603,14 +649,25 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     private Response setTableAcl(AzureRequest request, String tableName) {
         List<SignedIdentifiers.SignedIdentifier> identifiers;
         try {
-            identifiers = SignedIdentifiers.parse(
-                    new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+            identifiers = SignedIdentifiers.parse(new String(
+                    StorageControlBody.read(request, StorageControlBody.ACL_LIMIT), StandardCharsets.UTF_8));
+        } catch (StorageControlBody.TooLargeException e) {
+            return e.toResponse();
         } catch (IOException | XMLStreamException | JacksonException e) {
             LOGGER.debugv("Rejecting table ACL body for {0}: {1}", tableName, e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
         if (!SignedIdentifiers.isValid(identifiers, TABLE_SAS_PERMISSIONS)) {
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        return mutate(() -> storeTableAcl(request, tableName, identifiers));
+    }
+
+    /** Set Table ACL, once its body is read and valid; runs inside the write lock. */
+    private Response storeTableAcl(AzureRequest request, String tableName,
+                                   List<SignedIdentifiers.SignedIdentifier> identifiers) {
+        if (!accountGate.admits(request.storageAdmission())) {
+            return StorageAccountGate.refusal().toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
         String key = nsKey(request.accountName(), tableName);
         Optional<StoredObject> table = store.get(key);
@@ -625,6 +682,29 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
         return Response.noContent().build();
     }
 
+    private static Response accountNotFound() {
+        return StorageAccountGate.refusal().toODataResponse(Response.Status.NOT_FOUND.getStatusCode());
+    }
+
+    /** Azure's answer to a table or entity body that is missing, not JSON or not a JSON object. */
+    private static Response unreadableBody() {
+        return new AzureErrorResponse("InvalidInput", "An error occurred while processing this request.")
+                .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
+    /** Azure's answer to a body it can parse that holds a property or value the operation does not take. */
+    private static Response invalidRequestInput() {
+        return new AzureErrorResponse("InvalidInput", "One of the request inputs is not valid.")
+                .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
+    /** Azure's answer to a new table without a name and to a new entity without any property. */
+    private static Response propertiesNeedValue() {
+        return new AzureErrorResponse("PropertiesNeedValue",
+                "The values are not specified for all properties in the entity.")
+                .toODataResponse(Response.Status.BAD_REQUEST.getStatusCode());
+    }
+
     private static AzureErrorResponse tableNotFound() {
         return new AzureErrorResponse("TableNotFound", "The table specified does not exist.");
     }
@@ -633,9 +713,49 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
     // Entity CRUD
     // -------------------------------------------------------------------------
 
-    private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
+    /** The entity a request body holds, or empty when the body is missing, malformed or not a JSON object. */
+    private Optional<Map<String, Object>> parseEntityBody(byte[] body) {
         try {
-            Map<String, Object> entity = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> entity = objectMapper.readValue(body, Map.class);
+            return Optional.ofNullable(entity);
+        } catch (JacksonException e) {
+            LOGGER.debugv("Entity body cannot be parsed: {0}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** As {@link #parseEntityBody}, but empty too when anything but whitespace follows the JSON object. */
+    private Optional<Map<String, Object>> parseWholeBody(byte[] body) {
+        try {
+            Map<String, Object> properties = objectMapper.readerFor(Map.class)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readValue(body);
+            return Optional.ofNullable(properties);
+        } catch (JacksonException e) {
+            LOGGER.debugv("Body cannot be parsed: {0}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Whether an entity key is absent, null or a string; a key of any other JSON type is refused. */
+    private static boolean isStringOrAbsent(Object key) {
+        return key == null || key instanceof String;
+    }
+
+    private Response insertEntity(AzureRequest request, String tableName, byte[] body) {
+        Optional<Map<String, Object>> parsed = parseWholeBody(body);
+        if (parsed.isEmpty()) {
+            return unreadableBody();
+        }
+        if (parsed.get().isEmpty()) {
+            return propertiesNeedValue();
+        }
+        if (!isStringOrAbsent(parsed.get().get("PartitionKey")) || !isStringOrAbsent(parsed.get().get("RowKey"))) {
+            return invalidRequestInput();
+        }
+        try {
+            Map<String, Object> entity = new LinkedHashMap<>(parsed.get());
             String pk = (String) entity.get("PartitionKey");
             String rk = (String) entity.get("RowKey");
             if (pk == null || rk == null) {
@@ -872,8 +992,12 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
      */
     private Response updateEntity(AzureRequest request, String tableName, String pkRkPart, String method,
                                   byte[] body) {
+        Optional<Map<String, Object>> parsed = parseEntityBody(body);
+        if (parsed.isEmpty()) {
+            return unreadableBody();
+        }
         try {
-            Map<String, Object> incoming = new LinkedHashMap<>(objectMapper.readValue(body, Map.class));
+            Map<String, Object> incoming = new LinkedHashMap<>(parsed.get());
             // Azure keeps the path's keys and ignores any the body names; the body's serve only a path without them.
             BatchKeys path = pathKeys(pkRkPart);
             String pk = Objects.requireNonNullElse(path.partitionKey(), "");
@@ -926,6 +1050,8 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                     .header("ETag", etag)
                     .build();
         } catch (JacksonException e) {
+            // The request parsed, so this is the stored entity: the emulator's fault and not the client's.
+            LOGGER.errorf(e, "Cannot read or write the stored entity in table %s", tableName);
             return Response.serverError().build();
         }
     }
@@ -1119,6 +1245,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
             // Parsing above needs no lock; snapshot, execution and rollback must not interleave
             // with other writes, or a rollback could overwrite them.
             synchronized (writeLock) {
+                // The whole request is refused, not one of its operations: they all address the request's account.
+                if (!accountGate.admits(request.storageAdmission())) {
+                    return accountNotFound();
+                }
                 // Execute atomically: save originals before starting
                 Map<String, Optional<StoredObject>> originals = new LinkedHashMap<>();
                 for (BatchOp op : ops) {

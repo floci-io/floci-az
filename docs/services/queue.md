@@ -22,7 +22,14 @@ protocol with Shared Key authentication and XML responses.
   policies as `SignedIdentifiers` XML on the queue, alongside its metadata; a sixth policy, or a
   permission outside `raup`, is rejected with `400 InvalidXmlDocument`. A service SAS that names a
   policy (`si`) uses it only with `parity-overrides.strict-storage-access` ([Access checks](#access-checks))
-- **Messages**: Enqueue (send), Dequeue (receive), Delete, Peek; multiple in-flight messages
+- **Messages**: Enqueue (send), Dequeue (receive), Delete, Peek; multiple in-flight messages. A Put or Update
+  Message body that is not a well-formed `QueueMessage` document with a `MessageText` is rejected with
+  `400 InvalidXmlDocument`. As on Azure (live probe, 2026-12-27), both names are case-sensitive, the root takes no
+  namespace, the first `MessageText` wins, markup inside it is dropped and its text kept (`a<b>1</b>c` stores `a1c`),
+  and attributes, other elements and stray text are ignored
+- **Request body limits**: Set Queue ACL takes at most 10,000 bytes and Put Message 131,584, as Azure does (live
+  probe, 2026-12-27). Update Message has the limit of Put Message; its size was not probed. A larger body is refused
+  with `413 RequestBodyTooLarge`
 - **Peek is non-consuming**: `?peekonly=true` returns messages without advancing the dequeue count
   or hiding them
 - **Visibility timeout**: a received message is hidden for its `visibilitytimeout` and reappears
@@ -30,7 +37,8 @@ protocol with Shared Key authentication and XML responses.
 - **Pop-receipt validation**: delete/update require the current pop receipt; a stale receipt is
   rejected, and updating a message rotates the receipt
 - **Message TTL**: messages expire and are removed after `messagettl`
-- **Update message**: replaces content and resets visibility, returning a fresh pop receipt
+- **Update message**: replaces content and resets visibility, returning a fresh pop receipt; an update without a
+  body keeps the content
 
 ## Endpoint
 
@@ -196,6 +204,10 @@ route, described above. Without the switch, Queue refusals stay with `strict-sto
 
 ## Intentional deviations
 
+- **A storage account deleted through ARM refuses writes**, normally with `404 ResourceNotFound`, until it is created
+  again or the state is reset; see [ARM](arm.md).
+- **Azure's 64 KiB limit on a message's text is not enforced**: only the size of the request body is, so a longer
+  text that fits the body limit is stored here.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
   `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
   [Account keys](blob.md#account-keys) and [Access checks](#access-checks).

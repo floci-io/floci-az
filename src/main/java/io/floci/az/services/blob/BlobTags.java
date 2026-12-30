@@ -195,7 +195,7 @@ final class BlobTags {
         return tags;
     }
 
-    private static BlobTagException tagsTooLarge() {
+    static BlobTagException tagsTooLarge() {
         return new BlobTagException(400, "TagsTooLarge", "The tags specified exceed the maximum permissible limit.");
     }
 

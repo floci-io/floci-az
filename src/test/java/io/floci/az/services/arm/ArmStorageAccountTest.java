@@ -2,6 +2,7 @@ package io.floci.az.services.arm;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +18,12 @@ import static org.hamcrest.Matchers.nullValue;
 @QuarkusTest
 @DisplayName("ARM storage accounts")
 class ArmStorageAccountTest {
+
+    /** Deleting the shared default account closes it for writes, which must not outlast the test. */
+    @AfterEach
+    void reopenTheDefaultAccount() {
+        given().post("/_floci/state/reset").then().statusCode(200);
+    }
 
     @Test
     void rejectsInvalidStorageAccountName() {
@@ -242,14 +249,15 @@ class ArmStorageAccountTest {
             .then()
             .statusCode(200);
 
-        // The delete took the account's containers with it, so the filesystem is made again to read the namespace.
-        given().put("/devstoreaccount1/configured-filesystem?restype=container").then().statusCode(201);
+        // The delete took the filesystem and closed the account for writes. The namespace is checked before the
+        // filesystem, so a 404 rather than the 400 above shows that the configured namespace is back.
         given()
             .header("Host", "devstoreaccount1.dfs.core.windows.net")
             .queryParam("action", "getAccessControl")
             .when().head("/configured-filesystem")
             .then()
-            .statusCode(200);
+            .statusCode(404)
+            .header("x-ms-error-code", equalTo("FilesystemNotFound"));
     }
 
     @Test

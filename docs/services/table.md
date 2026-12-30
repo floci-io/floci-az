@@ -162,8 +162,42 @@ A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain H
 counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values Learn permits; any other
 value, `http` included, gets `403 AuthenticationFailed` (live probe, 2026-12-13). The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
+## Request bodies
+
+Sizes and answers are Azure's (live probe, 2026-12-27) unless stated otherwise. A body of exactly the limit is
+accepted, and one byte more is refused with `413 RequestBodyTooLarge`:
+
+| Operation | Largest body |
+|---|---|
+| Set Table ACL | 10,000 bytes |
+| Create Table, Insert Entity | 4,194,304 bytes (4 MiB) |
+| Update, Merge and upsert | 4,194,304 bytes (4 MiB); not probed |
+
+The emulator puts no limit on a `$batch` body.
+
+Bodies that are refused with `400`:
+
+| Body | Create Table | Insert Entity | Update, Merge, upsert |
+|---|---|---|---|
+| Missing, broken JSON, `null` or an array | `InvalidInput` (1) | `InvalidInput` (1) | `InvalidInput` (1) |
+| Anything after the JSON object | `InvalidInput` (1) | `InvalidInput` (1) | accepted; not probed |
+| `{}` | `PropertiesNeedValue` | `PropertiesNeedValue` | accepted, `204` |
+| `TableName` null | `PropertiesNeedValue` | | |
+| `TableName` empty, or a property other than `TableName` | `InvalidInput` (2) | | |
+| `PartitionKey` or `RowKey` not a string | | `InvalidInput` (2); probed with a number as `PartitionKey` | ignored, the path's keys apply; not probed |
+
+The messages are (1) "An error occurred while processing this request.", (2) "One of the request inputs is not valid."
+and, for `PropertiesNeedValue`, "The values are not specified for all properties in the entity." Create Table accepts
+and ignores `odata.type` and other OData annotations (probed with `odata.type`). An insert that has properties but
+lacks a key gets `400 PropertiesNeedValue` with a message of the emulator's own; Azure's answer has not been probed.
+
 ## Intentional deviations
 
+- **A storage account deleted through ARM refuses writes**, normally with `404 ResourceNotFound`, until it is created
+  again or the state is reset; see [ARM](arm.md).
+- **A Create Table body whose `TableName` is not a string answers `400 InvalidInput`**; Azure answers a number there
+  with `500 InternalError`.
+- **A malformed entity inside a `$batch` is not refused as malformed**: it is treated as an entity without properties.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or
   `parity-overrides.strict-storage-access`**, as are account SAS signatures; see
   [Account keys](blob.md#account-keys) and [Access checks](#access-checks).

@@ -36,6 +36,12 @@ class StorageAccountDeleteRetryTest {
         given().when().get(ACCOUNT + API).then().statusCode(200).body("name", equalTo(NAME));
         given().when().get("/" + NAME + "-table/Tables").then().statusCode(200).body("value.size()", equalTo(1));
 
+        // The failed delete already swept the blobs and queues, so what is written before the retry would be left.
+        given().when().put("/" + NAME + "/late?restype=container").then().statusCode(404)
+            .header("x-ms-error-code", equalTo("ResourceNotFound"));
+        given().when().put("/" + NAME + "-queue/late").then().statusCode(404)
+            .header("x-ms-error-code", equalTo("ResourceNotFound"));
+
         given().when().delete(ACCOUNT + API).then().statusCode(200);
 
         given().when().get(ACCOUNT + API).then().statusCode(404);

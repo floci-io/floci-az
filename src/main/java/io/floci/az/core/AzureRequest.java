@@ -1,6 +1,7 @@
 package io.floci.az.core;
 
 import io.floci.az.core.arm.ArmCall;
+import io.floci.az.core.auth.StorageAccountGate;
 import io.floci.az.core.cloud.ScopeContext;
 import jakarta.ws.rs.core.HttpHeaders;
 
@@ -28,7 +29,8 @@ public record AzureRequest(
     String authority,        // host[:port] the client addressed (HTTP/1.1 Host, HTTP/2 :authority); null when unknown
     ScopeContext scope,      // cloud, tenant, subscription and resource group, resolved once by the routing filter; may be null
     ArmCall armCall,         // set while the request is inside the ARM request gate; null otherwise
-    boolean hostAddressed    // true when the routing filter read the account from the host, not from the path
+    boolean hostAddressed,   // true when the routing filter read the account from the host, not from the path
+    StorageAccountGate.Admission storageAdmission // set by the Blob, Queue and Table handlers on arrival; null elsewhere
 ) {
 
     /**
@@ -40,7 +42,7 @@ public record AzureRequest(
                         Map<String, List<String>> queryParamsMulti, AuthContext authContext, boolean secure,
                         String host, String remoteAddress, String rawPath, String rawQuery, String authority) {
         this(method, accountName, serviceType, resourcePath, headers, bodyStream, queryParams, queryParamsMulti,
-             authContext, secure, host, remoteAddress, rawPath, rawQuery, authority, null, null, false);
+             authContext, secure, host, remoteAddress, rawPath, rawQuery, authority, null, null, false, null);
     }
 
     /**
@@ -53,7 +55,7 @@ public record AzureRequest(
                         Map<String, List<String>> queryParamsMulti, AuthContext authContext, boolean secure,
                         String host, String remoteAddress, String rawPath, String rawQuery) {
         this(method, accountName, serviceType, resourcePath, headers, bodyStream, queryParams, queryParamsMulti,
-             authContext, secure, host, remoteAddress, rawPath, rawQuery, null, null, null, false);
+             authContext, secure, host, remoteAddress, rawPath, rawQuery, null, null, null, false, null);
     }
 
     public AzureRequest(String method, String accountName, String serviceType, String resourcePath,
@@ -102,7 +104,7 @@ public record AzureRequest(
     public AzureRequest withAuthContext(AuthContext resolved) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
              queryParams, queryParamsMulti, resolved, secure, host, remoteAddress, rawPath, rawQuery, authority, scope,
-             armCall, hostAddressed);
+             armCall, hostAddressed, storageAdmission);
     }
 
     /**
@@ -117,7 +119,7 @@ public record AzureRequest(
     public AzureRequest withScope(ScopeContext resolved) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
              queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
-             resolved, armCall, hostAddressed);
+             resolved, armCall, hostAddressed, storageAdmission);
     }
 
     /**
@@ -141,7 +143,7 @@ public record AzureRequest(
              InputStream.nullInputStream(), queryParams, queryParamsMulti, authContext, secure, host, remoteAddress,
              rawPath, rawQuery, RequestUrls.resolveAuthority(this), scope, armCall == null ? null
                  : new ArmCall(armCall.scope(), armCall.id(), armCall.type(), armCall.method(),
-                     armCall.normalizedLocation()), hostAddressed);
+                     armCall.normalizedLocation()), hostAddressed, storageAdmission);
     }
 
     /** Returns a copy of this request marked as inside the ARM request gate with {@code call}. */
@@ -153,7 +155,7 @@ public record AzureRequest(
     public AzureRequest withArm(ArmCall call, InputStream body) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, body,
              queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
-             scope, call, hostAddressed);
+             scope, call, hostAddressed, storageAdmission);
     }
 
     /**
@@ -163,6 +165,13 @@ public record AzureRequest(
     public AzureRequest withHostAddressed(boolean addressedByHost) {
         return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
              queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
-             scope, armCall, addressedByHost);
+             scope, armCall, addressedByHost, storageAdmission);
+    }
+
+    /** Returns a copy of this request carrying the storage account admission it was given on arrival. */
+    public AzureRequest withStorageAdmission(StorageAccountGate.Admission admission) {
+        return new AzureRequest(method, accountName, serviceType, resourcePath, headers, bodyStream,
+             queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery, authority,
+             scope, armCall, hostAddressed, admission);
     }
 }

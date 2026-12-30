@@ -278,7 +278,23 @@ public class AzureRoutingFilter {
                     requestContext, path0, rawPath0, rawQuery0, headers, capturedHost, remoteAddress,
                     authority), false)
                  .toCompletionStage()
-        );
+        ).invoke(response -> discardUnreadBody(serverRequest, response));
+    }
+
+    /**
+     * Drops what is left of a body its handler answered without reading to the end, a refused upload mostly, a buffer
+     * at a time. Left to itself the rest of the body is collected in memory after the answer, and a few large uploads
+     * at once exhaust the heap. Closing the connection instead can lose the answer to a TCP reset. Runs on the
+     * request's event loop, so the request cannot end between the check and the handler.
+     */
+    private static void discardUnreadBody(HttpServerRequest serverRequest, Response response) {
+        // No response: the request goes on to JAX-RS, which reads the body itself.
+        if (response == null || serverRequest.isEnded()) {
+            return;
+        }
+        serverRequest.handler(ignored -> { });
+        serverRequest.exceptionHandler(e -> LOGGER.debugv("Unread request body ended early: {0}", e.getMessage()));
+        serverRequest.resume();
     }
 
     private Response doFilter(ContainerRequestContext requestContext, String decodedPath, String rawPath,

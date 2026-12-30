@@ -49,10 +49,4 @@ public class QueueModels {
         @JacksonXmlProperty(localName = "DequeueCount") Integer DequeueCount,
         @JacksonXmlProperty(localName = "MessageText") String MessageText
     ) {}
-
-    @RegisterForReflection
-    @JacksonXmlRootElement(localName = "QueueMessage")
-    public record QueueMessageRequest(
-        @JacksonXmlProperty(localName = "MessageText") String MessageText
-    ) {}
 }

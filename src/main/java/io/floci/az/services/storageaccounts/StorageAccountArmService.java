@@ -14,6 +14,7 @@ import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.GlobalNameRegistry;
 import io.floci.az.core.arm.GlobalNameSource;
 import io.floci.az.core.arm.StoreIndexSource;
+import io.floci.az.core.auth.StorageAccountGate;
 import io.floci.az.core.auth.StorageAccountKeys;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
@@ -136,13 +137,16 @@ public class StorageAccountArmService
 
     private final CloudDefaults defaults;
     private final StorageAccountKeys keys;
+    private final StorageAccountGate gate;
 
     @Inject
     public StorageAccountArmService(StorageFactory storageFactory, GlobalNameRegistry names, EmulatorConfig config,
                                     BlobServiceHandler blobHandler, QueueServiceHandler queueHandler,
-                                    TableServiceHandler tableHandler, CloudDefaults defaults, StorageAccountKeys keys) {
+                                    TableServiceHandler tableHandler, CloudDefaults defaults, StorageAccountKeys keys,
+                                    StorageAccountGate gate) {
         this.defaults = defaults;
         this.keys = keys;
+        this.gate = gate;
         // Typed, so the account's child documents can share the backend: accounts were only ever written under
         // canonical account ids, which the typed store still owns.
         this.accounts = ArmResourceStore.create(storageFactory, STORE, ACCOUNT_TYPE, documentType(),
@@ -167,13 +171,19 @@ public class StorageAccountArmService
         return String.valueOf(document.get("id"));
     }
 
-    /** Restore data-plane account settings from persisted ARM accounts. */
+    /**
+     * Restore data-plane account settings from persisted ARM accounts. An account that still has its record is opened
+     * for writes too: the gate and the record are in different stores, so a crash between their two writes can leave
+     * a live account closed. One whose delete failed partway opens as well, and a retried delete closes it again and
+     * sweeps whatever was written in between.
+     */
     void restoreHierarchicalNamespaces(@Observes StartupEvent event) {
         for (Stored<Map<String, Object>> stored : accounts.all()) {
             Map<String, Object> properties = ArmJson.cast(stored.value().get("properties"));
             blobHandler.setHierarchicalNamespaceEnabled(stored.id().name(),
                 Boolean.TRUE.equals(properties.get("isHnsEnabled")));
             syncAccountSettings(stored.id().name(), properties);
+            gate.reopen(String.valueOf(stored.value().get("name")));
         }
     }
 
@@ -252,7 +262,10 @@ public class StorageAccountArmService
 
         // Containers, queues and keys reach the shared data plane, which knows only the account name.
         // Under a scope that does not own the account they must stop here, before touching the owner's data.
-        String account = accountName(path);
+        // Lowercase, as every account's name is: ARM ids are case-insensitive, the data plane's keys are not.
+        String account = accountName(path).toLowerCase(Locale.ROOT);
+        // Taken before the ownership check: an account deleted and recreated elsewhere after it is not this one.
+        StorageAccountGate.Admission admission = gate.admit(account);
         if (ownedByAnother(req, accountId(sub, rg, account))) {
             return armNotFound("storageAccounts/" + account);
         }
@@ -260,9 +273,9 @@ public class StorageAccountArmService
             case LIST_KEYS -> listKeys(accountId(sub, rg, account), account);
             case REGENERATE_KEY -> regenerateKey(req, accountId(sub, rg, account), account);
             case MANAGEMENT_POLICY -> handleManagementPolicy(req, path, method, accountId(sub, rg, account));
-            case BLOB_CONTAINERS -> listBlobContainers(withoutQuery(path), method);
-            case BLOB_CONTAINER -> handleBlobContainer(req, path, method);
-            case QUEUE -> handleQueueResource(path, method);
+            case BLOB_CONTAINERS -> listBlobContainers(withoutQuery(path), method, account);
+            case BLOB_CONTAINER -> handleBlobContainer(req, path, method, admission);
+            case QUEUE -> handleQueueResource(path, method, admission);
             case BLOB_SERVICE -> handleBlobService(req, path, method, accountId(sub, rg, account));
             case QUEUE_SERVICE -> serviceProperties(path, "queueServices");
             case FILE_SERVICE -> serviceProperties(path, "fileServices");
@@ -449,7 +462,8 @@ public class StorageAccountArmService
     /**
      * {@code StorageAccounts_Create}. The gate has checked the name and reserved it before this runs, so a name
      * another account owns never gets here. A re-PUT keeps the id and name the account was created with, and
-     * refuses to change {@code isHnsEnabled}. Synchronized so the check and the write are one step.
+     * refuses to change {@code isHnsEnabled}. Synchronized so the check and the write are one step. The data plane
+     * takes writes for the name again once the record is stored, so a refused PUT leaves a deleted name closed.
      */
     private synchronized Response createOrUpdate(AzureRequest req, ArmResourceId id) {
         Map<String, Object> body = ArmJson.parseBodyLenient(req);
@@ -478,6 +492,7 @@ public class StorageAccountArmService
                         defaults.defaultLocation(req.scope()), config.tls().enabled())).stored().value();
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
         syncAccountSettings(account, ArmJson.cast(written.get("properties")));
+        gate.reopen(account);
         LOG.infov("ARM: created storage account {0}", account);
         return Response.ok(served(written)).build();
     }
@@ -702,12 +717,17 @@ public class StorageAccountArmService
      * so do its containers, queues and tables with their blobs, messages and entities. Azure deletes all of it (live
      * probe 2026-12-13: an account recreated under the same name is empty), and a container must not outlive the
      * account and serve its stored public level to anonymous callers under a later account.
+     *
+     * <p>The data plane stops taking writes for the name before the sweep starts, so a write in flight is either swept
+     * or refused. It stays closed after the delete, and after a sweep that throws, until a PUT creates the account
+     * again. A delete that finds no account closes nothing: the name may be one the data plane uses without ARM.
      */
     private synchronized Response delete(ArmResourceId id) {
         // Keys are held by account name, so only a delete that found the account in this scope drops them. The record
         // goes last: a sweep that throws leaves it in place, so a retried delete finds the account and sweeps again.
         accounts.get(id).ifPresent(stored -> {
             String account = String.valueOf(stored.value().get("name"));
+            gate.close(account);
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
             blobHandler.deleteContainers(account);
@@ -769,12 +789,13 @@ public class StorageAccountArmService
      * its {@code publicAccess} and its {@code metadata} live in the data plane, so what is set on either plane reads
      * back on both. A body without {@code publicAccess} or {@code metadata} leaves that as it is.
      */
-    private Response handleBlobContainer(AzureRequest req, String path, String method) {
-        String account   = accountName(path);
+    private Response handleBlobContainer(AzureRequest req, String path, String method,
+                                         StorageAccountGate.Admission admission) {
+        String account   = admission.account();
         String container = ArmPaths.afterSegment(path, "/containers/", "unknown");
 
         return switch (method) {
-            case "PUT", "PATCH" -> writeBlobContainer(req, path, account, container);
+            case "PUT", "PATCH" -> writeBlobContainer(req, path, admission, container);
             // BlobContainers_Get: the same ETag, Last-Modified and level the PUT and the data plane answer.
             case "GET" -> blobHandler.containerVersion(account, container)
                     .map(version -> Response.ok(blobContainer(path, account, container, version)).build())
@@ -789,7 +810,9 @@ public class StorageAccountArmService
      * is a 404. A public level on an account whose {@code allowBlobPublicAccess} is false is refused, as the data
      * plane refuses it.
      */
-    private Response writeBlobContainer(AzureRequest req, String path, String account, String container) {
+    private Response writeBlobContainer(AzureRequest req, String path, StorageAccountGate.Admission admission,
+                                        String container) {
+        String account = admission.account();
         Map<String, Object> properties = ArmJson.cast(ArmJson.parseBodyLenient(req).get("properties"));
         Object requested = properties.get("publicAccess");
         String level = publicAccessHeader(requested);
@@ -813,22 +836,21 @@ public class StorageAccountArmService
             return ArmErrors.error(400, "ContainerOperationFailure", invalidMetadata.get().Message());
         }
         if ("PATCH".equals(req.method())) {
-            return blobHandler.updateContainer(account, container, level, metadata)
+            return blobHandler.updateContainer(admission, container, level, metadata)
                     .map(version -> Response.ok(blobContainer(path, account, container, version)).build())
                     .orElseGet(StorageAccountArmService::containerNotFound);
         }
-        BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container, level,
-                metadata);
-        return Response.status(version.created() ? 201 : 200)
-                .entity(blobContainer(path, account, container, version)).build();
+        return blobHandler.ensureContainer(admission, container, level, metadata)
+                .map(version -> Response.status(version.created() ? 201 : 200)
+                        .entity(blobContainer(path, account, container, version)).build())
+                .orElseGet(() -> armNotFound("storageAccounts/" + account));
     }
 
     /** {@code BlobContainers_List}: every container of the account, as a ListContainerItems. */
-    private Response listBlobContainers(String path, String method) {
+    private Response listBlobContainers(String path, String method, String account) {
         if (!"GET".equals(method)) {
             return Response.status(405).build();
         }
-        String account = accountName(path);
         List<Map<String, Object>> items = blobHandler.containerNames(account).stream()
                 .flatMap(name -> blobHandler.containerVersion(account, name)
                         .map(version -> blobContainer(path + "/" + name, account, name, version)).stream())
@@ -931,13 +953,15 @@ public class StorageAccountArmService
 
     // ── Queue Resource (via ARM) ──────────────────────────────────────────────
 
-    private Response handleQueueResource(String path, String method) {
-        String account = accountName(path);
+    private Response handleQueueResource(String path, String method, StorageAccountGate.Admission admission) {
+        String account = admission.account();
         String queue   = ArmPaths.afterSegment(path, "/queues/", "unknown");
 
         return switch (method) {
             case "PUT" -> {
-                queueHandler.ensureQueue(account, queue);
+                if (!queueHandler.ensureQueue(admission, queue)) {
+                    yield armNotFound("storageAccounts/" + account);
+                }
                 // Queue_Create declares 200 only, for a new queue and an existing one alike.
                 yield Response.ok(Map.of(
                         "id",         path,
@@ -983,11 +1007,16 @@ public class StorageAccountArmService
                 && accounts.get(owner).filter(stored -> name.equalsIgnoreCase(stored.id().name())).isPresent();
     }
 
+    /**
+     * Synchronized with {@link #delete}, and opens the gate again once the records are gone: a delete that overlaps
+     * the reset either finishes first or finds no account to close.
+     */
     @Override
-    public void clear() {
+    public synchronized void clear() {
         accounts.clear();
         managementPolicies.clear();
         blobServices.clear();
+        gate.clear();
     }
 
     private static CloudProfile cloud(AzureRequest req) {

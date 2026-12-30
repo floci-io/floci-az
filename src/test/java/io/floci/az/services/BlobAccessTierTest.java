@@ -2,6 +2,7 @@ package io.floci.az.services;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -29,6 +30,12 @@ class BlobAccessTierTest {
     void reset() {
         given().post("/_floci/state/reset").then().statusCode(200);
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
+    }
+
+    /** Deleting the shared default account closes it for writes, which must not outlast the test. */
+    @AfterEach
+    void reopenTheDefaultAccount() {
+        given().post("/_floci/state/reset").then().statusCode(200);
     }
 
     @Test
@@ -84,8 +91,11 @@ class BlobAccessTierTest {
         given().contentType("application/json").body("{\"properties\":{\"accessTier\":\"Cool\"}}").patch(accountPath)
                 .then().statusCode(200);
         given().delete(accountPath).then().statusCode(200);
-        // Deleting the account takes its containers with it, so the default tier is read from a new blob.
+        // Deleting the account takes its containers with it, so the default tier is read from a new blob in an
+        // account created again without a tier.
         given().head(BLOB_PATH, ACCOUNT, CONTAINER, BLOB).then().statusCode(404);
+        given().contentType("application/json").body("{\"location\":\"eastus\"}").put(accountPath)
+                .then().statusCode(200);
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER).then().statusCode(201);
         given().header("x-ms-blob-type", "BlockBlob").body("after delete")
                 .put(BLOB_PATH, ACCOUNT, CONTAINER, BLOB).then().statusCode(201);

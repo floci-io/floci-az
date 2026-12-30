@@ -4,7 +4,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -303,6 +306,268 @@ public class QueueServiceTest {
             .then()
             .statusCode(200)
             .body(not(containsString("to-delete")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            " ",
+            "not xml",
+            "{\"MessageText\":\"json\"}",
+            "<QueueMessage><MessageText>unclosed",
+            "<QueueMessage><MessageText>&#x1;</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a&undeclared;b</MessageText></QueueMessage>",
+            "<QueueMessage/>",
+            "<QueueMessage></QueueMessage>",
+            "<QueueMessage><MessageText>a</MessageText></QueueMessage>junk",
+            "<Other><MessageText>a</MessageText></Other>",
+            "<QueueMessage xmlns=\"urn:x\"><MessageText>a</MessageText></QueueMessage>",
+            "<x:QueueMessage xmlns:x=\"urn:x\"><MessageText>a</MessageText></x:QueueMessage>",
+            "<queuemessage><MessageText>a</MessageText></queuemessage>",
+            "<QueueMessage><messagetext>a</messagetext></QueueMessage>",
+            "<QueueMessage><Other>x</Other></QueueMessage>",
+            "\n<?xml version=\"1.0\" encoding=\"utf-8\"?><QueueMessage><MessageText>a</MessageText></QueueMessage>"
+    })
+    void putMessageWithAMalformedBodyOrNoMessageTextIsRejectedAndStoresNothing(String body) {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+
+        given()
+            .contentType("application/xml")
+            .body(body)
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidXmlDocument")
+            .body("Error.Code", equalTo("InvalidXmlDocument"))
+            .body("Error.Message", startsWith("XML specified is not syntactically valid."));
+
+        given()
+            .when().get("/{account}/{queue}?comp=metadata", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .header("x-ms-approximate-messages-count", "0");
+    }
+
+    @Test
+    void putMessageWithAnEmptyMessageTextIsAccepted() {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+
+        given()
+            .contentType("application/xml")
+            .body("<QueueMessage><MessageText></MessageText></QueueMessage>")
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<QueueMessage>\n  %s\n</QueueMessage>\n",
+            "\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\"?><QueueMessage>%s</QueueMessage>",
+            "<QueueMessage xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><!-- c -->%s</QueueMessage>"
+    })
+    void putMessageKeepsTheTextOfAWellFormedDocument(String document) {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+        String body = document.formatted("<MessageText> &lt;b&gt;h\u00e9llo&lt;/b&gt; &amp; <![CDATA[<c/>]]></MessageText>");
+
+        given()
+            .contentType("application/xml")
+            .body(body.getBytes(StandardCharsets.UTF_8))
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+
+        String text = given().get("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .xmlPath().getString("QueueMessagesList.QueueMessage.MessageText");
+        assertEquals("<b>h\u00e9llo</b> & <c/>", text.strip());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<QueueMessage><MessageText>a<b>1</b>c</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a<b><i>1</i></b>c</MessageText></QueueMessage>",
+            "<QueueMessage><Other>x</Other><MessageText>a1c</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a1c</MessageText><Other><b>x</b></Other></QueueMessage>",
+            "<QueueMessage>stray<MessageText>a1c</MessageText>stray</QueueMessage>",
+            "<QueueMessage a=\"x\"><MessageText b=\"y\">a1c</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a1c</MessageText><MessageText>second</MessageText></QueueMessage>",
+            "\n<QueueMessage><MessageText>a1c</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a1c</MessageText></QueueMessage>\n"
+    })
+    void putAndUpdateMessageIgnoreWhateverSurroundsTheFirstMessageText(String body) {
+        Response received = putAndReceive("before-update");
+        String messageId = received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given()
+            .contentType("application/xml")
+            .body(body)
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                    ACCOUNT, QUEUE, messageId, popReceipt)
+            .then().statusCode(204);
+        given()
+            .contentType("application/xml")
+            .body(body)
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+
+        given()
+            .when().get("/{account}/{queue}/messages?numofmessages=2", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .body("QueueMessagesList.QueueMessage.size()", equalTo(2))
+            .body("QueueMessagesList.QueueMessage[0].MessageText", equalTo("a1c"))
+            .body("QueueMessagesList.QueueMessage[1].MessageText", equalTo("a1c"));
+    }
+
+    @Test
+    void anEmptyFirstMessageTextWinsOverALaterOne() {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+
+        given()
+            .contentType("application/xml")
+            .body("<QueueMessage><MessageText/><MessageText>second</MessageText></QueueMessage>")
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+
+        given()
+            .when().get("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .body("QueueMessagesList.QueueMessage.MessageText", equalTo(""));
+    }
+
+    @Test
+    void anUpdateMessageBodyMayHave131584BytesAndNoMore() {
+        Response received = putAndReceive("before-update");
+        String messageId = received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+        String document = "<QueueMessage><MessageText>a</MessageText></QueueMessage>";
+        String largest = document + " ".repeat(131_584 - document.length());
+
+        given().contentType("application/xml").body(largest + " ")
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                    ACCOUNT, QUEUE, messageId, popReceipt)
+            .then().statusCode(413).header("x-ms-error-code", "RequestBodyTooLarge");
+        given().contentType("application/xml").body(largest)
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                    ACCOUNT, QUEUE, messageId, popReceipt)
+            .then().statusCode(204);
+    }
+
+    @Test
+    void putMessageReadsTheBodyInItsDeclaredEncodingAndRefusesInvalidBytes() {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+        String body = "<?xml version=\"1.0\" encoding=\"%s\"?>"
+            + "<QueueMessage><MessageText>h\u00e9llo</MessageText></QueueMessage>";
+
+        given()
+            .contentType("application/xml")
+            .body(body.formatted("utf-8").getBytes(StandardCharsets.ISO_8859_1))
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(400).header("x-ms-error-code", "InvalidXmlDocument");
+        given()
+            .contentType("application/xml")
+            .body(body.formatted("iso-8859-1").getBytes(StandardCharsets.ISO_8859_1))
+            .when().post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+
+        given()
+            .when().get("/{account}/{queue}/messages?numofmessages=2", ACCOUNT, QUEUE)
+            .then().statusCode(200)
+            .body("QueueMessagesList.QueueMessage.size()", equalTo(1))
+            .body("QueueMessagesList.QueueMessage.MessageText", equalTo("h\u00e9llo"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "not xml",
+            "<QueueMessage><MessageText>unclosed",
+            "<QueueMessage><MessageText>&#x1;</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a&undeclared;b</MessageText></QueueMessage>",
+            "<QueueMessage><MessageText>a</MessageText></QueueMessage>junk",
+            "<Other><MessageText>a</MessageText></Other>",
+            " ",
+            "\n",
+            "<QueueMessage/>",
+            "<QueueMessage>text</QueueMessage>",
+            "<QueueMessage xmlns=\"urn:x\"><MessageText>a</MessageText></QueueMessage>",
+            "<x:QueueMessage xmlns:x=\"urn:x\"><MessageText>a</MessageText></x:QueueMessage>",
+            "<queuemessage><MessageText>a</MessageText></queuemessage>",
+            "<QueueMessage><messagetext>a</messagetext></QueueMessage>",
+            "<QueueMessage><Other>x</Other></QueueMessage>"
+    })
+    void updateMessageWithAMalformedBodyIsRejectedAndLeavesTheMessageAlone(String body) {
+        Response received = putAndReceive("keep-me");
+        String messageId = received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given()
+            .contentType("application/xml")
+            .body(body)
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                    ACCOUNT, QUEUE, messageId, popReceipt)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidXmlDocument")
+            .body("Error.Code", equalTo("InvalidXmlDocument"));
+
+        // The receipt still matches, so the rejected update did not rotate it.
+        given()
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                    ACCOUNT, QUEUE, messageId, popReceipt)
+            .then().statusCode(204);
+        given()
+            .when().get("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .body("QueueMessagesList.QueueMessage.MessageText", equalTo("keep-me"));
+    }
+
+    private static Response putAndReceive(String text) {
+        given().put("/{account}/{queue}", ACCOUNT, QUEUE);
+        given()
+            .contentType("application/xml")
+            .body("<QueueMessage><MessageText>" + text + "</MessageText></QueueMessage>")
+            .post("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then().statusCode(201);
+        return given().get("/{account}/{queue}/messages", ACCOUNT, QUEUE);
+    }
+
+    @Test
+    void updateMessageWithAnEmptyMessageTextEmptiesTheMessage() {
+        Response received = putAndReceive("before-update");
+        String messageId = received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given()
+            .contentType("application/xml")
+            .body("<QueueMessage><MessageText></MessageText></QueueMessage>")
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                    ACCOUNT, QUEUE, messageId, popReceipt)
+            .then().statusCode(204);
+
+        given()
+            .when().get("/{account}/{queue}/messages", ACCOUNT, QUEUE)
+            .then()
+            .statusCode(200)
+            .body("QueueMessagesList.QueueMessage.MessageText", equalTo(""));
+    }
+
+    @Test
+    void updateMessageRefusesWhitespaceBeforeTheXmlDeclaration() {
+        Response received = putAndReceive("before-update");
+        String messageId = received.xmlPath().getString("QueueMessagesList.QueueMessage.MessageId");
+        String popReceipt = received.xmlPath().getString("QueueMessagesList.QueueMessage.PopReceipt");
+
+        given()
+            .contentType("application/xml")
+            .body("\n<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                    + "<QueueMessage><MessageText>after-update</MessageText></QueueMessage>")
+            .when().put("/{account}/{queue}/messages/{id}?popreceipt={receipt}&visibilitytimeout=0",
+                ACCOUNT, QUEUE, messageId, popReceipt)
+            .then()
+            .statusCode(400)
+            .header("x-ms-error-code", "InvalidXmlDocument")
+            .body("Error.Message", startsWith("XML specified is not syntactically valid."));
     }
 
     @Test

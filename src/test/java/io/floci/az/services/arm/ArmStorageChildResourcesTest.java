@@ -381,6 +381,8 @@ class ArmStorageChildResourcesTest {
         given().when().get("/wipeacct-queue/jobs?comp=metadata").then().statusCode(404);
         given().when().get("/wipeacct-table/rows(PartitionKey='p',RowKey='r')").then().statusCode(404);
         given().when().get("/wipeacct-table/Tables").then().statusCode(200).body("value.size()", equalTo(0));
+        given().contentType("application/json").body("{\"location\":\"eastus\"}")
+            .when().put(base + "wipeacct" + API).then().statusCode(200);
         given().contentType("application/json").body("{\"TableName\":\"rows\"}")
             .when().post("/wipeacct-table/Tables").then().statusCode(201);
         given().when().get("/wipeacct-table/rows()").then().statusCode(200).body("value.size()", equalTo(0));
@@ -392,6 +394,7 @@ class ArmStorageChildResourcesTest {
             .body(containsString("<MessageText>m</MessageText>"));
         given().when().get("/wipeacct2-table/rows(PartitionKey='p',RowKey='r')").then().statusCode(200);
 
+        given().when().delete(base + "wipeacct" + API).then().statusCode(200);
         given().when().delete(base + "wipeacct2" + API).then().statusCode(200);
     }
 

@@ -24,11 +24,6 @@ public class TableModel {
         @JsonProperty("value") List<Map<String, Object>> value
     ) {}
 
-    @RegisterForReflection
-    public record TableCreateRequest(
-        @JsonProperty("TableName") String TableName
-    ) {}
-
     // Carries both the deserialized entity map and its StoredObject (for etag)
     // Used internally in the query pipeline — NOT serialized to JSON
     public record EntityWithMeta(Map<String, Object> entity,
