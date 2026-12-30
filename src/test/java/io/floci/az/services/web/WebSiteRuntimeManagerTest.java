@@ -8,6 +8,7 @@ import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.az.services.web.WebSiteRuntimeManager.Launch;
+import io.floci.core.docker.RetryingTarCopier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -28,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -191,16 +194,19 @@ class WebSiteRuntimeManagerTest {
 
     @Test
     void aCodeSiteGetsItsPackageCopiedInBeforeItStarts() throws Exception {
-        InputStream tar = new ByteArrayInputStream(new byte[] {1, 2, 3});
         when(packages.exists(ID, "d1")).thenReturn(true);
-        when(packages.open(ID, "d1")).thenReturn(tar);
+        when(packages.open(ID, "d1")).thenAnswer(call -> new ByteArrayInputStream(new byte[] {1, 2, 3}));
+        ArgumentCaptor<RetryingTarCopier.TarWriter> archive =
+            ArgumentCaptor.forClass(RetryingTarCopier.TarWriter.class);
 
         runtime.endpoint(ID, () -> Optional.of(CODE_LAUNCH));
 
         InOrder order = inOrder(lifecycleManager);
         order.verify(lifecycleManager).create(any());
-        order.verify(lifecycleManager).copyArchiveToContainer("container-1", tar);
+        order.verify(lifecycleManager).copyArchiveToContainer(eq("container-1"), any(), archive.capture());
         order.verify(lifecycleManager).startCreated(eq("container-1"), any());
+        assertArrayEquals(new byte[] {1, 2, 3}, written(archive.getValue()));
+        assertArrayEquals(new byte[] {1, 2, 3}, written(archive.getValue()), "a retry reads the package again");
     }
 
     @Test
@@ -218,19 +224,22 @@ class WebSiteRuntimeManagerTest {
     @Test
     void aPackageUrlIsFetchedCopiedInAndNotKept() throws Exception {
         InputStream zip = new ByteArrayInputStream(new byte[] {1});
-        InputStream tar = new ByteArrayInputStream(new byte[] {2});
         when(packageSource.open(PACKAGE_URL)).thenReturn(zip);
-        when(packages.open(eq(ID), any())).thenReturn(tar);
+        when(packages.open(eq(ID), any())).thenReturn(new ByteArrayInputStream(new byte[] {2}));
+        ArgumentCaptor<RetryingTarCopier.TarWriter> archive =
+            ArgumentCaptor.forClass(RetryingTarCopier.TarWriter.class);
 
         runtime.endpoint(ID, () -> Optional.of(URL_LAUNCH));
 
         ArgumentCaptor<String> fetchId = ArgumentCaptor.forClass(String.class);
         InOrder order = inOrder(packages, lifecycleManager);
         order.verify(packages).save(eq(ID), fetchId.capture(), eq(zip));
-        order.verify(lifecycleManager).copyArchiveToContainer("container-1", tar);
+        order.verify(lifecycleManager).copyArchiveToContainer(eq("container-1"), any(), archive.capture());
         order.verify(packages).remove(ID, fetchId.getValue());
         order.verify(lifecycleManager).startCreated(eq("container-1"), any());
         verify(packages, never()).exists(any(), any());
+        assertArrayEquals(new byte[] {2}, written(archive.getValue()));
+        verify(packages).open(ID, fetchId.getValue());
     }
 
     @Test
@@ -250,7 +259,7 @@ class WebSiteRuntimeManagerTest {
     void aContainerSiteCopiesNoPackage() {
         runtime.endpoint(ID, () -> Optional.of(LAUNCH));
 
-        verify(lifecycleManager, never()).copyArchiveToContainer(any(), any());
+        verify(lifecycleManager, never()).copyArchiveToContainer(any(), any(), any());
         verify(packages, never()).exists(any(), any());
     }
 
@@ -262,5 +271,11 @@ class WebSiteRuntimeManagerTest {
         runtime.stopAll();
 
         verify(lifecycleManager, times(1)).stopAndRemove(eq("container-1"), isNull());
+    }
+
+    private static byte[] written(RetryingTarCopier.TarWriter archive) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        archive.write(out);
+        return out.toByteArray();
     }
 }

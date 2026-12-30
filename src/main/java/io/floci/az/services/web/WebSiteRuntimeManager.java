@@ -193,11 +193,7 @@ public class WebSiteRuntimeManager {
                 throw new IllegalStateException("Could not fetch the package WEBSITE_RUN_FROM_PACKAGE names: "
                     + e.getMessage(), e);
             }
-            try (InputStream tar = packages.open(site.id(), fetchId)) {
-                lifecycleManager.copyArchiveToContainer(containerId, tar);
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not read the fetched package: " + e.getMessage(), e);
-            }
+            copyStoredPackage(site, fetchId, "the fetched package", containerId);
         } finally {
             packages.remove(site.id(), fetchId);
         }
@@ -209,12 +205,15 @@ public class WebSiteRuntimeManager {
             throw new IllegalStateException("The package of deployment " + deploymentId + " is no longer on disk; "
                 + "deploy the site again");
         }
-        try (InputStream tar = packages.open(site.id(), deploymentId)) {
-            lifecycleManager.copyArchiveToContainer(containerId, tar);
-        } catch (IOException e) {
-            throw new IllegalStateException("Could not read the package of deployment " + deploymentId + ": "
-                + e.getMessage(), e);
-        }
+        copyStoredPackage(site, deploymentId, "the package of deployment " + deploymentId, containerId);
+    }
+
+    private void copyStoredPackage(HostedSite site, String packageId, String label, String containerId) {
+        lifecycleManager.copyArchiveToContainer(containerId, label, out -> {
+            try (InputStream tar = packages.open(site.id(), packageId)) {
+                tar.transferTo(out);
+            }
+        });
     }
 
     /**

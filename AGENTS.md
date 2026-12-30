@@ -74,7 +74,8 @@ Used by services that delegate to a managed Docker container:
 
 - `ContainerSpec`: immutable container descriptor (record)
 - `ContainerBuilder`: fluent `ContainerSpec` builder (network, ports, mounts, log rotation, DNS)
-- `ContainerLifecycleManager`: create/start/stop/remove containers; volume management; endpoint resolution
+- `ContainerLifecycleManager`: create/start/stop/remove containers; volume management; endpoint resolution; commands and
+  file copies in a container, through floci-core's `ContainerExec` and `RetryingTarCopier`
 - `ImageCacheService`: pull-once-per-image with registry credential support
 - `PortAllocator`: thread-safe free TCP port allocation
 - `ContainerDetector`: detects whether floci-az is running inside Docker

@@ -1,12 +1,9 @@
 package io.floci.az.services.aks;
 
-import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.ExecCreateCmdResponse;
-import com.github.dockerjava.api.model.Frame;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
+import io.floci.az.core.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
@@ -32,7 +29,6 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Manages the Docker lifecycle of k3s containers backing AKS clusters.
@@ -46,6 +42,8 @@ public class AksClusterManager {
     private static final String K3S_KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
     /** One thread polls every cluster, so a slow answer from one must not hold the others back. */
     private static final Duration READINESS_EXEC_WAIT = Duration.ofSeconds(5);
+
+    private static final Duration KUBECONFIG_EXEC_WAIT = Duration.ofSeconds(10);
 
     private static final String SIGNING_KEY = "/etc/floci/aks-oidc.pem";
     @Inject AksOidcKeyProvider oidcKeys;
@@ -207,16 +205,25 @@ public class AksClusterManager {
 
     /**
      * Extracts the kubeconfig from the running k3s container,
-     * storing it base64-encoded on the cluster and updating the CA data.
+     * storing it base64-encoded on the cluster and updating the CA data. What a failed read returned is not
+     * logged: it can hold part of the client key.
+     *
+     * @return whether the cluster has its kubeconfig; without one it is not ready, and the caller tries again
      */
-    public void finalizeCluster(ManagedCluster cluster) {
+    public boolean finalizeCluster(ManagedCluster cluster) {
         String containerId = cluster.getContainerId();
         if (containerId == null) {
-            return;
+            return false;
         }
         try {
-            String kubeconfigYaml = execInContainer(containerId,
-                    new String[]{"cat", K3S_KUBECONFIG});
+            ExecResult read = lifecycleManager.execInContainerWithin(KUBECONFIG_EXEC_WAIT, containerId,
+                    "cat", K3S_KUBECONFIG);
+            if (read.exitCode() != 0) {
+                LOG.warnv("Could not read the kubeconfig of AKS cluster {0}: {1}", cluster.getName(),
+                        read.finished() ? "exit code " + read.exitCode() : "the read did not finish");
+                return false;
+            }
+            String kubeconfigYaml = read.output();
 
             // Rewrite the server URL to the public endpoint
             String publicEndpoint = cluster.getEndpoint();
@@ -233,9 +240,11 @@ public class AksClusterManager {
             }
 
             LOG.infov("Finalized AKS cluster {0} with kubeconfig and CA data", cluster.getName());
-        } catch (Exception e) {
+            return true;
+        } catch (RuntimeException e) {
             LOG.warnv("Could not extract kubeconfig for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
+            return false;
         }
     }
 
@@ -280,31 +289,6 @@ public class AksClusterManager {
 
     String containerName(ManagedCluster cluster) {
         return ContainerStorageHelper.dockerName(config, "aks-" + cluster.getInstanceId());
-    }
-
-    private String execInContainer(String containerId, String[] cmd) throws Exception {
-        DockerClient dockerClient = lifecycleManager.getDockerClient();
-        ExecCreateCmdResponse exec = dockerClient
-                .execCreateCmd(containerId)
-                .withCmd(cmd)
-                .withAttachStdout(true)
-                .withAttachStderr(true)
-                .exec();
-
-        StringBuilder output = new StringBuilder();
-        boolean completed = dockerClient.execStartCmd(exec.getId())
-                .exec(new ResultCallback.Adapter<Frame>() {
-                    @Override
-                    public void onNext(Frame frame) {
-                        output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
-                    }
-                })
-                .awaitCompletion(10, TimeUnit.SECONDS);
-
-        if (!completed) {
-            throw new RuntimeException("exec timed out in container " + containerId);
-        }
-        return output.toString();
     }
 
     private static String extractYamlField(String yaml, String fieldName) {

@@ -21,17 +21,17 @@ import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -835,14 +835,6 @@ public class ContainerLifecycleManager {
         return resolveEndpoint(inspect, containerPort, null);
     }
 
-    /**
-     * Returns the underlying DockerClient for operations not covered by this manager.
-     * Prefer using manager methods when available.
-     */
-    public DockerClient getDockerClient() {
-        return dockerClient;
-    }
-
     /** Result of a command executed inside a running container. */
     public record ExecResult(int exitCode, String output) {
 
@@ -878,39 +870,19 @@ public class ContainerLifecycleManager {
     }
 
     /**
-     * Like {@link #execInContainer(String, String...)}, but waits no longer than {@code wait} for the command, for a
-     * caller that polls. The result is unfinished when the wait runs out.
+     * Like {@link #execInContainer(String, String...)}, but waits only {@code wait} for the command, for a caller that
+     * polls. The wait counts in seconds and is rounded up. The result is unfinished when it runs out.
      */
     public ExecResult execInContainerWithin(Duration wait, String containerId, String... cmd) {
         return exec(containerId, List.of(), wait, cmd);
     }
 
     private ExecResult exec(String containerId, List<String> env, Duration wait, String... cmd) {
-        try {
-            String execId = dockerClient.execCreateCmd(containerId)
-                    .withCmd(cmd)
-                    .withEnv(env)
-                    .withAttachStdout(true)
-                    .withAttachStderr(true)
-                    .exec()
-                    .getId();
-
-            StringBuilder output = new StringBuilder();
-            dockerClient.execStartCmd(execId)
-                    .exec(new ResultCallback.Adapter<Frame>() {
-                        @Override
-                        public void onNext(Frame frame) {
-                            output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
-                        }
-                    })
-                    .awaitCompletion(wait.toMillis(), TimeUnit.MILLISECONDS);
-
-            Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-            return new ExecResult(exitCode == null ? UNFINISHED_EXIT_CODE : exitCode.intValue(), output.toString());
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException("Interrupted executing command in container " + containerId, ie);
-        }
+        int timeoutSeconds = Math.toIntExact(Math.max(1, wait.plusMillis(999).toSeconds()));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ContainerExec.Result result = ContainerExec.run(dockerClient, containerId, cmd, env, timeoutSeconds,
+                output, output);
+        return new ExecResult(Math.toIntExact(result.exitCode()), output.toString(StandardCharsets.UTF_8));
     }
 
     /**
@@ -981,41 +953,30 @@ public class ContainerLifecycleManager {
      * either way.
      */
     public void copyFilesToContainer(String containerId, Map<String, byte[]> files) {
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            try (TarArchiveOutputStream tar = new TarArchiveOutputStream(baos)) {
-                tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
-                for (Map.Entry<String, byte[]> file : files.entrySet()) {
-                    String targetPath = file.getKey();
-                    String entryName = targetPath.startsWith("/") ? targetPath.substring(1) : targetPath;
-                    TarArchiveEntry entry = new TarArchiveEntry(entryName);
-                    entry.setSize(file.getValue().length);
-                    tar.putArchiveEntry(entry);
-                    tar.write(file.getValue());
-                    tar.closeArchiveEntry();
-                }
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(archive)) {
+            for (Map.Entry<String, byte[]> file : files.entrySet()) {
+                String targetPath = file.getKey();
+                String entryName = targetPath.startsWith("/") ? targetPath.substring(1) : targetPath;
+                RetryingTarCopier.putEntry(tar, entryName, file.getValue(), TarArchiveEntry.DEFAULT_FILE_MODE);
             }
-            dockerClient.copyArchiveToContainerCmd(containerId)
-                    .withRemotePath("/")
-                    .withTarInputStream(new ByteArrayInputStream(baos.toByteArray()))
-                    .exec();
-            LOG.debugv("Copied {0} into container {1}", files.keySet(), containerId);
         } catch (IOException e) {
-            throw new RuntimeException("Failed to copy files to container: " + files.keySet(), e);
+            throw new RuntimeException("Failed to pack files for container " + containerId + ": " + files.keySet(), e);
         }
+        RetryingTarCopier.copyArchive(dockerClient, containerId, "/", files.keySet().toString(), archive.toByteArray());
+        LOG.debugv("Copied {0} into container {1}", files.keySet(), containerId);
     }
 
     /**
-     * Copies a tar archive into a created container, extracted at its filesystem root, read from {@code tar} as it is
-     * uploaded rather than held in memory: for content too large for {@link #copyFilesToContainer}, such as a site's
-     * deployed package. The caller closes {@code tar}.
+     * Copies a tar archive into a created container, extracted at its filesystem root, as {@code archive} writes it
+     * rather than held in memory: for content too large for {@link #copyFilesToContainer}, such as an app's code.
+     * {@code archive} runs again for each retry of a dropped Docker connection, so it opens its source each time.
+     *
+     * @param label names the content in the error of a copy that failed
      */
-    public void copyArchiveToContainer(String containerId, InputStream tar) {
-        dockerClient.copyArchiveToContainerCmd(containerId)
-                .withRemotePath("/")
-                .withTarInputStream(tar)
-                .exec();
-        LOG.debugv("Copied an archive into container {0}", containerId);
+    public void copyArchiveToContainer(String containerId, String label, RetryingTarCopier.TarWriter archive) {
+        RetryingTarCopier.copyStreamed(dockerClient, containerId, "/", label, archive);
+        LOG.debugv("Copied {0} into container {1}", label, containerId);
     }
 
     /**

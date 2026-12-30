@@ -2,6 +2,7 @@ package io.floci.az.core.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -16,10 +17,17 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -87,6 +95,58 @@ class ContainerLifecycleManagerCopyTest {
 
         verify(copyCmd, times(1)).exec();
         assertEquals(Map.of("docker-entrypoint-initdb.d/10.sql", "SELECT 1;"), entries(archive.getValue()));
+    }
+
+    @Test
+    void aDroppedConnectionIsRetriedWithTheWholeArchive() throws IOException {
+        ArgumentCaptor<InputStream> archive = ArgumentCaptor.forClass(InputStream.class);
+        when(copyCmd.withTarInputStream(archive.capture())).thenReturn(copyCmd);
+        when(copyCmd.exec()).thenThrow(brokenPipe()).thenAnswer(call -> null);
+
+        manager.copyFileToContainer("container-id", "SELECT 1;", "/docker-entrypoint-initdb.d/10.sql");
+
+        verify(copyCmd, times(2)).exec();
+        assertEquals(Map.of("docker-entrypoint-initdb.d/10.sql", "SELECT 1;"),
+                entries(archive.getAllValues().getLast()));
+    }
+
+    @Test
+    void aStreamedArchiveOpensItsSourceAgainForTheRetry() {
+        AtomicInteger opened = new AtomicInteger();
+        AtomicReference<InputStream> tar = new AtomicReference<>();
+        List<String> received = new ArrayList<>();
+        when(copyCmd.withTarInputStream(any())).thenAnswer(call -> {
+            tar.set(call.getArgument(0));
+            return copyCmd;
+        });
+        when(copyCmd.exec()).thenAnswer(call -> {
+            received.add(new String(tar.get().readAllBytes(), StandardCharsets.UTF_8));
+            if (received.size() == 1) {
+                throw brokenPipe();
+            }
+            return null;
+        });
+
+        manager.copyArchiveToContainer("container-id", "the package",
+                out -> out.write(bytes("package " + opened.incrementAndGet())));
+
+        assertEquals(List.of("package 1", "package 2"), received);
+    }
+
+    @Test
+    void aCopyDockerRefusesFailsAtOnceAndNamesTheContent() {
+        when(copyCmd.withTarInputStream(any())).thenReturn(copyCmd);
+        when(copyCmd.exec()).thenThrow(new NotFoundException("no such container"));
+
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> manager.copyFileToContainer("container-id", "SELECT 1;", "/init.sql"));
+
+        verify(copyCmd, times(1)).exec();
+        assertTrue(failure.getMessage().contains("/init.sql"), failure.getMessage());
+    }
+
+    private static RuntimeException brokenPipe() {
+        return new RuntimeException(new IOException("Broken pipe"));
     }
 
     private static Map<String, String> entries(InputStream archive) throws IOException {
