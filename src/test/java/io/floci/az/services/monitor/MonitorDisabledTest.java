@@ -69,6 +69,15 @@ class MonitorDisabledTest {
             .body("error.code", equalTo("ResourceNotFound"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "/providers/Microsoft.Management/managementGroups/mg-monoff"})
+    void anActivityLogOutsideSubscriptionsAnswersNotFoundInTheArmEnvelope(String scope) {
+        given().when().get(scope + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01")
+            .then().statusCode(404)
+            .contentType(ContentType.JSON)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
     @Test
     void theRestOfTheArmPlaneKeepsWorking() {
         given().contentType(ContentType.JSON).body("{\"location\":\"eastus\"}")
