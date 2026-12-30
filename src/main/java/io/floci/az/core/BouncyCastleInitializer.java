@@ -12,6 +12,9 @@ import java.security.Security;
  * floci-az does not configure {@code quarkus.security.security-providers=BC}, so this
  * registration is required — BouncyCastle must be registered before any crypto
  * operations (e.g. TLS self-signed cert generation) attempt to use it.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @ApplicationScoped
 @Startup

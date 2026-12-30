@@ -1,6 +1,11 @@
 package io.floci.az.core;
 
-/** Media types used in {@code @Produces} on floci-az's own JAX-RS resources. */
+/**
+ * Media types used in {@code @Produces} on floci-az's own JAX-RS resources.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
+ */
 public final class MediaTypes {
 
     /**

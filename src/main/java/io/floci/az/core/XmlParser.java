@@ -19,6 +19,9 @@ import java.util.Map;
  * Namespace prefixes are ignored so that both plain {@code <Key>} and
  * namespace-qualified elements match by local name.
  * All methods silently return empty collections on malformed input.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-az/issues/1089">#1089</a>.
  */
 public final class XmlParser {
 

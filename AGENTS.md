@@ -84,6 +84,35 @@ Used by services that delegate to a managed Docker container:
 
 ---
 
+## Shared Code (floci-core)
+
+Every Floci emulator builds on [floci-core](https://github.com/floci-io/floci-core). Code that is not specific
+to Azure (storage, Docker containers, host ports, DNS, TLS, configuration keys, init hooks, XML and JSON
+setup) belongs there; wire formats, error codes, ARM shapes and service catalogs stay here. Before you write
+or change such code, also when it is a private helper inside a service, look for it in floci-core:
+
+1. **It is in the version of `floci-core.version` in `pom.xml`.** Use it. What only this emulator needs goes in a
+   thin wrapper or subclass, not in a copy.
+2. **It is only on floci-core's `main` or in a pull request there.** It cannot be used yet. Keep the local class,
+   fix bugs in floci-core first, and add the class to [#1089](https://github.com/floci-io/floci-az/issues/1089).
+3. **It is not in floci-core, and another emulator needs it or has a copy.** Write it here so that it can move, and
+   add it to [floci-core#48](https://github.com/floci-io/floci-core/issues/48), or open an issue there when it
+   needs a discussion.
+
+In cases 2 and 3, add a `Shared code:` paragraph that links the issue to the class Javadoc:
+
+```java
+/**
+ * Hands out host ports from a range.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-az/issues/1089">#1089</a>.
+ */
+```
+
+After an update of `floci-core.version`, `grep -rn "Shared code:" src/main/java` lists the copies to check. A pull
+request that replaces one deletes it with the tests that floci-core already has.
+
 ## Package Layout
 
 ```
@@ -608,5 +637,6 @@ Do not invent protocol behavior. If a spec is ambiguous, test against a real Azu
 
 - Do not introduce non-Azure endpoint shapes
 - Do not bypass `StorageFactory` for storage operations
+- Do not write infrastructure code that floci-core already has ([Shared Code](#shared-code-floci-core))
 - Do not call `dockerClient` directly in new service code. Use `ContainerBuilder` + `ContainerLifecycleManager`
 - Do not make sidecar startup failures fatal (they would break unit tests and environments without Docker)
