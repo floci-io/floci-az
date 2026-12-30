@@ -411,6 +411,8 @@ class RecoveryServicesVaultTest {
         "SoftDeleteRetentionPeriodInDays | \"enhancedSecurityState\": \"Disabled\"",
         "SoftDeleteRetentionPeriodInDays | \"softDeleteRetentionPeriodInDays\": 5",
         "SoftDeleteRetentionPeriodInDays | \"softDeleteRetentionPeriodInDays\": 200",
+        "SoftDeleteRetentionPeriodInDays | \"softDeleteRetentionPeriodInDays\": 14.5",
+        "SoftDeleteRetentionPeriodInDays | \"softDeleteRetentionPeriodInDays\": 4294967310",
         "SoftDeleteState                 | \"softDeleteRetentionPeriodInDays\": 30",
         "SoftDeleteState                 | \"softDeleteState\": \"Enabled\", \"softDeleteRetentionPeriodInDays\": 14",
         "EnhancedSecurityState           | \"softDeleteState\": \"AlwaysON\", \"softDeleteRetentionPeriodInDays\": 30",

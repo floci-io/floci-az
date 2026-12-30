@@ -182,8 +182,8 @@ final class BackupPolicyRules {
         Object runTimes = run.get(RUN_TIMES);
         if ("Hourly".equals(frequency) && v2) {
             Object start = run.get("scheduleWindowStartTime");
-            if (!(run.get("interval") instanceof Number interval) || !HOURLY_INTERVALS.contains(interval.intValue())
-                    || !between(run.get("scheduleWindowDuration"), interval.intValue(), MAX_WINDOW_HOURS)
+            if (!(run.get("interval") instanceof Integer interval) || !HOURLY_INTERVALS.contains(interval)
+                    || !between(run.get("scheduleWindowDuration"), interval, MAX_WINDOW_HOURS)
                     || start == null) {
                 return false;
             }
@@ -259,13 +259,16 @@ final class BackupPolicyRules {
     private static boolean fitsTiering(Map<String, Object> tiers, Map<String, Object> retention) {
         int longest = Math.max(count(retention, MONTHLY) * DAYS_IN.get("Months"),
                 count(retention, YEARLY) * DAYS_IN.get("Years"));
-        return tiers.values().stream().map(ArmJson::cast).filter(tier -> "TierAfter".equals(tier.get(TIERING_MODE)))
+        return tiers.values().stream().map(ArmJson::cast)
                 .allMatch(tier -> {
-                    if (!(tier.get(DURATION) instanceof Number duration)
+                    if (!"TierAfter".equals(tier.get(TIERING_MODE))) {
+                        return tier.get(DURATION) == null || tier.get(DURATION) instanceof Integer;
+                    }
+                    if (!(tier.get(DURATION) instanceof Integer duration)
                             || !(tier.get(DURATION_TYPE) instanceof String unit) || !DAYS_IN.containsKey(unit)) {
                         return false;
                     }
-                    int after = duration.intValue() * DAYS_IN.get(unit);
+                    long after = (long) duration * DAYS_IN.get(unit);
                     return after >= MIN_DAYS_BEFORE_ARCHIVE && after + MIN_DAYS_IN_ARCHIVE <= longest;
                 });
     }
@@ -385,7 +388,7 @@ final class BackupPolicyRules {
     }
 
     private static int instantDays(Map<String, Object> properties) {
-        return properties.get(INSTANT_RP_DAYS) instanceof Number days ? days.intValue()
+        return properties.get(INSTANT_RP_DAYS) instanceof Integer days ? days
                 : V2.equals(policyType(properties)) ? 7 : 2;
     }
 
@@ -395,12 +398,13 @@ final class BackupPolicyRules {
     }
 
     private static int count(Map<String, Object> retention, String schedule) {
-        return VaultProperties.at(retention, schedule, RETENTION_DURATION, COUNT) instanceof Number count
-                ? count.intValue() : 0;
+        return VaultProperties.at(retention, schedule, RETENTION_DURATION, COUNT) instanceof Integer count
+                ? count : 0;
     }
 
+    /** Whether {@code value} is a whole number in the range. That Azure refuses a fraction like this is inferred. */
     private static boolean between(Object value, int min, int max) {
-        return value instanceof Number number && number.doubleValue() >= min && number.doubleValue() <= max;
+        return value instanceof Integer number && number >= min && number <= max;
     }
 
     /** The times of day in {@code sent}; empty when one of them is not a time. */

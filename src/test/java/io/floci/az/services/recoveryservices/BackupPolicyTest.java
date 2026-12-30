@@ -238,6 +238,26 @@ class BackupPolicyTest {
         answers(put("long", v1(V1_DAILY, daily(10) + "," + retention)), code);
     }
 
+    /** Azure's answer to a fraction is not recorded. The last duration is 104 days if 32 bits overflow. */
+    @Test
+    void numbersAreWhole() {
+        refuses(put("whole", v1(V1_DAILY, daily(10).replace("10", "10.5"))), BAD_INPUT);
+        refuses(put("whole", v1(V1_DAILY, daily(10) + "," + YEARLY.replace("\"date\": 1", "\"date\": 1.5"))),
+                BAD_INPUT);
+        refuses(put("whole", policy("V1", V1_DAILY, daily(10), instant(2).replace("2", "2.5"))), BAD_PARAMETER);
+        refuses(put("whole", v2(hourly(4, 12).replace("\"interval\": 4", "\"interval\": 4.5"), daily(10))),
+                BAD_INPUT);
+        refuses(put("whole", v2(hourly(4, 12).replace("\"scheduleWindowDuration\": 12",
+                "\"scheduleWindowDuration\": 12.5"), daily(10))), BAD_INPUT);
+        for (String tier : List.of("\"TierAfter\", \"duration\": 90.5, \"durationType\": \"Days\"",
+                "\"DoNotTier\", \"duration\": 0.5, \"durationType\": \"Invalid\"",
+                "\"TierAfter\", \"duration\": 143165580, \"durationType\": \"Months\"")) {
+            refuses(put("whole", policy("V1", V1_DAILY, daily(10) + "," + YEARLY,
+                    ", \"tieringPolicy\": {\"ArchivedRP\": {\"tieringMode\": " + tier + "}}")), BAD_INPUT);
+        }
+        get("whole").then().statusCode(404);
+    }
+
     @Test
     void instantRestoreIsShorterThanTheWeeklyRetention() {
         String week = WEEKLY.replaceFirst("\"count\": \\d+", "\"count\": 1");

@@ -133,6 +133,8 @@ The type of a policy cannot change. In an immutable vault, no retention of a pol
 - These answers are inferred, not recorded: lengthening soft delete, locking immutability, and the archive tier's limit
   of 6 months, which is documented. Azure refused a `TierAfter` of 3 months with 7 months of retention and accepted it
   with 12
+- Numbers of days, weeks, months, years and hours must be whole. How Azure answers a fraction is not recorded; here it
+  is refused like a number out of range
 - Inferred from the Azure CLI: soft delete is accepted as `AlwaysOn`, in any case, and answered as `AlwaysON`
 - `costManagementSettings`, which the Azure CLI sends, is accepted at api-versions after `2025-08-01` but not stored
 - In one recording Azure had `DefaultPolicy` again after its delete and several changes of the vault. Here it stays

@@ -173,8 +173,8 @@ final class VaultProperties {
                     || state != null && !alwaysOn(state) && !oneOf(state, "Invalid", ENABLED, DISABLED)) {
                 return refuse(SECURITY);
             }
-            if (!(at(softDelete, "softDeleteRetentionPeriodInDays") instanceof Number days)
-                    || days.intValue() < DEFAULT_SOFT_DELETE_DAYS || days.intValue() > MAX_SOFT_DELETE_DAYS) {
+            if (!(at(softDelete, "softDeleteRetentionPeriodInDays") instanceof Integer days)
+                    || days < DEFAULT_SOFT_DELETE_DAYS || days > MAX_SOFT_DELETE_DAYS) {
                 return refuse("SoftDeleteRetentionPeriodInDays");
             }
             if (!alwaysOn(state)) {
