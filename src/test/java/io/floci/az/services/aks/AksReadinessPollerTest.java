@@ -17,7 +17,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
 /**
@@ -69,10 +69,10 @@ class AksReadinessPollerTest {
             laterPass.countDown();
             return false;
         });
-        doAnswer(inv -> {
+        when(clusterManager.finalizeCluster(any())).thenAnswer(inv -> {
             inv.<ManagedCluster>getArgument(0).setKubeconfig(KUBECONFIG);
-            return null;
-        }).when(clusterManager).finalizeCluster(any());
+            return true;
+        });
     }
 
     @AfterEach
@@ -140,6 +140,23 @@ class AksReadinessPollerTest {
         release.countDown();
 
         assertReadyWithTags();
+    }
+
+    @Test
+    @DisplayName("a cluster whose kubeconfig could not be read stays Creating until a later pass reads it")
+    void clusterWithoutKubeconfigIsNotReady() throws Exception {
+        AtomicReference<String> stateAtRetry = new AtomicReference<>();
+        doReturn(false).doAnswer(inv -> {
+            stateAtRetry.set(inv.<ManagedCluster>getArgument(0).getProvisioningState());
+            inv.<ManagedCluster>getArgument(0).setKubeconfig(KUBECONFIG);
+            return true;
+        }).when(clusterManager).finalizeCluster(any());
+        createAndBlockPoller();
+        release.countDown();
+
+        awaitState("Succeeded");
+
+        assertEquals("Creating", stateAtRetry.get());
     }
 
     @Test

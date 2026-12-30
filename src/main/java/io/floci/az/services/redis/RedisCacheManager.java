@@ -1,14 +1,11 @@
 package io.floci.az.services.redis;
 
-import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.ExecCreateCmdResponse;
-import com.github.dockerjava.api.model.Frame;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
+import io.floci.az.core.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.PortAllocator;
@@ -25,13 +22,13 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Manages the Docker lifecycle of Redis containers backing Azure Cache for Redis caches.
@@ -42,6 +39,7 @@ public class RedisCacheManager {
 
     private static final Logger LOG = Logger.getLogger(RedisCacheManager.class);
     private static final int REDIS_PORT = 6379;
+    private static final Duration ACL_EXEC_WAIT = Duration.ofSeconds(10);
     /** The container port TLS is served on: Azure's SSL port, so container mode reports it as is. */
     static final int REDIS_TLS_PORT = 6380;
     static final String TLS_CERT_FILE = "/tls/server.crt";
@@ -254,6 +252,8 @@ public class RedisCacheManager {
      * @param authKey a password the server currently accepts. On first apply this is the primary
      *                key (set via {@code --requirepass}); when re-applying after a key rotation it
      *                must be a still-valid key, since the new keys are not yet active on the server.
+     *                A rejected update is logged: {@code redis-cli} exits with 0 on an error reply, so
+     *                only the {@code OK} says the server took the keys.
      */
     public void applyAccessKeys(RedisCache cache, String authKey) {
         if (cache.getContainerId() == null) {
@@ -261,14 +261,27 @@ public class RedisCacheManager {
         }
         try {
             // resetpass clears the existing password set so rotated keys replace (not augment) it.
-            execInContainer(cache.getContainerId(), new String[]{
+            ExecResult applied = lifecycleManager.execInContainerWithin(ACL_EXEC_WAIT, cache.getContainerId(),
                     "redis-cli", "-a", authKey, "--no-auth-warning",
                     "ACL", "SETUSER", "default", "on", "resetpass",
-                    ">" + cache.getPrimaryKey(), ">" + cache.getSecondaryKey(), "~*", "+@all"});
-        } catch (Exception e) {
+                    ">" + cache.getPrimaryKey(), ">" + cache.getSecondaryKey(), "~*", "+@all");
+            if (!applied.finished()) {
+                LOG.warnv("Redis cache {0} did not answer in time, so its access keys may not be applied",
+                        cache.getName());
+            } else if (applied.output().lines().noneMatch("OK"::equals)) {
+                LOG.warnv("Redis cache {0} did not take its access keys: exit code {1}, {2}", cache.getName(),
+                        applied.exitCode(), withoutKeys(applied.output().strip(), cache, authKey));
+            }
+        } catch (RuntimeException e) {
             LOG.warnv("Could not apply access keys for Redis cache {0}: {1}",
                     cache.getName(), e.getMessage());
         }
+    }
+
+    /** An error reply can quote the ACL rule it rejects, which holds a key. */
+    private static String withoutKeys(String reply, RedisCache cache, String authKey) {
+        return reply.replace(authKey, "***").replace(cache.getPrimaryKey(), "***")
+                .replace(cache.getSecondaryKey(), "***");
     }
 
     /** Sends a RESP PING (authenticated) and checks for a PONG to detect readiness. */
@@ -341,30 +354,5 @@ public class RedisCacheManager {
 
     String containerName(RedisCache cache) {
         return ContainerStorageHelper.dockerName(config, "redis-" + cache.getInstanceId());
-    }
-
-    private String execInContainer(String containerId, String[] cmd) throws Exception {
-        DockerClient dockerClient = lifecycleManager.getDockerClient();
-        ExecCreateCmdResponse exec = dockerClient
-                .execCreateCmd(containerId)
-                .withCmd(cmd)
-                .withAttachStdout(true)
-                .withAttachStderr(true)
-                .exec();
-
-        StringBuilder output = new StringBuilder();
-        boolean completed = dockerClient.execStartCmd(exec.getId())
-                .exec(new ResultCallback.Adapter<Frame>() {
-                    @Override
-                    public void onNext(Frame frame) {
-                        output.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
-                    }
-                })
-                .awaitCompletion(10, TimeUnit.SECONDS);
-
-        if (!completed) {
-            throw new RuntimeException("exec timed out in container " + containerId);
-        }
-        return output.toString();
     }
 }

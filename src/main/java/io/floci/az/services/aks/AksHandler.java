@@ -784,9 +784,8 @@ public class AksHandler implements AzureServiceHandler, Resettable, StoreIndexSo
             try {
                 scanAll().forEach(cluster -> {
                     if ("Creating".equals(cluster.getProvisioningState())) {
-                        if (clusterManager.isReady(cluster)) {
+                        if (clusterManager.isReady(cluster) && clusterManager.finalizeCluster(cluster)) {
                             LOG.infov("AKS cluster {0} is now ready", cluster.getName());
-                            clusterManager.finalizeCluster(cluster);
                             // Only over the same instance: a DELETE while the cluster started must not be undone.
                             // Only the fields readiness owns go onto the stored record: the rest of this snapshot
                             // predates isReady and finalizeCluster, and a PUT or PATCH made since then must stay.

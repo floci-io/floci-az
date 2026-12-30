@@ -1,7 +1,5 @@
 package io.floci.az.services.functions;
 
-import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
@@ -10,8 +8,8 @@ import io.floci.az.core.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.services.functions.FunctionModels.FunctionDefinition;
-import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -19,21 +17,16 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -56,27 +49,20 @@ public class ContainerLauncher {
     private static final String WWWROOT = "/home/site/wwwroot";
     private static final int FUNCTIONS_PORT = 80;
 
-    private final DockerClient dockerClient;
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final DockerHostResolver hostResolver;
-    private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final HttpClient httpClient;
-    private volatile String cachedNetworkMode;
 
     @Inject
-    public ContainerLauncher(DockerClient dockerClient,
-                             ContainerBuilder containerBuilder,
+    public ContainerLauncher(ContainerBuilder containerBuilder,
                              ContainerLifecycleManager lifecycleManager,
                              DockerHostResolver hostResolver,
-                             ContainerDetector containerDetector,
                              EmulatorConfig config) {
-        this.dockerClient    = dockerClient;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.hostResolver    = hostResolver;
-        this.containerDetector = containerDetector;
         this.config          = config;
         this.httpClient      = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(2))
@@ -101,52 +87,46 @@ public class ContainerLauncher {
         String containerName = ContainerStorageHelper.dockerName(config,
                 "fn-" + primary.appName() + "-" + shortId);
 
-        ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
+        ContainerSpec spec = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "functions", primary.appName(), null, null, null))
                 .withDynamicPort(FUNCTIONS_PORT)
+                .withDockerNetwork(config.docker().network())
                 .withEnv(env)
                 .withHostDockerInternalOnLinux()
                 .withEmbeddedDns()
-                .withLogRotation();
-        String networkMode = resolveNetworkMode();
-        if (!"bridge".equals(networkMode)) {
-            // "bridge" is Docker's default; setting it explicitly would make startCreated try to
-            // re-connect the container to a network it is already on.
-            builder.withNetworkMode(networkMode);
-        }
-        ContainerSpec spec = builder.build();
+                .withLogRotation()
+                .build();
 
         String containerId = lifecycleManager.create(spec);
         LOG.infov("Created container {0} ({1})", containerName, containerId.substring(0, 12));
 
-        boolean hasRootLayout = appDefs.stream().anyMatch(FunctionDefinition::packageRootLayout);
-        if (!hasRootLayout) {
-            // The v1 layout has no app-level host.json in the stored package.
-            injectHostJson(containerId);
-        }
+        try {
+            boolean hasRootLayout = appDefs.stream().anyMatch(FunctionDefinition::packageRootLayout);
+            if (!hasRootLayout) {
+                // The v1 layout has no app-level host.json in the stored package.
+                lifecycleManager.copyFileToContainer(containerId, "{\"version\":\"2.0\"}", WWWROOT + "/host.json");
+            }
 
-        // v1 functions are isolated by name; Python v2 packages are app roots.
-        for (FunctionDefinition fn : appDefs) {
-            if (fn.codeLocalPath() != null && Files.exists(Path.of(fn.codeLocalPath()))) {
-                Path codePath = Path.of(fn.codeLocalPath());
-                if (fn.packageRootLayout()) {
-                    copyCodeRootToContainer(containerId, codePath);
-                } else {
-                    copyCodeToContainer(containerId, codePath, fn.funcName());
+            for (FunctionDefinition fn : appDefs) {
+                if (fn.codeLocalPath() != null && Files.exists(Path.of(fn.codeLocalPath()))) {
+                    copyCode(containerId, fn);
                 }
             }
+
+            ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
+            EndpointInfo endpoint = info.getEndpoint(FUNCTIONS_PORT);
+
+            LOG.infov("Container {0} listening on {1}", containerId.substring(0, 12), endpoint);
+
+            waitForReady(endpoint.host(), endpoint.port(), 60);
+
+            return new ContainerHandle(containerId, primary.appKey(), endpoint.host(), endpoint.port());
+        } catch (RuntimeException e) {
+            lifecycleManager.stopAndRemove(containerId, null);
+            throw e;
         }
-
-        ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
-        EndpointInfo endpoint = info.getEndpoint(FUNCTIONS_PORT);
-
-        LOG.infov("Container {0} listening on {1}", containerId.substring(0, 12), endpoint);
-
-        waitForReady(endpoint.host(), endpoint.port(), 60);
-
-        return new ContainerHandle(containerId, primary.appKey(), endpoint.host(), endpoint.port());
     }
 
     public void stop(ContainerHandle handle) {
@@ -156,26 +136,6 @@ public class ContainerLauncher {
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
-
-    private String resolveNetworkMode() {
-        if (!containerDetector.isRunningInContainer()) return "bridge";
-        if (cachedNetworkMode != null) return cachedNetworkMode;
-        try {
-            String selfContainerId = System.getenv("HOSTNAME");
-            if (selfContainerId != null) {
-                Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(selfContainerId).exec()
-                        .getNetworkSettings().getNetworks();
-                if (!networks.isEmpty()) {
-                    cachedNetworkMode = networks.keySet().iterator().next();
-                    LOG.infov("Detected floci-az network: {0}", cachedNetworkMode);
-                    return cachedNetworkMode;
-                }
-            }
-        } catch (Exception e) {
-            LOG.warnv("Failed to detect self network, falling back to bridge: {0}", e.getMessage());
-        }
-        return "bridge";
-    }
 
     private List<String> buildEnv(FunctionDefinition def) {
         String flociHost = hostResolver.resolve();
@@ -203,111 +163,32 @@ public class ContainerLauncher {
         return env;
     }
 
-    private void injectHostJson(String containerId) {
-        byte[] content = "{\"version\":\"2.0\"}".getBytes(StandardCharsets.UTF_8);
-        try (PipedOutputStream pos = new PipedOutputStream();
-             PipedInputStream pis = new PipedInputStream(pos, 65536)) {
-            Thread tarThread = new Thread(() -> {
-                try (pos; TarArchiveOutputStream tar = newTar(pos)) {
-                    TarArchiveEntry entry = new TarArchiveEntry("home/site/wwwroot/host.json");
-                    entry.setSize(content.length);
-                    entry.setMode(0644);
-                    tar.putArchiveEntry(entry);
-                    tar.write(content);
-                    tar.closeArchiveEntry();
-                } catch (IOException e) {
-                    LOG.errorv("Failed to stream host.json TAR: {0}", e.getMessage());
-                }
-            }, "tar-host-json");
-            tarThread.setDaemon(true);
-            tarThread.start();
-            dockerClient.copyArchiveToContainerCmd(containerId)
-                    .withRemotePath("/")
-                    .withTarInputStream(pis)
-                    .exec();
-            LOG.debugv("Injected host.json into {0}", WWWROOT);
-        } catch (Exception e) {
-            LOG.warnv("Failed to inject host.json: {0}", e.getMessage());
-        }
+    /**
+     * Copies a function's code to {@code /home/site/wwwroot/{funcName}/}, where the Azure Functions host discovers
+     * every function of the app from one container. A Python v2 package is the app root itself.
+     */
+    private void copyCode(String containerId, FunctionDefinition fn) {
+        Path codeDir = Path.of(fn.codeLocalPath());
+        String target = fn.packageRootLayout() ? WWWROOT : WWWROOT + "/" + fn.funcName();
+        lifecycleManager.copyArchiveToContainer(containerId, "the code of function " + fn.functionKey(),
+                out -> writeTar(codeDir, out, target.substring(1) + "/"));
     }
 
-    private void copyCodeToContainer(String containerId, Path codeDir, String funcName) {
-        try (PipedOutputStream pos = new PipedOutputStream();
-             PipedInputStream  pis = new PipedInputStream(pos, 256 * 1024)) {
-
-            // Each function lives at /home/site/wwwroot/{funcName}/ so the Azure
-            // Functions host discovers all functions in the app from one container.
-            String prefix = "home/site/wwwroot/" + funcName + "/";
-            Thread tarThread = new Thread(() -> {
-                try (pos) {
-                    createTarWithPrefix(codeDir, pos, prefix);
-                } catch (IOException e) {
-                    LOG.errorv("Failed to stream TAR for {0}: {1}", funcName, e.getMessage());
-                }
-            }, "tar-" + funcName);
-            tarThread.setDaemon(true);
-            tarThread.start();
-
-            // Copy to "/" so Docker extracts the full path home/site/wwwroot/...
-            // This avoids the 404 error when /home/site/wwwroot doesn't yet exist
-            // in a stopped (created-but-not-started) container.
-            dockerClient.copyArchiveToContainerCmd(containerId)
-                    .withRemotePath("/")
-                    .withTarInputStream(pis)
-                    .exec();
-
-            LOG.debugv("Injected code for {0} into {1}", funcName, WWWROOT);
-        } catch (Exception e) {
-            LOG.warnv("Failed to copy code for {0}: {1}", funcName, e.getMessage());
-        }
-    }
-
-    private void copyCodeRootToContainer(String containerId, Path codeDir) {
-        try (PipedOutputStream pos = new PipedOutputStream();
-             PipedInputStream pis = new PipedInputStream(pos, 256 * 1024)) {
-            Thread tarThread = new Thread(() -> {
-                try (pos) {
-                    createTarWithPrefix(codeDir, pos, "home/site/wwwroot/");
-                } catch (IOException e) {
-                    LOG.errorv("Failed to stream root-layout TAR: {0}", e.getMessage());
-                }
-            }, "tar-function-app");
-            tarThread.setDaemon(true);
-            tarThread.start();
-
-            dockerClient.copyArchiveToContainerCmd(containerId)
-                    .withRemotePath("/")
-                    .withTarInputStream(pis)
-                    .exec();
-            LOG.debugv("Injected root-layout code into {0}", WWWROOT);
-        } catch (Exception e) {
-            LOG.warnv("Failed to copy root-layout code: {0}", e.getMessage());
-        }
-    }
-
-    private static void createTarWithPrefix(Path sourceDir, OutputStream out, String prefix) throws IOException {
-        try (TarArchiveOutputStream tar = newTar(out);
+    private static void writeTar(Path sourceDir, OutputStream out, String prefix) throws IOException {
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out);
              Stream<Path> stream = Files.walk(sourceDir)) {
             for (Path path : (Iterable<Path>) stream::iterator) {
-                if (Files.isDirectory(path)) continue;
-                String entryName = prefix + sourceDir.relativize(path).toString();
-                TarArchiveEntry entry = new TarArchiveEntry(entryName);
+                if (Files.isDirectory(path)) {
+                    continue;
+                }
+                TarArchiveEntry entry = new TarArchiveEntry(prefix + sourceDir.relativize(path));
                 entry.setSize(Files.size(path));
                 entry.setMode(0755);
                 tar.putArchiveEntry(entry);
-                try (InputStream fis = Files.newInputStream(path)) {
-                    fis.transferTo(tar);
-                }
+                Files.copy(path, tar);
                 tar.closeArchiveEntry();
             }
         }
-    }
-
-    private static TarArchiveOutputStream newTar(OutputStream out) {
-        TarArchiveOutputStream tar = new TarArchiveOutputStream(out);
-        tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
-        tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_STAR);
-        return tar;
     }
 
     private void waitForReady(String targetHost, int targetPort, int timeoutSeconds) {
