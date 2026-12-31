@@ -240,6 +240,15 @@ class GraphUserWritesTest {
     }
 
     @Test
+    void selectingEverythingAnswersTheDefaultProperties() {
+        given().queryParam("$select", "*").when().get("/v1.0/users/{id}", user).then().statusCode(200)
+                .body("id", is(user)).body("givenName", is("Grady")).body("$", not(hasKey("userType")));
+        given().queryParam("$select", "*,userType").queryParam("$filter", "id eq '" + user + "'")
+                .when().get("/v1.0/users").then().statusCode(200)
+                .body("value[0].givenName", is("Grady")).body("value[0].userType", is("Member"));
+    }
+
+    @Test
     void aSelectedPropertyThatIsNotModelledIsLeftOut() {
         given().queryParam("$select", "id,department,passwordProfile,internalToken")
                 .when().get("/v1.0/users/{id}", user).then().statusCode(200)

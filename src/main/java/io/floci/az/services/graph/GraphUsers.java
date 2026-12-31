@@ -228,10 +228,13 @@ final class GraphUsers {
                 .filter(property -> !property.isEmpty()).distinct().toList();
     }
 
-    /** The selected properties this emulator models; any other is left out. */
+    /** The selected properties this emulator models, {@code *} being the default ones; any other is left out. */
     private Map<String, Object> select(DirectoryObject user, List<String> selected) {
         Map<String, Object> properties = selectable(user);
         Map<String, Object> body = new LinkedHashMap<>();
+        if (selected.contains("*")) {
+            body.putAll(user(user));
+        }
         for (String property : selected) {
             if (properties.containsKey(property)) {
                 body.put(property, properties.get(property));

@@ -137,10 +137,11 @@ curl -sG http://localhost:4577/v1.0/users \
 ```
 
 `$select` works on the list and on a single user. It takes the default properties and three that Graph answers
-only when they are selected: `accountEnabled`, `mailNickname` and `userType`. Any other property is left out of the
-answer. `$top`, `$orderby` and `$count` are ignored, and every match comes back in one page.
+only when they are selected: `accountEnabled`, `mailNickname` and `userType`. `*` stands for the default ones, and any other
+property is left out of the answer. `$top`, `$orderby` and `$count` are ignored, and every match comes back in one page.
 
-`userType` is `Member` unless the user was created, updated or seeded as `Guest`. Any other value answers `400`.
+`userType` is `Member` unless the user was created, updated or seeded as `Guest`. Any other value answers `400`,
+except that a `null` on create counts as not sent.
 Setting it is how to have a guest to work with: invitations (`POST /v1.0/invitations`) are not served
 ([#837](https://github.com/floci-io/floci-az/issues/837)). It does not change how the user signs in.
 
