@@ -140,8 +140,15 @@ class GraphGroupListingTest {
                 .when().get("/v1.0/groups").then().statusCode(200).body("value", empty());
     }
 
+    @Test
+    void orMatchesEitherComparison() {
+        given().queryParam("$filter", "id eq '" + group + "' or id eq '" + emptyGroup + "'")
+                .when().get("/v1.0/groups").then().statusCode(200)
+                .body("value.id", containsInAnyOrder(group, emptyGroup));
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"id eq", "id in ()", "id in ('a',)", "id eq 'a' or id eq 'b'",
+    @ValueSource(strings = {"id eq", "id in ()", "id in ('a',)", "id eq 'a' or",
             "unsupported eq 'a'", "displayName eq 'unterminated"})
     void unsupportedOrMalformedFilterReturnsBadRequest(String filter) {
         given().queryParam("$filter", filter).when().get("/v1.0/groups").then().statusCode(400)

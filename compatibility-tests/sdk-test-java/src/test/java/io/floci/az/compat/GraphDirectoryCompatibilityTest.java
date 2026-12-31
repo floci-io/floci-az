@@ -1,6 +1,7 @@
 package io.floci.az.compat;
 
 import com.microsoft.graph.models.Group;
+import com.microsoft.graph.models.PasswordProfile;
 import com.microsoft.graph.models.ReferenceCreate;
 import com.microsoft.graph.models.User;
 import com.microsoft.graph.models.UserCollectionResponse;
@@ -62,6 +63,37 @@ class GraphDirectoryCompatibilityTest {
         UserCollectionResponse none = graph.users().get(request ->
                 request.queryParameters.filter = "mail eq 'nobody-" + UUID.randomUUID() + "@floci-az.local'");
         assertTrue(none.getValue().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a guest is created, found by mail or userPrincipalName with its userType, and deleted")
+    void guestLifecycle() {
+        String nickname = "floci-guest-" + UUID.randomUUID().toString().substring(0, 8);
+        String address = nickname + "@partner.test";
+        PasswordProfile password = new PasswordProfile();
+        password.setPassword(UUID.randomUUID().toString());
+        User request = new User();
+        request.setAccountEnabled(true);
+        request.setDisplayName(nickname);
+        request.setMailNickname(nickname);
+        request.setMail(address);
+        request.setUserPrincipalName(nickname + "_partner.test#EXT#@floci-az.local");
+        request.setUserType("Guest");
+        request.setPasswordProfile(password);
+        User created = graph.users().post(request);
+        assertNotNull(created);
+        try {
+            List<User> found = graph.users().get(lookup -> {
+                lookup.queryParameters.filter = "mail eq '" + address + "' or userPrincipalName eq '" + address + "'";
+                lookup.queryParameters.select = new String[] {"id", "mail", "userPrincipalName", "userType"};
+            }).getValue();
+            assertEquals(1, found.size());
+            assertEquals(created.getId(), found.getFirst().getId());
+            assertEquals("Guest", found.getFirst().getUserType());
+            assertEquals(address, found.getFirst().getMail());
+        } finally {
+            graph.users().byUserId(created.getId()).delete();
+        }
     }
 
     @Test

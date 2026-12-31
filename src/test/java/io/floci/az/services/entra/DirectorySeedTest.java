@@ -47,7 +47,7 @@ class DirectorySeedTest {
                 {"users":[
                   {"id":"full","userPrincipalName":"full@example.test","givenName":"Ada","surname":"Byron",
                     "jobTitle":"Engineer","officeLocation":"Building 1","mobilePhone":"+1 555 0100",
-                    "preferredLanguage":"en-US","businessPhones":["+1 555 0101"]},
+                    "preferredLanguage":"en-US","businessPhones":["+1 555 0101"],"userType":"Guest"},
                   {"id":"bare","userPrincipalName":"bare@example.test","officeLocation":null}
                 ]}
                 """);
@@ -61,10 +61,12 @@ class DirectorySeedTest {
         assertEquals("Building 1", full.text("officeLocation"));
         assertEquals("+1 555 0100", full.text("mobilePhone"));
         assertEquals("en-US", full.text("preferredLanguage"));
+        assertEquals("Guest", full.text("userType"));
         assertEquals("+1 555 0101", full.props().path("businessPhones").get(0).asString());
         DirectoryObject bare = store.get("tenant", DirectoryEntitySet.USERS, "bare").orElseThrow();
         assertFalse(bare.props().has("officeLocation"));
         assertFalse(bare.props().has("businessPhones"));
+        assertFalse(bare.props().has("userType"));
     }
 
     @Test
@@ -103,6 +105,7 @@ class DirectorySeedTest {
             "{\"users\":[{\"id\":\"u\"}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"officeLocation\":7}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"officeLocation\":\" \"}]}",
+            "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"userType\":\"Admin\"}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"businessPhones\":\"1\"}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"businessPhones\":[1]}]}",
             "{\"users\":[{\"id\":\"u\",\"userPrincipalName\":\"a@b\",\"businessPhones\":[\"1\",\"2\"]}]}",

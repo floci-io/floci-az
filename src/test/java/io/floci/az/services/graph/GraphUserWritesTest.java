@@ -135,10 +135,115 @@ class GraphUserWritesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"mail ne 'a'", "startswith(mail,'a')", "mail eq", "jobTitle eq 'a'",
-            "mail eq 'a' or mail eq 'b'"})
+            "mail eq 'a' or", "or mail eq 'a'", "mail eq 'a' or jobTitle eq 'b'", "mail eq 'a' and mail ne 'b'",
+            "(mail eq 'a') or (mail eq 'b')", "not(mail eq 'a')"})
     void unsupportedUserFiltersAreABadRequest(String filter) {
         given().queryParam("$filter", filter).when().get("/v1.0/users").then().statusCode(400)
                 .body("error.code", is("Request_BadRequest"));
+    }
+
+    @Test
+    void orMatchesEitherComparisonAndBindsLooserThanAnd() {
+        String principalName = "colleague-" + run + "@example.test";
+        assertFilterFinds("mail eq '" + mail() + "' or userPrincipalName eq '" + mail() + "'", user);
+        assertFilterFinds("mail eq '" + principalName + "' or userPrincipalName eq '" + principalName + "'", colleague);
+        assertFilterFinds("id eq '" + user + "' or id eq '" + colleague + "'", user, colleague);
+        assertFilterFinds("id eq '" + user + "' and displayName eq 'Colleague'");
+        assertFilterFinds("id eq '" + user + "' or id eq '" + colleague + "' and displayName eq 'nobody'", user);
+    }
+
+    @Test
+    void aConjunctionInsideAStringIsPartOfTheValue() {
+        store.put(GraphDirectoryStore.user(TENANT, colleague, "colleague-" + run + "@example.test",
+                "Sales or O'Brien and " + run, null));
+        assertFilterFinds("displayName eq 'Sales or O''Brien and " + run + "'", colleague);
+    }
+
+    @Test
+    void userTypeIsMemberUnlessSetAndIsAnsweredOnlyWhenSelected() {
+        String guest = createGuest();
+
+        assertEquals("Guest", userType(guest));
+        assertEquals("Member", userType(user));
+        given().when().get("/v1.0/users/{id}", guest).then().statusCode(200).body("$", not(hasKey("userType")));
+
+        assertFilterFinds("userType eq 'Guest' and mail eq 'guest-" + run + "@partner.test'", guest);
+        assertFilterFinds("userType eq 'Member' and mail eq 'guest-" + run + "@partner.test'");
+        assertFilterFinds("userType eq 'member' and id in ('" + user + "', '" + guest + "')", user);
+    }
+
+    @Test
+    void userTypeCanBeUpdated() {
+        given().contentType("application/json").body(Map.of("userType", "Guest"))
+                .when().patch("/v1.0/users/{id}", user).then().statusCode(204);
+        assertEquals("Guest", userType(user));
+        given().contentType("application/json").body(Map.of("jobTitle", "Analyst"))
+                .when().patch("/v1.0/users/{id}", user).then().statusCode(204);
+        assertEquals("Guest", userType(user));
+    }
+
+    @Test
+    void theTypeAnnotationTheGraphSdksSendIsNotAProperty() {
+        Map<String, Object> body = newUser(UUID.randomUUID().toString());
+        body.put("@odata.type", "#microsoft.graph.user");
+        String id = given().contentType("application/json").body(body)
+                .when().post("/v1.0/users").then().statusCode(201).extract().path("id");
+        created.add(id);
+        given().contentType("application/json")
+                .body(Map.of("@odata.type", "#microsoft.graph.user", "jobTitle", "Analyst"))
+                .when().patch("/v1.0/users/{id}", id).then().statusCode(204);
+
+        DirectoryObject stored = store.get(TENANT, DirectoryEntitySet.USERS, id).orElseThrow();
+        assertEquals("Analyst", stored.text("jobTitle"));
+        assertFalse(stored.props().has("@odata.type"));
+
+        // A binding is not an annotation: it would link another object, which is not supported here.
+        given().contentType("application/json").body(Map.of("manager@odata.bind", "https://graph.microsoft.com/v1.0/users/x"))
+                .when().patch("/v1.0/users/{id}", id).then().statusCode(400);
+    }
+
+    @Test
+    void anotherUserTypeIsRejected() {
+        String message = "Invalid value specified for property 'userType' of resource 'User'.";
+        for (String body : List.of("{\"userType\":\"Admin\"}", "{\"userType\":1}", "{\"userType\":null}")) {
+            given().contentType("application/json").body(body).when().patch("/v1.0/users/{id}", user)
+                    .then().statusCode(400).body("error.message", is(message));
+        }
+        Map<String, Object> body = newUser(UUID.randomUUID().toString());
+        body.put("userType", "Admin");
+        given().contentType("application/json").body(body).when().post("/v1.0/users")
+                .then().statusCode(400).body("error.message", is(message));
+    }
+
+    @Test
+    void selectAnswersOnlyTheNamedProperties() {
+        // The lookup by address of an app that links its own account to a guest's.
+        String guest = createGuest();
+        String address = "guest-" + run + "@partner.test";
+        given().queryParam("$filter", "mail eq '" + address + "' or userPrincipalName eq '" + address + "'")
+                .queryParam("$select", "id,mail,userPrincipalName,userType").queryParam("$top", 10)
+                .when().get("/v1.0/users").then().statusCode(200)
+                .body("'@odata.context'",
+                        is("https://graph.microsoft.com/v1.0/$metadata#users(id,mail,userPrincipalName,userType)"))
+                .body("value", hasSize(1))
+                .body("value[0].keySet()", contains("id", "mail", "userPrincipalName", "userType"))
+                .body("value[0].id", is(guest))
+                .body("value[0].userType", is("Guest"));
+
+        given().queryParam("$select", " accountEnabled, mailNickname,accountEnabled")
+                .when().get("/v1.0/users/{id}", guest).then().statusCode(200)
+                .body("'@odata.context'",
+                        is("https://graph.microsoft.com/v1.0/$metadata#users(accountEnabled,mailNickname)/$entity"))
+                .body("size()", is(3))
+                .body("accountEnabled", is(true))
+                .body("mailNickname", is("new-" + run));
+    }
+
+    @Test
+    void aSelectedPropertyThatIsNotModelledIsLeftOut() {
+        given().queryParam("$select", "id,department,passwordProfile,internalToken")
+                .when().get("/v1.0/users/{id}", user).then().statusCode(200)
+                .body("keySet()", contains("@odata.context", "id"));
     }
 
     @Test
@@ -376,6 +481,27 @@ class GraphUserWritesTest {
 
     private String mail() {
         return "Grady." + run + "@Example.test";
+    }
+
+    private String createGuest() {
+        Map<String, Object> body = newUser(UUID.randomUUID().toString());
+        body.put("userPrincipalName", "guest-" + run + "_partner.test#EXT#@example.test");
+        body.put("mail", "guest-" + run + "@partner.test");
+        body.put("userType", "Guest");
+        String id = given().contentType("application/json").body(body)
+                .when().post("/v1.0/users").then().statusCode(201).extract().path("id");
+        created.add(id);
+        return id;
+    }
+
+    private static String userType(String id) {
+        return given().queryParam("$select", "userType").when().get("/v1.0/users/{id}", id)
+                .then().statusCode(200).extract().path("userType");
+    }
+
+    private static void assertFilterFinds(String filter, String... ids) {
+        given().queryParam("$filter", filter).when().get("/v1.0/users").then().statusCode(200)
+                .body("value.id", containsInAnyOrder(ids));
     }
 
     private Map<String, Object> newUser(String password) {

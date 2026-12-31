@@ -29,8 +29,9 @@ final class DirectorySeed {
     private static final List<String> USER_PROFILE = List.of("givenName", "jobTitle", "mobilePhone", "officeLocation",
             "preferredLanguage", "surname");
     private static final String BUSINESS_PHONES = "businessPhones";
+    private static final String USER_TYPE = "userType";
     private static final Set<String> USER_FIELDS = Stream.concat(USER_PROFILE.stream(), Stream.of("id",
-            "userPrincipalName", "displayName", "mail", "accountEnabled", BUSINESS_PHONES,
+            "userPrincipalName", "displayName", "mail", "accountEnabled", BUSINESS_PHONES, USER_TYPE,
             GraphDirectoryStore.PASSWORD_PROFILE)).collect(Collectors.toUnmodifiableSet());
 
     private DirectorySeed() {
@@ -77,6 +78,13 @@ final class DirectorySeed {
             }
             if (user.has(BUSINESS_PHONES)) {
                 object.props().set(BUSINESS_PHONES, businessPhones(user));
+            }
+            String userType = optional(user, USER_TYPE, null);
+            if (userType != null) {
+                if (!Set.of("Member", "Guest").contains(userType)) {
+                    throw new IllegalArgumentException("Seed user userType must be Member or Guest.");
+                }
+                object.props().put(USER_TYPE, userType);
             }
             validateOptionalBoolean(user, "accountEnabled");
             if (user.has("accountEnabled")) {

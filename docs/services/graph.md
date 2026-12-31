@@ -47,7 +47,7 @@ does. Only **direct** membership is modeled: there is no nested-group transitivi
 ### List groups and expand members
 
 `GET /v1.0/groups` lists groups in the default tenant's directory. `$filter` supports `eq`
-and `in` with string values on `id` or `displayName`; escape an apostrophe inside a value
+and `in` with string values on `id` or `displayName`, joined with `and` and `or`; escape an apostrophe inside a value
 as two apostrophes. Add `$expand=members` to include each group's direct users, groups and
 service principals. An empty group has `members: []`; members are omitted without expansion.
 Only public identity fields are returned, never application credentials or internal storage fields.
@@ -59,7 +59,7 @@ curl -sG http://localhost:4577/v1.0/groups \
 ```
 
 The response has `@odata.context` and a `value` collection. This is a bounded subset:
-compound filters, other filter operators, nested expansion, ordering and pagination are not
+parentheses in a filter, other filter operators, nested expansion, ordering and pagination are not
 implemented. Unsupported filter expressions or expansions return `400 Request_BadRequest`.
 The list holds the seeded groups and the groups created with `POST /v1.0/groups`.
 
@@ -125,26 +125,37 @@ serves no `deletedItems`, so a deleted group cannot be restored.
 `GET /v1.0/users` lists the default tenant's users with Graph's default properties: `businessPhones`,
 `displayName`, `givenName`, `jobTitle`, `mail`, `mobilePhone`, `officeLocation`, `preferredLanguage`,
 `surname`, `userPrincipalName` and `id`, a property the user has no value for being `null`.
-`$filter` supports `eq` and `in` with string values on `id`, `displayName`, `mail` or
-`userPrincipalName`, ignoring case; other filters answer `400 Request_BadRequest`.
+`$filter` supports `eq` and `in` with string values on `id`, `displayName`, `mail`, `userPrincipalName` or
+`userType`, ignoring case. Comparisons can be joined with `and` and `or`, where `and` binds tighter; parentheses
+and other filters answer `400 Request_BadRequest`.
 
 ```bash
 curl -sG http://localhost:4577/v1.0/users --data-urlencode "\$filter=mail eq 'dev-user@floci-az.local'"
+curl -sG http://localhost:4577/v1.0/users \
+  --data-urlencode "\$filter=mail eq 'ana@partner.test' or userPrincipalName eq 'ana@partner.test'" \
+  --data-urlencode '$select=id,mail,userType'
 ```
 
+`$select` works on the list and on a single user. It takes the default properties and three that Graph answers
+only when they are selected: `accountEnabled`, `mailNickname` and `userType`. Any other property is left out of the
+answer. `$top`, `$orderby` and `$count` are ignored, and every match comes back in one page.
+
+`userType` is `Member` unless the user was created, updated or seeded as `Guest`. Any other value answers `400`.
+Setting it is how to have a guest to work with: invitations (`POST /v1.0/invitations`) are not served
+([#837](https://github.com/floci-io/floci-az/issues/837)). It does not change how the user signs in.
+
 `GET /v1.0/users/{id}` returns the same default user properties for an object id or userPrincipalName,
-or `404 Request_ResourceNotFound` if the user is not in the default tenant. The `$select` query option
-is not implemented and is currently ignored, so non-default properties cannot be selected.
+or `404 Request_ResourceNotFound` if the user is not in the default tenant.
 
 `POST /v1.0/users` creates an ordinary user. It requires `accountEnabled`, `displayName`, `mailNickname`,
 `userPrincipalName` and `passwordProfile`. The optional properties listed for PATCH below are also accepted;
-known read-only fields are ignored. A successful request returns `201 Created` with Graph's default user
+known read-only fields and OData annotations such as `@odata.type`, which the Graph SDKs send, are ignored. A successful request returns `201 Created` with Graph's default user
 properties; invalid or unsupported properties and duplicate principal names return `400 Request_BadRequest`.
 Social, local-account and federated identities are not modeled.
 
 `PATCH /v1.0/users/{id}` updates `accountEnabled`, `businessPhones`, `displayName`, `givenName`,
 `jobTitle`, `mail`, `mailNickname`, `mobilePhone`, `officeLocation`, `passwordProfile`, `preferredLanguage`,
-`surname` and `userPrincipalName`. Supplied values replace existing values, except that `passwordProfile`
+`surname`, `userPrincipalName` and `userType`. Supplied values replace existing values, except that `passwordProfile`
 fields are merged and omitted fields are preserved. Omitted top-level properties, memberships and
 ownerships are preserved. The response is `204 No Content`
 on success, `400 Request_BadRequest` for an invalid request or unsupported property, and
@@ -174,7 +185,8 @@ one this emulator issued, for Graph's audience or for the client's own id (the a
 token). A missing, expired or foreign token answers `401 InvalidAuthenticationToken`, and an app-only
 token `400`, as on Graph. Scopes are not enforced.
 
-`$select` takes the default user properties; any other property answers `400 Request_BadRequest`.
+`$select` takes the default user properties, `accountEnabled`, `mailNickname` and `userType`; any other
+property answers `400 Request_BadRequest`.
 `$filter`, `$expand` and `$search` on `memberOf` answer `400`, and there is no pagination.
 
 ### `getMemberGroups`

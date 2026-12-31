@@ -61,6 +61,12 @@ class GraphMeTest {
     }
 
     @Test
+    void selectAnswersTheUserTypeToo() {
+        given().auth().oauth2(userToken(GRAPH)).queryParam("$select", "id,userType").get("/v1.0/me")
+                .then().statusCode(200).body("userType", is("Member"));
+    }
+
+    @Test
     void selectOfAnUnsupportedPropertyIsRejected() {
         given().auth().oauth2(userToken(GRAPH)).queryParam("$select", "passwordProfile").get("/v1.0/me")
                 .then().statusCode(400).body("error.code", is("Request_BadRequest"));
