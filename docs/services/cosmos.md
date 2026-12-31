@@ -12,7 +12,8 @@ Compatible with the `azure-cosmos` SDK (Java, Python, JavaScript, .NET).
 - **Queries**: in-process SQL engine with full Cosmos DB SQL dialect support:
   - `SELECT *`, `SELECT c.field1, c.field2`, `SELECT VALUE c.field`, `SELECT TOP n`
   - `FROM` over the container, a property of each item (`FROM c.address a`) or the elements of an array (`FROM s IN c.sizes`), and `JOIN` between an item and its arrays: see [Self-joins](#self-joins)
-  - `WHERE` with `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, `IN`, `BETWEEN`, `NOT`, `AND`, `OR`, and correlated `EXISTS` over arrays
+  - `WHERE` with `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, `IN`, `BETWEEN`, `NOT`, `AND`, `OR`, or a boolean value on its own (`WHERE c.active`)
+  - Subqueries as values, `EXISTS(...)` and `ARRAY(...)`: see [Subqueries](#subqueries)
   - Logical precedence follows Cosmos DB: `NOT` binds before `AND`, then `OR`; parentheses override that order
   - `WHERE` functions: `IS_DEFINED`, `IS_NULL`, `IS_STRING`, `IS_NUMBER`, `IS_BOOL`, `IS_ARRAY`, `IS_OBJECT`, `CONTAINS`, `STARTSWITH`, `ENDSWITH`, `ARRAY_CONTAINS`
   - `ORDER BY field [ASC|DESC]`, multiple fields: like Azure, an `ORDER BY` over two or more properties requires a matching composite index on the container, otherwise the query fails with `400 BadRequest` (error `SC2104`)
@@ -376,6 +377,31 @@ These queries fail with `400 BadRequest`: `SELECT *` over more than one source, 
 declare (`SC2001`). So does an expression over a joined value that floci-az does not evaluate, such as arithmetic, once
 there is a row to evaluate it for.
 
+## Subqueries
+
+A subquery can stand for a value in `SELECT` and `WHERE`, as described in
+[Subqueries](https://learn.microsoft.com/en-us/cosmos-db/query/subquery). It runs once for each row of the outer query
+and reads the names that query declares:
+
+```sql
+SELECT p.name,
+       (SELECT VALUE COUNT(1) FROM c IN p.colors) AS colorsCount,
+       ARRAY(SELECT VALUE s.key FROM s IN p.sizes WHERE s["order"] >= 3) AS largeSizes,
+       EXISTS(SELECT VALUE t FROM t IN p.tags WHERE t.key = "fabric") AS hasFabric
+FROM products p
+WHERE (SELECT VALUE COUNT(1) FROM c IN p.colors) >= 5
+```
+
+- A scalar subquery `(SELECT ...)` gives its only result. With no result the property is left out, and with more than
+  one the query fails with `400 BadRequest`.
+- `EXISTS(...)` is `true` when the subquery gives any result, so `EXISTS(SELECT VALUE undefined)` is `false`.
+- `ARRAY(...)` gives all the results.
+- `ORDER BY`, `TOP` and `OFFSET LIMIT` are refused inside a subquery, as in a [self-join](#self-joins).
+
+A query with a subquery is checked like one with a self-join: a name no `FROM` clause declares fails with `SC2001`, and
+an expression floci-az does not evaluate fails with `400 BadRequest` once there is a row to evaluate it for. A subquery
+in `GROUP BY` or `ORDER BY`, or in the `SELECT` of a query with `GROUP BY`, is refused as well.
+
 ## Supported SQL functions
 
 Full [Azure Cosmos DB SQL grammar](https://learn.microsoft.com/en-us/azure/cosmos-db/nosql/query/overview) implemented in-process.
@@ -649,7 +675,7 @@ Azure Storage connection string format.
 ## Known Limitations
 
 - **Stored procedures, triggers, and UDFs** are stored but not executed (see [Server-side scripts](#server-side-scripts)).
-- **Subqueries** are supported in `FROM` and `JOIN` only: a scalar subquery or `ARRAY(...)` in `SELECT` or `WHERE` is not, and `EXISTS` covers `EXISTS(SELECT VALUE x FROM x IN c.items WHERE ...)`.
+- **Subqueries** cannot be used in `GROUP BY` or `ORDER BY`, next to `GROUP BY` in `SELECT`, or with an array index (`ARRAY(...)[0]`): see [Subqueries](#subqueries).
 - **Change feed** serves latest-version mode only: the all-versions-and-deletes (full fidelity) mode is not emulated.
 - **Full-text search, vector search, and geospatial queries** are not supported.
 - **RU/s throughput governance and multi-region replication** are out of scope.
