@@ -94,7 +94,8 @@ class LogoutEndpointTest {
         }
         for (String unregistered : List.of("https://elsewhere.local/", "https://web.local/callback/more",
                 "https://web.local/CALLBACK", "https://web.local:8443/callback", "https://localhost:5173/app",
-                "http://localhost@elsewhere.local/app", "http://localhost:5173/other")) {
+                "http://localhost@elsewhere.local/app", "https://web.local/callback?null",
+                "https://web.local/callback#null", "http://localhost:5173/other")) {
             assertSignedOutPage(logout(unregistered, "xyz", idToken));
         }
     }

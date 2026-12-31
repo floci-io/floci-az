@@ -107,7 +107,7 @@ public class LogoutEndpoint implements EntraEndpoint {
         List<String> registered = directory.redirectUris(directoryTenantId, appId);
         return registered.isEmpty() || registered.stream()
                 .map(LogoutEndpoint::absoluteUri)
-                .anyMatch(uri -> uri != null && comparable(uri).equals(comparable(redirectUri)));
+                .anyMatch(uri -> uri != null && ComparableUri.of(uri).equals(ComparableUri.of(redirectUri)));
     }
 
     /** The {@code aud} of an ID token, which is the app it was issued to, or null when it cannot be read. */
@@ -126,19 +126,23 @@ public class LogoutEndpoint implements EntraEndpoint {
     }
 
     /**
-     * The form redirect URIs are compared in (Learn, "Redirect URI restrictions and limitations"): case-sensitive,
+     * What redirect URIs are compared by (Learn, "Redirect URI restrictions and limitations"): case-sensitive,
      * without the port of a localhost URI, and with an empty path as {@code /}.
      */
-    private static String comparable(URI uri) {
-        String authority = uri.getRawAuthority();
-        if (authority == null) {
-            return uri.toString();
+    private record ComparableUri(String scheme, String authority, String path, String query, String fragment) {
+
+        static ComparableUri of(URI uri) {
+            String authority = uri.getRawAuthority();
+            if (authority == null) {
+                return new ComparableUri(uri.getScheme(), null, uri.getRawSchemeSpecificPart(), null,
+                        uri.getRawFragment());
+            }
+            if (uri.getHost() != null && LOOPBACK_HOSTS.contains(uri.getHost()) && uri.getRawUserInfo() == null) {
+                authority = uri.getHost();
+            }
+            String path = uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
+            return new ComparableUri(uri.getScheme(), authority, path, uri.getRawQuery(), uri.getRawFragment());
         }
-        if (uri.getHost() != null && LOOPBACK_HOSTS.contains(uri.getHost()) && uri.getRawUserInfo() == null) {
-            authority = uri.getHost();
-        }
-        String path = uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
-        return uri.getScheme() + "://" + authority + path + "?" + uri.getRawQuery() + "#" + uri.getRawFragment();
     }
 
     private static URI absoluteUri(String value) {
