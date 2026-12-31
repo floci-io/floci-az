@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -254,10 +255,16 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             Optional<SqlState.SqlServerEntry> current = state.getServer(serverName);
             // The login and password are required to create a server only ("required for server creation"): an
             // update, such as azurerm's PUT of the server it read back, which carries no password, keeps them.
-            String login     = props.path("administratorLogin").asString(
-                current.map(SqlState.SqlServerEntry::administratorLogin).orElse(""));
-            String password  = props.path("administratorLoginPassword").asString(
-                current.map(SqlState.SqlServerEntry::administratorLoginPassword).orElse(""));
+            // An Entra-only create may leave out both, and Azure then generates them, the login as "CloudSA" and a
+            // random string.
+            boolean generated = current.isEmpty() && entraOnlyWithoutLogin(props);
+            String login     = generated ? "CloudSA" + UUID.randomUUID().toString().substring(0, 8)
+                : props.path("administratorLogin").asString(
+                    current.map(SqlState.SqlServerEntry::administratorLogin).orElse(""));
+            // "Aa" and the hyphens of the UUID meet SQL Server's password policy whatever its digits are.
+            String password  = generated ? "Aa" + UUID.randomUUID()
+                : props.path("administratorLoginPassword").asString(
+                    current.map(SqlState.SqlServerEntry::administratorLoginPassword).orElse(""));
 
             if (login.isBlank()) {
                 return badRequest("administratorLogin is required");
@@ -601,6 +608,13 @@ public class SqlHandler implements AzureServiceHandler, Resettable, ResourceInde
             textOrNull(props.path("requestedBackupStorageRedundancy")),
             props.path("zoneRedundant").isBoolean() ? props.path("zoneRedundant").asBoolean() : null,
             body.path("tags").isObject() ? parseTags(body.path("tags")) : null);
+    }
+
+    /** Whether a server create asks for Entra-only authentication and names neither a login nor a password. */
+    private static boolean entraOnlyWithoutLogin(JsonNode props) {
+        return props.path("administrators").path("azureADOnlyAuthentication").asBoolean(false)
+            && props.path("administratorLogin").asString("").isBlank()
+            && props.path("administratorLoginPassword").asString("").isBlank();
     }
 
     /** Why {@code properties.administrators} of a server create must be refused, as the child PUTs would. */

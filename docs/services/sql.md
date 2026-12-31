@@ -394,6 +394,10 @@ The server reports the administrator as `properties.administrators` (`administra
 `properties.administrators` holds it as its administrator, after the same checks (a refused create answers `400` and
 leaves no server); an update that carries it ignores it, as Azure documents.
 
+A create with `azureADOnlyAuthentication: true` needs no `administratorLogin` or `administratorLoginPassword`, as on
+Azure: floci-az generates both, the login as `CloudSA` and a random string. The server reports the login; in managed
+mode only `/connect` returns the password.
+
 ### Restorable Dropped Databases
 
 | Method | Path | Description |
