@@ -80,6 +80,12 @@ public class StorageSasAuthorization {
         return authorize(request, container, path, token, Operation.DELETE);
     }
 
+    /** Delete Blob on a version: the Delete version ({@code x}) permission. */
+    public Optional<Response> authorizeDeleteVersion(
+            AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.DELETE_VERSION);
+    }
+
     public Optional<Response> authorizeAppend(AzureRequest request, String container, String path, StorageSasToken token) {
         return authorize(request, container, path, token, Operation.APPEND);
     }
@@ -492,6 +498,10 @@ public class StorageSasAuthorization {
             case "bs" -> normalizedPath != null && !normalizedPath.isBlank()
                     && token.snapshotTime() != null
                     && token.snapshotTime().equals(request.queryParams().get("snapshot"));
+            case "bv" -> normalizedPath != null && !normalizedPath.isBlank()
+                    && token.snapshotTime() != null
+                    && token.snapshotTime().equals(request.queryParams().get("versionid"))
+                    && !request.queryParams().containsKey("snapshot");
             default -> false;
         };
     }
@@ -520,7 +530,8 @@ public class StorageSasAuthorization {
     }
 
     private static boolean isSupportedResource(String resource) {
-        return "c".equals(resource) || "b".equals(resource) || "d".equals(resource) || "bs".equals(resource);
+        return "c".equals(resource) || "b".equals(resource) || "d".equals(resource) || "bs".equals(resource)
+                || "bv".equals(resource);
     }
 
     private static String normalizePath(String path) {
@@ -570,6 +581,12 @@ public class StorageSasAuthorization {
             @Override
             boolean allowedBy(StorageSasToken token) {
                 return token.hasPermission('w');
+            }
+        },
+        DELETE_VERSION {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasPermission('x');
             }
         },
         DELETE {

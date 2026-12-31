@@ -105,6 +105,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /** Account-level service properties kept in the blob store; {@code __} keeps them out of container and blob listings. */
     private static final String SERVICE_PROPS_PREFIX = "__svcprops__:";
     private static final String SNAPSHOT_PREFIX = "__snapshot__:";
+    private static final String VERSION_ID_HEADER = "x-ms-version-id";
+    private static final String VERSION_ID_PARAMETER = "versionid";
     private static final String USER_METADATA_PREFIX = "UserMeta:";
     private static final String CREATION_TIME_KEY = "CreationTime";
     /** Container record metadata: the {@code x-ms-blob-public-access} level, absent when the container is private. */
@@ -186,6 +188,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final StorageAccountGate accountGate;
     private final AuthPipeline authPipeline;
     private final BlobEtags etags = new BlobEtags();
+    private final BlobVersions versions;
 
     @Inject
     public BlobServiceHandler(StorageFactory storageFactory, EmulatorConfig config,
@@ -204,6 +207,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         this.leaseService = leaseService;
         this.store = storageFactory.create("blob");
         this.dataLakePathOperations = new DataLakePathOperations(store);
+        this.versions = new BlobVersions(store);
     }
 
     @Override
@@ -361,7 +365,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             } else {
                 String renameSource = request.headers().getHeaderString("x-ms-rename-source");
 
-                if (dataLakeRequest && "PUT".equalsIgnoreCase(method) && renameSource != null) {
+                if (query.containsKey(VERSION_ID_PARAMETER) && (dataLakeRequest || query.containsKey("snapshot"))) {
+                    response = cannotNameAVersion();
+                } else if (dataLakeRequest && "PUT".equalsIgnoreCase(method) && renameSource != null) {
                     response = renameDataLakePath(request, containerName, blobName, renameSource);
                 } else if (dataLakeRequest && "HEAD".equalsIgnoreCase(method)
                         && (action == null || "getStatus".equals(action))) {
@@ -418,6 +424,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 } else if (request.queryParams().containsKey("snapshot") && !"GET".equalsIgnoreCase(method)
                         && !"HEAD".equalsIgnoreCase(method) && !"DELETE".equalsIgnoreCase(method)) {
                     response = snapshotIsImmutable();
+                } else if (query.containsKey(VERSION_ID_PARAMETER) && !"GET".equalsIgnoreCase(method)
+                        && !"HEAD".equalsIgnoreCase(method) && !"DELETE".equalsIgnoreCase(method)) {
+                    response = cannotNameAVersion();
                 } else if ("PUT".equalsIgnoreCase(method) && "lease".equals(comp)) {
                     response = leaseBlob(request, containerName, blobName);
                 } else if ("PUT".equalsIgnoreCase(method) && "snapshot".equals(comp)) {
@@ -1237,10 +1246,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             String objPrefix = accountName + "/" + containerName + "/";
             String blkPrefix = BLK_PREFIX + objPrefix;
             String snapshotPrefix = SNAPSHOT_PREFIX + objPrefix;
+            String versionPrefix = BlobVersions.PREFIX + objPrefix;
             String appendPrefix = DATALAKE_APPEND_PREFIX + objPrefix;
             store.keys().stream()
                     .filter(k -> k.startsWith(objPrefix) || k.startsWith(blkPrefix)
-                            || k.startsWith(snapshotPrefix) || k.startsWith(appendPrefix))
+                            || k.startsWith(snapshotPrefix) || k.startsWith(versionPrefix)
+                            || k.startsWith(appendPrefix))
                     .toList()
                     .forEach(store::delete);
             leaseService.onContainerDeleted(objPrefix);
@@ -1304,14 +1315,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                             .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
                 }
 
-                Response destinationFailure = validateBlobDestination(request, containerName, blobName, existing);
+                String blobType = requestedBlobType(request);
+                Response destinationFailure =
+                        validateBlobDestination(request, containerName, blobName, existing, blobType);
                 if (destinationFailure != null) {
                     return destinationFailure;
                 }
 
                 Map<String, String> metadata = new HashMap<>();
-                String blobType = request.headers().getHeaderString("x-ms-blob-type");
-                metadata.put("BlobType", blobType != null ? blobType : "BlockBlob");
+                metadata.put("BlobType", blobType);
                 Response tierFailure = applyAccessTier(request, metadata, existing, false);
                 if (tierFailure != null) {
                     return tierFailure;
@@ -1339,8 +1351,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 }
 
                 String etag = etags.next();
-                store.put(objKey(request.accountName(), containerName, blobName),
-                        new StoredObject(blobName, data, metadata, Instant.now(), etag));
+                StoredObject written = versions.write(request.accountName(),
+                        objKey(request.accountName(), containerName, blobName), existing,
+                        new StoredObject(blobName, data, metadata, Instant.now(), etag), Set.of());
                 if ("file".equals(dataLakeResourceType)) {
                     clearDataLakeAppendChunks(request.accountName(), containerName, blobName);
                 }
@@ -1348,6 +1361,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return Response.status(Response.Status.CREATED)
                         .header("Last-Modified", RFC1123_DATE_TIME.format(Instant.now()))
                         .header("ETag", etag)
+                        .header(VERSION_ID_HEADER, BlobVersions.idOf(written))
                         .header("x-ms-request-server-encrypted", "true")
                         .header("Content-Length", 0)
                         .build();
@@ -1359,11 +1373,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /**
      * The destination checks Put Blob and Put Blob From URL share, under the lease monitor: the request's
-     * conditions, then the lease, then the create-only conflict. A create-only write ({@code If-None-Match: *})
-     * over an existing blob answers 409 after the lease check, as Azure does.
+     * conditions, then the lease, then the create-only conflict, then the type of its versions. A create-only write
+     * ({@code If-None-Match: *}) over an existing blob answers 409 after the lease check, as Azure does.
      */
     private Response validateBlobDestination(AzureRequest request, String containerName, String blobName,
-                                             Optional<StoredObject> existing) {
+                                             Optional<StoredObject> existing, String blobType) {
         String ifNoneMatch = request.headers().getHeaderString(HttpHeaders.IF_NONE_MATCH);
         boolean createOnly = existing.isPresent() && ifNoneMatch != null && "*".equals(ifNoneMatch.trim());
         if (!createOnly) {
@@ -1381,7 +1395,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return new AzureErrorResponse("BlobAlreadyExists", "The specified blob already exists.")
                     .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
         }
+        if (!versions.accepts(request.accountName(), objKey(request.accountName(), containerName, blobName), existing,
+                blobType)) {
+            return invalidBlobType().toXmlResponse(Response.Status.CONFLICT.getStatusCode());
+        }
         return null;
+    }
+
+    private static String requestedBlobType(AzureRequest request) {
+        String blobType = request.headers().getHeaderString("x-ms-blob-type");
+        return blobType != null ? blobType : "BlockBlob";
+    }
+
+    private static AzureErrorResponse invalidBlobType() {
+        return new AzureErrorResponse("InvalidBlobType", "The blob type is invalid for this operation.");
     }
 
     /**
@@ -1431,7 +1458,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (md5Failure != null) {
                 return md5Failure;
             }
-            Response destinationFailure = validateBlobDestination(request, containerName, blobName, existing);
+            Response destinationFailure =
+                    validateBlobDestination(request, containerName, blobName, existing, "BlockBlob");
             if (destinationFailure != null) {
                 return destinationFailure;
             }
@@ -1491,14 +1519,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
             Instant now = Instant.now();
             String etag = etags.next();
-            store.put(objKey(request.accountName(), containerName, blobName),
-                    new StoredObject(blobName, data, metadata, now, etag));
+            StoredObject written = versions.write(request.accountName(),
+                    objKey(request.accountName(), containerName, blobName), existing,
+                    new StoredObject(blobName, data, metadata, now, etag), Set.of());
             // As Copy Blob does: appends staged against the old blob must not be flushed into the new one.
             clearDataLakeAppendChunks(request.accountName(), containerName, blobName);
 
             return Response.status(Response.Status.CREATED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(now))
                     .header("ETag", etag)
+                    .header(VERSION_ID_HEADER, BlobVersions.idOf(written))
                     .header("Content-MD5", contentMd5)
                     .header("x-ms-request-server-encrypted", "true")
                     .header("Content-Length", 0)
@@ -1571,10 +1601,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
             StoredObject source = sourceObject.get();
             String sourceType = source.metadata().getOrDefault("BlobType", "BlockBlob");
-            if (existing.isPresent()
-                    && !sourceType.equalsIgnoreCase(existing.get().metadata().getOrDefault("BlobType", "BlockBlob"))) {
-                return new AzureErrorResponse("InvalidBlobType", "The blob type is invalid for this operation.")
-                        .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
+            if ((existing.isPresent()
+                    && !sourceType.equalsIgnoreCase(existing.get().metadata().getOrDefault("BlobType", "BlockBlob")))
+                    || !versions.accepts(request.accountName(),
+                            objKey(request.accountName(), containerName, blobName), existing, sourceType)) {
+                return invalidBlobType().toXmlResponse(Response.Status.CONFLICT.getStatusCode());
             }
 
             // Build destination metadata: if the request carries x-ms-meta-* headers,
@@ -1620,16 +1651,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             Instant now = Instant.now();
             String etag = etags.next();
             String copyId = UUID.randomUUID().toString();
-            store.put(objKey(request.accountName(), containerName, blobName),
+            StoredObject written = versions.write(request.accountName(),
+                    objKey(request.accountName(), containerName, blobName), existing,
                     new StoredObject(blobName,
                             Arrays.copyOf(source.data(), source.data().length),
-                            destMeta, now, etag));
+                            destMeta, now, etag), Set.of());
             // As Put Blob does: appends staged against the old blob must not be flushed into the copy.
             clearDataLakeAppendChunks(request.accountName(), containerName, blobName);
 
             Response.ResponseBuilder rb = Response.status(Response.Status.ACCEPTED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(now))
                     .header("ETag", etag)
+                    .header(VERSION_ID_HEADER, BlobVersions.idOf(written))
                     .header("x-ms-copy-id", copyId)
                     .header("x-ms-copy-status", "success")
                     .header("x-ms-request-server-encrypted", "true")
@@ -1684,12 +1717,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return new CopySourceRead(sourceObject.get(), null);
     }
 
-    /** The blob or snapshot a copy source names, if this handler holds it. */
+    /** The blob, snapshot or version a copy source names, if this handler holds it. */
     private Optional<StoredObject> storedCopySource(CopySource copySource) {
-        return store.get(copySource.snapshot() == null
-                ? objKey(copySource.account(), copySource.container(), copySource.blob())
-                : snapshotKey(copySource.account(), copySource.container(), copySource.blob(),
-                        copySource.snapshot()));
+        return findBlob(copySource.account(), copySource.container(), copySource.blob(),
+                copySource.snapshot(), copySource.versionId());
     }
 
     /** A copy source looked up for a copy: the stored source, or the answer that ends the request. */
@@ -2272,6 +2303,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
 
             Optional<StoredObject> existing = store.get(key);
+            String blobType = "AppendBlob".equalsIgnoreCase(request.queryParams().get("blobType"))
+                    ? "AppendBlob" : "BlockBlob";
+            if (!versions.accepts(request.accountName(), key, existing, blobType)) {
+                return invalidBlobType().toDataLakeJsonResponse(Response.Status.CONFLICT.getStatusCode());
+            }
             Map<String, String> metadata = defaultDataLakeMetadata(path, directory, request);
             metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
             if (existing.isPresent()) {
@@ -2279,7 +2315,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 // properties. Hadoop supplies x-ms-permissions/x-ms-umask on create; when it does
                 // not, preserve the existing POSIX mode/ACL rather than resetting them to defaults.
                 Map<String, String> currentMetadata = existing.get().metadata();
-                if (!directory && !"AppendBlob".equalsIgnoreCase(request.queryParams().get("blobType"))
+                if (!directory && "BlockBlob".equals(blobType)
                         && "BlockBlob".equalsIgnoreCase(currentMetadata.getOrDefault("BlobType", "BlockBlob"))) {
                     copyIfPresent(currentMetadata, metadata, ACCESS_TIER_KEY);
                     copyIfPresent(currentMetadata, metadata, ACCESS_TIER_CHANGE_TIME_KEY);
@@ -2297,9 +2333,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 }
             }
 
-            String requestedBlobType = request.queryParams().get("blobType");
-            metadata.put("BlobType", "AppendBlob".equalsIgnoreCase(requestedBlobType)
-                    ? "AppendBlob" : "BlockBlob");
+            metadata.put("BlobType", blobType);
             String customerProvidedKeySha256 =
                     request.headers().getHeaderString("x-ms-encryption-key-sha256");
             if (customerProvidedKeySha256 != null) {
@@ -2943,9 +2977,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
 
             String destinationKey = plan.destinationKeyFor(sourceKey);
+            if (!versions.accepts(request.accountName(), destinationKey, store.get(destinationKey),
+                    sourceObject.metadata().getOrDefault("BlobType", "BlockBlob"))) {
+                return invalidBlobType().toDataLakeJsonResponse(Response.Status.CONFLICT.getStatusCode());
+            }
             String movedPath = destinationKey.substring(destinationObjectPrefix.length());
             Map<String, String> metadata = new HashMap<>(sourceObject.metadata());
             metadata.put("Name", movedPath);
+            metadata.remove(BlobVersions.ID_KEY);
             String etag = etags.next();
 
             puts.put(destinationKey,
@@ -3447,6 +3486,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         Map<String, String> metadata = new HashMap<>(current.metadata());
         metadata.put("DataLakeResourceType", "file");
         metadata.put("Name", path);
+        metadata.remove(BlobVersions.ID_KEY);
         String etag = etags.next();
         store.put(key, new StoredObject(path, committed, metadata, Instant.now(), etag));
 
@@ -3646,6 +3686,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
         }
         applySasResponseOverrides(rb, request);
+        addVersionHeaders(rb, request, containerName, blobName, so);
         leaseService.addLeaseHeaders(rb, objKey(request.accountName(), containerName, blobName));
         if (isRangeRequest) {
             rb.header("Content-Range", String.format("bytes %d-%d/%d", rangeStart, rangeEnd, totalSize));
@@ -3662,6 +3703,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
 
         return rb.build();
+    }
+
+    /** {@code x-ms-version-id} of a version, and {@code x-ms-is-current-version} only for the current one. */
+    private void addVersionHeaders(Response.ResponseBuilder rb, AzureRequest request, String containerName,
+                                   String blobName, StoredObject blob) {
+        String versionId = BlobVersions.idOf(blob);
+        if (versionId == null || request.queryParams().containsKey("snapshot")) {
+            return;
+        }
+        rb.header(VERSION_ID_HEADER, versionId);
+        String key = objKey(request.accountName(), containerName, blobName);
+        if (versions.isCurrent(key, versionId)) {
+            rb.header("x-ms-is-current-version", "true");
+        }
     }
 
     /** GET /{filesystem}/{path} through the DFS endpoint (ADLS Path - Read). */
@@ -3749,8 +3804,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 }
                 StoredObject blob = existing.get();
                 if (!"AppendBlob".equals(blob.metadata().get("BlobType"))) {
-                    return new AzureErrorResponse("InvalidBlobType", "The blob type is invalid for this operation.")
-                            .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
+                    return invalidBlobType().toXmlResponse(Response.Status.CONFLICT.getStatusCode());
                 }
                 Response conditionFailure = validateBlobConditions(request, existing);
                 if (conditionFailure != null) {
@@ -3831,16 +3885,22 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response deleteBlob(AzureRequest request, String containerName, String blobName) {
-        Response authFailure = authorizeDelete(request, containerName, blobName);
+        boolean deletingSnapshot = request.queryParams().containsKey("snapshot");
+        boolean deletingVersion = request.queryParams().containsKey(VERSION_ID_PARAMETER);
+        if (deletingSnapshot && deletingVersion) {
+            return cannotNameAVersion();
+        }
+        Response authFailure = deletingVersion
+                ? authorizeDeleteVersion(request, containerName, blobName)
+                : authorizeDelete(request, containerName, blobName);
         if (authFailure != null) {
             return authFailure;
         }
         return leaseService.exclusively(() -> {
-            boolean deletingSnapshot = request.queryParams().containsKey("snapshot");
             String deleteSnapshots = request.headers().getHeaderString("x-ms-delete-snapshots");
-            if (deletingSnapshot && deleteSnapshots != null) {
+            if ((deletingSnapshot || deletingVersion) && deleteSnapshots != null) {
                 return new AzureErrorResponse("InvalidHeaderValue",
-                        "The x-ms-delete-snapshots header is not supported when deleting a blob snapshot.")
+                        "The x-ms-delete-snapshots header is not supported when deleting a blob snapshot or version.")
                         .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
             }
             Optional<StoredObject> object = findBlob(request, containerName, blobName);
@@ -3853,12 +3913,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return conditionFailure;
             }
             String key = blobKey(request, containerName, blobName);
+            boolean deletingCurrent = key.equals(objKey(request.accountName(), containerName, blobName));
+            if (deletingVersion && deletingCurrent) {
+                return new AzureErrorResponse("OperationNotAllowedOnRootBlob",
+                        "The current version of a blob cannot be deleted by its version ID.")
+                        .toXmlResponse(Response.Status.FORBIDDEN.getStatusCode());
+            }
             Response leaseFailure = leaseService.validateWrite(request, key);
             if (leaseFailure != null) {
                 return leaseFailure;
             }
 
-            if (!deletingSnapshot) {
+            if (deletingCurrent) {
                 List<String> snapshots = snapshotKeys(request.accountName(), containerName, blobName);
                 if (!snapshots.isEmpty() && deleteSnapshots == null) {
                     return new AzureErrorResponse("SnapshotsPresent",
@@ -3878,7 +3944,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     return Response.status(Response.Status.ACCEPTED).build();
                 }
             }
-            store.delete(key);
+            if (deletingCurrent) {
+                versions.deleteCurrent(request.accountName(), key, object.get());
+            } else {
+                store.delete(key);
+            }
             leaseService.onBlobDeleted(key);
             return Response.status(Response.Status.ACCEPTED).build();
         });
@@ -4042,11 +4112,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             store.put(snapshotKey(request.accountName(), containerName, blobName, snapshot),
                     new StoredObject(blob.key(), Arrays.copyOf(blob.data(), blob.data().length),
                             new HashMap<>(blob.metadata()), blob.lastModified(), blob.etag()));
+            StoredObject current = versions.enabled(request.accountName())
+                    ? versions.write(request.accountName(), key, existing, blob, Set.of()) : blob;
             return Response.status(Response.Status.CREATED)
                     .header("x-ms-snapshot", snapshot)
                     .header("ETag", blob.etag())
+                    .header(VERSION_ID_HEADER, BlobVersions.idOf(current))
                     .build();
         });
+    }
+
+    private static Response cannotNameAVersion() {
+        return new AzureErrorResponse("InvalidQueryParameterValue",
+                "This operation is not permitted on a blob version.")
+                .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
     }
 
     private static Response snapshotIsImmutable() {
@@ -4055,15 +4134,32 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
     }
 
+    /** The blob, or the snapshot or version of it, that the request names. */
     private Optional<StoredObject> findBlob(AzureRequest request, String containerName, String blobName) {
-        return store.get(blobKey(request, containerName, blobName));
+        return findBlob(request.accountName(), containerName, blobName, request.queryParams().get("snapshot"),
+                request.queryParams().get(VERSION_ID_PARAMETER));
     }
 
-    private static String blobKey(AzureRequest request, String containerName, String blobName) {
-        String snapshot = request.queryParams().get("snapshot");
-        return snapshot == null
-                ? objKey(request.accountName(), containerName, blobName)
-                : snapshotKey(request.accountName(), containerName, blobName, snapshot);
+    private Optional<StoredObject> findBlob(String accountName, String containerName, String blobName,
+                                            String snapshot, String versionId) {
+        return snapshot == null && versionId != null
+                ? versions.find(objKey(accountName, containerName, blobName), versionId)
+                : store.get(blobKey(accountName, containerName, blobName, snapshot, versionId));
+    }
+
+    /** The key of the blob, or of the snapshot or version of it, that the request names. */
+    private String blobKey(AzureRequest request, String containerName, String blobName) {
+        return blobKey(request.accountName(), containerName, blobName, request.queryParams().get("snapshot"),
+                request.queryParams().get(VERSION_ID_PARAMETER));
+    }
+
+    private String blobKey(String accountName, String containerName, String blobName, String snapshot,
+                           String versionId) {
+        if (snapshot != null) {
+            return snapshotKey(accountName, containerName, blobName, snapshot);
+        }
+        String key = objKey(accountName, containerName, blobName);
+        return versionId == null ? key : versions.key(key, versionId);
     }
 
     private Response setBlobTier(AzureRequest request, String containerName, String blobName) {
@@ -4077,9 +4173,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 return tagsAuthFailure;
             }
         }
-        if (request.queryParams().containsKey("versionid")) {
-            return notImplemented();
-        }
         return write(request, () -> {
             String key = blobKey(request, containerName, blobName);
             Optional<StoredObject> object = store.get(key);
@@ -4091,7 +4184,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (conditionFailure != null) {
                 return conditionFailure;
             }
-            if (!request.queryParams().containsKey("snapshot")) {
+            if (key.equals(objKey(request.accountName(), containerName, blobName))) {
                 Response leaseFailure = leaseService.validateWrite(request, key);
                 if (leaseFailure != null) {
                     return leaseFailure;
@@ -4263,12 +4356,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             metadata.putAll(readUserMetadata(request));
 
             String etag = etags.next();
-            store.put(objKey(request.accountName(), containerName, blobName),
-                    new StoredObject(so.key(), so.data(), metadata, Instant.now(), etag));
+            StoredObject written = versions.write(request.accountName(),
+                    objKey(request.accountName(), containerName, blobName), object,
+                    new StoredObject(so.key(), so.data(), metadata, Instant.now(), etag), Set.of());
 
             return Response.ok()
                     .header("Last-Modified", RFC1123_DATE_TIME.format(Instant.now()))
                     .header("ETag", etag)
+                    .header(VERSION_ID_HEADER, BlobVersions.idOf(written))
                     .build();
         });
     }
@@ -4327,7 +4422,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (conditionFailure != null) {
                 return conditionFailure;
             }
-            if (!request.queryParams().containsKey("snapshot")) {
+            if (key.equals(objKey(request.accountName(), containerName, blobName))) {
                 Response leaseFailure = leaseService.validateWrite(request, key);
                 if (leaseFailure != null) {
                     return leaseFailure;
@@ -4503,6 +4598,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         int maxResults = parseMaxResults(request.queryParams().get("maxresults"));
         boolean includeMetadata = includes(request, "metadata");
         boolean includeSnapshots = includes(request, "snapshots");
+        boolean includeVersions = includes(request, "versions");
         String apiVersion = request.headers().getHeaderString("x-ms-version");
         if (includeSnapshots && !delimiter.isEmpty()
                 && apiVersion != null && apiVersion.compareTo("2021-06-08") < 0) {
@@ -4511,24 +4607,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
 
-        List<BlobModels.BlobPrefix> blobPrefixes = new ArrayList<>();
         List<BlobModels.BlobItem> blobs = new ArrayList<>();
-        Set<String> seenPrefixes = new HashSet<>();
-        scanBlobs(request.accountName(), containerName, prefix).forEach(so -> {
-            String name = so.metadata().getOrDefault("Name", so.key());
-            if (!delimiter.isEmpty()) {
-                String remaining = name.substring(prefix.length());
-                int delimiterIndex = remaining.indexOf(delimiter);
-                if (delimiterIndex >= 0) {
-                    String blobPrefix = name.substring(0, prefix.length() + delimiterIndex + delimiter.length());
-                    if (seenPrefixes.add(blobPrefix)) {
-                        blobPrefixes.add(new BlobModels.BlobPrefix(blobPrefix));
-                    }
-                    return;
-                }
-            }
-            blobs.add(toBlobItem(request.accountName(), name, null, so, includeMetadata));
-        });
+        scanBlobs(request.accountName(), containerName, prefix).forEach(so -> blobs.add(
+                toBlobItem(request.accountName(), null, BlobVersions.idOf(so), true, so, includeMetadata)));
+        if (includeVersions) {
+            versions.previous(objKey(request.accountName(), containerName, prefix)).forEach(so -> blobs.add(
+                    toBlobItem(request.accountName(), null, BlobVersions.idOf(so), false, so, includeMetadata)));
+        }
         if (includeSnapshots) {
             String snapKeyPrefix = SNAPSHOT_PREFIX + objKey(request.accountName(), containerName, prefix);
             for (String storeKey : store.keys()) {
@@ -4540,33 +4625,31 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     continue;
                 }
                 StoredObject so = stored.get();
-                String name = so.metadata().getOrDefault("Name", so.key());
-                String expectedPrefix = snapshotPrefix(request.accountName(), containerName, name);
-                if (!name.startsWith(prefix) || !storeKey.startsWith(expectedPrefix)) {
-                    continue;
+                String expectedPrefix = snapshotPrefix(request.accountName(), containerName, blobNameOf(so));
+                if (storeKey.startsWith(expectedPrefix)) {
+                    blobs.add(toBlobItem(request.accountName(), storeKey.substring(expectedPrefix.length()), null,
+                            false, so, includeMetadata));
                 }
-                if (!delimiter.isEmpty()) {
-                    int delimiterIndex = name.substring(prefix.length()).indexOf(delimiter);
-                    if (delimiterIndex >= 0) {
-                        String blobPrefix = name.substring(0, prefix.length() + delimiterIndex + delimiter.length());
-                        if (seenPrefixes.add(blobPrefix)) {
-                            blobPrefixes.add(new BlobModels.BlobPrefix(blobPrefix));
-                        }
-                        continue;
-                    }
-                }
-                blobs.add(toBlobItem(request.accountName(), name, storeKey.substring(expectedPrefix.length()), so,
-                        includeMetadata));
             }
         }
-        List<Object> items = new ArrayList<>(blobPrefixes.size() + blobs.size());
-        items.addAll(blobPrefixes);
-        items.addAll(blobs);
+        List<Object> items = new ArrayList<>(blobs.size());
+        Set<String> seenPrefixes = new HashSet<>();
+        for (BlobModels.BlobItem blob : blobs) {
+            int delimiterIndex = delimiter.isEmpty() ? -1 : blob.Name().indexOf(delimiter, prefix.length());
+            if (delimiterIndex < 0) {
+                items.add(blob);
+                continue;
+            }
+            String blobPrefix = blob.Name().substring(0, delimiterIndex + delimiter.length());
+            if (seenPrefixes.add(blobPrefix)) {
+                items.add(new BlobModels.BlobPrefix(blobPrefix));
+            }
+        }
         items.sort(BlobServiceHandler::compareListItems);
 
-        int start = findListStart(items, marker, startFrom, includeSnapshots);
+        int start = findListStart(items, marker, startFrom, includeSnapshots || includeVersions);
         int end = Math.min(start + maxResults, items.size());
-        String nextMarker = end < items.size() ? encodeNextMarker(items, end, includeSnapshots) : "";
+        String nextMarker = end < items.size() ? encodeNextMarker(items, end, includeSnapshots || includeVersions) : "";
 
         XmlBuilder xml = new XmlBuilder()
                 .startAttr("EnumerationResults",
@@ -4596,11 +4679,16 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return Response.ok(response).type(MediaType.APPLICATION_XML).build();
     }
 
-    private BlobModels.BlobItem toBlobItem(
-            String accountName, String name, String snapshot, StoredObject so, boolean includeMetadata) {
+    private static String blobNameOf(StoredObject blob) {
+        return blob.metadata().getOrDefault("Name", blob.key());
+    }
+
+    private BlobModels.BlobItem toBlobItem(String accountName, String snapshot, String versionId, boolean current,
+                                           StoredObject so, boolean includeMetadata) {
         String blobType = so.metadata().getOrDefault("BlobType", "BlockBlob");
         boolean blockBlob = "BlockBlob".equalsIgnoreCase(blobType);
-        return new BlobModels.BlobItem(name, snapshot, new BlobModels.BlobProperties(
+        return new BlobModels.BlobItem(blobNameOf(so), snapshot, versionId, current && versionId != null ? true : null,
+                new BlobModels.BlobProperties(
                 RFC1123_DATE_TIME.format(so.lastModified()),
                 unquote(so.etag()),
                 (long) so.data().length,
@@ -4626,44 +4714,54 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return nameCmp;
         }
         if (a instanceof BlobModels.BlobItem blobA && b instanceof BlobModels.BlobItem blobB) {
-            return compareSnapshotOrder(blobA.Snapshot(), blobB.Snapshot());
+            return comparePositions(positionOf(blobA), positionOf(blobB));
         }
         return Boolean.compare(a instanceof BlobModels.BlobItem, b instanceof BlobModels.BlobItem);
     }
 
-    private static int compareSnapshotOrder(String snapA, String snapB) {
-        if (Objects.equals(snapA, snapB)) {
+    /** Where a snapshot or previous version stands among the entries of its blob; null for the blob itself, the last. */
+    private static String positionOf(BlobModels.BlobItem blob) {
+        if (blob.Snapshot() != null) {
+            return blob.Snapshot();
+        }
+        return blob.IsCurrentVersion() == null ? blob.VersionId() : null;
+    }
+
+    /** By time; a snapshot and a version of one instant write it with different digits, so they are never equal. */
+    static int comparePositions(String a, String b) {
+        if (Objects.equals(a, b)) {
             return 0;
         }
-        if (snapA == null) {
+        if (a == null) {
             return 1;
         }
-        if (snapB == null) {
+        if (b == null) {
             return -1;
         }
         try {
-            return Instant.parse(snapA).compareTo(Instant.parse(snapB));
+            int byTime = Instant.parse(a).compareTo(Instant.parse(b));
+            return byTime != 0 ? byTime : a.compareTo(b);
         } catch (DateTimeException ignored) {
             // Fall back to lexical order for non-ISO snapshot ids loaded from storage.
-            return snapA.compareTo(snapB);
+            return a.compareTo(b);
         }
     }
 
-    private static int findListStart(List<Object> items, String marker, String startFrom, boolean includeSnapshots) {
+    private static int findListStart(List<Object> items, String marker, String startFrom, boolean severalPerName) {
         String markerName = marker;
-        String markerSnapshot = null;
-        boolean hasSnapshotCursor = false;
-        if (includeSnapshots && marker.startsWith("2!")) {
+        String markerPosition = null;
+        boolean hasPosition = false;
+        if (severalPerName && marker.startsWith("2!")) {
             try {
                 String decoded = new String(Base64.getDecoder().decode(marker.substring(2)), StandardCharsets.UTF_8);
                 int sep = decoded.indexOf('\0');
                 if (sep >= 0) {
                     markerName = decoded.substring(0, sep);
-                    markerSnapshot = sep + 1 == decoded.length() ? null : decoded.substring(sep + 1);
-                    hasSnapshotCursor = true;
+                    markerPosition = sep + 1 == decoded.length() ? null : decoded.substring(sep + 1);
+                    hasPosition = true;
                 }
             } catch (IllegalArgumentException ignored) {
-                // Not an encoded snapshot cursor; treat as a plain blob name marker.
+                // Not an encoded position; treat as a plain blob name marker.
             }
         }
         int start = 0;
@@ -4676,10 +4774,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
             if (!markerName.isEmpty()) {
                 int nameCmp = name.compareTo(markerName);
-                if (nameCmp < 0 || (nameCmp == 0 && hasSnapshotCursor
+                if (nameCmp < 0 || (nameCmp == 0 && hasPosition
                         && (item instanceof BlobModels.BlobItem blob
-                                ? compareSnapshotOrder(blob.Snapshot(), markerSnapshot) < 0
-                                : markerSnapshot != null))) {
+                                ? comparePositions(positionOf(blob), markerPosition) < 0
+                                : markerPosition != null))) {
                     start++;
                     continue;
                 }
@@ -4689,14 +4787,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return start;
     }
 
-    private static String encodeNextMarker(List<Object> items, int nextIndex, boolean includeSnapshots) {
+    private static String encodeNextMarker(List<Object> items, int nextIndex, boolean severalPerName) {
         Object next = items.get(nextIndex);
-        if (includeSnapshots) {
+        if (severalPerName) {
             String name = listItemName(next);
-            String snapshot = next instanceof BlobModels.BlobItem blob ? blob.Snapshot() : null;
+            String position = next instanceof BlobModels.BlobItem blob ? positionOf(blob) : null;
             boolean sameNameAsPrevious = nextIndex > 0 && listItemName(items.get(nextIndex - 1)).equals(name);
-            if (snapshot != null || sameNameAsPrevious || name.startsWith("2!")) {
-                String raw = name + "\0" + (snapshot == null ? "" : snapshot);
+            if (position != null || sameNameAsPrevious || name.startsWith("2!")) {
+                String raw = name + "\0" + (position == null ? "" : position);
                 return "2!" + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
             }
         }
@@ -4708,6 +4806,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         xml.start("Blob")
                 .elem("Name", blob.Name())
                 .elem("Snapshot", blob.Snapshot())
+                .elem("VersionId", blob.VersionId())
+                .elem("IsCurrentVersion", blob.IsCurrentVersion() == null ? null : blob.IsCurrentVersion().toString())
                 .start("Properties")
                 .elem("Last-Modified", properties.LastModified())
                 .elem("Etag", properties.Etag())
@@ -5102,7 +5202,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         objKey(request.accountName(), containerName, blobName));
                 // The commit is the write, so it takes Put Blob's destination checks: the conditions, the lease,
                 // then 409 BlobAlreadyExists for a create-only (If-None-Match: *) commit over an existing blob.
-                Response destinationFailure = validateBlobDestination(request, containerName, blobName, existing);
+                String blobType = requestedBlobType(request);
+                Response destinationFailure =
+                        validateBlobDestination(request, containerName, blobName, existing, blobType);
                 if (destinationFailure != null) {
                     return destinationFailure;
                 }
@@ -5194,8 +5296,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
                 // Build blob metadata
                 Map<String, String> metadata = new HashMap<>();
-                String blobType = request.headers().getHeaderString("x-ms-blob-type");
-                metadata.put("BlobType", blobType != null ? blobType : "BlockBlob");
+                metadata.put("BlobType", blobType);
                 Response tierFailure = applyAccessTier(request, metadata, existing, false);
                 if (tierFailure != null) {
                     return tierFailure;
@@ -5222,14 +5323,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 Set<String> stagedKeys = new HashSet<>(store.keys().stream()
                         .filter(k -> k.startsWith(stagePrefix))
                         .toList());
-                store.apply(StorageBatch.of(
-                        Map.of(objKey(request.accountName(), containerName, blobName),
-                                new StoredObject(blobName, assembled, metadata, Instant.now(), etag)),
-                        stagedKeys));
+                StoredObject written = versions.write(request.accountName(),
+                        objKey(request.accountName(), containerName, blobName), existing,
+                        new StoredObject(blobName, assembled, metadata, Instant.now(), etag), stagedKeys);
 
                 return Response.status(Response.Status.CREATED)
                         .header("Last-Modified", RFC1123_DATE_TIME.format(Instant.now()))
                         .header("ETag", etag)
+                        .header(VERSION_ID_HEADER, BlobVersions.idOf(written))
                         .header("x-ms-request-server-encrypted", "true")
                         .header("Content-Length", 0)
                         .build();
@@ -5313,7 +5414,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
 
         if (("uncommitted".equals(listType) || "all".equals(listType))
-                && !request.queryParams().containsKey("snapshot")) {
+                && !request.queryParams().containsKey("snapshot")
+                && !request.queryParams().containsKey(VERSION_ID_PARAMETER)) {
             String stagePrefix = blockStagingPrefix(request.accountName(), containerName, blobName);
             store.scan(k -> k.startsWith(stagePrefix)).stream()
                  .map(so -> new BlobModels.BlockItem(so.key(), (long) so.data().length))
@@ -5421,6 +5523,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return storageSas(request)
                 .flatMap(token -> sasAuthorization.authorizeDelete(
                         request, containerName, blobName, token))
+                .orElse(null);
+    }
+
+    private Response authorizeDeleteVersion(AzureRequest request, String containerName, String blobName) {
+        return storageSas(request)
+                .flatMap(token -> sasAuthorization.authorizeDeleteVersion(request, containerName, blobName, token))
                 .orElse(null);
     }
 
@@ -5578,6 +5686,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             hierarchicalNamespaceOverrides.clear();
             accountAccessTiers.clear();
             publicAccessDisallowedAccounts.clear();
+            versions.clear();
         });
     }
 
@@ -5821,8 +5930,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             metadata.put("BlobType", "BlockBlob");
             metadata.put("Content-Type", usableContentType(contentType));
             metadata.put("Name", blobName);
-            metadata.put(CREATION_TIME_KEY, createdOn(store.get(key)).toString());
-            store.put(key, new StoredObject(blobName, data, metadata, Instant.now(), etags.next()));
+            Optional<StoredObject> existing = store.get(key);
+            metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
+            versions.write(accountName, key, existing,
+                    new StoredObject(blobName, data, metadata, Instant.now(), etags.next()), Set.of());
             written.set(true);
         });
         return written.get();
@@ -5838,6 +5949,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     public void setAccountAccessTier(String accountName, String tier) {
         accountAccessTiers.put(accountName.toLowerCase(Locale.ROOT), tier);
+    }
+
+    /** The account's ARM {@code isVersioningEnabled}, off until its {@code blobServices/default} turns it on. */
+    public void setVersioningEnabled(String accountName, boolean enabled) {
+        versions.setEnabled(accountName, enabled);
     }
 
     public void removeAccountAccessTier(String accountName) {
