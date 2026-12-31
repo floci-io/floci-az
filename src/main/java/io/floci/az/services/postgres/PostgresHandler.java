@@ -781,7 +781,8 @@ public class PostgresHandler implements AzureServiceHandler, Resettable, Resourc
             .map(s -> {
                 PostgresConnectionInfo info = PostgresConnectionInfo.of(
                     s.fullyQualifiedDomainName(), s.hostPort(),
-                    s.administratorLogin(), s.administratorLoginPassword(), null);
+                    s.administratorLogin(), s.administratorLoginPassword(), null,
+                    config.services().postgres().tlsEnabled());
                 Map<String, Object> resp = new LinkedHashMap<>();
                 resp.put("server", s.serverName());
                 resp.put("host", info.host());

@@ -1,11 +1,15 @@
 package io.floci.az.services.postgres;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.EphemeralPostgres;
+import io.floci.az.core.tls.SidecarCertificates;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.PortAllocator;
 import jakarta.annotation.PreDestroy;
@@ -19,6 +23,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -53,11 +58,30 @@ public class PostgresServerManager {
     /** Below the 60 s exec wait, so a blocked ALTER ROLE is cancelled before the wait gives up. */
     private static final int ROTATION_STATEMENT_TIMEOUT_MS = 30_000;
 
+    /** Where the certificate is copied to; the CA stays there for clients to fetch. */
+    private static final String TLS_CERT_FILE = "/tls/server.crt";
+    private static final String TLS_KEY_FILE = "/tls/server.key";
+    private static final String TLS_CA_FILE = "/tls/ca.crt";
+    private static final String TLS_INIT_FILE = "/docker-entrypoint-initdb.d/00-floci-az-tls.sh";
+
+    /**
+     * Turns TLS on as the image initializes the data directory. PostgreSQL refuses a private key that other users can
+     * read, and the image's init scripts run as the server's own user, whose id differs between the Alpine and Debian
+     * images. The file names are the defaults of {@code ssl_cert_file} and {@code ssl_key_file}.
+     */
+    private static final String TLS_INIT_SCRIPT = """
+        install -m 644 %s "$PGDATA/server.crt"
+        install -m 600 %s "$PGDATA/server.key"
+        echo "ssl = on" >> "$PGDATA/postgresql.conf"
+        """.formatted(TLS_CERT_FILE, TLS_KEY_FILE);
+
     @Inject EmulatorConfig config;
     @Inject ContainerLifecycleManager containerManager;
     @Inject ContainerBuilder containerBuilder;
     @Inject ContainerDetector containerDetector;
     @Inject PortAllocator portAllocator;
+    @Inject SidecarCertificates certificates;
+    @Inject AzureDirectory directory;
 
     /** containerId → container name, for cleanup on shutdown. */
     private final ConcurrentHashMap<String, String> managedContainers = new ConcurrentHashMap<>();
@@ -91,6 +115,10 @@ public class PostgresServerManager {
         containerManager.ensureImageAvailable(image);
 
 
+        boolean tlsEnabled = pgConfig.tlsEnabled();
+        Optional<String> azureHostName = tlsEnabled ? azureHostName(entry) : Optional.empty();
+        SidecarCertificates.ServerCertificate tls = tlsEnabled ? certificates.issue(tlsHosts(azureHostName)) : null;
+
         int configuredPort = pgConfig.defaultPort();
         int requestedHostPort = portAllocator.allocateIfFree(configuredPort).orElse(0);
         if (configuredPort > 0 && requestedHostPort == 0) {
@@ -104,6 +132,7 @@ public class PostgresServerManager {
                 entry.subscriptionId(), entry.resourceGroupName(), entry.location()))
             .withPortBinding(PG_CONTAINER_PORT, requestedHostPort)   // 0 = OS picks (default-port unset or unavailable)
             .withDockerNetwork(config.docker().network())  // join the shared network when running in Docker
+            .withNetworkAlias(azureHostName.orElse(null))
             .withEnv("POSTGRES_USER", entry.administratorLogin())
             .withEnv("POSTGRES_PASSWORD", entry.administratorLoginPassword())
             .withEnv("POSTGRES_DB", "postgres")
@@ -115,7 +144,8 @@ public class PostgresServerManager {
         // back. Guarding each individual step instead is what let this leak twice already.
         boolean claimTransferred = false;
         try {
-            ContainerLifecycleManager.ContainerInfo info = containerManager.createAndStart(spec);
+            ContainerLifecycleManager.ContainerInfo info =
+                tlsEnabled ? createWithTls(spec, tls) : containerManager.createAndStart(spec);
             String containerId = info.containerId();
 
             int hostPort = Optional.ofNullable(info.getEndpoint(PG_CONTAINER_PORT))
@@ -133,7 +163,9 @@ public class PostgresServerManager {
                 // The published port: floci-az itself may reach the sidecar over the container network.
                 reachablePort = info.publishedHostPort(PG_CONTAINER_PORT).orElse(hostPort);
             } else if (containerDetector.isRunningInContainer()) {
-                reachableHost = containerName;
+                reachableHost = azureHostName
+                    .filter(host -> ContainerLifecycleManager.resolvesContainerNames(spec.networkMode()))
+                    .orElse(containerName);
                 reachablePort = PG_CONTAINER_PORT;
             } else {
                 reachableHost = "localhost";
@@ -159,6 +191,9 @@ public class PostgresServerManager {
                         ? ContainerLifecycleManager.containerNetworkEndpoint(spec, info, PG_CONTAINER_PORT)
                         : new ContainerLifecycleManager.EndpointInfo(reachableHost, reachablePort);
                 waitForReady(probe.host(), probe.port(), probeUser(entry), pgConfig.startupTimeoutSeconds());
+                if (tlsEnabled) {
+                    removeStagedKey(entry.serverName(), containerId);
+                }
             } catch (RuntimeException startupFailure) {
                 // The caller rolls back state that never learned this containerId, so a failed
                 // start must dispose of its own container or it leaks as a running orphan.
@@ -182,6 +217,57 @@ public class PostgresServerManager {
                 releaseClaimedPort(requestedHostPort);
             }
         }
+    }
+
+    /** Creates the container and copies the certificate in before it starts, because the image reads it on first boot. */
+    private ContainerLifecycleManager.ContainerInfo createWithTls(ContainerSpec spec,
+                                                                  SidecarCertificates.ServerCertificate tls) {
+        String containerId = containerManager.create(spec);
+        try {
+            containerManager.copyFilesToContainer(containerId, Map.of(
+                TLS_CERT_FILE, tls.chainPem().getBytes(StandardCharsets.UTF_8),
+                TLS_KEY_FILE, tls.privateKeyPem().getBytes(StandardCharsets.UTF_8),
+                TLS_CA_FILE, tls.caPem().getBytes(StandardCharsets.UTF_8),
+                TLS_INIT_FILE, TLS_INIT_SCRIPT.getBytes(StandardCharsets.UTF_8)));
+            return containerManager.startCreated(containerId, spec);
+        } catch (RuntimeException e) {
+            try {
+                containerManager.removeIfExists(containerId);
+            } catch (RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Deletes the key as it was copied in, which any user in the container can read and which can be the emulator's own
+     * HTTPS key. The server uses the copy the init script made, readable by its own user only.
+     */
+    private void removeStagedKey(String serverName, String containerId) {
+        ContainerLifecycleManager.ExecResult removed =
+            containerManager.execInContainer(containerId, "rm", "-f", TLS_KEY_FILE);
+        if (!removed.finished() || removed.exitCode() != 0) {
+            LOG.warnf("Could not remove %s from the container of PostgreSQL server %s: %s", TLS_KEY_FILE, serverName,
+                removed.output());
+        }
+    }
+
+    private Optional<String> azureHostName(PostgresState.ServerEntry entry) {
+        CloudProfile cloud = directory.cloudOfTenant(directory.tenantOfSubscription(entry.subscriptionId()));
+        return ContainerStorageHelper.azureHostName(config, entry.serverName(), cloud, CloudSuffix.POSTGRES);
+    }
+
+    /**
+     * The certificate names besides the loopback ones. The container name is not among them: the emulator CA may not
+     * issue for it, and clients that enforce its name constraints reject a certificate with any name outside them.
+     */
+    private List<String> tlsHosts(Optional<String> azureHostName) {
+        List<String> hosts = new ArrayList<>(azureHostName.stream().toList());
+        if (containerManager.publishedEndpoints()) {
+            hosts.add(containerManager.daemonAddress());
+        }
+        return hosts;
     }
 
     /**
