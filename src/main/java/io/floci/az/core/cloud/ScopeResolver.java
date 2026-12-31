@@ -93,13 +93,15 @@ public class ScopeResolver {
     /**
      * Whether {@code path} is one of the Entra (OpenID Connect) endpoints served at the ARM base URL:
      * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/authorize}, {@code {tenant}/oauth2/v2.0/token},
-     * {@code {tenant}/oauth2/token}, {@code {tenant}/discovery/v2.0/keys},
+     * {@code {tenant}/oauth2/token}, {@code {tenant}/oauth2/v2.0/logout}, {@code {tenant}/oauth2/logout},
+     * {@code {tenant}/discovery/v2.0/keys},
      * {@code {tenant}[/v2.0]/.well-known/openid-configuration} and
      * {@code common/userrealm/{username}} and {@code common/discovery/instance}.
      */
     public static boolean isEntraPath(String path) {
         return "oidc/userinfo".equals(path) || path.contains("oauth2/v2.0/token") || path.endsWith("oauth2/token")
             || path.contains("oauth2/v2.0/authorize") || isV1AuthorizePath(path)
+            || isLogoutPath(path)
             || path.endsWith("discovery/v2.0/keys")
             || path.endsWith(".well-known/openid-configuration")
             || isUserRealmPath(path)
@@ -115,6 +117,19 @@ public class ScopeResolver {
             return false;
         }
         return path.split("/").length == 3;
+    }
+
+    /**
+     * {@code {tenant}/oauth2/v2.0/logout} and its v1 form {@code {tenant}/oauth2/logout}, matched on their segments
+     * for the reason {@link #isV1AuthorizePath} is.
+     */
+    static boolean isLogoutPath(String path) {
+        int slash = path.indexOf('/');
+        if (slash <= 0) {
+            return false;
+        }
+        String endpoint = path.substring(slash + 1);
+        return "oauth2/v2.0/logout".equals(endpoint) || "oauth2/logout".equals(endpoint);
     }
 
     /**

@@ -192,7 +192,17 @@ class ScopeResolverTest {
         assertTrue(ScopeResolver.isEntraPath("t/oauth2/v2.0/authorize"));
         assertTrue(ScopeResolver.isEntraPath("t/oauth2/authorize"));
         assertFalse(ScopeResolver.isEntraPath("subscriptions/s"));
-        assertFalse(ScopeResolver.isEntraPath("t/oauth2/v2.0/logout"));
+        assertTrue(ScopeResolver.isEntraPath("t/oauth2/v2.0/logout"));
+        assertTrue(ScopeResolver.isEntraPath("t/oauth2/logout"));
+    }
+
+    @Test
+    void onlyATenantRootedLogoutPathRoutesToEntra() {
+        assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/logout"));
+        assertFalse(ScopeResolver.isEntraPath("account/container/oauth2/v2.0/logout"));
+        assertFalse(ScopeResolver.isEntraPath("account/oauth2/v2.0/logout/blob.txt"));
+        assertFalse(ScopeResolver.isEntraPath("oauth2/logout"));
+        assertFalse(ScopeResolver.isEntraPath("oauth2/v2.0/logout"));
     }
 
     /**
