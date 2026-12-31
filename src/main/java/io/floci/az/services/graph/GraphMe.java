@@ -12,7 +12,6 @@ import io.floci.az.services.entra.TokenValidator.Rejection;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -79,27 +78,25 @@ final class GraphMe {
             return responses.notFound(String.valueOf(caller.oid()));
         }
         String graphEndpoint = graphEndpoint(caller.claims().get("aud")).orElse(requestGraphEndpoint);
-        return me ? profile(user.get(), request.queryParams().get("$select"), graphEndpoint)
+        return me ? profile(user.get(), GraphUsers.selected(request), graphEndpoint)
                 : memberOf(tenantId, user.get(), request, graphEndpoint);
     }
 
-    private Response profile(DirectoryObject user, String select, String graphEndpoint) {
-        Map<String, Object> properties = users.user(user);
+    private Response profile(DirectoryObject user, List<String> selected, String graphEndpoint) {
         Map<String, Object> body = new LinkedHashMap<>();
-        if (select == null || select.isBlank()) {
-            body.put("@odata.context", graphEndpoint + "/v1.0/$metadata#users/$entity");
-            body.putAll(properties);
+        body.put("@odata.context", graphEndpoint + "/v1.0/$metadata#users" + GraphUsers.projection(selected)
+                + "/$entity");
+        if (selected.isEmpty()) {
+            body.putAll(users.user(user));
             return responses.json(200, body);
         }
-        List<String> selected = Arrays.stream(select.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                .distinct().toList();
+        Map<String, Object> properties = users.selectable(user);
         for (String property : selected) {
             if (!properties.containsKey(property)) {
-                return responses.badRequest("$select supports the default user properties only; '" + property
-                        + "' is not one of them.");
+                return responses.badRequest("$select supports the default user properties, accountEnabled, "
+                        + "mailNickname and userType; '" + property + "' is not one of them.");
             }
         }
-        body.put("@odata.context", graphEndpoint + "/v1.0/$metadata#users(" + String.join(",", selected) + ")/$entity");
         selected.forEach(property -> body.put(property, properties.get(property)));
         return responses.json(200, body);
     }

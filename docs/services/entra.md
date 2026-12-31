@@ -603,6 +603,7 @@ optional fields are a nonblank `password` and the booleans `forceChangePasswordN
 They also accept the profile properties Graph answers on `/v1.0/users` and `/v1.0/me`: the nonblank
 strings `givenName`, `surname`, `jobTitle`, `officeLocation`, `mobilePhone` and `preferredLanguage`, and
 `businessPhones`, an array with at most one number. An omitted one is `null` there (`[]` for `businessPhones`).
+`userType` is `Member` (the default) or `Guest`; Graph answers it only when `$select` names it.
 The top-level `tenantId` defaults to `default-tenant-id`. Memberships must reference users or
 groups in that tenant, either already present or included in the file. Configure the tenant
 resolver appropriately when seeding a directory other than the default.

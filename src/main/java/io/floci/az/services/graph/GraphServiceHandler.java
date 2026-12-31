@@ -144,7 +144,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
         }
         if (segments.length == 2 && "users".equals(segments[0])) {
             return switch (request.method()) {
-                case "GET" -> users().get(segments[1]);
+                case "GET" -> users().get(segments[1], request);
                 case "PATCH" -> users().patch(segments[1], request);
                 case "DELETE" -> users().delete(segments[1]);
                 default -> methodNotAllowed();
