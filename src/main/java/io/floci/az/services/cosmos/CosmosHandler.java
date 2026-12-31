@@ -645,7 +645,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         // Without this, SELECT VALUE COUNT(1) returns LinkedHashMap{"_value"→4} instead of 4.
         Map<String, Object> planBody = parseBody(req);
         String planSql = (String) planBody.getOrDefault("query", "");
-        boolean hasSelectValue = planSql.toUpperCase().contains("SELECT VALUE");
+        boolean hasSelectValue = CosmosQueryEngine.selectsValue(planSql);
         LOG.infof("getQueryPlan: sql='%s' hasSelectValue=%s", planSql, hasSelectValue);
 
         // queryInfo: all fields null/default → SDK uses DefaultDocumentQueryExecutionContext
@@ -1332,9 +1332,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         //   1. {"operations": [...]}  — Java / Python SDKs
         //   2. [{op, path, value}, …] — Node SDK (sends the array directly)
         PatchRequest patch = parsePatchBody(req);
-        if (patch.condition() != null && !patch.condition().isBlank()
-                && queryEngine.execute("SELECT * " + patch.condition(), List.of(), List.of(doc)).count() == 0) {
-            return errorResponse(412, "PreconditionFailed", "The patch filter predicate was not satisfied.");
+        try {
+            if (!satisfiesPatchCondition(doc, patch.condition())) {
+                return errorResponse(412, "PreconditionFailed", "The patch filter predicate was not satisfied.");
+            }
+        } catch (IllegalArgumentException e) {
+            return errorResponse(400, "BadRequest", e.getMessage());
         }
         String systemPath = systemPathViolation(patch.operations());
         if (systemPath != null) {
@@ -2035,9 +2038,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         }
         Map<String, Object> document = parseData(found.get());
         String filterPredicate = body.get("condition") instanceof String value ? value : null;
-        if (filterPredicate != null && !filterPredicate.isBlank()
-                && queryEngine.execute("SELECT * " + filterPredicate, List.of(), List.of(document)).count() == 0) {
-            return batchResultError(412);
+        try {
+            if (!satisfiesPatchCondition(document, filterPredicate)) {
+                return batchResultError(412);
+            }
+        } catch (IllegalArgumentException e) {
+            return batchResultError(400);
         }
         if (systemPathViolation(operations) != null) {
             return batchResultError(400);
@@ -2113,6 +2119,16 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return r;
     }
 
+    /**
+     * Whether {@code document} matches the filter predicate of a patch, which a blank one always does.
+     *
+     * @throws IllegalArgumentException when the predicate is not a clause the query engine can serve
+     */
+    private boolean satisfiesPatchCondition(Map<String, Object> document, String condition) {
+        return condition == null || condition.isBlank()
+                || queryEngine.execute("SELECT * " + condition, List.of(), List.of(document)).count() > 0;
+    }
+
     // -----------------------------------------------------------------------
     // Queries
     // -----------------------------------------------------------------------
@@ -2128,7 +2144,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         List<Map<String, Object>> params = body.get("parameters") instanceof List<?> l
                 ? (List<Map<String, Object>>) l : List.of();
 
-        CosmosQueryEngine.ParsedQuery parsed = queryEngine.prepare(sql, params);
+        final CosmosQueryEngine.ParsedQuery parsed;
+        try {
+            parsed = queryEngine.prepare(sql, params);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(400, "BadRequest", e.getMessage());
+        }
 
         // Azure parity: an ORDER BY over two or more properties is only served
         // when the container has a matching composite index; otherwise the

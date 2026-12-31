@@ -40,6 +40,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -246,6 +247,38 @@ class CosmosCompatibilityTest {
         List<String> after = client.readAllDatabases().stream()
             .map(CosmosDatabaseProperties::getId).toList();
         assertFalse(after.contains(id));
+    }
+
+    @Test
+    @DisplayName("JOIN gives one row per array element, across pages")
+    void joinOverItemArrays() {
+        String id = dbId();
+        client.createDatabase(id);
+        CosmosDatabase db = client.getDatabase(id);
+        db.createContainerIfNotExists("items", "/category");
+        CosmosContainer container = db.getContainer("items");
+        container.createItem(doc("jacket", "clothes", "sizes", List.of(
+                Map.of("key", "s", "order", 1), Map.of("key", "l", "order", 3), Map.of("key", "xl", "order", 4))));
+        container.createItem(doc("fins", "clothes", "sizes", List.of(Map.of("key", "m", "order", 2))));
+        container.createItem(doc("pack", "clothes"));
+
+        List<String> keys = new ArrayList<>();
+        container.queryItems("SELECT VALUE s.key FROM p JOIN s IN p.sizes WHERE s[\"order\"] > 1",
+                        new CosmosQueryRequestOptions(), String.class)
+                .iterableByPage(1).forEach(page -> keys.addAll(page.getResults()));
+        assertEquals(List.of("l", "xl", "m"), keys);
+
+        List<Map> counted = container.queryItems(
+                "SELECT p.id, large FROM p "
+                        + "JOIN (SELECT VALUE COUNT(1) FROM s IN p.sizes WHERE s[\"order\"] > 2) AS large WHERE large > 0",
+                new CosmosQueryRequestOptions(), Map.class).stream().toList();
+        assertEquals(List.of(Map.of("id", "jacket", "large", 2)), counted);
+
+        CosmosException refused = assertThrows(CosmosException.class, () -> container.queryItems(
+                "SELECT * FROM p JOIN s IN p.sizes", new CosmosQueryRequestOptions(), Map.class).stream().toList());
+        assertEquals(400, refused.getStatusCode());
+
+        db.delete();
     }
 
     @Test
