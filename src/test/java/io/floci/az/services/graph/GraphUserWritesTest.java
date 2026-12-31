@@ -242,6 +242,7 @@ class GraphUserWritesTest {
     @Test
     void selectingEverythingAnswersTheDefaultProperties() {
         given().queryParam("$select", "*").when().get("/v1.0/users/{id}", user).then().statusCode(200)
+                .body("'@odata.context'", is("https://graph.microsoft.com/v1.0/$metadata#users(*)/$entity"))
                 .body("id", is(user)).body("givenName", is("Grady")).body("$", not(hasKey("userType")));
         given().queryParam("$select", "*,userType").queryParam("$filter", "id eq '" + user + "'")
                 .when().get("/v1.0/users").then().statusCode(200)
@@ -252,7 +253,12 @@ class GraphUserWritesTest {
     void aSelectedPropertyThatIsNotModelledIsLeftOut() {
         given().queryParam("$select", "id,department,passwordProfile,internalToken")
                 .when().get("/v1.0/users/{id}", user).then().statusCode(200)
-                .body("keySet()", contains("@odata.context", "id"));
+                .body("keySet()", contains("@odata.context", "id"))
+                .body("'@odata.context'", is("https://graph.microsoft.com/v1.0/$metadata#users(id)/$entity"));
+        given().queryParam("$select", "not a (property").queryParam("$filter", "id eq '" + user + "'")
+                .when().get("/v1.0/users").then().statusCode(200)
+                .body("'@odata.context'", is("https://graph.microsoft.com/v1.0/$metadata#users()"))
+                .body("value[0].size()", is(0));
     }
 
     @Test

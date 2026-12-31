@@ -57,7 +57,7 @@ final class DirectoryFilter {
     /** {@code filter} cut at each {@code operator} that is outside a string literal. */
     private static List<String> split(String filter, String operator) {
         List<String> parts = new ArrayList<>();
-        Matcher matched = Pattern.compile(STRING + "|\\s+(" + operator + ")\\s+").matcher(filter);
+        Matcher matched = Pattern.compile(STRING + "|(?<!\\s)\\s+(" + operator + ")\\s+").matcher(filter);
         int start = 0;
         while (matched.find()) {
             if (matched.group(1) != null) {
