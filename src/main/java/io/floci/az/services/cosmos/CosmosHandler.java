@@ -215,7 +215,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return notImplemented();
     }
 
-    private synchronized Response routeDocs(AzureRequest req, String[] segs, String dbId, String collId) {
+    private Response routeDocs(AzureRequest req, String[] segs, String dbId, String collId) {
         try {
             return documentOperation(req, segs, dbId, collId);
         } catch (Refusal refusal) {
@@ -637,13 +637,16 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * range covering the full hash space ({@code "" … "FF"}).</p>
      */
     private Response getQueryPlan(AzureRequest req, String dbId, String collId) {
-        if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) return notFound(collId);
-
         // Read the SQL from the plan request body so we can set hasSelectValue correctly.
         // The Java SDK always wraps scalar Documents items in {"_value": N} before
         // deserialisation; it only unwraps them when hasSelectValue=true in the plan.
         // Without this, SELECT VALUE COUNT(1) returns LinkedHashMap{"_value"→4} instead of 4.
         Map<String, Object> planBody = parseBody(req);
+        synchronized (this) {
+            if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) {
+                return notFound(collId);
+            }
+        }
         String planSql = (String) planBody.getOrDefault("query", "");
         boolean hasSelectValue = planSql.toUpperCase().contains("SELECT VALUE");
         LOG.infof("getQueryPlan: sql='%s' hasSelectValue=%s", planSql, hasSelectValue);
@@ -892,7 +895,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * {@link CosmosChangeFeed}. The container may be named by id or by resource id, as the SDK follows the
      * {@code _rid} links the gateway hands out.
      */
-    private Response changeFeed(AzureRequest req, String dbId, String collId) {
+    private synchronized Response changeFeed(AzureRequest req, String dbId, String collId) {
         Optional<StoredObject> collFound = findContainer(req.accountName(), dbId, collId);
         if (collFound.isEmpty()) return notFound(collId);
         Map<String, Object> collMeta = parseData(collFound.get());
@@ -1229,77 +1232,96 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         catch (NumberFormatException e) { return 0; }
     }
 
-    private Response listDocuments(AzureRequest req, String dbId, String collId) {
+    private synchronized Response listDocuments(AzureRequest req, String dbId, String collId) {
         Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
-        if (collFound.isEmpty()) return notFound(collId);
+        if (collFound.isEmpty()) {
+            return notFound(collId);
+        }
         List<Map<String, Object>> items =
                 liveDocuments(req.accountName(), dbId, collId, containerDefaultTtl(collFound));
         return listResponse("Documents", items, collRid(req.accountName(), dbId, collId));
     }
 
     private Response createDocument(AzureRequest req, String dbId, String collId) {
-        Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
-        if (collFound.isEmpty()) return notFound(collId);
-
         Map<String, Object> body = parseDocumentBody(req);
-        String id = body.containsKey("id") ? String.valueOf(body.get("id")) : UUID.randomUUID().toString();
-        body.put("id", id);
+        synchronized (this) {
+            Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+            if (collFound.isEmpty()) {
+                return notFound(collId);
+            }
 
-        boolean upsert = "True".equalsIgnoreCase(req.headers().getHeaderString("x-ms-documentdb-is-upsert"));
+            String id = body.containsKey("id") ? String.valueOf(body.get("id")) : UUID.randomUUID().toString();
+            body.put("id", id);
 
-        Map<String, Object> collMeta = parseData(collFound.get());
-        Response partitionFailure = partitionKeyFailure(req, collMeta, body);
-        if (partitionFailure != null) {
-            return partitionFailure;
+            boolean upsert = "True".equalsIgnoreCase(req.headers().getHeaderString("x-ms-documentdb-is-upsert"));
+
+            Map<String, Object> collMeta = parseData(collFound.get());
+            Response partitionFailure = partitionKeyFailure(req, collMeta, body);
+            if (partitionFailure != null) {
+                return partitionFailure;
+            }
+            String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
+            Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
+
+            Response conditionFailure = itemPreconditionFailure(req, existing.orElse(null));
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+
+            if (!upsert && existing.isPresent()) {
+                return errorResponse(409, "Conflict", "Document with id '" + id + "' already exists.");
+            }
+
+            String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing);
+            // An upsert that replaced an item answers 200, as a replace does.
+            Response.Status status = existing.isPresent() ? Response.Status.OK : Response.Status.CREATED;
+            // x-ms-alt-content-path = parent container path (required by the Java SDK's SessionContainer)
+            return cosmosResponse(body, status, etag, "dbs/" + dbId + "/colls/" + collId);
         }
-        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
-        Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
-
-        Response conditionFailure = itemPreconditionFailure(req, existing.orElse(null));
-        if (conditionFailure != null) return conditionFailure;
-
-        if (!upsert && existing.isPresent())
-            return errorResponse(409, "Conflict", "Document with id '" + id + "' already exists.");
-
-        String etag = writeDocument(req.accountName(), dbId, collId, docKey, body, existing);
-        // An upsert that replaced an item answers 200, as a replace does.
-        Response.Status status = existing.isPresent() ? Response.Status.OK : Response.Status.CREATED;
-        // x-ms-alt-content-path = parent container path (required by the Java SDK's SessionContainer)
-        return cosmosResponse(body, status, etag, "dbs/" + dbId + "/colls/" + collId);
     }
 
-    private Response getDocument(AzureRequest req, String dbId, String collId, String docId) {
+    private synchronized Response getDocument(AzureRequest req, String dbId, String collId, String docId) {
         StoredObject obj = findDoc(req, dbId, collId, docId);
-        if (obj == null) return notFound(docId);
+        if (obj == null) {
+            return notFound(docId);
+        }
         return cosmosResponse(parseData(obj), Response.Status.OK, obj.etag(), "dbs/" + dbId + "/colls/" + collId);
     }
 
     private Response replaceDocument(AzureRequest req, String dbId, String collId, String docId) {
-        Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
-        if (collFound.isEmpty()) return notFound(collId);
-
         Map<String, Object> body = parseDocumentBody(req);
-        body.put("id", docId);
+        synchronized (this) {
+            Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+            if (collFound.isEmpty()) {
+                return notFound(collId);
+            }
 
-        Map<String, Object> collMeta = parseData(collFound.get());
-        Response partitionFailure = partitionKeyFailure(req, collMeta, body);
-        if (partitionFailure != null) {
-            return partitionFailure;
+            body.put("id", docId);
+
+            Map<String, Object> collMeta = parseData(collFound.get());
+            Response partitionFailure = partitionKeyFailure(req, collMeta, body);
+            if (partitionFailure != null) {
+                return partitionFailure;
+            }
+            String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
+
+            Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
+            if (existing.isEmpty()) {
+                return notFound(docId);
+            }
+
+            Response conditionFailure = itemPreconditionFailure(req, existing.get());
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+
+            Instant now  = Instant.now();
+            String  etag = newEtag();
+
+            stampSystemProperties(body, dbId, collId, itemRid(existing), now, etag);
+            putDocument(req.accountName(), dbId, collId, storedDocument(docKey, body, now, etag), false);
+            return cosmosResponse(body, Response.Status.OK, etag, "dbs/" + dbId + "/colls/" + collId);
         }
-        String docKey = documentKey(req.accountName(), dbId, collId, collMeta, body);
-
-        Optional<StoredObject> existing = liveDoc(store.get(docKey), collMeta.get("defaultTtl"));
-        if (existing.isEmpty()) return notFound(docId);
-
-        Response conditionFailure = itemPreconditionFailure(req, existing.get());
-        if (conditionFailure != null) return conditionFailure;
-
-        Instant now  = Instant.now();
-        String  etag = newEtag();
-
-        stampSystemProperties(body, dbId, collId, itemRid(existing), now, etag);
-        putDocument(req.accountName(), dbId, collId, storedDocument(docKey, body, now, etag), false);
-        return cosmosResponse(body, Response.Status.OK, etag, "dbs/" + dbId + "/colls/" + collId);
     }
 
     /**
@@ -1314,46 +1336,52 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      */
     @SuppressWarnings("unchecked")
     private Response patchDocument(AzureRequest req, String dbId, String collId, String docId) {
-        StoredObject obj = findDoc(req, dbId, collId, docId);
-        if (obj == null) return notFound(docId);
-
-        Response conditionFailure = itemPreconditionFailure(req, obj);
-        if (conditionFailure != null) return conditionFailure;
-
-        Map<String, Object> doc = parseData(obj);
-
-        Map<String, Object> collMeta = parseData(store.get(collKey(req.accountName(), dbId, collId)).orElseThrow());
-        Response partitionFailure = partitionKeyFailure(req, collMeta, doc);
-        if (partitionFailure != null) {
-            return partitionFailure;
-        }
-
         // The Cosmos DB PATCH body can arrive in two forms:
-        //   1. {"operations": [...]}  — Java / Python SDKs
-        //   2. [{op, path, value}, …] — Node SDK (sends the array directly)
+        //   1. {"operations": [...]}  (Java / Python SDKs)
+        //   2. [{op, path, value}, ...] (Node SDK sends the array directly)
         PatchRequest patch = parsePatchBody(req);
-        if (patch.condition() != null && !patch.condition().isBlank()
-                && queryEngine.execute("SELECT * " + patch.condition(), List.of(), List.of(doc)).count() == 0) {
-            return errorResponse(412, "PreconditionFailed", "The patch filter predicate was not satisfied.");
-        }
-        String systemPath = systemPathViolation(patch.operations());
-        if (systemPath != null) {
-            return errorResponse(400, "BadRequest",
-                    "The system property '" + systemPath + "' cannot be changed by a patch.");
-        }
-        applyPatchOperations(doc, patch.operations());
-        if (!CosmosQueryPartition.samePartition(parseData(obj), doc, collMeta)) {
-            return errorResponse(400, "BadRequest", "The partition key cannot be changed by a patch.");
-        }
+        synchronized (this) {
+            StoredObject obj = findDoc(req, dbId, collId, docId);
+            if (obj == null) {
+                return notFound(docId);
+            }
 
-        Instant now  = Instant.now();
-        String  etag = newEtag();
-        doc.put("_etag", quoted(etag));
-        doc.put("_ts",   now.getEpochSecond());
+            Response conditionFailure = itemPreconditionFailure(req, obj);
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
 
-        putDocument(req.accountName(), dbId, collId, storedDocument(obj.key(), doc, now, etag), false);
-        return cosmosResponse(doc, Response.Status.OK, etag,
-                "dbs/" + dbId + "/colls/" + collId);
+            Map<String, Object> doc = parseData(obj);
+
+            Map<String, Object> collMeta = parseData(store.get(collKey(req.accountName(), dbId, collId)).orElseThrow());
+            Response partitionFailure = partitionKeyFailure(req, collMeta, doc);
+            if (partitionFailure != null) {
+                return partitionFailure;
+            }
+
+            if (patch.condition() != null && !patch.condition().isBlank()
+                    && queryEngine.execute("SELECT * " + patch.condition(), List.of(), List.of(doc)).count() == 0) {
+                return errorResponse(412, "PreconditionFailed", "The patch filter predicate was not satisfied.");
+            }
+            String systemPath = systemPathViolation(patch.operations());
+            if (systemPath != null) {
+                return errorResponse(400, "BadRequest",
+                        "The system property '" + systemPath + "' cannot be changed by a patch.");
+            }
+            applyPatchOperations(doc, patch.operations());
+            if (!CosmosQueryPartition.samePartition(parseData(obj), doc, collMeta)) {
+                return errorResponse(400, "BadRequest", "The partition key cannot be changed by a patch.");
+            }
+
+            Instant now  = Instant.now();
+            String  etag = newEtag();
+            doc.put("_etag", quoted(etag));
+            doc.put("_ts",   now.getEpochSecond());
+
+            putDocument(req.accountName(), dbId, collId, storedDocument(obj.key(), doc, now, etag), false);
+            return cosmosResponse(doc, Response.Status.OK, etag,
+                    "dbs/" + dbId + "/colls/" + collId);
+        }
     }
 
     /**
@@ -1485,7 +1513,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return !Double.isInfinite(d) && !Double.isNaN(d) && d == Math.floor(d);
     }
 
-    private Response deleteDocument(AzureRequest req, String dbId, String collId, String docId) {
+    private synchronized Response deleteDocument(AzureRequest req, String dbId, String collId, String docId) {
         StoredObject obj = findDoc(req, dbId, collId, docId);
         if (obj == null) return notFound(docId);
 
@@ -1736,22 +1764,10 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      */
     @SuppressWarnings("unchecked")
     private Response executeBatch(AzureRequest req, String dbId, String collId) {
-        Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
-        if (collFound.isEmpty()) return notFound(collId);
-
-        Object defaultTtl = containerDefaultTtl(collFound);
-        Map<String, Object> collMeta = parseData(collFound.get());
-        String partition = partitionKeyHeader(req);
-        // A transactional batch works in the one logical partition the header names: without it, a container with
-        // partition key paths refuses the batch. A bulk request (the SDKs' executeBulkOperations and
-        // AllowBulkExecution) is not atomic: it sends no header, and each operation names its own partition.
-        boolean atomic = !"false".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-batch-atomic"));
-        String pkEnc = atomic ? partitionSegment(partition, collMeta) : null;
-
         List<Map<String, Object>> operations;
         boolean hybridRow;
         try {
-            byte[] raw = req.bodyStream().readAllBytes();
+            byte[] raw = req.bodyStream() == null ? new byte[0] : req.bodyStream().readAllBytes();
             hybridRow = CosmosHybridRowBatchCodec.isHybridRow(raw);
             operations = hybridRow
                     ? CosmosHybridRowBatchCodec.decodeOperations(raw)
@@ -1759,11 +1775,31 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         } catch (JacksonException | IOException e) {
             return errorResponse(400, "BadRequest", "Invalid batch request body.");
         }
+        if (operations == null) {
+            return errorResponse(400, "BadRequest", "Invalid batch request body.");
+        }
 
-        List<Map<String, Object>> results = atomic
-                ? runBatchOperations(req.accountName(), dbId, collId, collMeta, defaultTtl, partition, pkEnc,
-                        operations)
-                : runBulkOperations(req, dbId, collId, collMeta, defaultTtl, partition, operations);
+        List<Map<String, Object>> results;
+        synchronized (this) {
+            Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+            if (collFound.isEmpty()) {
+                return notFound(collId);
+            }
+
+            Object defaultTtl = containerDefaultTtl(collFound);
+            Map<String, Object> collMeta = parseData(collFound.get());
+            String partition = partitionKeyHeader(req);
+            // A transactional batch works in the one logical partition the header names: without it, a container with
+            // partition key paths refuses the batch. A bulk request (the SDKs' executeBulkOperations and
+            // AllowBulkExecution) is not atomic: it sends no header, and each operation names its own partition.
+            boolean atomic = !"false".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-batch-atomic"));
+            String pkEnc = atomic ? partitionSegment(partition, collMeta) : null;
+
+            results = atomic
+                    ? runBatchOperations(req.accountName(), dbId, collId, collMeta, defaultTtl, partition, pkEnc,
+                            operations)
+                    : runBulkOperations(req, dbId, collId, collMeta, defaultTtl, partition, operations);
+        }
         boolean failed = results.stream().anyMatch(result -> ((Number) result.get("statusCode")).intValue() >= 400);
 
         try {
@@ -2118,63 +2154,67 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     // -----------------------------------------------------------------------
 
     private Response queryDocuments(AzureRequest req, String dbId, String collId) {
-        Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
-        if (collFound.isEmpty()) return notFound(collId);
-
         Map<String, Object> body = parseBody(req);
-        String sql = (String) body.getOrDefault("query", "SELECT * FROM c");
-
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> params = body.get("parameters") instanceof List<?> l
-                ? (List<Map<String, Object>>) l : List.of();
-
-        CosmosQueryEngine.ParsedQuery parsed = queryEngine.prepare(sql, params);
-
-        // Azure parity: an ORDER BY over two or more properties is only served
-        // when the container has a matching composite index; otherwise the
-        // service rejects the query with 400 (error code SC2104).
-        if (!servesOrderBy(parseData(collFound.get()), parsed)) {
-            return errorResponse(400, "BadRequest", ORDER_BY_WITHOUT_INDEX);
-        }
-
-        List<Map<String, Object>> allDocs =
-                liveDocuments(req.accountName(), dbId, collId, containerDefaultTtl(collFound));
-
-        final List<Map<String, Object>> scopedDocs;
-        try {
-            scopedDocs = allDocs.stream().filter(CosmosQueryPartition.parse(
-                    req.headers().getHeaderString("x-ms-documentdb-partitionkey"),
-                    parseData(collFound.get()))).toList();
-        } catch (IllegalArgumentException e) {
-            return errorResponse(400, "BadRequest", e.getMessage());
-        }
-        int maxItemCount = parseMaxItemCount(req.headers().getHeaderString("x-ms-max-item-count"));
-        final CosmosQueryEngine.QueryContinuation continuation;
-        final String scope;
-        try {
-            scope = continuationScope(req, dbId, collId, parseData(collFound.get()), sql, params);
-            continuation = decodeContinuationToken(req.headers().getHeaderString("x-ms-continuation"), scope);
-            if (continuation != null && continuation.rid() != null
-                    && continuation.orderValues().size() != parsed.orderBy().size()) {
-                throw new IllegalArgumentException("Continuation does not match query ordering");
+        synchronized (this) {
+            Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+            if (collFound.isEmpty()) {
+                return notFound(collId);
             }
-        } catch (IllegalArgumentException e) {
-            return errorResponse(400, "BadRequest", e.getMessage());
+
+            String sql = (String) body.getOrDefault("query", "SELECT * FROM c");
+
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> params = body.get("parameters") instanceof List<?> l
+                    ? (List<Map<String, Object>>) l : List.of();
+
+            CosmosQueryEngine.ParsedQuery parsed = queryEngine.prepare(sql, params);
+
+            // Azure parity: an ORDER BY over two or more properties is only served
+            // when the container has a matching composite index; otherwise the
+            // service rejects the query with 400 (error code SC2104).
+            if (!servesOrderBy(parseData(collFound.get()), parsed)) {
+                return errorResponse(400, "BadRequest", ORDER_BY_WITHOUT_INDEX);
+            }
+
+            List<Map<String, Object>> allDocs =
+                    liveDocuments(req.accountName(), dbId, collId, containerDefaultTtl(collFound));
+
+            final List<Map<String, Object>> scopedDocs;
+            try {
+                scopedDocs = allDocs.stream().filter(CosmosQueryPartition.parse(
+                        req.headers().getHeaderString("x-ms-documentdb-partitionkey"),
+                        parseData(collFound.get()))).toList();
+            } catch (IllegalArgumentException e) {
+                return errorResponse(400, "BadRequest", e.getMessage());
+            }
+            int maxItemCount = parseMaxItemCount(req.headers().getHeaderString("x-ms-max-item-count"));
+            final CosmosQueryEngine.QueryContinuation continuation;
+            final String scope;
+            try {
+                scope = continuationScope(req, dbId, collId, parseData(collFound.get()), sql, params);
+                continuation = decodeContinuationToken(req.headers().getHeaderString("x-ms-continuation"), scope);
+                if (continuation != null && continuation.rid() != null
+                        && continuation.orderValues().size() != parsed.orderBy().size()) {
+                    throw new IllegalArgumentException("Continuation does not match query ordering");
+                }
+            } catch (IllegalArgumentException e) {
+                return errorResponse(400, "BadRequest", e.getMessage());
+            }
+            final CosmosQueryEngine.QueryPage page;
+            try {
+                page = queryEngine.executePage(parsed, scopedDocs, continuation, maxItemCount);
+            } catch (IllegalArgumentException e) {
+                // A continuation that cannot address this document set, same shape as a malformed token.
+                return errorResponse(400, "BadRequest", e.getMessage());
+            } catch (RuntimeException e) {
+                // Defence in depth: a query must fail in the Cosmos envelope, never as a framework 500.
+                LOG.errorf(e, "Query execution failed for %s/%s: %s", dbId, collId, sql);
+                return errorResponse(500, "InternalServerError", "The query could not be executed.");
+            }
+            return queryResponse(page.result(),
+                    collRid(req.accountName(), dbId, collId),
+                    encodeContinuationToken(page.continuation(), scope));
         }
-        final CosmosQueryEngine.QueryPage page;
-        try {
-            page = queryEngine.executePage(parsed, scopedDocs, continuation, maxItemCount);
-        } catch (IllegalArgumentException e) {
-            // A continuation that cannot address this document set, same shape as a malformed token.
-            return errorResponse(400, "BadRequest", e.getMessage());
-        } catch (RuntimeException e) {
-            // Defence in depth: a query must fail in the Cosmos envelope, never as a framework 500.
-            LOG.errorf(e, "Query execution failed for %s/%s: %s", dbId, collId, sql);
-            return errorResponse(500, "InternalServerError", "The query could not be executed.");
-        }
-        return queryResponse(page.result(),
-                collRid(req.accountName(), dbId, collId),
-                encodeContinuationToken(page.continuation(), scope));
     }
 
     private Response queryResponse(CosmosQueryEngine.QueryResult result, String rid) {
@@ -2664,7 +2704,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         T parsed;
         try {
             // Jackson must not close the request stream: closing it reads the rest of the upload first, which would
-            // hold the refusal, and every other document request, until the client has sent all of it.
+            // hold the refusal until the client has sent all of it.
             parsed = MAPPER.readerFor(type).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .without(StreamReadFeature.AUTO_CLOSE_SOURCE).readValue(body);
         } catch (StreamConstraintsException e) {
