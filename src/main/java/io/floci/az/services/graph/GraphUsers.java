@@ -39,7 +39,7 @@ final class GraphUsers {
             "preferredLanguage", "surname", "userPrincipalName", USER_TYPE);
     private static final Set<String> UPDATABLE = WRITABLE;
     /** What {@code $select} can name: the properties {@link #selectable} answers, and {@code *} for the default ones. */
-    private static final Set<String> SELECTABLE = Set.of("*", "accountEnabled", "businessPhones", "displayName",
+    static final Set<String> SELECTABLE = Set.of("*", "accountEnabled", "businessPhones", "displayName",
             "givenName", "id", "jobTitle", "mail", "mailNickname", "mobilePhone", "officeLocation",
             "preferredLanguage", "surname", "userPrincipalName", USER_TYPE);
 
