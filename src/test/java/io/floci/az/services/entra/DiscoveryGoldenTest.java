@@ -131,9 +131,7 @@ class DiscoveryGoldenTest {
         Map<String, Object> doc = fetch("/" + TENANT + discoveryPath);
         for (Map.Entry<String, Object> field : doc.entrySet()) {
             boolean endpointField = field.getKey().endsWith("_endpoint") || field.getKey().equals("jwks_uri");
-            // end_session_endpoint is kept for msal-js, which refuses to log out without it; the
-            // logout route lands separately.
-            if (!endpointField || field.getKey().equals("end_session_endpoint")) {
+            if (!endpointField) {
                 continue;
             }
             String url = (String) field.getValue();

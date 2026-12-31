@@ -160,6 +160,21 @@ public class DirectoryReader {
                 }).orElse(false);
     }
 
+    /** Every redirect URI the application registered, on any platform; empty for an unknown application. */
+    List<String> redirectUris(String tenantId, String appId) {
+        List<String> uris = new ArrayList<>();
+        store.findByAlternateKey(tenantId, DirectoryEntitySet.APPLICATIONS, "appId", appId).ifPresent(app -> {
+            for (String platform : List.of("web", "spa", "publicClient")) {
+                for (JsonNode uri : app.props().path(platform).path("redirectUris")) {
+                    if (uri.isString()) {
+                        uris.add(uri.asString());
+                    }
+                }
+            }
+        });
+        return uris;
+    }
+
     /** The service principal whose object id is {@code id}. */
     public Optional<DirectoryServicePrincipal> servicePrincipal(String tenantId, String id) {
         return store.get(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, id).map(DirectoryReader::toServicePrincipal);
