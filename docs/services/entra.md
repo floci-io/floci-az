@@ -105,6 +105,14 @@ straight back to `redirect_uri` with a `code`: no login form, nothing to click t
 the flow fully scriptable while still exercising the real auth-code+PKCE wire protocol that MSAL
 (`@azure/msal-browser`, `@azure/msal-react`, `@azure/msal-node`) speaks.
 
+`login_hint` names a user by `userPrincipalName` or by `mail`, ignoring case. A `userPrincipalName` wins over another
+user's `mail`. The `mail` match is for guests, whose `userPrincipalName` is one like
+`ana_partner.test#EXT#@example.test` and who
+[sign in with their own credentials](https://learn.microsoft.com/en-us/entra/external-id/user-properties). It applies to
+every user here, while Entra accepts a member's other address only with
+[email as an alternate login ID](https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-use-email-signin).
+A hint that matches no user, or the `mail` of more than one, signs in the dev user.
+
 ```
 GET /{tenant}/oauth2/v2.0/authorize
     ?client_id=11111111-1111-1111-1111-111111111111
@@ -116,7 +124,7 @@ GET /{tenant}/oauth2/v2.0/authorize
     &nonce=...
     &code_challenge=...           # PKCE S256 challenge
     &code_challenge_method=S256
-    &login_hint=dev-user@floci-az.local   # optional; defaults to the seeded dev user
+    &login_hint=dev-user@floci-az.local   # optional, a userPrincipalName or mail; defaults to the seeded dev user
 ```
 
 `302`s to `{redirect_uri}?code=...&state=...&session_state=...` (or the same in the fragment for

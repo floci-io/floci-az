@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
@@ -80,6 +81,28 @@ public class DirectoryReader {
     public Optional<DirectoryUser> userByPrincipalName(String tenantId, String userPrincipalName) {
         return store.findByAlternateKey(tenantId, DirectoryEntitySet.USERS, "userPrincipalName", userPrincipalName)
                 .map(DirectoryReader::toUser);
+    }
+
+    /**
+     * The user {@code loginHint} names: by {@code userPrincipalName}, or else by {@code mail}, since a guest's principal
+     * name is a {@code #EXT#} one and the guest signs in with their own address. An address several users share names
+     * none of them.
+     */
+    Optional<DirectoryUser> userByLoginHint(String tenantId, String loginHint) {
+        Optional<DirectoryUser> named = userByPrincipalName(tenantId, loginHint);
+        if (named.isPresent()) {
+            return named;
+        }
+        String address = loginHint.toLowerCase(Locale.ROOT);
+        List<DirectoryObject> addressed = store.list(tenantId, DirectoryEntitySet.USERS).stream()
+                .filter(user -> user.text("mail") != null && address.equals(user.text("mail").toLowerCase(Locale.ROOT)))
+                .toList();
+        if (addressed.size() > 1) {
+            LOG.warnv("Entra: login_hint matches the mail of {0} users, so it names none of them; use a "
+                    + "userPrincipalName", addressed.size());
+            return Optional.empty();
+        }
+        return addressed.stream().findFirst().map(DirectoryReader::toUser);
     }
 
     /** Verifies a user's password without exposing the stored hash in the public user view. */
