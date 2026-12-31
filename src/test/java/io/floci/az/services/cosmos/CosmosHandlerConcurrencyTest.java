@@ -11,10 +11,12 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
@@ -23,8 +25,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -35,6 +40,7 @@ import static org.mockito.Mockito.when;
 class CosmosHandlerConcurrencyTest {
 
     private static final String DOCS = "dbs/db/colls/items/docs";
+    private static final String MISSING_DOCS = "dbs/db/colls/missing/docs";
     private static final String PARTITION_KEY = "[\"p\"]";
 
     @Test
@@ -111,6 +117,138 @@ class CosmosHandlerConcurrencyTest {
                 "{\"query\":\"SELECT VALUE COUNT(1) FROM c\"}", 200);
     }
 
+    @Test
+    void malformedUploadToMissingContainerReturnsNotFoundWithoutReadingBody() {
+        CosmosHandler handler = handlerWithContainer();
+
+        assertUnconsumedStatus(handler, "POST", MISSING_DOCS,
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY), 404);
+        assertUnconsumedStatus(handler, "PUT", MISSING_DOCS + "/one",
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY), 404);
+        assertUnconsumedStatus(handler, "POST", MISSING_DOCS,
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY,
+                        "x-ms-cosmos-is-batch-request", "true"), 404);
+        assertUnconsumedStatus(handler, "POST", MISSING_DOCS,
+                Map.of("x-ms-documentdb-isquery", "True"), 404);
+        assertUnconsumedStatus(handler, "POST", MISSING_DOCS,
+                Map.of("x-ms-cosmos-is-query-plan-request", "True"), 404);
+    }
+
+    @Test
+    void malformedPatchToMissingDocumentReturnsNotFoundWithoutReadingBody() {
+        CosmosHandler handler = handlerWithContainer();
+
+        assertUnconsumedStatus(handler, "PATCH", DOCS + "/missing",
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY), 404);
+    }
+
+    @Test
+    void malformedPatchWithStaleEtagReturnsPreconditionFailedWithoutReadingBody() {
+        CosmosHandler handler = handlerWithContainer();
+        assertEquals(201, call(handler, "POST", DOCS,
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY),
+                "{\"id\":\"target\",\"pk\":\"p\",\"value\":1}").getStatus());
+
+        assertUnconsumedStatus(handler, "PATCH", DOCS + "/target",
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY,
+                        "If-Match", "\"stale\""), 412);
+    }
+
+    @Test
+    void oversizedChunkedDocumentCreateRefusesWith413WithoutDrainingStream() {
+        CosmosHandler handler = handlerWithContainer();
+        AtomicLong bytesRead = new AtomicLong();
+        AtomicBoolean closed = new AtomicBoolean();
+        int totalSize = CosmosHandler.MAX_ITEM_BYTES + 1024 * 1024;
+        InputStream stream = trackingOversizedJsonStream(
+                "{\"id\":\"big\",\"pk\":\"p\",\"blob\":\"", "\"}", totalSize, bytesRead, closed);
+
+        Response response = call(handler, "POST", DOCS,
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY), stream);
+
+        assertEquals(413, response.getStatus());
+        assertFalse(closed.get(), "refused upload stream must not be closed/drained");
+        assertTrue(bytesRead.get() <= CosmosHandler.MAX_ITEM_BYTES + 1,
+                "expected read to stop at limit + 1, read " + bytesRead.get());
+    }
+
+    @Test
+    void oversizedChunkedJsonBatchRefusesWith413WithoutDrainingStream() {
+        CosmosHandler handler = handlerWithContainer();
+        AtomicLong bytesRead = new AtomicLong();
+        AtomicBoolean closed = new AtomicBoolean();
+        int totalSize = CosmosHandler.MAX_ITEM_BYTES + 1024 * 1024;
+        InputStream stream = trackingOversizedJsonStream(
+                "[{\"operationType\":\"Create\",\"resourceBody\":{\"id\":\"big\",\"pk\":\"p\",\"blob\":\"",
+                "\"}}]", totalSize, bytesRead, closed);
+
+        Response response = call(handler, "POST", DOCS,
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY,
+                        "x-ms-cosmos-is-batch-request", "true"), stream);
+
+        assertEquals(413, response.getStatus());
+        assertFalse(closed.get(), "refused batch stream must not be closed/drained");
+        assertTrue(bytesRead.get() <= CosmosHandler.MAX_ITEM_BYTES + 1,
+                "expected batch read to stop at limit + 1, read " + bytesRead.get());
+    }
+
+    @Test
+    void oversizedChunkedHybridRowBatchRefusesWith413WithoutDrainingStream() {
+        CosmosHandler handler = handlerWithContainer();
+        AtomicLong bytesRead = new AtomicLong();
+        AtomicBoolean closed = new AtomicBoolean();
+        // Starts with the HybridRow RecordIO segment header and streams past MAX_ITEM_BYTES without Content-Length.
+        byte[] hybridHeader = {
+            (byte) 0x81, (byte) 0xf0, (byte) 0xd8, (byte) 0xff, 0x7f, 0x01, 0x0a, 0x00, 0x00, 0x00
+        };
+        int totalSize = CosmosHandler.MAX_ITEM_BYTES + 1024 * 1024;
+        InputStream stream = trackingOversizedBinaryStream(hybridHeader, totalSize, bytesRead, closed);
+
+        Response response = call(handler, "POST", DOCS,
+                Map.of("x-ms-documentdb-partitionkey", PARTITION_KEY,
+                        "x-ms-cosmos-is-batch-request", "true"), stream);
+
+        assertEquals(413, response.getStatus());
+        assertFalse(closed.get(), "refused HybridRow batch stream must not be closed/drained");
+        assertTrue(bytesRead.get() <= CosmosHandler.MAX_ITEM_BYTES + 1,
+                "expected HybridRow read to stop at limit + 1, read " + bytesRead.get());
+    }
+
+    @Test
+    void oversizedChunkedQueryRefusesWith413WithoutDrainingStream() {
+        CosmosHandler handler = handlerWithContainer();
+        AtomicLong bytesRead = new AtomicLong();
+        AtomicBoolean closed = new AtomicBoolean();
+        int totalSize = CosmosHandler.MAX_QUERY_BODY_BYTES + 1024 * 1024;
+        InputStream stream = trackingOversizedJsonStream(
+                "{\"query\":\"SELECT * FROM c WHERE c.x = '", "'\"}", totalSize, bytesRead, closed);
+
+        Response response = call(handler, "POST", DOCS,
+                Map.of("x-ms-documentdb-isquery", "True"), stream);
+
+        assertEquals(413, response.getStatus());
+        assertFalse(closed.get(), "refused query stream must not be closed/drained");
+        assertTrue(bytesRead.get() <= CosmosHandler.MAX_QUERY_BODY_BYTES + 1,
+                "expected query read to stop at limit + 1, read " + bytesRead.get());
+    }
+
+    private static void assertUnconsumedStatus(CosmosHandler handler, String method, String path,
+            Map<String, String> headers, int expectedStatus) {
+        AtomicBoolean touched = new AtomicBoolean();
+        InputStream unread = new InputStream() {
+            @Override
+            public int read() {
+                touched.set(true);
+                return '{';
+            }
+        };
+
+        Response response = call(handler, method, path, headers, unread);
+
+        assertEquals(expectedStatus, response.getStatus());
+        assertFalse(touched.get(), "body stream should not be read when early check fails");
+    }
+
     private static void assertSlowBodyDoesNotBlockRead(String method, String path, Map<String, String> headers,
             String body, int expectedStatus) throws Exception {
         CosmosHandler handler = handlerWithContainer();
@@ -144,6 +282,55 @@ class CosmosHandlerConcurrencyTest {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    private static InputStream trackingOversizedJsonStream(String prefix, String suffix, int totalLength,
+            AtomicLong bytesRead, AtomicBoolean closed) {
+        byte[] prefixBytes = prefix.getBytes(StandardCharsets.UTF_8);
+        byte[] suffixBytes = suffix.getBytes(StandardCharsets.UTF_8);
+        int fillerLength = Math.max(0, totalLength - prefixBytes.length - suffixBytes.length);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(totalLength);
+        out.writeBytes(prefixBytes);
+        byte[] filler = new byte[fillerLength];
+        Arrays.fill(filler, (byte) 'x');
+        out.writeBytes(filler);
+        out.writeBytes(suffixBytes);
+        return trackingStream(out.toByteArray(), bytesRead, closed);
+    }
+
+    private static InputStream trackingOversizedBinaryStream(byte[] header, int totalLength,
+            AtomicLong bytesRead, AtomicBoolean closed) {
+        byte[] payload = new byte[totalLength];
+        System.arraycopy(header, 0, payload, 0, header.length);
+        return trackingStream(payload, bytesRead, closed);
+    }
+
+    private static InputStream trackingStream(byte[] data, AtomicLong bytesRead, AtomicBoolean closed) {
+        return new FilterInputStream(new ByteArrayInputStream(data)) {
+            @Override
+            public int read() throws IOException {
+                int b = super.read();
+                if (b >= 0) {
+                    bytesRead.incrementAndGet();
+                }
+                return b;
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                int n = super.read(buffer, offset, length);
+                if (n > 0) {
+                    bytesRead.addAndGet(n);
+                }
+                return n;
+            }
+
+            @Override
+            public void close() throws IOException {
+                closed.set(true);
+                super.close();
+            }
+        };
     }
 
     private static CosmosHandler handlerWithContainer() {

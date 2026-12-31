@@ -16,6 +16,7 @@ import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -26,6 +27,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,6 +54,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -119,6 +122,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private final EmulatorConfig config;
     /** The {@code Microsoft.DocumentDB} management plane; null in unit tests that build the handler by hand. */
     private final CosmosArmService arm;
+    private volatile UnaryOperator<InputStream> bodyStreamDecorator;
 
     @Inject
     public CosmosHandler(StorageFactory factory, EmulatorConfig config, CosmosArmService arm) {
@@ -130,6 +134,17 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
     CosmosHandler(StorageFactory factory, EmulatorConfig config) {
         this(factory, config, null);
+    }
+
+    /** Test hook: wraps document request body streams so tests can observe mid-stream blocking deterministically. */
+    void setBodyStreamDecoratorForTest(UnaryOperator<InputStream> decorator) {
+        this.bodyStreamDecorator = decorator;
+    }
+
+    private InputStream requestBodyStream(AzureRequest req) {
+        InputStream raw = req.bodyStream() == null ? InputStream.nullInputStream() : req.bodyStream();
+        UnaryOperator<InputStream> decorator = this.bodyStreamDecorator;
+        return decorator == null ? raw : decorator.apply(raw);
     }
 
     @Override public String getServiceType()              { return "cosmos"; }
@@ -637,11 +652,17 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * range covering the full hash space ({@code "" … "FF"}).</p>
      */
     private Response getQueryPlan(AzureRequest req, String dbId, String collId) {
+        synchronized (this) {
+            if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) {
+                return notFound(collId);
+            }
+        }
+
         // Read the SQL from the plan request body so we can set hasSelectValue correctly.
         // The Java SDK always wraps scalar Documents items in {"_value": N} before
         // deserialisation; it only unwraps them when hasSelectValue=true in the plan.
         // Without this, SELECT VALUE COUNT(1) returns LinkedHashMap{"_value"→4} instead of 4.
-        Map<String, Object> planBody = parseBody(req);
+        Map<String, Object> planBody = parseQueryBody(req);
         synchronized (this) {
             if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) {
                 return notFound(collId);
@@ -1162,6 +1183,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      * {@code test_transactional_batch.py} ("batch too large": status 413, message starting "(RequestEntityTooLarge)").
      */
     static final int MAX_ITEM_BYTES = 2 * 1024 * 1024;
+    /** Wire limit for non-atomic bulk requests ({@code x-ms-cosmos-batch-atomic: false}). */
+    static final int MAX_BULK_BODY_BYTES = 16 * 1024 * 1024;
+    /** Wire limit for query and query-plan request bodies. */
+    static final int MAX_QUERY_BODY_BYTES = MAX_ITEM_BYTES;
+    private static final int BODY_READ_BUFFER_BYTES = 8 * 1024;
 
     /**
      * An item serialised for storage.
@@ -1181,6 +1207,14 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return new Refusal(413, "RequestEntityTooLarge",
                 "The document size in the request exceeded the allowable document size for a request. "
                 + "The max allowable document size is 2 MB.");
+    }
+
+    private static Refusal requestBodyTooLarge(int maxBytes) {
+        if (maxBytes == MAX_ITEM_BYTES) {
+            return itemTooLarge();
+        }
+        return new Refusal(413, "RequestEntityTooLarge",
+                "The request body size exceeded the allowable limit of " + maxBytes + " bytes.");
     }
 
     /** Writes one item stamped with its container's next LSN, and the new position, in one batch. */
@@ -1243,6 +1277,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response createDocument(AzureRequest req, String dbId, String collId) {
+        synchronized (this) {
+            if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) {
+                return notFound(collId);
+            }
+        }
         Map<String, Object> body = parseDocumentBody(req);
         synchronized (this) {
             Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
@@ -1289,6 +1328,11 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response replaceDocument(AzureRequest req, String dbId, String collId, String docId) {
+        synchronized (this) {
+            if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) {
+                return notFound(collId);
+            }
+        }
         Map<String, Object> body = parseDocumentBody(req);
         synchronized (this) {
             Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
@@ -1336,6 +1380,13 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      */
     @SuppressWarnings("unchecked")
     private Response patchDocument(AzureRequest req, String dbId, String collId, String docId) {
+        synchronized (this) {
+            Response earlyFailure = patchTargetFailure(req, dbId, collId, docId);
+            if (earlyFailure != null) {
+                return earlyFailure;
+            }
+        }
+
         // The Cosmos DB PATCH body can arrive in two forms:
         //   1. {"operations": [...]}  (Java / Python SDKs)
         //   2. [{op, path, value}, ...] (Node SDK sends the array directly)
@@ -1351,9 +1402,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                 return conditionFailure;
             }
 
+            Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+            if (collFound.isEmpty()) {
+                return notFound(collId);
+            }
             Map<String, Object> doc = parseData(obj);
-
-            Map<String, Object> collMeta = parseData(store.get(collKey(req.accountName(), dbId, collId)).orElseThrow());
+            Map<String, Object> collMeta = parseData(collFound.get());
             Response partitionFailure = partitionKeyFailure(req, collMeta, doc);
             if (partitionFailure != null) {
                 return partitionFailure;
@@ -1382,6 +1436,23 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             return cosmosResponse(doc, Response.Status.OK, etag,
                     "dbs/" + dbId + "/colls/" + collId);
         }
+    }
+
+    /** Checks patch target existence, conditional headers, and partition key match under the handler monitor. */
+    private Response patchTargetFailure(AzureRequest req, String dbId, String collId, String docId) {
+        StoredObject obj = findDoc(req, dbId, collId, docId);
+        if (obj == null) {
+            return notFound(docId);
+        }
+        Response conditionFailure = itemPreconditionFailure(req, obj);
+        if (conditionFailure != null) {
+            return conditionFailure;
+        }
+        Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+        if (collFound.isEmpty()) {
+            return notFound(collId);
+        }
+        return partitionKeyFailure(req, parseData(collFound.get()), parseData(obj));
     }
 
     /**
@@ -1764,10 +1835,26 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      */
     @SuppressWarnings("unchecked")
     private Response executeBatch(AzureRequest req, String dbId, String collId) {
+        // A transactional batch works in the one logical partition the header names: without it, a container with
+        // partition key paths refuses the batch. A bulk request (the SDKs' executeBulkOperations and
+        // AllowBulkExecution) is not atomic: it sends no header, and each operation names its own partition.
+        boolean atomic = !"false".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-batch-atomic"));
+        String partition = partitionKeyHeader(req);
+        synchronized (this) {
+            Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
+            if (collFound.isEmpty()) {
+                return notFound(collId);
+            }
+            if (atomic) {
+                partitionSegment(partition, parseData(collFound.get()));
+            }
+        }
+
+        int maxBytes = atomic ? MAX_ITEM_BYTES : MAX_BULK_BODY_BYTES;
         List<Map<String, Object>> operations;
         boolean hybridRow;
         try {
-            byte[] raw = req.bodyStream() == null ? new byte[0] : req.bodyStream().readAllBytes();
+            byte[] raw = readBoundedBytes(req, maxBytes);
             hybridRow = CosmosHybridRowBatchCodec.isHybridRow(raw);
             operations = hybridRow
                     ? CosmosHybridRowBatchCodec.decodeOperations(raw)
@@ -1788,11 +1875,6 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
             Object defaultTtl = containerDefaultTtl(collFound);
             Map<String, Object> collMeta = parseData(collFound.get());
-            String partition = partitionKeyHeader(req);
-            // A transactional batch works in the one logical partition the header names: without it, a container with
-            // partition key paths refuses the batch. A bulk request (the SDKs' executeBulkOperations and
-            // AllowBulkExecution) is not atomic: it sends no header, and each operation names its own partition.
-            boolean atomic = !"false".equalsIgnoreCase(req.headers().getHeaderString("x-ms-cosmos-batch-atomic"));
             String pkEnc = atomic ? partitionSegment(partition, collMeta) : null;
 
             results = atomic
@@ -2154,7 +2236,12 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     // -----------------------------------------------------------------------
 
     private Response queryDocuments(AzureRequest req, String dbId, String collId) {
-        Map<String, Object> body = parseBody(req);
+        synchronized (this) {
+            if (store.get(collKey(req.accountName(), dbId, collId)).isEmpty()) {
+                return notFound(collId);
+            }
+        }
+        Map<String, Object> body = parseQueryBody(req);
         synchronized (this) {
             Optional<StoredObject> collFound = store.get(collKey(req.accountName(), dbId, collId));
             if (collFound.isEmpty()) {
@@ -2681,26 +2768,89 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
+     * Parses a query or query-plan JSON body while bounding the wire read to {@link #MAX_QUERY_BODY_BYTES}.
+     *
+     * @throws Refusal 413 when the declared or streamed body exceeds {@link #MAX_QUERY_BODY_BYTES}
+     */
+    private Map<String, Object> parseQueryBody(AzureRequest req) {
+        if (declaredContentLength(req.headers()) > MAX_QUERY_BODY_BYTES) {
+            throw requestBodyTooLarge(MAX_QUERY_BODY_BYTES);
+        }
+        BoundedInputStream body = new BoundedInputStream(requestBodyStream(req), MAX_QUERY_BODY_BYTES);
+        try {
+            Map<String, Object> parsed = MAPPER.readerFor(new TypeReference<Map<String, Object>>() {})
+                    .without(StreamReadFeature.AUTO_CLOSE_SOURCE)
+                    .readValue(body);
+            if (body.exceeded()) {
+                throw requestBodyTooLarge(MAX_QUERY_BODY_BYTES);
+            }
+            return parsed == null ? new LinkedHashMap<>() : parsed;
+        } catch (JacksonException e) {
+            if (body.exceeded()) {
+                throw requestBodyTooLarge(MAX_QUERY_BODY_BYTES);
+            }
+            return new LinkedHashMap<>();
+        }
+    }
+
+    /**
+     * Reads at most {@code maxBytes} bytes from the request body without closing or draining the stream when the
+     * limit is exceeded, covering both declared {@code Content-Length} and chunked uploads.
+     *
+     * @throws Refusal 413 when the body exceeds {@code maxBytes}
+     */
+    private byte[] readBoundedBytes(AzureRequest req, int maxBytes) throws IOException {
+        if (declaredContentLength(req.headers()) > maxBytes) {
+            throw requestBodyTooLarge(maxBytes);
+        }
+        InputStream stream = requestBodyStream(req);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] buffer = new byte[BODY_READ_BUFFER_BYTES];
+        int count = stream.read(buffer, 0, Math.min(BODY_READ_BUFFER_BYTES, maxBytes + 1));
+        while (count != -1) {
+            bytes.write(buffer, 0, count);
+            if (bytes.size() > maxBytes) {
+                throw requestBodyTooLarge(maxBytes);
+            }
+            count = stream.read(buffer, 0, Math.min(BODY_READ_BUFFER_BYTES, maxBytes + 1 - bytes.size()));
+        }
+        return bytes.toByteArray();
+    }
+
+    private static long declaredContentLength(HttpHeaders headers) {
+        String value = headers == null ? null : headers.getHeaderString(HttpHeaders.CONTENT_LENGTH);
+        if (value == null) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ignored) {
+            // Invalid Content-Length header; the streaming read still enforces the wire byte limit.
+            return -1;
+        }
+    }
+
+    /**
      * The item a create or replace sends.
      *
      * @throws Refusal as {@link #parseStrictly} does
      */
-    private static Map<String, Object> parseDocumentBody(AzureRequest req) {
-        return parseStrictly(req, new TypeReference<>() {});
+    private Map<String, Object> parseDocumentBody(AzureRequest req) {
+        return parseStrictly(req, new TypeReference<>() {}, MAX_ITEM_BYTES);
     }
 
     /**
      * Parses the body of an item write, which must be one JSON value of the expected shape: anything else is
-     * refused, so that it is never stored as an empty item. The body is parsed as it is read and the stream is left
-     * open, so one that is invalid near its start is refused without waiting for the rest of the upload.
+     * refused, so that it is never stored as an empty item. The body is parsed as it is read, capped at
+     * {@code maxBytes} on the wire, and the stream is left open so an invalid or oversized upload is refused without
+     * waiting for the rest of the upload.
      *
-     * @throws Refusal 413 when more than {@link #MAX_ITEM_BYTES} had been read when the body went past a limit of the
-     *                 JSON parser, such as its longest string; 400 for any other body that does not parse, an empty
+     * @throws Refusal 413 when the body exceeds {@code maxBytes} on the wire or went past a parser limit after
+     *                 reading more than {@link #MAX_ITEM_BYTES}; 400 for any other body that does not parse, an empty
      *                 one and the JSON literal {@code null} included, and for one that could not be read
      */
-    private static <T> T parseStrictly(AzureRequest req, TypeReference<T> type) {
-        CountingInputStream body = new CountingInputStream(
-                req.bodyStream() == null ? InputStream.nullInputStream() : req.bodyStream());
+    private <T> T parseStrictly(AzureRequest req, TypeReference<T> type, int maxBytes) {
+        BoundedInputStream body = new BoundedInputStream(requestBodyStream(req), maxBytes);
         T parsed;
         try {
             // Jackson must not close the request stream: closing it reads the rest of the upload first, which would
@@ -2709,9 +2859,15 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
                     .without(StreamReadFeature.AUTO_CLOSE_SOURCE).readValue(body);
         } catch (StreamConstraintsException e) {
             // The parser also limits nesting, which a small body can exceed: that one is not too large.
-            throw body.count() > MAX_ITEM_BYTES ? itemTooLarge() : invalidBody();
+            throw (body.exceeded() || body.count() > maxBytes) ? requestBodyTooLarge(maxBytes) : invalidBody();
         } catch (JacksonException e) {
+            if (body.exceeded()) {
+                throw requestBodyTooLarge(maxBytes);
+            }
             throw invalidBody();
+        }
+        if (body.exceeded()) {
+            throw requestBodyTooLarge(maxBytes);
         }
         if (parsed == null) {
             throw invalidBody();
@@ -2719,20 +2875,36 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         return parsed;
     }
 
-    /** The bytes read through it so far. */
-    private static final class CountingInputStream extends FilterInputStream {
+    /** Counts bytes read and stops reading once {@code maxBytes} is exceeded, without closing the underlying stream. */
+    private static final class BoundedInputStream extends FilterInputStream {
+        private final long maxBytes;
         private long count;
+        private boolean exceeded;
 
-        CountingInputStream(InputStream in) {
+        BoundedInputStream(InputStream in, long maxBytes) {
             super(in);
+            this.maxBytes = maxBytes;
         }
 
         long count() {
             return count;
         }
 
+        boolean exceeded() {
+            return exceeded;
+        }
+
         @Override
         public int read() throws IOException {
+            if (count >= maxBytes) {
+                int probe = super.read();
+                if (probe >= 0) {
+                    count++;
+                    exceeded = true;
+                    throw new IOException("Request body exceeded limit of " + maxBytes + " bytes");
+                }
+                return -1;
+            }
             int b = super.read();
             if (b >= 0) {
                 count++;
@@ -2742,17 +2914,44 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
-            int n = super.read(buffer, offset, length);
+            if (length == 0) {
+                return 0;
+            }
+            long remaining = (maxBytes + 1) - count;
+            if (remaining <= 0) {
+                exceeded = true;
+                throw new IOException("Request body exceeded limit of " + maxBytes + " bytes");
+            }
+            int toRead = (int) Math.min(length, remaining);
+            int n = super.read(buffer, offset, toRead);
             if (n > 0) {
                 count += n;
+                if (count > maxBytes) {
+                    exceeded = true;
+                    throw new IOException("Request body exceeded limit of " + maxBytes + " bytes");
+                }
             }
             return n;
         }
 
         @Override
         public long skip(long n) throws IOException {
-            long skipped = super.skip(n);
-            count += skipped;
+            if (n <= 0) {
+                return 0;
+            }
+            long remaining = (maxBytes + 1) - count;
+            if (remaining <= 0) {
+                exceeded = true;
+                throw new IOException("Request body exceeded limit of " + maxBytes + " bytes");
+            }
+            long skipped = super.skip(Math.min(n, remaining));
+            if (skipped > 0) {
+                count += skipped;
+                if (count > maxBytes) {
+                    exceeded = true;
+                    throw new IOException("Request body exceeded limit of " + maxBytes + " bytes");
+                }
+            }
             return skipped;
         }
     }
@@ -2764,8 +2963,8 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     /**
      * Parse the PATCH request body, accepting two forms:
      * <ul>
-     *   <li>{@code {"operations": [...]}} — Java and Python SDKs</li>
-     *   <li>{@code [{op, path, value}, …]} — Node SDK (sends the array directly)</li>
+     *   <li>{@code {"operations": [...]}} (Java and Python SDKs)</li>
+     *   <li>{@code [{op, path, value}, ...]} (Node SDK sends the array directly)</li>
      * </ul>
      * Either way the operations must be an array of objects.
      *
@@ -2773,7 +2972,7 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
      *                 objects
      */
     private PatchRequest parsePatchBody(AzureRequest req) {
-        Object body = parseStrictly(req, new TypeReference<>() {});
+        Object body = parseStrictly(req, new TypeReference<>() {}, MAX_ITEM_BYTES);
         Object operations = body;
         String condition = null;
         if (body instanceof Map<?, ?> wrapper) {
