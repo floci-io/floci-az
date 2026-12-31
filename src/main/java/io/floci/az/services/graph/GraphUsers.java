@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * {@code GET} / {@code POST v1.0/users} and {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id | userPrincipalName}}.
@@ -37,6 +38,10 @@ final class GraphUsers {
             "jobTitle", "mail", "mailNickname", "mobilePhone", "officeLocation", "passwordProfile",
             "preferredLanguage", "surname", "userPrincipalName", USER_TYPE);
     private static final Set<String> UPDATABLE = WRITABLE;
+    /** What {@code $select} can name: the properties {@link #selectable} answers, and {@code *} for the default ones. */
+    private static final Set<String> SELECTABLE = Set.of("*", "accountEnabled", "businessPhones", "displayName",
+            "givenName", "id", "jobTitle", "mail", "mailNickname", "mobilePhone", "officeLocation",
+            "preferredLanguage", "surname", "userPrincipalName", USER_TYPE);
 
     private final GraphDirectoryStore store;
     private final ObjectMapper mapper;
@@ -243,9 +248,10 @@ final class GraphUsers {
         return body;
     }
 
-    /** The {@code (a,b)} an {@code @odata.context} URL names the selected properties with. */
+    /** The {@code (a,b)} an {@code @odata.context} URL names the selected properties with, those answered only. */
     static String projection(List<String> selected) {
-        return selected.isEmpty() ? "" : "(" + String.join(",", selected) + ")";
+        return selected.isEmpty() ? "" : selected.stream().filter(SELECTABLE::contains)
+                .collect(Collectors.joining(",", "(", ")"));
     }
 
     private Object value(JsonNode props, String property) {
