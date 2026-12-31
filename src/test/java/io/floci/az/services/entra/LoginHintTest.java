@@ -59,6 +59,12 @@ class LoginHintTest {
     }
 
     @Test
+    void aDotlessIIsAnotherLetter() {
+        user("first-" + run + "@example.test", "ana@d\u0131-" + run + ".test");
+        assertEquals(EntraStore.DEV_USER_OBJECT_ID, signedIn("ana@di-" + run + ".test"));
+    }
+
+    @Test
     void anUnknownOrAbsentHintSignsInTheDevUser() {
         user("someone-" + run + "@example.test", null);
         assertEquals(EntraStore.DEV_USER_OBJECT_ID, signedIn("nobody-" + run + "@example.test"));

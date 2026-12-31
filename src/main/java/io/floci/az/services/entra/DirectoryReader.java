@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
@@ -92,8 +93,9 @@ public class DirectoryReader {
         if (named.isPresent()) {
             return named;
         }
+        String address = loginHint.toLowerCase(Locale.ROOT);
         List<DirectoryObject> addressed = store.list(tenantId, DirectoryEntitySet.USERS).stream()
-                .filter(user -> loginHint.equalsIgnoreCase(user.text("mail")))
+                .filter(user -> user.text("mail") != null && address.equals(user.text("mail").toLowerCase(Locale.ROOT)))
                 .toList();
         if (addressed.size() > 1) {
             LOG.warnv("Entra: login_hint matches the mail of {0} users, so it names none of them; use a "
