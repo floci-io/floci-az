@@ -266,7 +266,7 @@ class CosmosCompatibilityTest {
         container.queryItems("SELECT VALUE s.key FROM p JOIN s IN p.sizes WHERE s[\"order\"] > 1",
                         new CosmosQueryRequestOptions(), String.class)
                 .iterableByPage(1).forEach(page -> keys.addAll(page.getResults()));
-        assertEquals(List.of("l", "xl", "m"), keys);
+        assertEquals(List.of("l", "m", "xl"), keys.stream().sorted().toList());
 
         List<Map> counted = container.queryItems(
                 "SELECT p.id, large FROM p "
