@@ -4,8 +4,8 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
-import io.floci.az.core.docker.PortAllocator;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.time.Instant;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -59,7 +60,7 @@ class PostgresServerManagerStartFailureTest {
                         Map.of(5432, new ContainerLifecycleManager.EndpointInfo("127.0.0.1", closedPort))));
 
         PortAllocator ports = mock(PortAllocator.class);
-        when(ports.claimOrZero(anyInt())).thenReturn(0);
+        when(ports.allocateIfFree(anyInt())).thenReturn(OptionalInt.empty());
 
         manager = new PostgresServerManager();
         manager.config = config;

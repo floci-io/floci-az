@@ -64,8 +64,8 @@ floci-az follows a layered design:
 - `BannerLogger`: startup banner listing all enabled services
 - `StorageBackend` + `StorageFactory`: pluggable storage, from floci-core (`io.floci.core.storage`)
 - Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
-- `XmlBuilder`: fluent XML builder with attribute support (`startAttr`, `selfClose`)
-- `XmlParser`: StAX-based XML parser (no extra dependencies)
+- `XmlBuilder`: fluent XML builder with attribute support (`startAttr`, `selfClose`), from floci-core (`io.floci.core.xml`)
+- `XmlParser`: StAX-based XML parser (no extra dependencies), from floci-core (`io.floci.core.xml`)
 - `XmlUtils`: Jackson-based XML serialisation for structured models
 
 ### Sidecar Container Infrastructure (`core/docker/`)

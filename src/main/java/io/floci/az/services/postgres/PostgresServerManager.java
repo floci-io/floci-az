@@ -6,8 +6,8 @@ import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.core.docker.EphemeralPostgres;
-import io.floci.az.core.docker.PortAllocator;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -92,7 +92,7 @@ public class PostgresServerManager {
 
 
         int configuredPort = pgConfig.defaultPort();
-        int requestedHostPort = portAllocator.claimOrZero(configuredPort);
+        int requestedHostPort = portAllocator.allocateIfFree(configuredPort).orElse(0);
         if (configuredPort > 0 && requestedHostPort == 0) {
             LOG.warnf("Configured PostgreSQL default-port %d is already claimed or in use - falling back "
                 + "to an OS-assigned host port for server=%s", configuredPort, entry.serverName());
