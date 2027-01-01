@@ -48,13 +48,15 @@ public class BlobLeaseService {
 
     /**
      * The "X" format, which {@code Guid(String)} documents more loosely than the others: each group may have from one
-     * digit up to the number shown, and embedded spaces are ignored, so it is matched with the spaces removed.
+     * digit up to the number shown, and embedded spaces and a group's leading zeros are ignored, so it is matched with
+     * both removed.
      */
     private static final Pattern HEXADECIMAL_LEASE_ID = Pattern.compile(
             "\\{0[xX]" + HEX + "{1,8},0[xX]" + HEX + "{1,4},0[xX]" + HEX + "{1,4},\\{"
                     + X_BYTE + "(?:," + X_BYTE + "){7}\\}\\}");
 
     private static final Pattern WHITESPACE = Pattern.compile("\\s");
+    private static final Pattern LEADING_ZEROS = Pattern.compile("(?<=0[xX])0+(?=" + HEX + ")");
 
     /** The message Azure gives when a container with an active lease is deleted without its lease ID. */
     public static final String CONTAINER_LEASE_ID_MISSING =
@@ -344,8 +346,11 @@ public class BlobLeaseService {
     }
 
     private static boolean isGuid(String value) {
-        return PROPOSED_LEASE_ID.matcher(value).matches()
-                || HEXADECIMAL_LEASE_ID.matcher(WHITESPACE.matcher(value).replaceAll("")).matches();
+        if (PROPOSED_LEASE_ID.matcher(value).matches()) {
+            return true;
+        }
+        String compact = WHITESPACE.matcher(value).replaceAll("");
+        return HEXADECIMAL_LEASE_ID.matcher(LEADING_ZEROS.matcher(compact).replaceAll("")).matches();
     }
 
     /**
