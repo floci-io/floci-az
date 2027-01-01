@@ -305,6 +305,11 @@
                         </goals>
                         <configuration>
                             <target>
+                                <!-- <replace> turns the line breaks of its token and value into the platform's.
+                                     Give the sources the same ones, or a multi-line token matches nothing on
+                                     Windows. -->
+                                <fixcrlf srcdir="${project.build.directory}/artemis-amqp-patch-sources"
+                                    includes="**/*.java" encoding="UTF-8" fixlast="false" />
                                 <!-- Session expiry is a failed delivery; explicit close remains graceful. -->
                                 <replace
                                     file="${project.build.directory}/artemis-amqp-patch-sources/org/apache/activemq/artemis/protocol/amqp/proton/ProtonServerSenderContext.java"
