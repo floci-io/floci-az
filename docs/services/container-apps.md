@@ -12,6 +12,7 @@ Real mode runs each active revision replica as Docker containers. Mocked mode ke
 - Revision list, get, activate, deactivate, and restart
 - Container commands, arguments, environment variables, and secret references
 - Key Vault reference secrets (`keyVaultUrl`, with an optional secret version): resolved from floci-az's own Key Vault when a revision starts, so a rotated secret reaches the next revision. The `identity` is accepted and not checked
+- Images from an emulated [container registry](acr.md), by the same `{name}.azurecr.io/{repo}:{tag}` reference as on Azure
 - External and internal HTTP ingress forwarded to running revision containers
 - Weighted revision traffic and round-robin replica selection with unhealthy replica failover
 - `minReplicas` and `maxReplicas` validation; local replicas start at `minReplicas`
@@ -90,6 +91,26 @@ The response returns a globally unique value in `properties.configuration.ingres
 FQDN=$(curl -s 'http://localhost:4577/subscriptions/dev/resourceGroups/apps/providers/Microsoft.App/containerApps/hello?api-version=2025-07-01' | jq -r '.properties.configuration.ingress.fqdn')
 curl -H "Host: $FQDN" http://localhost:4577/
 ```
+
+## Images from an emulated registry
+
+In real mode, an image on the `loginServer` of a registry created in floci-az, such as
+`myregistry.azurecr.io/web:v1`, is pulled from the shared registry's
+[published port](acr.md#endpoint) (`localhost:{localPort}/myregistry/web:v1`). The Docker daemon needs
+no hosts entry, certificate or credentials for it, and ARM keeps returning the reference you sent.
+`configuration.registries` is accepted and not checked.
+
+```bash
+docker tag nginx:alpine localhost:5000/myregistry/web:v1
+docker push localhost:5000/myregistry/web:v1
+# then deploy a Container App with "image": "myregistry.azurecr.io/web:v1"
+```
+
+An `azurecr.io` name with no registry behind it in floci-az, or any one while
+`FLOCI_AZ_SERVICES_ACR_MOCKED=true`, goes to the Docker daemon unchanged.
+
+An image the daemon already has is not pulled again. Push a changed image under a new tag, or reference it by
+digest, for a new revision to run it.
 
 ## Configuration
 

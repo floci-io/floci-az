@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
+import io.floci.az.services.acr.AcrHandler;
 import io.floci.az.services.containerapps.ContainerAppsModels.ContainerAppState;
 import io.floci.az.services.containerapps.ContainerAppsModels.RevisionState;
 import io.floci.az.services.keyvault.KeyVaultHandler;
@@ -52,6 +53,7 @@ class ContainerAppRuntimeManagerTest {
     private ContainerLifecycleManager lifecycleManager;
     private ContainerAppRuntimeManager runtimeManager;
     private KeyVaultHandler keyVault;
+    private AcrHandler acr;
 
     @BeforeEach
     void setUp() {
@@ -63,7 +65,9 @@ class ContainerAppRuntimeManagerTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         when(containerBuilder.newContainer(any())).thenReturn(builder);
         keyVault = mock(KeyVaultHandler.class);
-        runtimeManager = new ContainerAppRuntimeManager(containerBuilder, lifecycleManager, config, keyVault);
+        acr = mock(AcrHandler.class);
+        when(acr.pullReference(any())).thenAnswer(call -> call.getArgument(0));
+        runtimeManager = new ContainerAppRuntimeManager(containerBuilder, lifecycleManager, config, keyVault, acr);
     }
 
     @Test
@@ -146,6 +150,29 @@ class ContainerAppRuntimeManagerTest {
         assertFalse(runtimeManager.isInternalCaller("172.18.0.9", ENVIRONMENT_ID + "-other"));
         assertFalse(runtimeManager.isInternalCaller("172.18.0.10", ENVIRONMENT_ID));
         assertFalse(runtimeManager.isInternalCaller("192.168.1.9", ENVIRONMENT_ID));
+    }
+
+    @Test
+    void everyContainerStartsFromTheReferenceItsRegistryIsPulledBy() throws Exception {
+        when(acr.pullReference("crrepro.azurecr.io/web:v1")).thenReturn("localhost:5000/crrepro/web:v1");
+        ContainerSpec webSpec = new ContainerSpec("web");
+        ContainerSpec proxySpec = new ContainerSpec("proxy");
+        when(builder.build()).thenReturn(webSpec, proxySpec);
+        when(lifecycleManager.createAndStart(any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("id", Map.of()));
+        RevisionState revision = revision("""
+                {"containers":[
+                  {"name":"proxy","image":"nginx:alpine"},
+                  {"name":"web","image":"crrepro.azurecr.io/web:v1"}
+                ]}
+                """);
+
+        runtimeManager.startRevision(app(), revision, MAPPER.readTree("{}"), 1, 0);
+
+        verify(containerBuilder).newContainer("nginx:alpine");
+        verify(containerBuilder).newContainer("localhost:5000/crrepro/web:v1");
+        assertEquals("crrepro.azurecr.io/web:v1",
+                revision.getTemplate().path("containers").path(1).path("image").asString());
     }
 
     @Test
