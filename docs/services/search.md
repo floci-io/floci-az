@@ -495,9 +495,9 @@ missing container, table or database) fails the run with `transientFailure` and 
 `SoftDeleteColumnDeletionDetectionPolicy` deletes the documents its column marks, for every source; a
 blob read into many documents (`jsonArray`, `jsonLines`, `delimitedText`, `markdown` one-to-many)
 deletes every document keyed from its path, unless a field mapping sets the key. The
-`NativeBlobSoftDeleteDeletionDetectionPolicy` is stored and has no effect: floci-az's Blob Storage has no
-soft delete, so a deleted blob leaves its document in the index (delete it yourself, or use a soft
-delete column).
+`NativeBlobSoftDeleteDeletionDetectionPolicy` is stored and has no effect: the indexer does not look at
+the blobs that Blob Storage has soft-deleted, so a deleted blob leaves its document in the index (delete it
+yourself, or use a soft delete column).
 
 **Blobs** give `metadata_storage_name`, `_path`, `_content_type`, `_size`, `_last_modified`,
 `_content_md5` and `_file_extension`, the blob's user metadata, `metadata_content_type`, and the

@@ -86,6 +86,12 @@ public class StorageSasAuthorization {
         return authorize(request, container, path, token, Operation.DELETE_VERSION);
     }
 
+    /** Delete Blob with {@code deletetype=permanent}: the Permanent delete ({@code y}) permission. */
+    public Optional<Response> authorizePermanentDelete(
+            AzureRequest request, String container, String path, StorageSasToken token) {
+        return authorize(request, container, path, token, Operation.PERMANENT_DELETE);
+    }
+
     public Optional<Response> authorizeAppend(AzureRequest request, String container, String path, StorageSasToken token) {
         return authorize(request, container, path, token, Operation.APPEND);
     }
@@ -587,6 +593,12 @@ public class StorageSasAuthorization {
             @Override
             boolean allowedBy(StorageSasToken token) {
                 return token.hasPermission('x');
+            }
+        },
+        PERMANENT_DELETE {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return token.hasPermission('y');
             }
         },
         DELETE {
