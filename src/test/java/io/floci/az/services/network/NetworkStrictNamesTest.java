@@ -24,7 +24,14 @@ class NetworkStrictNamesTest {
     }
 
     private static void assertAccepted(String path) {
-        given().contentType("application/json").body(BODY).when().put(BASE + path + API)
+        String payload = BODY;
+        if (path.startsWith("networkInterfaces/")) {
+            payload = """
+                    {"location":"eastus","properties":{"ipConfigurations":[{"name":"primary","properties":{
+                      "subnet":{"id":"%svirtualNetworks/nic-test/subnets/apps"}}}]}}
+                    """.formatted(BASE);
+        }
+        given().contentType("application/json").body(payload).when().put(BASE + path + API)
             .then().statusCode(200);
     }
 
@@ -47,6 +54,9 @@ class NetworkStrictNamesTest {
 
     @Test
     void nicPublicIpAndNsgNamesOutsideTheRuleAreRefused() {
+        assertAccepted("virtualNetworks/nic-test");
+        given().contentType("application/json").body("{\"properties\":{\"addressPrefix\":\"10.61.1.0/24\"}}")
+            .put(BASE + "virtualNetworks/nic-test/subnets/apps" + API).then().statusCode(200);
         for (String type : new String[] {"networkInterfaces", "publicIPAddresses", "networkSecurityGroups"}) {
             assertRefused(type + "/bad!name");
             assertRefused(type + "/" + "x".repeat(81));

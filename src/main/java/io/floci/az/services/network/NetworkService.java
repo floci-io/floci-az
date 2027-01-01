@@ -65,9 +65,9 @@ public class NetworkService {
     private final ArmResourceStore<Map<String, Object>> store;
 
     /**
-     * Held by every VNet and subnet PUT and by every DELETE: a VNet's inline {@code subnets} and its child subnet
-     * documents are written as several store calls, so a subnet written or deleted on its own must not interleave
-     * with a VNet PUT that rewrites the set.
+     * VNet updates write inline subnets and their child documents in several store calls.
+     * Serialize these updates with subnet changes, deletes and private IP allocation so each
+     * allocation sees a consistent set of subnets.
      */
     private final Object subnetLock = new Object();
 
@@ -83,6 +83,14 @@ public class NetworkService {
     }
 
     public Response handleArm(AzureRequest request, String path, String method, String sub) {
+        try {
+            return dispatchArm(request, path, method, sub);
+        } catch (SubnetAddresses.Invalid error) {
+            return ArmErrors.error(400, error.code, error.getMessage());
+        }
+    }
+
+    private Response dispatchArm(AzureRequest request, String path, String method, String sub) {
         String rg = ArmPaths.resourceGroup(path).orElse(null);
         String tail = ArmPaths.afterProvider(path, "Microsoft.Network", "unknown");
 
@@ -133,7 +141,7 @@ public class NetworkService {
 
         return switch (method) {
             case "PUT" -> {
-                if (isVnetPath(tail) || isSubnetPath(tail)) {
+                if (isVnetPath(tail) || isSubnetPath(tail) || SubnetAddresses.isOwner(resourceType(tail))) {
                     synchronized (subnetLock) {
                         yield createOrUpdateResource(request, rid, tail);
                     }
@@ -207,6 +215,9 @@ public class NetworkService {
             String resourceType = firstCasing(existing, "type", resourceType(tail));
             Map<String, Object> properties = new LinkedHashMap<>(cast(body.get("properties")));
             synthesizeProperties(resourceType, name, id, properties);
+            if (SubnetAddresses.isOwner(resourceType)) {
+                new SubnetAddresses(store).assign(resourceType, id, properties);
+            }
             String location = bodyString(body, "location", null);
             if ("Microsoft.Network/publicIPAddresses".equalsIgnoreCase(resourceType)) {
                 publicIpFqdn(properties, cloud(request), location, labelScopeKeys(request, rid),
@@ -622,7 +633,6 @@ public class NetworkService {
                 configs.replaceAll(c -> {
                     Map<String, Object> cfg = new LinkedHashMap<>(cast(c));
                     Map<String, Object> cp = new LinkedHashMap<>(cast(cfg.get("properties")));
-                    cp.putIfAbsent("privateIPAddress", "10.0.0.4");
                     cp.putIfAbsent("privateIPAllocationMethod", "Dynamic");
                     cp.put("primary", first[0]);
                     cp.put("provisioningState", "Succeeded");
@@ -1471,7 +1481,11 @@ public class NetworkService {
         if (parts.length == 2) {
             String peName = parts[1];
             return switch (method) {
-                case "PUT"    -> createOrUpdatePrivateEndpoint(request, sub, rg, peName);
+                case "PUT"    -> {
+                    synchronized (subnetLock) {
+                        yield createOrUpdatePrivateEndpoint(request, sub, rg, peName);
+                    }
+                }
                 case "GET"    -> find(privateEndpointId(sub, rg, peName)).map(NetworkService::ok)
                         .orElseGet(() -> notFound("privateEndpoints/" + peName));
                 case "DELETE" -> deletePrivateEndpoint(sub, rg, peName);
@@ -1520,7 +1534,8 @@ public class NetworkService {
             properties.putIfAbsent("customDnsConfigs", List.of());
 
             properties.put("networkInterfaces", List.of(new LinkedHashMap<>(Map.of("id",
-                    endpointNic(sub, rg, peName, existing, bodyString(properties, "customNetworkInterfaceName", null))))));
+                    endpointNic(sub, rg, peName, existing, bodyString(properties, "customNetworkInterfaceName", null),
+                            cast(properties.get("subnet")))))));
             properties.put("provisioningState", "Succeeded");
 
             Map<String, Object> pe = new LinkedHashMap<>();
@@ -1547,18 +1562,25 @@ public class NetworkService {
      * explicit {@code customNetworkInterfaceName} changes it, removing the NIC it replaces.
      */
     private String endpointNic(String sub, String rg, String peName, Optional<Map<String, Object>> existingPe,
-                               String customNicName) {
+                               String customNicName, Map<String, Object> subnet) {
         Optional<String> existingNicId = existingPe.flatMap(NetworkService::endpointNicId);
         Optional<Map<String, Object>> existingNic = existingNicId.flatMap(this::find);
-        if (existingNic.isPresent() && (customNicName == null || parseId(existingNicId.get()).canonicalKey()
-                .equals(parseId(resourceId(sub, rg, "networkInterfaces/" + customNicName)).canonicalKey()))) {
-            return String.valueOf(existingNic.get().get("id"));
+        boolean reuse = existingNic.isPresent() && (customNicName == null || parseId(existingNicId.get()).canonicalKey()
+                .equals(parseId(resourceId(sub, rg, "networkInterfaces/" + customNicName)).canonicalKey()));
+        if (reuse && subnet.isEmpty()) {
+            return String.valueOf(existingNic.orElseThrow().get("id"));
         }
-        String nicName = customNicName != null ? customNicName
+        String nicName = reuse ? String.valueOf(existingNic.orElseThrow().get("name")) : customNicName != null ? customNicName
                 : peName + ".nic." + UUID.randomUUID().toString().substring(0, 8);
-        String nicId = resourceId(sub, rg, "networkInterfaces/" + nicName);
+        String nicId = reuse ? existingNicId.orElseThrow() : resourceId(sub, rg, "networkInterfaces/" + nicName);
         Map<String, Object> nicProps = new LinkedHashMap<>();
+        if (!subnet.isEmpty()) {
+            nicProps.put("ipConfigurations", List.of(Map.of("name", "ipconfig1", "properties", Map.of("subnet", subnet))));
+        }
         synthesizeProperties("Microsoft.Network/networkInterfaces", nicName, nicId, nicProps);
+        if (!subnet.isEmpty()) {
+            new SubnetAddresses(store).assign("Microsoft.Network/networkInterfaces", nicId, nicProps);
+        }
         nicProps.put("provisioningState", "Succeeded");
         Map<String, Object> nic = new LinkedHashMap<>();
         nic.put("id", nicId);
