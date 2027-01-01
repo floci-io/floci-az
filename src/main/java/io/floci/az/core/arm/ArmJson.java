@@ -4,9 +4,7 @@ import io.floci.az.core.AzureRequest;
 import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.ObjectReader;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,9 +15,6 @@ import java.util.Map;
 public final class ArmJson {
 
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
-    /** A reader that also refuses anything after the body's JSON value: {@code {"a": 1} x}. */
-    private static final ObjectReader STRICT_READER = MAPPER.readerFor(Map.class)
-            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private ArmJson() {
     }
@@ -81,9 +76,9 @@ public final class ArmJson {
     public static final String TOO_LARGE = "The request body is larger than " + MAX_STRICT_BODY_BYTES + " bytes.";
 
     /**
-     * Parses the body strictly: an absent body yields an empty map; a malformed one, one with anything after its
-     * JSON value, and one larger than {@link #MAX_STRICT_BODY_BYTES} throw {@link InvalidBodyException} (real ARM
-     * answers {@code 400 InvalidRequestContent}).
+     * Parses the body strictly: an absent body yields an empty map; a malformed one and one larger than
+     * {@link #MAX_STRICT_BODY_BYTES} throw {@link InvalidBodyException} (real ARM answers
+     * {@code 400 InvalidRequestContent}). Anything after the body's JSON value is ignored, as real ARM does.
      */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> parseBodyStrict(AzureRequest req) {
@@ -102,7 +97,7 @@ public final class ArmJson {
         }
         Map<String, Object> parsed;
         try {
-            parsed = STRICT_READER.readValue(bytes);
+            parsed = MAPPER.readValue(bytes, Map.class);
         } catch (JacksonException e) {
             throw new InvalidBodyException(e);
         }
