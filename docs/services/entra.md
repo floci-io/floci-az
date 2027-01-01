@@ -43,6 +43,8 @@ All endpoints are tenant-rooted at the base URL (port `4577`). `{tenant}` may be
 |---|---|
 | `GET /{tenant}/oauth2/v2.0/authorize` | Authorize endpoint (auth code + PKCE) |
 | `GET /{tenant}/oauth2/authorize` | Authorize endpoint (v1.0, takes `resource`) |
+| `GET`, `POST /{tenant}/oauth2/v2.0/logout` | [Sign-out](#sign-out) endpoint (v2.0) |
+| `GET`, `POST /{tenant}/oauth2/logout` | Sign-out endpoint (v1.0) |
 | `POST /{tenant}/oauth2/v2.0/token` | Token endpoint (v2.0) |
 | `POST /{tenant}/oauth2/token` | Token endpoint (v1.0) |
 | `GET /{tenant}/v2.0/.well-known/openid-configuration` | OpenID discovery |
@@ -78,8 +80,7 @@ alone, names `/common/discovery/keys` as `jwks_uri`, and adds `/oauth2/devicecod
 
 There is no `device_authorization_endpoint` and the device code grant is not listed, because it is
 not implemented yet. msal-python's `initiate_device_flow` therefore stops with "You need to provide
-device authorization endpoint" before sending any request. `end_session_endpoint` is listed even though logout is not served yet, because
-MSAL.js refuses to log out without it.
+device authorization endpoint" before sending any request.
 
 When `FLOCI_AZ_SERVICES_ENTRA_ISSUER` is set, discovery and issued tokens use that same issuer,
 regardless of the hostname used to fetch discovery. This supports clients reaching Floci-AZ
@@ -104,6 +105,14 @@ straight back to `redirect_uri` with a `code`: no login form, nothing to click t
 the flow fully scriptable while still exercising the real auth-code+PKCE wire protocol that MSAL
 (`@azure/msal-browser`, `@azure/msal-react`, `@azure/msal-node`) speaks.
 
+`login_hint` names a user by `userPrincipalName` or by `mail`, ignoring case. A `userPrincipalName` wins over another
+user's `mail`. The `mail` match is for guests, whose `userPrincipalName` is one like
+`ana_partner.test#EXT#@example.test` and who
+[sign in with their own credentials](https://learn.microsoft.com/en-us/entra/external-id/user-properties). It applies to
+every user here, while Entra accepts a member's other address only with
+[email as an alternate login ID](https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-use-email-signin).
+A hint that matches no user, or the `mail` of more than one, signs in the dev user.
+
 ```
 GET /{tenant}/oauth2/v2.0/authorize
     ?client_id=11111111-1111-1111-1111-111111111111
@@ -115,7 +124,7 @@ GET /{tenant}/oauth2/v2.0/authorize
     &nonce=...
     &code_challenge=...           # PKCE S256 challenge
     &code_challenge_method=S256
-    &login_hint=dev-user@floci-az.local   # optional; defaults to the seeded dev user
+    &login_hint=dev-user@floci-az.local   # optional, a userPrincipalName or mail; defaults to the seeded dev user
 ```
 
 `302`s to `{redirect_uri}?code=...&state=...&session_state=...` (or the same in the fragment for
@@ -202,6 +211,36 @@ cannot satisfy MFA, which the probe account required.
 The v1.0 authorize path is matched only as `{tenant}/oauth2/authorize`, so a blob named
 `oauth2/authorize` still reaches storage. The v1.0 token path is matched by suffix, so a blob whose
 name ends in `oauth2/token` reaches Entra instead.
+
+## Sign-out
+
+`GET` or `POST /{tenant}/oauth2/v2.0/logout`, or the v1.0 `/{tenant}/oauth2/logout`, is where MSAL.js sends the
+browser from `logoutRedirect()` and `logoutPopup()`. It follows
+[Send a sign-out request](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc#send-a-sign-out-request):
+
+```
+GET /{tenant}/oauth2/v2.0/logout
+    ?post_logout_redirect_uri=https://app.local/
+    &state=...                    # optional; returned in the redirect's query
+    &id_token_hint=...            # optional; names the app
+```
+
+| Request | Response |
+|---|---|
+| `post_logout_redirect_uri` is allowed | `302` to it, with `state` when one was sent |
+| no `post_logout_redirect_uri`, or one that is not an absolute URI | `200`, a generic signed-out page |
+| `id_token_hint` names an app with registered redirect URIs, and none of them matches | `200`, the same page, and a `WARN` in the log |
+
+Entra requires the URI to be one of the app's registered redirect URIs. floci-az checks that when the
+`id_token_hint` names an app that has any, under `web`, `spa` or `publicClient`. The comparison is case-sensitive and
+ignores the port of a `localhost` URI. Without the hint, or for an app that is unregistered or has no
+redirect URIs, any absolute URI is accepted, as at `/authorize`. MSAL.js sends the hint only when the app
+passes `idTokenHint`.
+
+There is no sign-in session to end, because `/authorize` approves every request without a cookie: the next one signs
+in again without a prompt. Refresh tokens stay valid, as they do in Entra after a
+[sign-out](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens#token-revocation). `logout_hint`
+is ignored, and front-channel logout requests to other apps are not sent.
 
 ## Access token audience and scopes
 
@@ -572,6 +611,7 @@ optional fields are a nonblank `password` and the booleans `forceChangePasswordN
 They also accept the profile properties Graph answers on `/v1.0/users` and `/v1.0/me`: the nonblank
 strings `givenName`, `surname`, `jobTitle`, `officeLocation`, `mobilePhone` and `preferredLanguage`, and
 `businessPhones`, an array with at most one number. An omitted one is `null` there (`[]` for `businessPhones`).
+`userType` is `Member` (the default) or `Guest`; Graph answers it only when `$select` names it.
 The top-level `tenantId` defaults to `default-tenant-id`. Memberships must reference users or
 groups in that tenant, either already present or included in the file. Configure the tenant
 resolver appropriately when seeding a directory other than the default.

@@ -315,6 +315,7 @@ floci-az:
     postgres:               # Azure Database for PostgreSQL (Flexible Server). No EULA (postgres image is PostgreSQL-licensed).
       enabled: true
       mocked: false         # false = back servers with a real postgres container. true = no Docker; servers are pure ARM state (no live endpoint)
+      tls-enabled: false    # FLOCI_AZ_SERVICES_POSTGRES_TLS_ENABLED. true = servers accept TLS (sslmode=require) next to plain connections
       image: "postgres:17-alpine"
       startup-timeout-seconds: 60
       default-port: 0        # 0 = OS picks a free port per server (recommended)

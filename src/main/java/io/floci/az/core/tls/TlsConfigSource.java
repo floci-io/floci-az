@@ -9,6 +9,7 @@ import io.floci.core.config.PreCdiConfig;
 import io.floci.core.dns.EmulatorNamesResolver;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.tls.CertificateMetadata;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -144,7 +145,7 @@ public class TlsConfigSource implements ConfigSource {
                 publicSuffix(CloudSuffix.KEYVAULT), publicSuffix(CloudSuffix.MHSM), publicSuffix(CloudSuffix.ACR),
                 publicSuffix(CloudSuffix.BLOB), publicSuffix(CloudSuffix.DFS),
                 publicSuffix(CloudSuffix.QUEUE), publicSuffix(CloudSuffix.TABLE)));
-        // A Redis cache and an IoT hub are named in their own cloud (RedisCacheManager.azureHostName, a hub's
+        // A Redis cache and an IoT hub are named in their own cloud (ContainerStorageHelper.azureHostName, a hub's
         // hostName), so the CA covers every cloud's suffix the catalog settles for them.
         CloudCatalog.all().forEach(cloud -> cloud.suffix(CloudSuffix.REDIS).ifPresent(dns::add));
         iotHubSuffixes().forEach(dns::add);
@@ -222,8 +223,9 @@ public class TlsConfigSource implements ConfigSource {
             Path caKeyFile = tlsDir.resolve(SELF_SIGNED_CA_KEY_NAME);
 
             // A CA written by an older floci-az has no key next to it: it cannot issue, but clients
-            // may trust it, so its certificate is kept until it has to be replaced anyway.
-            boolean keylessCa = Files.exists(caFile) && !Files.exists(caKeyFile);
+            // may trust it, so its certificate is kept until it has to be replaced anyway. PostgreSQL
+            // servers with TLS need a certificate with their own name, which only a CA with a key issues.
+            boolean keylessCa = Files.exists(caFile) && !Files.exists(caKeyFile) && !postgresTlsEnabled();
             Optional<CertificateGenerator.CertificateAuthority> authority = keylessCa
                     ? Optional.empty() : reusableAuthority(caFile, caKeyFile, requiredNames);
 
@@ -560,14 +562,28 @@ public class TlsConfigSource implements ConfigSource {
         }
     }
 
-    /** Every name a certificate under the CA carries: the server SANs and, when it is a name, the Docker host. */
+    /**
+     * Every name a certificate under the CA carries: the server SANs, the Docker host when it is a name and, with
+     * PostgreSQL TLS on, each cloud's PostgreSQL suffix. With it off the CA must not vouch for those names, so
+     * turning the option on or off replaces the CA.
+     */
     private static List<String> requiredNames(List<String> sans) {
         Set<String> names = new LinkedHashSet<>(sans);
         String dockerHost = ContainerLifecycleManager.daemonHostname(DockerClientProducer.resolveEffectiveDockerHost(
                 resolveProperty("floci-az.docker.docker-host", "unix:///var/run/docker.sock"),
                 System.getenv("DOCKER_HOST")));
         names.add(CertificateGenerator.bareAddress(dockerHost));
+        if (postgresTlsEnabled()) {
+            names.addAll(suffixes(CloudSuffix.POSTGRES));
+        }
         return new ArrayList<>(names);
+    }
+
+    /** Converted as the config mapping does, which takes {@code on}, {@code yes} and {@code 1} for true as well. */
+    private static boolean postgresTlsEnabled() {
+        String value = resolveProperty("floci-az.services.postgres.tls-enabled", "false");
+        return Boolean.TRUE.equals(
+                new SmallRyeConfigBuilder().build().requireConverter(Boolean.class).convert(value));
     }
 
     /** The fixed subtrees plus each required name they do not already cover, as its own subtree or /32 (/128). */

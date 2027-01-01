@@ -11,7 +11,9 @@ Compatible with the `azure-cosmos` SDK (Java, Python, JavaScript, .NET).
 - **Time to live (TTL)**: container `defaultTtl` (set on create or replace) with per-document `ttl` overrides; expired documents disappear from reads, lists, queries, and batches
 - **Queries**: in-process SQL engine with full Cosmos DB SQL dialect support:
   - `SELECT *`, `SELECT c.field1, c.field2`, `SELECT VALUE c.field`, `SELECT TOP n`
-  - `WHERE` with `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, `IN`, `BETWEEN`, `NOT`, `AND`, `OR`, and correlated `EXISTS` over arrays
+  - `FROM` over the container, a property of each item (`FROM c.address a`) or the elements of an array (`FROM s IN c.sizes`), and `JOIN` between an item and its arrays: see [Self-joins](#self-joins)
+  - `WHERE` with `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, `IN`, `BETWEEN`, `NOT`, `AND`, `OR`, or a boolean value on its own (`WHERE c.active`)
+  - Subqueries as values, `EXISTS(...)` and `ARRAY(...)`: see [Subqueries](#subqueries)
   - Logical precedence follows Cosmos DB: `NOT` binds before `AND`, then `OR`; parentheses override that order
   - `WHERE` functions: `IS_DEFINED`, `IS_NULL`, `IS_STRING`, `IS_NUMBER`, `IS_BOOL`, `IS_ARRAY`, `IS_OBJECT`, `CONTAINS`, `STARTSWITH`, `ENDSWITH`, `ARRAY_CONTAINS`
   - `ORDER BY field [ASC|DESC]`, multiple fields: like Azure, an `ORDER BY` over two or more properties requires a matching composite index on the container, otherwise the query fails with `400 BadRequest` (error `SC2104`)
@@ -352,6 +354,54 @@ curl -X POST .../docs \
 
 Response: `{"_rid": "...", "_count": 1, "Documents": [2]}`
 
+## Self-joins
+
+`JOIN` combines an item with the elements of its own arrays, and never with other items, as described in
+[Self-joins](https://learn.microsoft.com/en-us/cosmos-db/query/join):
+
+```sql
+SELECT p.name, s.key AS size
+FROM products p
+JOIN s IN p.sizes
+WHERE s.description LIKE "%Large"
+```
+
+- Several joins give the cross product, and a join can start from an earlier one (`JOIN pet IN child.pets`).
+- An item whose property is missing, or is not an array after `IN`, gives no rows.
+- A subquery can take the place of an array: `JOIN (SELECT VALUE s FROM s IN p.sizes WHERE s["order"] >= 3) AS s`.
+  As in Azure, it cannot use `ORDER BY` (`SC2202`), `TOP` (`SC2203`) or `OFFSET LIMIT` (`SC2204`).
+- Without `IN` (`JOIN p.sizes`), the array is one value and gives one row for each item that has it.
+- `ORDER BY` takes a property of the item, not of a joined or iterated value, and cannot be used with `GROUP BY`.
+
+These queries fail with `400 BadRequest`: `SELECT *` over more than one source, and a name the `FROM` clause does not
+declare (`SC2001`). So does an expression over a joined value that floci-az does not evaluate, such as arithmetic, once
+there is a row to evaluate it for.
+
+## Subqueries
+
+A subquery can stand for a value in `SELECT` and `WHERE`, as described in
+[Subqueries](https://learn.microsoft.com/en-us/cosmos-db/query/subquery). It runs once for each row of the outer query
+and reads the names that query declares:
+
+```sql
+SELECT p.name,
+       (SELECT VALUE COUNT(1) FROM c IN p.colors) AS colorsCount,
+       ARRAY(SELECT VALUE s.key FROM s IN p.sizes WHERE s["order"] >= 3) AS largeSizes,
+       EXISTS(SELECT VALUE t FROM t IN p.tags WHERE t.key = "fabric") AS hasFabric
+FROM products p
+WHERE (SELECT VALUE COUNT(1) FROM c IN p.colors) >= 5
+```
+
+- A scalar subquery `(SELECT ...)` gives its only result. With no result the property is left out, and with more than
+  one the query fails with `400 BadRequest`.
+- `EXISTS(...)` is `true` when the subquery gives any result, so `EXISTS(SELECT VALUE undefined)` is `false`.
+- `ARRAY(...)` gives all the results.
+- `ORDER BY`, `TOP` and `OFFSET LIMIT` are refused inside a subquery, as in a [self-join](#self-joins).
+
+A query with a subquery is checked like one with a self-join: a name no `FROM` clause declares fails with `SC2001`, and
+an expression floci-az does not evaluate fails with `400 BadRequest` once there is a row to evaluate it for. A subquery
+in `GROUP BY` or `ORDER BY`, or in the `SELECT` of a query with `GROUP BY`, is refused as well.
+
 ## Supported SQL functions
 
 Full [Azure Cosmos DB SQL grammar](https://learn.microsoft.com/en-us/azure/cosmos-db/nosql/query/overview) implemented in-process.
@@ -625,7 +675,7 @@ Azure Storage connection string format.
 ## Known Limitations
 
 - **Stored procedures, triggers, and UDFs** are stored but not executed (see [Server-side scripts](#server-side-scripts)).
-- **JOIN** with nested arrays is not supported.
+- **Subqueries** cannot be used in `GROUP BY` or `ORDER BY`, next to `GROUP BY` in `SELECT`, or with an array index (`ARRAY(...)[0]`): see [Subqueries](#subqueries).
 - **Change feed** serves latest-version mode only: the all-versions-and-deletes (full fidelity) mode is not emulated.
 - **Full-text search, vector search, and geospatial queries** are not supported.
 - **RU/s throughput governance and multi-region replication** are out of scope.

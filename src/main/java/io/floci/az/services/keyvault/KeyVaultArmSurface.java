@@ -39,6 +39,10 @@ public class KeyVaultArmSurface implements ArmSurfaceProvider {
         "The resource name '%s' is invalid: a managed HSM name is 3 to 24 letters, digits and hyphens, starts with a "
             + "letter, ends with a letter or digit, and has no consecutive hyphens.");
 
+    /** The 2024-11-01 spec's {@code secretName} pattern on {@code Secrets_CreateOrUpdate}. */
+    static final NameRule SECRET_NAME = new NameRule(1, 127, Pattern.compile("[A-Za-z0-9-]+"), "InvalidResourceName",
+        "The resource name '%s' is invalid: a secret name is 1 to 127 letters, digits and hyphens.");
+
     /** A vault name is a global DNS label under {@code vault.azure.net}. */
     static final GlobalName VAULT_DNS_NAME = new GlobalName(CloudSuffix.KEYVAULT, 409, "VaultAlreadyExists",
         "The vault name '%s' is already in use. Vault names are globally unique so it is possible that the name is "
@@ -56,6 +60,8 @@ public class KeyVaultArmSurface implements ArmSurfaceProvider {
             ArmResourceType.resourceGroup(NAMESPACE, "vaults", LocationPolicy.REQUIRED)
                 .withName(VAULT_NAME)
                 .withGlobalName(VAULT_DNS_NAME),
+            ArmResourceType.child(NAMESPACE, "vaults/secrets")
+                .withName(SECRET_NAME),
             ArmResourceType.resourceGroup(NAMESPACE, "managedHSMs", LocationPolicy.REQUIRED)
                 .withName(HSM_NAME)
                 .withGlobalName(HSM_DNS_NAME))));

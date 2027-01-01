@@ -184,6 +184,23 @@ class SqlHandlerAsyncManagedTest {
     }
 
     @Test
+    void anEntraOnlyCreateStartsWithAGeneratedPasswordSqlServerAccepts() throws Exception {
+        Response create = given()
+            .contentType("application/json")
+            .body("{\"location\":\"eastus\",\"properties\":{\"administrators\":{\"login\":\"admin@contoso.com\","
+                + "\"sid\":\"5a6f6ffd-bef5-5366-9b4f-3d1464ef5ec1\",\"azureADOnlyAuthentication\":true}}}")
+            .when().put(SERVER_URL);
+
+        assertEquals(202, create.statusCode());
+        assertTrue(startEntered.await(2, TimeUnit.SECONDS));
+        releaseStart.countDown();
+        awaitSucceeded(create.header("Location"), Duration.ofSeconds(5));
+        given()
+            .when().get("/devstoreaccount1-sql/servers/asyncserver/connect")
+            .then().statusCode(200);
+    }
+
+    @Test
     void aPasswordPolicyFailureInsideTheContainerEndsTheOperationAsPasswordNotComplex() throws Exception {
         doThrow(new SqlServerManager.SqlStartupException("PasswordNotComplex", "not complex enough"))
             .when(serverManager).startServer(any());

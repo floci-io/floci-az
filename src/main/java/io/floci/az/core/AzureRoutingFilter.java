@@ -504,6 +504,7 @@ public class AzureRoutingFilter {
     /**
      * Microsoft Entra ID (OpenID Connect provider) — tenant-rooted paths at the ARM base URL:
      * {@code {tenant}/oauth2/v2.0/authorize}, {@code {tenant}/oauth2/authorize},
+     * {@code {tenant}/oauth2/v2.0/logout}, {@code {tenant}/oauth2/logout},
      * {@code {tenant}/oauth2/v2.0/token}, {@code {tenant}/oauth2/token}, {@code {tenant}/discovery/v2.0/keys},
      * {@code {tenant}[/v2.0]/.well-known/openid-configuration}, {@code common/userrealm/{username}},
      * {@code common/discovery/instance},
@@ -628,9 +629,15 @@ public class AzureRoutingFilter {
         return handler.get().handle(dispatcher.buildRequest(ctx, accountName, serviceType, resourcePath));
     }
 
-    /** Distinguishes blob from queue when the account name carries no service suffix. */
+    /**
+     * Distinguishes blob from queue when the account name carries no service suffix. The Data Lake check comes before
+     * the queue one because a Data Lake path may be named {@code messages}.
+     */
     private String resolveStorageServiceType(RoutingContext ctx, String resourcePath) {
         if (ctx.headers().getHeaderString("x-ms-blob-type") != null) {
+            return "blob";
+        }
+        if (DataLakeRequestShape.matches(ctx.method(), ctx.queryParameters()::getFirst, ctx.headers())) {
             return "blob";
         }
         if (isQueueMessagePath(resourcePath)) {

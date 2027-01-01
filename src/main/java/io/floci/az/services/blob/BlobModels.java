@@ -58,6 +58,9 @@ public class BlobModels {
     public record BlobItem(
         @JacksonXmlProperty(localName = "Name") String Name,
         @JacksonXmlProperty(localName = "Snapshot") String Snapshot,
+        @JacksonXmlProperty(localName = "VersionId") String VersionId,
+        @JacksonXmlProperty(localName = "IsCurrentVersion") Boolean IsCurrentVersion,
+        @JacksonXmlProperty(localName = "Deleted") Boolean Deleted,
         @JacksonXmlProperty(localName = "Properties") BlobProperties Properties,
         @JacksonXmlProperty(localName = "Metadata") Map<String, String> Metadata
     ) {}
@@ -71,7 +74,9 @@ public class BlobModels {
         @JacksonXmlProperty(localName = "BlobType") String BlobType,
         @JacksonXmlProperty(localName = "AccessTier") String AccessTier,
         @JacksonXmlProperty(localName = "AccessTierInferred") Boolean AccessTierInferred,
-        @JacksonXmlProperty(localName = "AccessTierChangeTime") String AccessTierChangeTime
+        @JacksonXmlProperty(localName = "AccessTierChangeTime") String AccessTierChangeTime,
+        @JacksonXmlProperty(localName = "DeletedTime") String DeletedTime,
+        @JacksonXmlProperty(localName = "RemainingRetentionDays") Long RemainingRetentionDays
     ) {}
 
     /** One entry in a GetBlockList response. */

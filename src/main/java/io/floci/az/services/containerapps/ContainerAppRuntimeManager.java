@@ -5,6 +5,7 @@ import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
+import io.floci.az.services.acr.AcrHandler;
 import io.floci.az.services.containerapps.ContainerAppsModels.ContainerAppState;
 import io.floci.az.services.containerapps.ContainerAppsModels.RevisionState;
 import io.floci.az.services.keyvault.KeyVaultHandler;
@@ -38,17 +39,20 @@ public class ContainerAppRuntimeManager {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final KeyVaultHandler keyVault;
+    private final AcrHandler acr;
     private final Map<String, RevisionRuntime> runtimes = new ConcurrentHashMap<>();
 
     @Inject
     public ContainerAppRuntimeManager(ContainerBuilder containerBuilder,
                                       ContainerLifecycleManager lifecycleManager,
                                       EmulatorConfig config,
-                                      KeyVaultHandler keyVault) {
+                                      KeyVaultHandler keyVault,
+                                      AcrHandler acr) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.keyVault = keyVault;
+        this.acr = acr;
     }
 
     public synchronized void startRevision(ContainerAppState app, RevisionState revision,
@@ -144,7 +148,7 @@ public class ContainerAppRuntimeManager {
                 String containerName = containerName(app, revision, replicaIndex, containerIndex);
                 lifecycleManager.removeIfExists(containerName);
 
-                ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
+                ContainerBuilder.Builder builder = containerBuilder.newContainer(acr.pullReference(image))
                         .withName(containerName)
                         .withEnv(environment(container.path("env"), secrets))
                         .withLabels(labels)

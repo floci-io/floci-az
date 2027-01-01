@@ -1,6 +1,10 @@
 package io.floci.az.services;
 
+import io.floci.az.services.blob.BlobDeleteRetention;
+import io.floci.az.services.blob.BlobServiceHandler;
+import io.floci.az.testing.StorageSigning;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,11 +22,15 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class BlobServiceSasTest {
     private static final String KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
     private static final String BASE = "/devstoreaccount1/service-sas";
+
+    @Inject
+    BlobServiceHandler blobHandler;
 
     @BeforeEach
     void setup() {
@@ -110,7 +118,7 @@ class BlobServiceSasTest {
         var sas = sas("r", "b", "file", "2020-12-06");
         given().queryParams(sas).get(BASE + "/another").then().statusCode(403);
         given().queryParams(sas).body("overwrite").put(BASE + "/file").then()
-                .statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+                .statusCode(403).body(Matchers.containsString("AuthorizationPermissionMismatch"));
         sas.put("sig", "invalid");
         given().queryParams(sas).get(BASE + "/file").then().statusCode(403);
     }
@@ -171,6 +179,88 @@ class BlobServiceSasTest {
         given().queryParams(sas).get(BASE + "/file").then().statusCode(403);
     }
 
+    @Test
+    void aVersionSasReachesOnlyTheVersionItSigns() throws Exception {
+        blobHandler.setVersioningEnabled("devstoreaccount1", true);
+        String signed = put("one");
+        String other = put("two");
+        String live = put("three");
+        String snapshot = given().put(BASE + "/file?comp=snapshot").then().statusCode(201)
+                .extract().header("x-ms-snapshot");
+        Map<String, String> read = versionSas("r", signed);
+        Map<String, String> delete = versionSas("dx", signed);
+
+        given().queryParams(read).get(BASE + "/file").then().statusCode(200).body(equalTo("one"));
+        given().queryParams(read).queryParam("snapshot", snapshot).get(BASE + "/file").then().statusCode(400);
+        given().queryParams(delete).queryParam("snapshot", snapshot).delete(BASE + "/file").then().statusCode(400);
+        given().queryParams(delete).header("Host", "devstoreaccount1.dfs.core.windows.net")
+                .delete("/service-sas/file").then().statusCode(400);
+        String batch = "--b\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\nContent-ID: 1\r\n\r\n"
+                + "DELETE /devstoreaccount1/service-sas/file?versionid=" + other + " HTTP/1.1\r\n"
+                + "Content-Length: 0\r\n\r\n\r\n--b--\r\n";
+        String answer = given().queryParams(delete).header("Content-Type", "multipart/mixed; boundary=b")
+                .body(batch.getBytes(StandardCharsets.UTF_8)).post(BASE + "?restype=container&comp=batch")
+                .then().statusCode(202).extract().asString();
+        assertTrue(answer.contains("HTTP/1.1 403"), answer);
+
+        for (String kept : List.of("versionid=" + other, "versionid=" + live, "snapshot=" + snapshot)) {
+            given().get(BASE + "/file?" + kept).then().statusCode(200);
+        }
+        given().queryParams(delete).delete(BASE + "/file").then().statusCode(202);
+        given().get(BASE + "/file?versionid=" + signed).then().statusCode(404);
+    }
+
+    @Test
+    void deleteVersionPermissionDeletesNoContainer() throws Exception {
+        given().queryParams(sas("x", "c", null, "2020-12-06")).queryParam("versionid", "any")
+                .delete(BASE + "?restype=container").then().statusCode(403);
+    }
+
+    @Test
+    void undeleteNeedsWriteOnTheContainer() throws Exception {
+        softDelete();
+        put("one");
+        given().delete(BASE + "/file").then().statusCode(202);
+        String undelete = BASE + "/file?comp=undelete";
+
+        given().queryParams(sas("w", "b", "file", "2020-12-06")).put(undelete).then().statusCode(403);
+        given().queryParams(sas("rd", "c", null, "2020-12-06")).put(undelete).then().statusCode(403);
+        given().queryParams(StorageSigning.accountSas("b", "o", "w").query()).put(undelete).then().statusCode(403);
+        given().queryParams(StorageSigning.accountSas("b", "c", "w").query()).put(undelete).then().statusCode(200);
+        given().header("x-ms-delete-snapshots", "include").delete(BASE + "/file").then().statusCode(202);
+        given().queryParams(sas("w", "c", null, "2020-12-06")).put(undelete).then().statusCode(200);
+        given().get(BASE + "/file").then().statusCode(200).body(equalTo("one"));
+    }
+
+    @Test
+    void permanentDeleteNeedsItsOwnPermission() throws Exception {
+        softDelete();
+        blobHandler.setVersioningEnabled("devstoreaccount1", true);
+        String version = put("one");
+        put("two");
+        given().delete(BASE + "/file?versionid=" + version).then().statusCode(202);
+        String permanentDelete = BASE + "/file?deletetype=permanent&versionid=" + version;
+
+        given().queryParams(sas("xd", "c", null, "2020-12-06")).delete(permanentDelete).then().statusCode(403)
+                .body(Matchers.containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(sas("y", "c", null, "2020-12-06")).delete(permanentDelete).then().statusCode(202)
+                .header("x-ms-delete-type-permanent", "true");
+    }
+
+    private void softDelete() {
+        blobHandler.setHierarchicalNamespaceEnabled("devstoreaccount1", false);
+        blobHandler.setDeleteRetention("devstoreaccount1", new BlobDeleteRetention(true, 7, true));
+    }
+
+    private static String put(String content) {
+        return given().header("x-ms-blob-type", "BlockBlob").body(content).put(BASE + "/file")
+                .then().statusCode(201).extract().header("x-ms-version-id");
+    }
+
+    private Map<String, String> versionSas(String permissions, String versionId) throws Exception {
+        return sas(permissions, "bv", "file", "2020-12-06", Map.of("versionid", versionId));
+    }
+
     private Map<String, String> sas(String permissions, String resource, String path, String version) throws Exception {
         return sas(permissions, resource, path, version, Map.of());
     }
@@ -181,7 +271,7 @@ class BlobServiceSasTest {
         String expiry = overrides.getOrDefault("se", Instant.now().plusSeconds(3600).toString());
         String canonical = "/blob/devstoreaccount1/service-sas" + (path == null ? "" : "/" + path);
         String fields = permissions + "\n" + start + "\n" + expiry + "\n" + canonical + "\n\n\n\n" + version
-                + "\n" + resource + "\n";
+                + "\n" + resource + "\n" + overrides.getOrDefault("versionid", "");
         if (version.compareTo("2020-12-06") >= 0) {
             fields += "\n";
         }

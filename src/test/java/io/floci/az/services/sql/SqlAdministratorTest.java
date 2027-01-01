@@ -151,6 +151,37 @@ class SqlAdministratorTest {
     }
 
     @Test
+    @DisplayName("an Entra-only create without a login and password gets a generated login, which an update keeps")
+    void entraOnlyCreateGeneratesTheLogin() {
+        String body = "{\"location\":\"eastus\",\"properties\":{\"administrators\":{"
+            + "\"login\":\"cloudops@contoso.local\",\"sid\":\"5a6f6ffd-bef5-5366-9b4f-3d1464ef5ec1\","
+            + "\"azureADOnlyAuthentication\":true}}}";
+        String login = given().contentType("application/json").body(body)
+            .when().put(SERVER + API)
+            .then().statusCode(201)
+            .body("properties.administratorLogin", matchesPattern("CloudSA.+"))
+            .body("properties", not(hasKey("administratorLoginPassword")))
+            .extract().path("properties.administratorLogin");
+
+        given().contentType("application/json").body(body)
+            .when().put(SERVER + API)
+            .then().statusCode(200)
+            .body("properties.administratorLogin", equalTo(login));
+    }
+
+    @Test
+    @DisplayName("a create without a login and password is refused unless it is Entra-only")
+    void onlyAnEntraOnlyCreateGeneratesTheLogin() {
+        given().contentType("application/json")
+            .body("{\"location\":\"eastus\",\"properties\":{\"administrators\":{"
+                + "\"login\":\"cloudops@contoso.local\",\"sid\":\"5a6f6ffd-bef5-5366-9b4f-3d1464ef5ec1\","
+                + "\"azureADOnlyAuthentication\":false}}}")
+            .when().put(SERVER + API)
+            .then().statusCode(400);
+        given().when().get(SERVER + API).then().statusCode(404);
+    }
+
+    @Test
     @DisplayName("a server update ignores properties.administrators, as Azure documents")
     void updateIgnoresAdministrators() {
         createServer("");

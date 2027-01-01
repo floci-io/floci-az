@@ -17,7 +17,7 @@ import java.util.Optional;
  * {@code {account}.blob.core.windows.net} and the emulator's {@code devstoreaccount1.blob.localhost}), and from the
  * first path segment otherwise ({@code http://127.0.0.1:4577/{account}/...} or a bare {@code /{account}/...}).
  * The path is percent-decoded as a URI path, so a literal {@code +} stays a {@code +}, and the {@code snapshot}
- * query parameter is kept, so a snapshot is copied rather than the live blob.
+ * and {@code versionid} query parameters are kept, so a snapshot or a version is copied rather than the live blob.
  *
  * @param query  the source URL's query parameters, decoded: a {@code snapshot}, and the source's SAS when it has one
  * @param scheme the source URL's scheme, lower case, or null for a source given as a path
@@ -66,6 +66,11 @@ record CopySource(String account, String container, String blob, Map<String, Lis
     /** The source snapshot's timestamp, or null for the base blob. */
     String snapshot() {
         return first("snapshot");
+    }
+
+    /** The source version's ID, or null when the source names none. */
+    String versionId() {
+        return first("versionid");
     }
 
     /** Each query parameter's first value, the single-valued view requests carry. */

@@ -47,17 +47,20 @@ public record StorageSasToken(
         String resourceTypes
 ) {
 
+    /** The SDKs sign the version ID of a blob version SAS ({@code bv}) in the place of the snapshot time. */
     public static Optional<StorageSasToken> from(Map<String, String> query) {
         String signature = blankToNull(query.get("sig"));
         String version = blankToNull(query.get("sv"));
         if (signature == null || version == null) {
             return Optional.empty();
         }
+        String resource = blankToNull(query.get("sr"));
+        String snapshotTime = blankToNull(query.get("bv".equals(resource) ? "versionid" : "snapshot"));
         return Optional.of(new StorageSasToken(
                 version,
                 signature,
                 blankToNull(query.get("sp")),
-                blankToNull(query.get("sr")),
+                resource,
                 blankToNull(query.get("st")),
                 blankToNull(query.get("se")),
                 blankToNull(query.get("skoid")),
@@ -79,7 +82,7 @@ public record StorageSasToken(
                 blankToNull(query.get("rscl")),
                 blankToNull(query.get("rsct")),
                 blankToNull(query.get("ses")),
-                blankToNull(query.get("snapshot")),
+                snapshotTime,
                 blankToNull(query.get("skdutid")),
                 blankToNull(query.get("sduoid")),
                 blankToNull(query.get("srh")),

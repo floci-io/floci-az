@@ -68,6 +68,9 @@ at startup, and `docker port floci-az-acr-registry 5000` reports it:
 INFO  [io.flo.az.ser.acr.AcrRegistryManager] Started shared ACR registry floci-az-acr-registry on host port 5000
 ```
 
+[Container Apps](container-apps.md#images-from-an-emulated-registry) in real mode pull an image named
+`{name}.azurecr.io/{repo}` from this port, so an app can keep the image reference it uses on Azure.
+
 **`{name}.azurecr.io`** is what `loginServer` reports and what Azure-native clients use. It is
 served by floci-az on 443 when TLS is on (`FLOCI_AZ_TLS_ENABLED=true`), and carries the endpoints
 those clients need:

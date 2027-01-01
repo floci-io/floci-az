@@ -31,17 +31,67 @@ Compatible with the `pgjdbc` (JDBC), `psycopg`, `Npgsql`, and any libpq-speaking
   so a name is unique across every configured cloud, not per cloud. Paths that differ only in case address the same
   server. With `parity-overrides.strict-names` a name outside Azure's rule is refused with `400 InvalidResourceName`
   (see [ARM name syntax](arm.md#name-syntax))
+- **TLS (opt-in)**: with `FLOCI_AZ_SERVICES_POSTGRES_TLS_ENABLED=true` servers accept `sslmode=require` and
+  `verify-full` (see [TLS](#tls))
 - **Connection strings**: convenience endpoint returns JDBC, libpq URI, `psql`, and Npgsql strings
 - **Mocked mode**: management plane only, no Docker, for fast `plan`/CI
 
 ---
 
-## TLS note (local-only divergence)
+## TLS
 
 Azure Database for PostgreSQL Flexible Server **enforces TLS** in the cloud
-(`require_secure_transport=ON`, TLS 1.2+). The stock `postgres` image does **not** serve
-TLS by default, so connection strings returned by floci-az use **`sslmode=disable`**. This
-is a deliberate local-only difference; your production connection string still uses TLS.
+(`require_secure_transport=ON`, TLS 1.2+). In floci-az TLS is opt-in: by default a server accepts plain
+connections only, and the connection strings floci-az returns use **`sslmode=disable`**. Enable TLS with:
+
+```bash
+FLOCI_AZ_SERVICES_POSTGRES_TLS_ENABLED=true
+```
+
+or `floci-az.services.postgres.tls-enabled: true` in `application.yml`. Then:
+
+- Every server accepts TLS 1.2 and 1.3 on its usual port, so a connection string with `sslmode=require` works
+  unchanged, and `/connect` returns strings with `sslmode=require`.
+- Plain connections (`sslmode=disable`) still work. floci-az does not enforce `require_secure_transport`, which is
+  stored as metadata like every server parameter.
+- When floci-az runs in Docker on a user-defined network, the server also answers there to its Azure host name
+  (`{name}.postgres.database.azure.com`, or the suffix of the subscription's cloud), and `fullyQualifiedDomainName`
+  and `/connect` report that name instead of the container's. With `floci-az.docker.resource-namespace` set, the
+  namespace goes after the server name.
+- On Docker's default bridge, which resolves no names, they report the container's name, as without TLS. The
+  certificate does not carry that name, so `verify-full` needs a user-defined network or
+  `FLOCI_AZ_DOCKER_ENDPOINT_MODE=published`.
+
+`sslmode=require` encrypts the connection without checking who the server is, with one exception: `psql` and other
+libpq clients [check the certificate chain](https://www.postgresql.org/docs/current/libpq-ssl.html#LIBQ-SSL-CERTIFICATES)
+when a root certificate file exists (`~/.postgresql/root.crt`, or the one `sslrootcert` or `PGSSLROOTCERT` names), so
+that file has to hold the CA below. The Npgsql string from `/connect` also has `Trust Server Certificate=true`, which
+Npgsql 6 and 7 need with `SSL Mode=Require` and later versions ignore.
+
+To check the certificate with `sslmode=verify-full` (`SSL Mode=VerifyFull` in Npgsql), trust the CA that issued it:
+
+- **floci-az TLS on** (`FLOCI_AZ_TLS_ENABLED=true`): the CA that `GET /_floci/tls-cert` serves, as for the HTTPS
+  endpoint. The CA covers PostgreSQL names only while this option is on, so turning the option on, or off again,
+  replaces the CA at the next start and clients have to trust the new one. Set the option with the environment variable
+  in this case: the CA is created before `application.yml` is read. With a CA or a certificate of your own, nothing is
+  replaced and servers use it as [Redis caches do](redis.md#tls).
+
+    ```bash
+    curl -s http://localhost:4577/_floci/tls-cert -o floci-az-ca.crt
+    ```
+
+- **floci-az TLS off** (the default): a CA kept in memory, which changes on every restart. Copy it out of the server's
+  container:
+
+    ```bash
+    docker cp floci-az-pg-myserver:/tls/ca.crt floci-az-ca.crt
+    ```
+
+```bash
+psql "host=localhost port=54983 dbname=postgres user=psqladmin sslmode=verify-full sslrootcert=floci-az-ca.crt"
+```
+
+The certificate names the server's Azure host name, `localhost`, `127.0.0.1` and `host.docker.internal`.
 
 ---
 
@@ -254,6 +304,7 @@ floci-az:
     postgres:
       enabled: true
       mocked: false                 # false (default) = real postgres container. true = management plane only, no Docker
+      tls-enabled: false            # true = servers accept TLS next to plain connections
       image: "postgres:17-alpine"
       startup-timeout-seconds: 60
 ```
@@ -267,6 +318,7 @@ endpoint returns no usable port.
 |---|---|---|
 | `FLOCI_AZ_SERVICES_POSTGRES_ENABLED` | `true` | Enable or disable the PostgreSQL service |
 | `FLOCI_AZ_SERVICES_POSTGRES_MOCKED` | `false` | Mocked mode (management plane only, no Docker) |
+| `FLOCI_AZ_SERVICES_POSTGRES_TLS_ENABLED` | `false` | Accept TLS connections (see [TLS](#tls)) |
 | `FLOCI_AZ_SERVICES_POSTGRES_IMAGE` | `postgres:17-alpine` | Docker image to use for PostgreSQL containers |
 | `FLOCI_AZ_SERVICES_POSTGRES_STARTUP_TIMEOUT_SECONDS` | `60` | Seconds to wait for PostgreSQL to become ready |
 

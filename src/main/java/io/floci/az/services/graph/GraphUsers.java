@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,22 +18,30 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * {@code GET} / {@code POST v1.0/users} and {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id | userPrincipalName}}.
  *
- * <p>The list answers Graph's default user properties and filters with {@link DirectoryFilter#USERS}. A deleted
- * user is gone at once, with its group memberships and ownerships; this emulator serves no {@code deletedItems}
- * to restore it from.
+ * <p>Reads answer Graph's default user properties, or the ones {@code $select} names, and the list filters with
+ * {@link DirectoryFilter#USERS}. A deleted user is gone at once, with its group memberships and ownerships; this
+ * emulator serves no {@code deletedItems} to restore it from.
  */
 final class GraphUsers {
 
+    static final String USER_TYPE = "userType";
+    private static final String MEMBER = "Member";
+    private static final Set<String> USER_TYPES = Set.of(MEMBER, "Guest");
     private static final int MAX_DISPLAY_NAME = 256;
     private static final int MAX_MAIL_NICKNAME = 64;
     private static final Set<String> WRITABLE = Set.of("accountEnabled", "businessPhones", "displayName", "givenName",
             "jobTitle", "mail", "mailNickname", "mobilePhone", "officeLocation", "passwordProfile",
-            "preferredLanguage", "surname", "userPrincipalName");
+            "preferredLanguage", "surname", "userPrincipalName", USER_TYPE);
     private static final Set<String> UPDATABLE = WRITABLE;
+    /** What {@code $select} can name: the properties {@link #selectable} answers, and {@code *} for the default ones. */
+    static final Set<String> SELECTABLE = Set.of("*", "accountEnabled", "businessPhones", "displayName",
+            "givenName", "id", "jobTitle", "mail", "mailNickname", "mobilePhone", "officeLocation",
+            "preferredLanguage", "surname", "userPrincipalName", USER_TYPE);
 
     private final GraphDirectoryStore store;
     private final ObjectMapper mapper;
@@ -50,7 +59,7 @@ final class GraphUsers {
     }
 
     Response create(AzureRequest request) {
-        Map<String, Object> body = responses.readObject(request);
+        Map<String, Object> body = readUser(request);
         if (body == null) {
             return responses.badRequest("The request body is not valid JSON.");
         }
@@ -88,30 +97,32 @@ final class GraphUsers {
         } catch (IllegalArgumentException e) {
             return responses.badRequest(e.getMessage());
         }
+        List<String> selected = selected(request);
         List<Map<String, Object>> users = store.list(tenantId, DirectoryEntitySet.USERS).stream()
                 .filter(filter)
                 .sorted(Comparator.comparing(DirectoryObject::id))
-                .map(this::user)
+                .map(user -> selected.isEmpty() ? user(user) : select(user, selected))
                 .toList();
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("@odata.context", graphBase + "$metadata#users");
+        body.put("@odata.context", graphBase + "$metadata#users" + projection(selected));
         body.put("value", users);
         return responses.json(200, body);
     }
 
-    Response get(String idOrPrincipalName) {
+    Response get(String idOrPrincipalName, AzureRequest request) {
+        List<String> selected = selected(request);
         return find(idOrPrincipalName)
                 .map(found -> {
                     Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("@odata.context", graphBase + "$metadata#users/$entity");
-                    body.putAll(user(found));
+                    body.put("@odata.context", graphBase + "$metadata#users" + projection(selected) + "/$entity");
+                    body.putAll(selected.isEmpty() ? user(found) : select(found, selected));
                     return responses.json(200, body);
                 })
                 .orElseGet(() -> responses.notFound(idOrPrincipalName));
     }
 
     Response patch(String idOrPrincipalName, AzureRequest request) {
-        Map<String, Object> body = responses.readObject(request);
+        Map<String, Object> body = readUser(request);
         synchronized (store) {
             Optional<DirectoryObject> current = find(idOrPrincipalName);
             if (current.isEmpty()) {
@@ -169,6 +180,17 @@ final class GraphUsers {
         return responses.noContent();
     }
 
+    /** The user sent, or null; without OData annotations: the Graph SDKs send {@code @odata.type} with every user. */
+    private Map<String, Object> readUser(AzureRequest request) {
+        Map<String, Object> body = responses.readObject(request);
+        if (body == null) {
+            return null;
+        }
+        Map<String, Object> user = new LinkedHashMap<>(body);
+        user.keySet().removeIf(property -> property.startsWith("@odata."));
+        return user;
+    }
+
     private Optional<DirectoryObject> find(String idOrPrincipalName) {
         return store.get(tenantId, DirectoryEntitySet.USERS, idOrPrincipalName)
                 .or(() -> store.findByAlternateKey(tenantId, DirectoryEntitySet.USERS, "userPrincipalName",
@@ -189,6 +211,49 @@ final class GraphUsers {
         return body;
     }
 
+    /** The properties {@code $select} can name: the default ones and those Graph answers only when they are selected. */
+    Map<String, Object> selectable(DirectoryObject user) {
+        Map<String, Object> body = user(user);
+        body.put("accountEnabled", user.props().path("accountEnabled").asBoolean(true));
+        body.put("mailNickname", value(user.props(), "mailNickname"));
+        body.put(USER_TYPE, userType(user));
+        return body;
+    }
+
+    /** {@code Member} unless the user was given another type, as for a user Entra creates outside an invitation. */
+    static String userType(DirectoryObject user) {
+        String userType = user.text(USER_TYPE);
+        return userType == null ? MEMBER : userType;
+    }
+
+    /** The property names in {@code $select}; empty when the request has none. */
+    static List<String> selected(AzureRequest request) {
+        String select = request.queryParams().get("$select");
+        return select == null ? List.of() : Arrays.stream(select.split(",")).map(String::trim)
+                .filter(property -> !property.isEmpty()).distinct().toList();
+    }
+
+    /** The selected properties this emulator models, {@code *} being the default ones; any other is left out. */
+    private Map<String, Object> select(DirectoryObject user, List<String> selected) {
+        Map<String, Object> properties = selectable(user);
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (selected.contains("*")) {
+            body.putAll(user(user));
+        }
+        for (String property : selected) {
+            if (properties.containsKey(property)) {
+                body.put(property, properties.get(property));
+            }
+        }
+        return body;
+    }
+
+    /** The {@code (a,b)} an {@code @odata.context} URL names the selected properties with, those answered only. */
+    static String projection(List<String> selected) {
+        return selected.isEmpty() ? "" : selected.stream().filter(SELECTABLE::contains)
+                .collect(Collectors.joining(",", "(", ")"));
+    }
+
     private Object value(JsonNode props, String property) {
         JsonNode node = props.get(property);
         return node == null || node.isNull() ? null : mapper.convertValue(node, Object.class);
@@ -206,7 +271,7 @@ final class GraphUsers {
     private static Optional<String> invalidRequiredCreateProperty(Map<String, Object> body) {
         for (String property : body.keySet()) {
             if (!WRITABLE.contains(property)
-                    && !Set.of("@odata.context", "createdDateTime", "deletedDateTime", "id").contains(property)) {
+                    && !Set.of("createdDateTime", "deletedDateTime", "id").contains(property)) {
                 return Optional.of("Property '" + property + "' cannot be created.");
             }
         }
@@ -254,6 +319,13 @@ final class GraphUsers {
                 if (mail.isPresent()) {
                     return mail;
                 }
+            }
+        }
+        if (body.containsKey(USER_TYPE)) {
+            Object value = body.get(USER_TYPE);
+            boolean omitted = value == null && requireAll;
+            if (!omitted && !(value instanceof String type && USER_TYPES.contains(type))) {
+                return Optional.of(invalidValue(USER_TYPE));
             }
         }
         if (body.containsKey("businessPhones")) {

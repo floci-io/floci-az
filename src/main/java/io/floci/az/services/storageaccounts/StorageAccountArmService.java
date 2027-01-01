@@ -20,6 +20,7 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.services.blob.BlobDeleteRetention;
 import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
 import io.floci.az.services.queue.QueueServiceHandler;
@@ -183,8 +184,72 @@ public class StorageAccountArmService
             blobHandler.setHierarchicalNamespaceEnabled(stored.id().name(),
                 Boolean.TRUE.equals(properties.get("isHnsEnabled")));
             syncAccountSettings(stored.id().name(), properties);
+            blobServices.get(blobServiceId(stored.id()))
+                    .ifPresent(service -> restoreBlobService(stored.id(), service.value()));
             gate.reopen(String.valueOf(stored.value().get("name")));
         }
+    }
+
+    private void restoreBlobService(ArmResourceId accountId, Map<String, Object> blobService) {
+        blobHandler.setVersioningEnabled(accountId.name(), versioning(accountId, blobService));
+        try {
+            blobHandler.restoreDeleteRetention(accountId.name(),
+                    deleteRetention(ArmJson.cast(blobService.get("properties"))));
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("Storage account {0} has an invalid persisted deleteRetentionPolicy; deletes are permanent: {1}",
+                    accountId.name(), e.getMessage());
+        }
+    }
+
+    /**
+     * The {@code deleteRetentionPolicy} of a blob service, or null when it is off or left out.
+     *
+     * @throws IllegalArgumentException when it is not a policy, or it is on and {@code days} is not a whole number in
+     *                                  its range
+     */
+    private static BlobDeleteRetention deleteRetention(Map<String, Object> properties) {
+        Object requested = properties.get("deleteRetentionPolicy");
+        if (requested != null && !(requested instanceof Map<?, ?>)) {
+            throw new IllegalArgumentException("deleteRetentionPolicy must be an object.");
+        }
+        Map<String, Object> policy = ArmJson.cast(requested);
+        boolean enabled = flag(policy, "enabled");
+        boolean allowPermanentDelete = flag(policy, "allowPermanentDelete");
+        Object sent = policy.get("days");
+        if (sent != null && !(sent instanceof Number)) {
+            throw new IllegalArgumentException("The days of the delete retention policy must be a number.");
+        }
+        if (!enabled) {
+            return null;
+        }
+        int days = sent instanceof Number number && number.doubleValue() == number.intValue() ? number.intValue() : 0;
+        return new BlobDeleteRetention(true, days, allowPermanentDelete);
+    }
+
+    private static boolean flag(Map<String, Object> policy, String name) {
+        Object value = policy.get(name);
+        if (value != null && !(value instanceof Boolean)) {
+            throw new IllegalArgumentException(name + " of the delete retention policy must be true or false.");
+        }
+        return Boolean.TRUE.equals(value);
+    }
+
+    private static ArmResourceId blobServiceId(ArmResourceId accountId) {
+        return childId(accountId.id() + "/blobServices/default");
+    }
+
+    /**
+     * Whether the account makes blob versions. "Storage accounts with a hierarchical namespace enabled for use
+     * with Azure Data Lake Storage aren't currently supported"
+     * (<a href="https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview">Microsoft Learn</a>), so
+     * on such an account the property is kept and makes no versions.
+     */
+    private boolean versioning(ArmResourceId accountId, Map<String, Object> blobService) {
+        Map<String, Object> properties = ArmJson.cast(blobService.get("properties"));
+        boolean hierarchical = accounts.get(accountId)
+                .map(account -> ArmJson.cast(account.value().get("properties")))
+                .filter(account -> Boolean.TRUE.equals(account.get("isHnsEnabled"))).isPresent();
+        return Boolean.TRUE.equals(properties.get("isVersioningEnabled")) && !hierarchical;
     }
 
     @Override
@@ -362,8 +427,19 @@ public class StorageAccountArmService
                     yield invalidContent("properties must be an object.");
                 }
                 Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(requested));
+                Object versioning = properties.get("isVersioningEnabled");
+                if (versioning != null && !(versioning instanceof Boolean)) {
+                    yield invalidContent("isVersioningEnabled must be true or false.");
+                }
+                BlobDeleteRetention retention;
+                try {
+                    retention = deleteRetention(properties);
+                } catch (IllegalArgumentException e) {
+                    yield ArmErrors.error(400, "InvalidValuesForRequestParameters", e.getMessage());
+                }
                 Map<String, Object> written = blobServices.createOrUpdate(id,
                         ignored -> childDocument(id.id(), BLOB_SERVICE_TYPE, properties)).stored().value();
+                blobHandler.setBlobService(accountId.name(), versioning(accountId, written), retention);
                 yield Response.ok(written).build();
             }
             case "GET" -> blobServices.get(id)
@@ -735,11 +811,12 @@ public class StorageAccountArmService
             queueHandler.deleteQueues(account);
             tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
+            blobHandler.setVersioningEnabled(account, false);
             keys.forget(id.name());
         });
         accounts.delete(id);
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
-        blobServices.delete(childId(id.id() + "/blobServices/default"));
+        blobServices.delete(blobServiceId(id));
         return Response.ok().build();
     }
 

@@ -301,8 +301,9 @@ public class ArmRouter {
      * ({@code v1/workspaces/...}) data-plane paths, and diagnostic settings. Diagnostic settings live under
      * an arbitrary resource URI ({resourceUri}/providers/microsoft.insights/diagnosticSettings), so they must
      * be claimed here, before {@link #routeArmProviders} matches the resource's own provider namespace; being
-     * an ARM extension resource, they pass the gate. With Monitor disabled they answer ARM's
-     * {@code 404 ResourceNotFound}, as its other ARM types do, rather than the data plane's {@code 503}.
+     * an ARM extension resource, they pass the gate. With Monitor disabled they and the tenant and
+     * management-group Activity Logs answer ARM's {@code 404 ResourceNotFound}, as its other ARM types do,
+     * rather than the data plane's {@code 503}.
      */
     RouteOutcome routeMonitor(RoutingContext ctx) {
         boolean diagnosticSettings = MonitorHandler.isDiagnosticSettingsPath(ctx.path());
@@ -312,12 +313,13 @@ public class ArmRouter {
                 && !diagnosticSettings && !tenantActivityLog) {
             return Fallthrough.TO_NEXT_STAGE;
         }
-        if (diagnosticSettings && !serviceRegistry.isEnabled("monitor")) {
+        boolean armOperation = diagnosticSettings || tenantActivityLog;
+        if (armOperation && !serviceRegistry.isEnabled("monitor")) {
             return new Handled(gate.serve(dispatcher.buildRequest(ctx, "arm", "arm", ctx.path()),
                 request -> ArmErrors.notFound("Resource not found: " + ctx.path())));
         }
         return dispatcher.dispatchOrServiceDisabled(ctx, "monitor", "monitor", ctx.path(),
-            diagnosticSettings || tenantActivityLog ? gated : RouteDispatcher.DIRECT);
+            armOperation ? gated : RouteDispatcher.DIRECT);
     }
 
     /**

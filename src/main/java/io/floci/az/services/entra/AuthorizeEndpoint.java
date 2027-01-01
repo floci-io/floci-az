@@ -18,7 +18,7 @@ import java.util.UUID;
 /**
  * {@code GET /{tenant}/oauth2/v2.0/authorize} and its v1 form {@code GET /{tenant}/oauth2/authorize}: the
  * first leg of the authorization code flow, local dev shaped. There is no consent screen: the request is
- * approved for a seeded user (selected by {@code login_hint}, the dev user otherwise) and redirected
+ * approved for a seeded user (selected by {@code login_hint}, a principal name or mail; the dev user otherwise) and redirected
  * straight back with a code that {@link AuthorizationCodeGrant} redeems.
  *
  * <p>The v1 form names the API by {@code resource} rather than {@code scope} (Learn, "Understand the OAuth
@@ -82,7 +82,7 @@ public class AuthorizeEndpoint implements EntraEndpoint {
         String directoryTenantId = request.directoryTenantId();
         DirectoryUser user = (loginHint == null
                 ? Optional.<DirectoryUser>empty()
-                : directory.userByPrincipalName(directoryTenantId, loginHint))
+                : directory.userByLoginHint(directoryTenantId, loginHint))
                 .or(() -> directory.user(directoryTenantId, EntraStore.DEV_USER_OBJECT_ID))
                 .orElse(null);
         if (user == null) {

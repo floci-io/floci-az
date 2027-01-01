@@ -7,9 +7,9 @@ import io.floci.az.core.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.az.core.docker.ContainerLifecycleManager.ContainerStateInfo;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
-import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -248,7 +248,7 @@ public class AciContainerGroupManager {
             int containerPort = ((Number) port.get("port")).intValue();
             int hostPort;
             if (lifecycleManager.publishedEndpoints()) {
-                if (!portAllocator.reserveUnprobed(containerPort)) {
+                if (!portAllocator.markReserved(containerPort)) {
                     throw new IllegalStateException("Container group " + group.getName() + ": port "
                             + containerPort + " is already reserved by floci-az (by another container "
                             + "group or service). In published endpoint mode this group needs that port "

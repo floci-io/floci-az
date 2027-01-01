@@ -445,9 +445,32 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     // Secret CRUD
     // -------------------------------------------------------------------------
 
-    private Response setSecret(AzureRequest req, String account, String name) {
-        Map<String, Object> body = parseBody(req);
+    /** A secret just written: its data-plane bundle, and whether the vault had no such secret before. */
+    record SecretWrite(Map<String, Object> bundle, boolean created) {
+    }
 
+    private Response setSecret(AzureRequest req, String account, String name) {
+        return storeSecret(account, name, parseBody(req))
+                .map(write -> Response.ok(toJson(write.bundle()), "application/json").build())
+                .orElseGet(() -> kvError(409, "Conflict", deletedNameMessage(name)));
+    }
+
+    /**
+     * Writes a new version of a secret from a {@code SecretSetParameters} body, for this data plane and for ARM. Empty,
+     * and nothing written, while a deleted secret holds the name.
+     */
+    Optional<SecretWrite> storeSecret(String account, String name, Map<String, Object> body) {
+        synchronized (store) {
+            return store.get(deletedSecretKey(account, name)).isPresent()
+                    ? Optional.empty() : Optional.of(writeSecretVersion(account, name, body));
+        }
+    }
+
+    static String deletedNameMessage(String name) {
+        return "A secret with (name/id) " + name + " was recently deleted and must be recovered or purged first.";
+    }
+
+    private SecretWrite writeSecretVersion(String account, String name, Map<String, Object> body) {
         String value = (String) body.getOrDefault("value", "");
         String contentType = (String) body.getOrDefault("contentType", "");
         @SuppressWarnings("unchecked")
@@ -459,15 +482,15 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
                 ? (Map<String, Object>) body.get("attributes")
                 : new LinkedHashMap<>();
 
-        boolean enabled = attrs.containsKey("enabled")
-                ? Boolean.parseBoolean(String.valueOf(attrs.get("enabled")))
-                : true;
+        Object enabledValue = attrs.get("enabled");
+        boolean enabled = enabledValue == null || Boolean.parseBoolean(String.valueOf(enabledValue));
         Long nbf = toEpochSeconds(attrs.get("nbf"));
         Long exp = toEpochSeconds(attrs.get("exp"));
 
         long now = Instant.now().getEpochSecond();
         // Preserve original created time if updating an existing secret
-        long created = store.get(secretLatestKey(account, name))
+        Optional<StoredObject> previous = store.get(secretLatestKey(account, name));
+        long created = previous
                 .map(o -> parseLong(o.metadata().get("created"), now))
                 .orElse(now);
 
@@ -483,7 +506,28 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         store.put(latestKey, new StoredObject(latestKey, versionObj.data(), latestMeta,
                 versionObj.lastModified(), versionObj.etag()));
 
-        return Response.ok(toJson(secretBundle(account, name, versionId, versionObj)), "application/json").build();
+        return new SecretWrite(secretBundle(account, name, versionId, versionObj), previous.isEmpty());
+    }
+
+    /** The bundle of a secret's current version, disabled or not, or empty when the vault has no such secret. */
+    Optional<Map<String, Object>> currentSecret(String account, String name) {
+        synchronized (store) {
+            return store.get(secretLatestKey(account, name))
+                    .map(latest -> secretBundle(account, name, latest.metadata()
+                            .getOrDefault("latestVersion", latest.metadata().get("version")), latest));
+        }
+    }
+
+    /** The names of a vault's secrets, without the deleted ones. */
+    List<String> secretNames(String account) {
+        String prefix = account + "/secrets/";
+        synchronized (store) {
+            return store.scan(k -> k.startsWith(prefix)).stream()
+                    .map(latest -> latest.key().substring(prefix.length()))
+                    .filter(name -> !name.contains("/"))
+                    .sorted()
+                    .toList();
+        }
     }
 
     /**
@@ -938,6 +982,16 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
             return ((Number) value).longValue();
         } catch (ClassCastException e) {
             return null;
+        }
+    }
+
+    /** Removes everything a vault holds, deleted objects included. A managed HSM of the same name keeps its keys. */
+    void forgetVault(String account) {
+        String prefix = account + "/";
+        synchronized (store) {
+            store.scan(key -> key.regionMatches(true, 0, prefix, 0, prefix.length())
+                            && !key.startsWith("hsm/", prefix.length()))
+                    .forEach(object -> store.delete(object.key()));
         }
     }
 

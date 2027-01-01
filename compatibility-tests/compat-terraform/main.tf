@@ -556,6 +556,60 @@ resource "azurerm_lb_rule" "rule" {
   probe_id                       = azurerm_lb_probe.probe.id
 }
 
+# ── NAT gateway with a public IP, a public IP prefix and a subnet ─────────────
+
+resource "azurerm_subnet" "nat_subnet" {
+  name                 = "floci-test-nat-subnet"
+  resource_group_name  = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.vnet.name
+  address_prefixes     = ["10.0.4.0/24"]
+}
+
+resource "azurerm_public_ip" "nat_pip" {
+  name                = "floci-test-nat-pip"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  allocation_method   = "Static"
+  sku                 = "Standard"
+}
+
+resource "azurerm_public_ip_prefix" "nat_prefix" {
+  name                = "floci-test-nat-prefix"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  prefix_length       = 31
+}
+
+resource "azurerm_nat_gateway" "nat" {
+  name                    = "floci-test-nat"
+  location                = azurerm_resource_group.rg.location
+  resource_group_name     = azurerm_resource_group.rg.name
+  sku_name                = "Standard"
+  idle_timeout_in_minutes = 10
+}
+
+resource "azurerm_nat_gateway_public_ip_association" "nat_pip" {
+  nat_gateway_id       = azurerm_nat_gateway.nat.id
+  public_ip_address_id = azurerm_public_ip.nat_pip.id
+}
+
+resource "azurerm_nat_gateway_public_ip_prefix_association" "nat_prefix" {
+  nat_gateway_id      = azurerm_nat_gateway.nat.id
+  public_ip_prefix_id = azurerm_public_ip_prefix.nat_prefix.id
+}
+
+resource "azurerm_subnet_nat_gateway_association" "nat_subnet" {
+  subnet_id      = azurerm_subnet.nat_subnet.id
+  nat_gateway_id = azurerm_nat_gateway.nat.id
+}
+
+resource "azurerm_nat_gateway" "nat_v2" {
+  name                = "floci-test-nat-v2"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  sku_name            = "StandardV2"
+}
+
 resource "azurerm_subnet" "agw_subnet" {
   name                 = "floci-test-agw-subnet"
   resource_group_name  = azurerm_resource_group.rg.name

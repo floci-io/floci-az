@@ -3,9 +3,9 @@ package io.floci.az.services.aci;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.docker.ContainerBuilder;
 import io.floci.az.core.docker.ContainerLifecycleManager;
-import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.aci.AciModels.ContainerGroup;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -121,8 +121,8 @@ class AciGroupIpTest {
     @DisplayName("published mode: each port is reserved on its own number, without a local probe")
     void publishedReservesSameNumbers() {
         lenient().when(lifecycleManager.publishedEndpoints()).thenReturn(true);
-        lenient().when(portAllocator.reserveUnprobed(80)).thenReturn(true);
-        lenient().when(portAllocator.reserveUnprobed(443)).thenReturn(true);
+        lenient().when(portAllocator.markReserved(80)).thenReturn(true);
+        lenient().when(portAllocator.markReserved(443)).thenReturn(true);
         List<Integer> allocated = new ArrayList<>();
         assertEquals(Map.of(80, 80, 443, 443),
                 manager().allocatePublishedPorts(group(List.of(80, 443), null), allocated));
@@ -136,8 +136,8 @@ class AciGroupIpTest {
     @DisplayName("published mode: a port floci-az already reserved fails the start, naming it, without releasing it")
     void publishedConflictFails() {
         lenient().when(lifecycleManager.publishedEndpoints()).thenReturn(true);
-        lenient().when(portAllocator.reserveUnprobed(80)).thenReturn(true);
-        lenient().when(portAllocator.reserveUnprobed(443)).thenReturn(false);
+        lenient().when(portAllocator.markReserved(80)).thenReturn(true);
+        lenient().when(portAllocator.markReserved(443)).thenReturn(false);
         List<Integer> allocated = new ArrayList<>();
         IllegalStateException e = assertThrows(IllegalStateException.class,
                 () -> manager().allocatePublishedPorts(group(List.of(80, 443), null), allocated));

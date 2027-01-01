@@ -1,7 +1,7 @@
 package io.floci.az.services.search;
 
-import io.floci.az.core.XmlBuilder;
 import io.floci.core.json.CoreJackson;
+import io.floci.core.xml.XmlBuilder;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 

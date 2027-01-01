@@ -49,7 +49,8 @@ class NetworkUpdateTagsTest {
         given().contentType("application/json").body("{\"location\":\"eastus\"}")
             .when().put(RG + "?api-version=2021-04-01").then().statusCode(anyOf(is(200), is(201)));
         String prefix = RG + "/providers/Microsoft.Network/publicIPPrefixes/prefix-tags" + API;
-        given().contentType("application/json").body("{\"location\":\"eastus\",\"properties\":{\"prefixLength\":28}}")
+        given().contentType("application/json").body("{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"},"
+                + "\"properties\":{\"prefixLength\":28}}")
             .when().put(prefix).then().statusCode(anyOf(is(200), is(201)));
 
         given().contentType("application/json").body("{\"tags\":{\"env\":\"dev\"}}")
