@@ -73,6 +73,38 @@ class DataLakeCompatibilityTest {
     }
 
     @Test
+    @DisplayName("path-style endpoint: the client works without a dfs host")
+    void pathStyleEndpointNeedsNoDfsHost() {
+        DataLakeServiceClient pathStyle = new DataLakeServiceClientBuilder()
+                .endpoint(EmulatorConfig.httpBase() + "/" + EmulatorConfig.ACCOUNT)
+                .credential(new StorageSharedKeyCredential(EmulatorConfig.ACCOUNT, EmulatorConfig.DEV_KEY))
+                .buildClient();
+        String name = "test-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        DataLakeFileSystemClient fileSystem = pathStyle.createFileSystem(name);
+        byte[] content = "path style".getBytes(StandardCharsets.UTF_8);
+
+        try {
+            DataLakeFileClient file = fileSystem.createFile("dir/file.txt");
+            file.append(new ByteArrayInputStream(content), 0, content.length);
+            file.flush(content.length, true);
+            assertEquals(content.length, file.getProperties().getFileSize());
+            assertTrue(fileSystem.getDirectoryClient("dir").getProperties().isDirectory());
+
+            DataLakeFileClient renamed = file.rename(null, "dir/renamed.txt");
+            ByteArrayOutputStream read = new ByteArrayOutputStream();
+            renamed.read(read);
+            assertEquals("path style", read.toString(StandardCharsets.UTF_8));
+            assertEquals(List.of("dir", "dir/renamed.txt"), fileSystem
+                    .listPaths(new ListPathsOptions().setRecursive(true), null).stream().map(PathItem::getName).toList());
+
+            fileSystem.getDirectoryClient("dir").deleteRecursively();
+            assertEquals(List.of(), fileSystem.listPaths().stream().toList());
+        } finally {
+            pathStyle.deleteFileSystem(name);
+        }
+    }
+
+    @Test
     @DisplayName("customer-provided key: encrypted path properties require the matching key")
     void customerProvidedKeyIsRequiredForEncryptedPathProperties() {
         DataLakeServiceClient secureClient = new DataLakeServiceClientBuilder()

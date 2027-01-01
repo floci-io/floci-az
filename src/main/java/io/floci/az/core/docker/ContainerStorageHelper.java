@@ -1,6 +1,8 @@
 package io.floci.az.core.docker;
 
 import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.core.docker.FlociLabels;
 import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
@@ -12,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Central helper for Docker resource naming, labelling and child-container volume management.
@@ -78,6 +81,20 @@ public final class ContainerStorageHelper {
             label = label.substring(0, 63);
         }
         return label.replaceAll("^-+|-+$", "");
+    }
+
+    /**
+     * The host name Azure gives a resource in its cloud, such as {@code <name>.redis.cache.windows.net} for a cache in
+     * the public cloud, for the sidecar that backs it to answer to. These names are unique per cloud, so the suffix
+     * keeps two clouds' resources of one name apart on a shared Docker network. A resource namespace goes between the
+     * name and the suffix, so two emulator instances sharing that network never alias one name either; the CA's
+     * constraints cover it as a subdomain. Empty for a cloud whose suffix the catalog does not settle.
+     */
+    public static Optional<String> azureHostName(EmulatorConfig config, String name, CloudProfile cloud,
+                                                 CloudSuffix suffix) {
+        String label = namespaceDnsLabel(config);
+        String namespace = label.isEmpty() ? "" : label + ".";
+        return cloud.suffix(suffix).map(zone -> name.toLowerCase(Locale.ROOT) + "." + namespace + zone);
     }
 
     /**

@@ -73,15 +73,16 @@ trusted stays valid. The CA
 carries name constraints, so it can only vouch for the names floci-az serves (`localhost`,
 `*.vault.azure.net`, `*.azurecr.io`, `*.blob.core.windows.net`, `*.dfs.core.windows.net`,
 `*.queue.core.windows.net`, `*.table.core.windows.net`, each cloud's Redis suffix such as
-`*.redis.cache.windows.net`, private and loopback addresses,
+`*.redis.cache.windows.net`, each cloud's PostgreSQL suffix while
+[PostgreSQL TLS](services/postgresql.md#tls) is on, private and loopback addresses,
 and your configured hostnames), not for any other site, even if its key leaks.
 
 floci-az generates a new CA, and logs a `WARN` saying so, in three cases: the data directory is not
 persisted (the `./data:/app/data` volume above), a new hostname falls outside the existing CA's
 constraints, or a name the CA covers is no longer served (a hostname you removed, or
 `FLOCI_AZ_TLS_PUBLIC_HOSTS` turned off), so the CA you trust never vouches for more than floci-az
-answers for. Download and trust it again then. On macOS, remove the old one first so the
-Keychain does not keep both:
+answers for. Turning PostgreSQL TLS on or off changes those names too. Download and trust it again
+then. On macOS, remove the old one first so the Keychain does not keep both:
 `sudo security delete-certificate -c floci-az-ca /Library/Keychains/System.keychain`.
 
 ### Use a CA you already trust (mkcert)
@@ -108,8 +109,8 @@ services:
 ```
 
 Any CA works the same way: the certificate and its PEM key (PKCS#1, PKCS#8 or SEC1; RSA, EC or
-Ed25519). floci-az issues a new server certificate from it at every start (Redis caches with TLS
-get theirs from it too), serves the CA at `GET /_floci/tls-cert`, and reads the key without
+Ed25519). floci-az issues a new server certificate from it at every start (Redis caches and PostgreSQL
+servers with TLS get theirs from it too), serves the CA at `GET /_floci/tls-cert`, and reads the key without
 copying it. It adds no name constraints, since the CA is yours: keep its key private, as mkcert
 advises. Startup fails, naming the problem, when only one of the two paths is set, a file is
 missing, the key does not belong to the certificate, or the certificate is not a CA.

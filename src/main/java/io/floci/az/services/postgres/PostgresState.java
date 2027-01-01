@@ -457,7 +457,8 @@ public class PostgresState {
          * The host an application uses to reach the data plane. Azure would expose
          * {@code {name}.postgres.database.azure.com}, which does not resolve locally; floci-az
          * returns the actually-reachable host instead — {@code localhost} for host networking,
-         * or the container name when floci-az runs inside Docker on a shared network. The live
+         * or the container name when floci-az runs inside Docker on a shared network, where a
+         * server with TLS on answers to the Azure name too and reports that. The live
          * port is exposed separately (see the convenience {@code /connect} endpoint).
          */
         public String fullyQualifiedDomainName() {

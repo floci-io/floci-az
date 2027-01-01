@@ -311,7 +311,7 @@ flowchart LR
 
 | Service                 | Routing                      | Notable operations                                                                                                                                                                                                    |
 |-------------------------|------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Blob Storage**        | `/{account}/`                | Create/delete containers, container metadata, public access levels, ACL with stored access policies and leases, upload/download/delete blobs, list blobs, blob versioning; ADLS Gen2 DFS filesystem/path operations with Hadoop ABFS 3.3.4 compatibility; user delegation key/SAS |
+| **Blob Storage**        | `/{account}/`                | Create/delete containers, container metadata, public access levels, ACL with stored access policies and leases, upload/download/delete blobs, list blobs, blob versioning and soft delete; ADLS Gen2 DFS filesystem/path operations with Hadoop ABFS 3.3.4 compatibility; user delegation key/SAS |
 | **Azure SignalR Service** | `/server/`, `/client/`, `*.service.signalr.net` | Default mode over WebSockets; ASP.NET Core hubs, JSON/MessagePack, groups, users, and broadcasts. Per-account isolation through `{account}.service.signalr.net` hostnames |
 | **Queue Storage**       | `/{account}-queue/`          | Create/delete queues, send/receive/peek/delete messages, visibility timeout                                                                                                                                           |
 | **Table Storage**       | `/{account}-table/`          | Create/delete tables, insert/get/update/upsert/delete entities; OData `$filter` / `$select` / `$top`; server-side pagination (continuation tokens); ETag optimistic concurrency; Entity Group Transactions (`$batch`) |
@@ -462,7 +462,7 @@ Floci AZ uses path-style routing:
 | Service           | Endpoint                                              | Notes |
 |-------------------|-------------------------------------------------------|-------|
 | Blob              | `http://127.0.0.1:4577/{accountName}`                 | |
-| Data Lake Storage Gen2 | `http://127.0.0.1:4577/{accountName}`            | Use a DFS host: `{accountName}.dfs.localhost.floci.io:4577`, or the `{accountName}.dfs.core.windows.net` Host header; maps to the Blob backend and supports Hadoop ABFS 3.3.4 filesystem/path flows, including HNS detection, conditional create/overwrite, properties/XAttrs, ACL metadata, leases, append/flush, listing, status, rename, and delete |
+| Data Lake Storage Gen2 | `http://127.0.0.1:4577/{accountName}`            | This path-style address, a DFS host (`{accountName}.dfs.localhost.floci.io:4577`) or the `{accountName}.dfs.core.windows.net` Host header; maps to the Blob backend and supports Hadoop ABFS 3.3.4 filesystem/path flows, including HNS detection, conditional create/overwrite, properties/XAttrs, ACL metadata, leases, append/flush, listing, status, rename, and delete |
 | Queue             | `http://127.0.0.1:4577/{accountName}-queue`           | |
 | Table             | `http://127.0.0.1:4577/{accountName}-table`           | |
 | Functions         | `http://localhost:4577/{accountName}-functions`       | |
