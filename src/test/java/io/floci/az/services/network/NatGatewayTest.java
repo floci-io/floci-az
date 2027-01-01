@@ -557,6 +557,12 @@ class NatGatewayTest {
 
         put("publicIPAddresses/basic", withoutSku).statusCode(200);
         put("publicIPAddresses/basic", body.formatted("Basic", "IPv4")).statusCode(200);
+        for (String name : List.of("basic", "typo")) {
+            put("publicIPAddresses/" + name, body.formatted("Standrad", "IPv4")).statusCode(400)
+                .body("error.code", equalTo("InvalidRequestFormat"))
+                .body("error.details[0].code", equalTo("InvalidJson"));
+        }
+        get("publicIPAddresses/typo").statusCode(404);
         put("publicIPAddresses/basic", body.formatted("Standard", "IPv4")).statusCode(200)
             .body("sku.name", equalTo("Standard"));
     }
@@ -599,6 +605,14 @@ class NatGatewayTest {
         gateway("g1", "Standard", "\"publicIpAddresses\":\"x\"").statusCode(201)
             .body("properties", not(hasKey("publicIpAddresses")));
         gateway("g1", "Standard", "\"publicIpAddresses\":null").statusCode(200);
+
+        publicIp("ip1", "Standard", "IPv4");
+        gateway("g1", "Standard", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1")).statusCode(200);
+        for (String bad : List.of("5", "true")) {
+            gateway("g1", "Standard", "\"publicIpAddresses\":" + bad).statusCode(400)
+                .body("error.details[0].code", equalTo("InvalidJson"));
+        }
+        get("publicIPAddresses/ip1").body("properties.natGateway.id", equalTo(id("natGateways/g1")));
     }
 
     @Test

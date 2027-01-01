@@ -356,10 +356,13 @@ final class NatGateways {
 
     private Optional<Response> refuseAddresses(String id, String sku, Map<String, Object> properties) {
         for (Addresses addresses : ADDRESSES) {
-            // Azure reads a text here as no list at all, and refuses an object.
-            if (properties.get(addresses.property()) instanceof Map<?, ?>) {
-                return Optional.of(unreadable("InvalidJson", "Cannot deserialize the current JSON object because the "
-                        + "type requires a JSON array. Path 'properties." + addresses.property() + "'."));
+            // Azure reads a text here as no list at all, and refuses an object. That it refuses a number or a
+            // boolean too is inferred.
+            Object list = properties.get(addresses.property());
+            if (list != null && !(list instanceof List<?>) && !(list instanceof String)) {
+                return Optional.of(unreadable("InvalidJson", "Cannot deserialize the current JSON "
+                        + (list instanceof Map<?, ?> ? "object" : "value") + " because the type requires a JSON array. "
+                        + "Path 'properties." + addresses.property() + "'."));
             }
             List<Object> references = references(properties, addresses.property());
             for (int i = 0; i < references.size(); i++) {
@@ -433,8 +436,13 @@ final class NatGateways {
         return Optional.empty();
     }
 
-    /** Azure's refusal of a PUT that changes the SKU or IP version of a public IP, used by a gateway or not. */
+    /** Azure's refusal of a PUT of a public IP with an unknown SKU, or one that changes its SKU or IP version. */
     Optional<Response> refusePublicIp(ArmResourceId rid, Map<String, Object> body) {
+        // That a public IP with an unknown SKU gets a gateway's answer is inferred.
+        Optional<Response> invalid = invalidSku(body);
+        if (invalid.isPresent()) {
+            return invalid;
+        }
         Map<String, Object> existing = store.get(rid).map(Stored::value).orElse(null);
         if (existing == null) {
             return Optional.empty();
