@@ -13,8 +13,6 @@ import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StorageControlBody;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
-import io.floci.az.core.XmlBuilder;
-import io.floci.az.core.XmlParser;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
@@ -27,6 +25,8 @@ import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -43,6 +43,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -104,10 +105,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String NS_PREFIX  = "__ns__:";
     private static final String BLK_PREFIX = "__blk__:";
     /** Account-level service properties kept in the blob store; {@code __} keeps them out of container and blob listings. */
-    private static final String SERVICE_PROPS_PREFIX = "__svcprops__:";
-    private static final String SNAPSHOT_PREFIX = "__snapshot__:";
+    static final String SERVICE_PROPS_PREFIX = "__svcprops__:";
+    static final String SNAPSHOT_PREFIX = "__snapshot__:";
     private static final String VERSION_ID_HEADER = "x-ms-version-id";
     private static final String VERSION_ID_PARAMETER = "versionid";
+    private static final String DELETE_TYPE_PARAMETER = "deletetype";
+    private static final String DELETE_TYPE_PERMANENT_HEADER = "x-ms-delete-type-permanent";
     private static final String USER_METADATA_PREFIX = "UserMeta:";
     private static final String CREATION_TIME_KEY = "CreationTime";
     /** Container record metadata: the {@code x-ms-blob-public-access} level, absent when the container is private. */
@@ -189,6 +192,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final StorageAccountGate accountGate;
     private final AuthPipeline authPipeline;
     private final BlobEtags etags = new BlobEtags();
+    private final BlobSoftDelete softDelete;
     private final BlobVersions versions;
 
     @Inject
@@ -208,7 +212,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         this.leaseService = leaseService;
         this.store = storageFactory.create("blob");
         this.dataLakePathOperations = new DataLakePathOperations(store);
-        this.versions = new BlobVersions(store);
+        this.softDelete = new BlobSoftDelete(store, this::isHierarchicalNamespaceEnabled, Clock.systemUTC());
+        this.versions = new BlobVersions(store, softDelete);
     }
 
     @Override
@@ -258,6 +263,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
         } else if (refusal.isPresent()) {
             response = refusal.get();
+        } else if (isDataLakeRequest(request) && softDelete.policy(request.accountName()).isPresent()) {
+            response = new AzureErrorResponse("EndpointUnsupportedAccountFeatures",
+                    "This endpoint does not support BlobStorageEvents or SoftDelete. Please disable these account "
+                            + "features if you would like to use this endpoint.")
+                    .toDataLakeJsonResponse(Response.Status.CONFLICT.getStatusCode());
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listContainers(request);
@@ -433,6 +443,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     response = leaseBlob(request, containerName, blobName);
                 } else if ("PUT".equalsIgnoreCase(method) && "snapshot".equals(comp)) {
                     response = snapshotBlob(request, containerName, blobName);
+                } else if ("PUT".equalsIgnoreCase(method) && "undelete".equals(comp)) {
+                    response = undeleteBlob(request, containerName, blobName);
                 } else if ("PUT".equalsIgnoreCase(method) && "metadata".equals(comp)) {
                     response = setBlobMetadata(request, containerName, blobName);
                 } else if ("PUT".equalsIgnoreCase(method) && "properties".equals(comp)) {
@@ -569,7 +581,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (!accountGate.admits(request.storageAdmission())) {
                 return StorageAccountGate.refusal().toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
             }
-            return operation.get();
+            Response response = operation.get();
+            softDelete.makeWayForWritten();
+            return response;
         });
     }
 
@@ -652,20 +666,22 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     /**
-     * Set Blob Service Properties keeps only the {@code <Cors>} group: a body without one leaves the stored rules
-     * alone, an empty one removes them, and a malformed one changes nothing.
+     * Set Blob Service Properties keeps the {@code <Cors>} and {@code <DeleteRetentionPolicy>} groups: a body without
+     * one leaves what is stored alone, an empty {@code <Cors>} removes the rules, and a malformed body changes nothing.
      */
     private Response setBlobServiceProperties(AzureRequest request) {
         Optional<List<BlobCorsRules.CorsRule>> rules;
+        Optional<BlobDeleteRetention> retention;
         try {
             String body = new String(StorageControlBody.read(request, StorageControlBody.SERVICE_PROPERTIES_LIMIT),
                     StandardCharsets.UTF_8);
             // A bodiless Set was accepted before CORS was kept, and callers rely on it; there is nothing to store.
             rules = body.isBlank() ? Optional.empty() : BlobCorsRules.parse(body);
+            retention = body.isBlank() ? Optional.empty() : BlobDeleteRetention.fromXml(body);
         } catch (StorageControlBody.TooLargeException e) {
             return e.toResponse();
-        } catch (BlobCorsRules.InvalidValueException e) {
-            LOGGER.debugv("Rejecting CORS rule for {0}: {1}", request.accountName(), e.getMessage());
+        } catch (BlobCorsRules.InvalidValueException | IllegalArgumentException e) {
+            LOGGER.debugv("Rejecting service property for {0}: {1}", request.accountName(), e.getMessage());
             return new AzureErrorResponse("InvalidXmlNodeValue",
                     "The value for one of the XML nodes is not in the correct format.")
                     .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
@@ -673,14 +689,14 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             LOGGER.debugv("Rejecting service properties body for {0}: {1}", request.accountName(), e.getMessage());
             return SignedIdentifiers.invalidXmlDocument().toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
         }
-        if (rules.isEmpty()) {
+        if (rules.isEmpty() && retention.isEmpty()) {
             return Response.accepted().build();
         }
         String key = corsKey(request.accountName());
-        byte[] data = BlobCorsRules.toXml(rules.get()).getBytes(StandardCharsets.UTF_8);
-        StoredObject rulesObject = new StoredObject(key, data, Map.of(), Instant.now(), etags.next());
         return write(request, () -> {
-            store.put(key, rulesObject);
+            rules.ifPresent(cors -> store.put(key, new StoredObject(key,
+                    BlobCorsRules.toXml(cors).getBytes(StandardCharsets.UTF_8), Map.of(), Instant.now(), etags.next())));
+            retention.ifPresent(policy -> softDelete.set(request.accountName(), policy));
             return Response.accepted().build();
         });
     }
@@ -719,6 +735,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
                 .end("MinuteMetrics");
         BlobCorsRules.write(builder, storedCorsRules(accountName));
+        softDelete.setting(accountName).ifPresent(policy -> policy.write(builder));
         String xml = builder
                 .start("StaticWebsite").elem("Enabled", "false").end("StaticWebsite")
             .end("StorageServiceProperties")
@@ -1253,7 +1270,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             store.keys().stream()
                     .filter(k -> k.startsWith(objPrefix) || k.startsWith(blkPrefix)
                             || k.startsWith(snapshotPrefix) || k.startsWith(versionPrefix)
-                            || k.startsWith(appendPrefix))
+                            || k.startsWith(appendPrefix) || softDelete.isIn(k, objPrefix))
                     .toList()
                     .forEach(store::delete);
             leaseService.onContainerDeleted(objPrefix);
@@ -3887,6 +3904,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (deletingSnapshot && deletingVersion) {
             return cannotNameAVersion();
         }
+        if (request.queryParams().containsKey(DELETE_TYPE_PARAMETER)) {
+            return deletePermanently(request, containerName, blobName);
+        }
         Response authFailure = deletingVersion
                 ? authorizeDeleteVersion(request, containerName, blobName)
                 : authorizeDelete(request, containerName, blobName);
@@ -3894,6 +3914,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return authFailure;
         }
         return leaseService.exclusively(() -> {
+            softDelete.dropExpired();
             String deleteSnapshots = request.headers().getHeaderString("x-ms-delete-snapshots");
             if ((deletingSnapshot || deletingVersion) && deleteSnapshots != null) {
                 return new AzureErrorResponse("InvalidHeaderValue",
@@ -3935,19 +3956,88 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                             .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
                 }
                 if ("include".equalsIgnoreCase(deleteSnapshots) || "only".equalsIgnoreCase(deleteSnapshots)) {
-                    snapshots.forEach(store::delete);
-                }
-                if ("only".equalsIgnoreCase(deleteSnapshots)) {
-                    return Response.status(Response.Status.ACCEPTED).build();
+                    boolean kept = softDelete.delete(request.accountName(), snapshots);
+                    if ("only".equalsIgnoreCase(deleteSnapshots)) {
+                        return deleted(kept);
+                    }
                 }
             }
-            if (deletingCurrent) {
-                versions.deleteCurrent(request.accountName(), key, object.get());
-            } else {
-                store.delete(key);
-            }
+            boolean kept = deletingCurrent
+                    ? versions.deleteCurrent(request.accountName(), key, object.get())
+                    : softDelete.delete(request.accountName(), Set.of(key));
             leaseService.onBlobDeleted(key);
-            return Response.status(Response.Status.ACCEPTED).build();
+            return deleted(kept);
+        });
+    }
+
+    /** Accepted, with {@code x-ms-delete-type-permanent: false} when what was deleted is soft-deleted. */
+    private static Response deleted(boolean kept) {
+        return Response.status(Response.Status.ACCEPTED)
+                .header(DELETE_TYPE_PERMANENT_HEADER, kept ? "false" : null)
+                .build();
+    }
+
+    /**
+     * Delete Blob with {@code deletetype=permanent}, which removes a soft-deleted snapshot or version before its
+     * retention ends. Learn answers 409 when the account does not allow it, when the request names neither, and when
+     * the one it names is not soft-deleted.
+     */
+    private Response deletePermanently(AzureRequest request, String containerName, String blobName) {
+        if (!"permanent".equalsIgnoreCase(request.queryParams().get(DELETE_TYPE_PARAMETER))) {
+            return new AzureErrorResponse("InvalidQueryParameterValue",
+                    "Value for one of the query parameters specified in the request URI is invalid.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        Optional<Response> authFailure = storageSas(request).flatMap(token ->
+                sasAuthorization.authorizePermanentDelete(request, containerName, blobName, token));
+        if (authFailure.isPresent()) {
+            return authFailure.get();
+        }
+        return leaseService.exclusively(() -> {
+            boolean allowed = softDelete.policy(request.accountName())
+                    .filter(BlobDeleteRetention::allowPermanentDelete).isPresent();
+            String key = blobKey(request, containerName, blobName);
+            boolean namesBlob = key.equals(objKey(request.accountName(), containerName, blobName));
+            Optional<StoredObject> object = softDelete.find(key).filter(deleted -> blobName.equals(deleted.key()));
+            if (!allowed || namesBlob || object.isEmpty()) {
+                return new AzureErrorResponse("BlobOperationNotSupported",
+                        "The operation is not supported in this scenario.")
+                        .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
+            }
+            Response conditionFailure = validateBlobConditions(request, object);
+            if (conditionFailure != null) {
+                return conditionFailure;
+            }
+            softDelete.purge(key);
+            return Response.status(Response.Status.ACCEPTED).header(DELETE_TYPE_PERMANENT_HEADER, "true").build();
+        });
+    }
+
+    /**
+     * Undelete Blob: restores the soft-deleted blob with its soft-deleted snapshots and versions, and changes nothing
+     * when there are none. Learn has a SAS for it be one on the container.
+     */
+    private Response undeleteBlob(AzureRequest request, String containerName, String blobName) {
+        if (isHierarchicalNamespaceEnabled(request.accountName())) {
+            return notImplemented();
+        }
+        Response authFailure = authorizeWrite(request, containerName, null);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        return write(request, () -> {
+            if (store.get(nsKey(request.accountName(), containerName)).isEmpty()) {
+                return containerNotFound();
+            }
+            softDelete.dropExpired();
+            String key = objKey(request.accountName(), containerName, blobName);
+            versions.undelete(key);
+            if (store.get(key).isEmpty() && snapshotKeys(request.accountName(), containerName, blobName).isEmpty()
+                    && versions.previous(key).stream().noneMatch(version -> blobName.equals(version.key()))) {
+                return new AzureErrorResponse("BlobNotFound", "The specified blob does not exist.")
+                        .toXmlResponse(Response.Status.NOT_FOUND.getStatusCode());
+            }
+            return Response.ok().build();
         });
     }
 
@@ -4099,18 +4189,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (leaseFailure != null) {
                 return leaseFailure;
             }
-            Instant snapshotInstant = Instant.now();
-            String snapshot = snapshotInstant.toString();
-            while (store.get(snapshotKey(request.accountName(), containerName, blobName, snapshot)).isPresent()) {
-                snapshotInstant = snapshotInstant.plusNanos(1_000);
-                snapshot = snapshotInstant.toString();
-            }
+            String snapshot = softDelete.nextSnapshot(key);
             StoredObject blob = existing.get();
             store.put(snapshotKey(request.accountName(), containerName, blobName, snapshot),
                     new StoredObject(blob.key(), Arrays.copyOf(blob.data(), blob.data().length),
                             new HashMap<>(blob.metadata()), blob.lastModified(), blob.etag()));
             StoredObject current = versions.enabled(request.accountName())
-                    ? versions.write(request.accountName(), key, existing, blob, Set.of()) : blob;
+                    ? versions.update(request.accountName(), key, existing, blob) : blob;
             return Response.status(Response.Status.CREATED)
                     .header("x-ms-snapshot", snapshot)
                     .header("ETag", blob.etag())
@@ -4353,9 +4438,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             metadata.putAll(readUserMetadata(request));
 
             String etag = etags.next();
-            StoredObject written = versions.write(request.accountName(),
+            StoredObject written = versions.update(request.accountName(),
                     objKey(request.accountName(), containerName, blobName), object,
-                    new StoredObject(so.key(), so.data(), metadata, Instant.now(), etag), Set.of());
+                    new StoredObject(so.key(), so.data(), metadata, Instant.now(), etag));
 
             return Response.ok()
                     .header("Last-Modified", RFC1123_DATE_TIME.format(Instant.now()))
@@ -4596,6 +4681,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         boolean includeMetadata = includes(request, "metadata");
         boolean includeSnapshots = includes(request, "snapshots");
         boolean includeVersions = includes(request, "versions");
+        boolean includeDeleted = includes(request, "deleted");
         String apiVersion = request.headers().getHeaderString("x-ms-version");
         if (includeSnapshots && !delimiter.isEmpty()
                 && apiVersion != null && apiVersion.compareTo("2021-06-08") < 0) {
@@ -4606,10 +4692,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         List<BlobModels.BlobItem> blobs = new ArrayList<>();
         scanBlobs(request.accountName(), containerName, prefix).forEach(so -> blobs.add(
-                toBlobItem(request.accountName(), null, BlobVersions.idOf(so), true, so, includeMetadata)));
+                toBlobItem(request.accountName(), null, BlobVersions.idOf(so), true, null, so, includeMetadata)));
         if (includeVersions) {
             versions.previous(objKey(request.accountName(), containerName, prefix)).forEach(so -> blobs.add(
-                    toBlobItem(request.accountName(), null, BlobVersions.idOf(so), false, so, includeMetadata)));
+                    toBlobItem(request.accountName(), null, BlobVersions.idOf(so), false, null, so, includeMetadata)));
         }
         if (includeSnapshots) {
             String snapKeyPrefix = SNAPSHOT_PREFIX + objKey(request.accountName(), containerName, prefix);
@@ -4625,9 +4711,18 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 String expectedPrefix = snapshotPrefix(request.accountName(), containerName, blobNameOf(so));
                 if (storeKey.startsWith(expectedPrefix)) {
                     blobs.add(toBlobItem(request.accountName(), storeKey.substring(expectedPrefix.length()), null,
-                            false, so, includeMetadata));
+                            false, null, so, includeMetadata));
                 }
             }
+        }
+        if (includeDeleted) {
+            leaseService.exclusively(softDelete::dropExpired);
+            softDelete.in(objKey(request.accountName(), containerName, "")).stream()
+                    .filter(deleted -> blobNameOf(deleted.blob()).startsWith(prefix))
+                    .filter(deleted -> includeSnapshots || deleted.snapshot() == null)
+                    .filter(deleted -> includeVersions || deleted.versionId() == null)
+                    .forEach(deleted -> blobs.add(toBlobItem(request.accountName(), deleted.snapshot(),
+                            deleted.versionId(), false, deleted, deleted.blob(), includeMetadata)));
         }
         List<Object> items = new ArrayList<>(blobs.size());
         Set<String> seenPrefixes = new HashSet<>();
@@ -4681,10 +4776,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private BlobModels.BlobItem toBlobItem(String accountName, String snapshot, String versionId, boolean current,
-                                           StoredObject so, boolean includeMetadata) {
+                                           BlobSoftDelete.Deleted deleted, StoredObject so, boolean includeMetadata) {
         String blobType = so.metadata().getOrDefault("BlobType", "BlockBlob");
         boolean blockBlob = "BlockBlob".equalsIgnoreCase(blobType);
         return new BlobModels.BlobItem(blobNameOf(so), snapshot, versionId, current && versionId != null ? true : null,
+                deleted != null ? true : null,
                 new BlobModels.BlobProperties(
                 RFC1123_DATE_TIME.format(so.lastModified()),
                 unquote(so.etag()),
@@ -4695,7 +4791,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 blockBlob && !so.metadata().containsKey(ACCESS_TIER_KEY) ? true : null,
                 so.metadata().containsKey(ACCESS_TIER_CHANGE_TIME_KEY)
                         ? RFC1123_DATE_TIME.format(Instant.parse(so.metadata().get(ACCESS_TIER_CHANGE_TIME_KEY)))
-                        : null
+                        : null,
+                deleted != null ? RFC1123_DATE_TIME.format(deleted.time()) : null,
+                deleted != null ? deleted.remainingDays() : null
         ), includeMetadata ? userMetadata(so.metadata()) : null);
     }
 
@@ -4805,6 +4903,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .elem("Snapshot", blob.Snapshot())
                 .elem("VersionId", blob.VersionId())
                 .elem("IsCurrentVersion", blob.IsCurrentVersion() == null ? null : blob.IsCurrentVersion().toString())
+                .elem("Deleted", blob.Deleted() == null ? null : blob.Deleted().toString())
                 .start("Properties")
                 .elem("Last-Modified", properties.LastModified())
                 .elem("Etag", properties.Etag())
@@ -4815,6 +4914,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .elem("AccessTierInferred", properties.AccessTierInferred() == null
                         ? null : properties.AccessTierInferred().toString())
                 .elem("AccessTierChangeTime", properties.AccessTierChangeTime())
+                .elem("DeletedTime", properties.DeletedTime())
+                .elem("RemainingRetentionDays", properties.RemainingRetentionDays() == null
+                        ? null : properties.RemainingRetentionDays().toString())
                 .end("Properties");
         if (blob.Metadata() != null && !blob.Metadata().isEmpty()) {
             xml.start("Metadata");
@@ -5689,6 +5791,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             accountAccessTiers.clear();
             publicAccessDisallowedAccounts.clear();
             versions.clear();
+            softDelete.clear();
         });
     }
 
@@ -5958,13 +6061,48 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         versions.setEnabled(accountName, enabled);
     }
 
+    /**
+     * The settings of an ARM {@code blobServices/default}, both at once: a delete in between could find versioning
+     * already off and the policy not yet on.
+     */
+    public void setBlobService(String accountName, boolean versioning, BlobDeleteRetention policy) {
+        leaseService.exclusively(() -> {
+            setVersioningEnabled(accountName, versioning);
+            setDeleteRetention(accountName, policy);
+        });
+    }
+
+    /** The account's ARM {@code deleteRetentionPolicy}, or null when its {@code blobServices/default} has none. */
+    public void setDeleteRetention(String accountName, BlobDeleteRetention policy) {
+        leaseService.exclusively(() -> {
+            if (policy == null) {
+                softDelete.remove(accountName);
+            } else {
+                softDelete.set(accountName, policy);
+            }
+        });
+    }
+
+    /** {@link #setDeleteRetention} at startup: a policy that Set Blob Service Properties set since then stays. */
+    public void restoreDeleteRetention(String accountName, BlobDeleteRetention policy) {
+        if (softDelete.setting(accountName).isEmpty()) {
+            setDeleteRetention(accountName, policy);
+        }
+    }
+
     public void removeAccountAccessTier(String accountName) {
         accountAccessTiers.remove(accountName.toLowerCase(Locale.ROOT));
     }
 
-    /** Drops the account's blob service properties (its CORS rules): they are the account's data, gone with it. */
+    /**
+     * Drops the account's blob service properties (its CORS rules and delete retention policy): they are the
+     * account's data, gone with it.
+     */
     public void removeServiceProperties(String accountName) {
-        leaseService.exclusively(() -> store.delete(corsKey(accountName)));
+        leaseService.exclusively(() -> {
+            store.delete(corsKey(accountName));
+            softDelete.remove(accountName);
+        });
     }
 
     /**

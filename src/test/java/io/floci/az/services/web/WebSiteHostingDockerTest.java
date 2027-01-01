@@ -38,16 +38,21 @@ class WebSiteHostingDockerTest {
         "/subscriptions/sub-host-docker/resourceGroups/rg/providers/Microsoft.Web/sites/echosite";
     private static final String HOST = "echosite.azurewebsites.net";
 
+    private boolean dockerAvailable;
+
     @BeforeAll
     void checkDockerAvailable() {
-        boolean dockerAvailable = Files.exists(Paths.get("/var/run/docker.sock"))
+        dockerAvailable = Files.exists(Paths.get("/var/run/docker.sock"))
             || System.getenv("DOCKER_HOST") != null;
         assumeTrue(dockerAvailable, "Docker socket not available: skipping real App Service tests");
     }
 
     @AfterAll
     void cleanup() {
-        given().delete(SITE + API);
+        // Runs after a skip too, when the application never started serving.
+        if (dockerAvailable) {
+            given().delete(SITE + API);
+        }
     }
 
     private static void putSite(String text) {

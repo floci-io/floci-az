@@ -1,7 +1,7 @@
 package io.floci.az.services.blob;
 
-import io.floci.az.core.XmlBuilder;
-import io.floci.az.core.XmlParser;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;

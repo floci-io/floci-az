@@ -232,6 +232,53 @@ setup() {
     assert_output --partial "privateIPAddress"
 }
 
+@test "OpenTofu: NAT gateway lists its public IP, prefix and subnet, and each of them names it" {
+    net="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Network"
+    run arm_get "${net}/natGateways/${NAT_NAME}?api-version=2025-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.idleTimeoutInMinutes')" "10"
+    assert_equal "$(echo "$output" | jq -r '[.properties.publicIpAddresses[].id | split("/") | last] | join(",")')" "${NAT_NAME}-pip"
+    assert_equal "$(echo "$output" | jq -r '[.properties.publicIpPrefixes[].id | split("/") | last] | join(",")')" "${NAT_NAME}-prefix"
+    assert_equal "$(echo "$output" | jq -r '[.properties.subnets[].id | split("/") | last] | join(",")')" "${NAT_NAME}-subnet"
+
+    for path in "publicIPAddresses/${NAT_NAME}-pip" "publicIPPrefixes/${NAT_NAME}-prefix" "virtualNetworks/${VNET_NAME}/subnets/${NAT_NAME}-subnet"; do
+        run arm_get "${net}/${path}?api-version=2025-01-01"
+        assert_success
+        assert_equal "$(echo "$output" | jq -r '.properties.natGateway.id | split("/") | last')" "${NAT_NAME}"
+    done
+
+    run arm_get "${net}/natGateways/${NAT_NAME}-v2?api-version=2025-01-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.sku.name')" "StandardV2"
+}
+
+@test "OpenTofu: a plan after apply leaves the NAT gateways and their associations unchanged" {
+    cd "$TF_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode \
+        -target=azurerm_nat_gateway_public_ip_association.nat_pip \
+        -target=azurerm_nat_gateway_public_ip_prefix_association.nat_prefix \
+        -target=azurerm_subnet_nat_gateway_association.nat_subnet -target=azurerm_nat_gateway.nat_v2
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "OpenTofu: destroying the NAT gateway clears its associations and keeps the subnet and public IP" {
+    cd "$TF_DIR"
+    run tofu destroy -input=false -auto-approve -no-color -target=azurerm_nat_gateway.nat
+    assert_success
+    assert_output --partial "azurerm_subnet_nat_gateway_association.nat_subnet: Destruction complete"
+    assert_output --partial "azurerm_nat_gateway.nat: Destruction complete"
+
+    net="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Network"
+    run arm_get "${net}/natGateways/${NAT_NAME}?api-version=2025-01-01"
+    assert_failure
+    for path in "publicIPAddresses/${NAT_NAME}-pip" "virtualNetworks/${VNET_NAME}/subnets/${NAT_NAME}-subnet"; do
+        run arm_get "${net}/${path}?api-version=2025-01-01"
+        assert_success
+        assert_equal "$(echo "$output" | jq -r '.properties.natGateway')" "null"
+    done
+}
+
 @test "OpenTofu: linux virtual machine created with Succeeded state" {
     run arm_get "subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.Compute/virtualMachines/${VM_NAME}"
     assert_success

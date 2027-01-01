@@ -507,9 +507,8 @@ belongs to, as Azure stores it:
 - a type whose location defaults to its group's gets the group's location when a PUT names none
 
 The rewrite replaces only the body's JSON value. Anything sent after that value is kept after the
-rewritten one, so a handler answers such a body the same way whatever the location's spelling: a
-resource group, like Azure, reads the first value and accepts it, while a handler that reads bodies
-strictly, such as action groups', refuses it with `400 InvalidRequestContent` either way.
+rewritten one, and handlers ignore it: like Azure, they read the first value and accept the body,
+whatever the location's spelling.
 
 With `strict-locations` (on from `parity: strict`) a PUT of a regional resource naming a location its
 subscription's cloud does not offer is refused before its handler runs with Azure's
@@ -566,6 +565,7 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.Network/networkInterfaces` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/networkSecurityGroups` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/publicIPAddresses` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
+| `Microsoft.Network/publicIPPrefixes` | the same |
 | `Microsoft.Network/virtualNetworks/subnets` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/virtualNetworks` | 2 to 64 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.EventHub/namespaces` | 6 to 50 letters, digits and hyphens, starting with a letter, ending with a letter or digit |

@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -67,6 +68,10 @@ public class ResourceGroupService {
 
     /** Completed delete operations kept for polling; older ones are answered 404. */
     private static final int MAX_TRACKED_OPERATIONS = 1000;
+
+    /** What Azure answers with {@code 400}, not {@code 409}, for a Network resource another one still uses. */
+    private static final Set<String> IN_USE_CODES = Set.of("CannotDeleteNatGatewayAssociatedToSubnet",
+        "PublicIPAddressCannotBeDeleted", "PublicIpPrefixInUseCannotBeDeleted");
 
     private final EmulatorConfig config;
     private final ResourceGroups groups;
@@ -210,10 +215,11 @@ public class ResourceGroupService {
 
     /**
      * Deletes every resource in the group, the deepest ids first so a child goes before its parent. A resource
-     * that is already gone (404) counts as deleted. One that answers 409 is in use by another resource, as a managed
-     * disk is while a VM has it attached, so it is tried again once a pass has deleted something else, until a pass
-     * deletes nothing; the ones still in use then are returned with their refusals, and block the group's delete, as
-     * they do on Azure. Any other failure is logged and the cascade goes on.
+     * that is already gone (404) counts as deleted. One that answers 409 (or one of {@link #IN_USE_CODES}) is in
+     * use by another resource, as a managed disk is while a VM has it attached, so it is tried again once a pass
+     * has deleted something else, until a pass deletes nothing; the ones still in use then are returned with their
+     * refusals, and block the group's delete, as they do on Azure. Any other failure is logged and the cascade goes
+     * on.
      */
     private Map<ArmResourceId, Response> cascade(AzureRequest req, String subscriptionId, String name,
                                                  List<String> resourceIds) {
@@ -235,7 +241,7 @@ public class ResourceGroupService {
             for (ArmResourceId id : pending) {
                 Response answer = router.get().dispatchInternal("DELETE", id.id(), Map.of(), req);
                 int status = answer.getStatus();
-                if (status == 409) {
+                if (status == 409 || refusedInUse(answer)) {
                     inUse.put(id, answer);
                 } else if (status / 100 != 2 && status != 404) {
                     LOG.warnv("ARM: deleting {0} with resource group {1} answered {2}; going on", id.id(), name,
@@ -243,13 +249,20 @@ public class ResourceGroupService {
                 }
             }
             if (inUse.size() == pending.size()) {
-                inUse.keySet().forEach(id -> LOG.warnv("ARM: deleting {0} with resource group {1} answered 409; "
-                    + "the group is kept", id.id(), name));
+                inUse.keySet().forEach(id -> LOG.warnv("ARM: deleting {0} with resource group {1} was refused, as "
+                    + "it is in use; the group is kept", id.id(), name));
                 return inUse;
             }
             pending = new ArrayList<>(inUse.keySet());
         }
         return Map.of();
+    }
+
+    /** Whether a delete's {@code 400} says the resource is in use, which most types answer with {@code 409}. */
+    private static boolean refusedInUse(Response answer) {
+        return answer.getStatus() == 400 && answer.getEntity() instanceof Map<?, ?> body
+            && body.get("error") instanceof Map<?, ?> error
+            && error.get("code") instanceof String code && IN_USE_CODES.contains(code);
     }
 
     /**

@@ -372,4 +372,31 @@ class ResourceGroupDeleteOverrideTest {
         json(body).when().put(group("rg-other") + "/providers/Microsoft.ServiceBus/namespaces/cascade-sbns" + sbApi)
             .then().statusCode(201);
     }
+
+    /** Azure answers 400, not 409, for a NAT gateway, public IP or prefix in use, and that blocks the group too. */
+    @Test
+    void aNatGatewayGoesWithItsGroupUnlessAnotherGroupUsesIt() {
+        String networkApi = "?api-version=2025-01-01";
+        String gateways = group("rg-nat") + "/providers/Microsoft.Network/natGateways/";
+        String address = group("rg-nat") + "/providers/Microsoft.Network/publicIPAddresses/ip";
+        String vnet = "/providers/Microsoft.Network/virtualNetworks/v";
+        for (String name : new String[] {"rg-nat", "rg-vnet"}) {
+            json("{\"location\":\"eastus\"}").when().put(group(name) + API).then().statusCode(201);
+        }
+        json("{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"}}").when().put(address + networkApi)
+            .then().statusCode(200);
+        json("{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"},\"properties\":{\"publicIpAddresses\":"
+            + "[{\"id\":\"" + address + "\"}]}}").when().put(gateways + "g" + networkApi).then().statusCode(201);
+        json("{\"location\":\"eastus\",\"properties\":{\"subnets\":[{\"name\":\"a\",\"properties\":{"
+            + "\"natGateway\":{\"id\":\"" + gateways + "g\"}}}]}}")
+            .when().put(group("rg-vnet") + vnet + networkApi).then().statusCode(200);
+
+        given().when().delete(group("rg-nat") + API).then().statusCode(202);
+        given().when().get(group("rg-nat") + API).then().statusCode(200);
+        given().when().get(gateways + "g" + networkApi).then().statusCode(200);
+
+        given().when().delete(group("rg-vnet") + API).then().statusCode(202);
+        given().when().delete(group("rg-nat") + API).then().statusCode(202);
+        given().when().get(group("rg-nat") + API).then().statusCode(404);
+    }
 }

@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: graalvm/setup-graalvm@v1.6.10
+      - uses: graalvm/setup-graalvm@v1.6.11
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -74,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: graalvm/setup-graalvm@v1.6.10
+      - uses: graalvm/setup-graalvm@v1.6.11
         with:
           java-version: '25'
           distribution: 'mandrel'
