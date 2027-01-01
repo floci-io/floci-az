@@ -235,10 +235,10 @@ final class KqlFunctions {
                     parts.add(s.substring(from));
                 }
                 if (a.size() > 2) {
-                    int index = (int) lng(a, 2);
+                    long index = lng(a, 2);
                     List<Object> single = new ArrayList<>();
                     if (index >= 0 && index < parts.size()) {
-                        single.add(parts.get(index));
+                        single.add(parts.get((int) index));
                     }
                     return single;
                 }
@@ -262,13 +262,15 @@ final class KqlFunctions {
                         javaReplacement(KqlValues.toString(a.get(2))));
                 } catch (PatternSyntaxException e) {
                     throw KqlException.semantic("Invalid regular expression: " + e.getDescription());
+                } catch (IndexOutOfBoundsException | IllegalArgumentException e) {
+                    throw KqlException.semantic("Invalid replacement in replace_regex(): " + e.getMessage());
                 }
             }
             case "indexof" -> {
                 String source = KqlValues.toString(a.get(0));
                 Long start = a.size() > 2 ? KqlValues.toLong(a.get(2)) : null;
-                int from = start == null ? 0 : start < 0 ? Math.max(0, source.length() + start.intValue()) : start.intValue();
-                return from > source.length() ? -1L : (long) source.indexOf(KqlValues.toString(a.get(1)), from);
+                long from = start == null ? 0 : start < 0 ? Math.max(0, source.length() + start) : start;
+                return from > source.length() ? -1L : (long) source.indexOf(KqlValues.toString(a.get(1)), (int) from);
             }
             case "strcmp" -> {
                 return (long) Integer.signum(KqlValues.toString(a.get(0)).compareTo(KqlValues.toString(a.get(1))));
@@ -276,8 +278,8 @@ final class KqlFunctions {
             case "extract" -> {
                 try {
                     Matcher m = Pattern.compile(KqlValues.toString(a.get(0))).matcher(KqlValues.toString(a.get(2)));
-                    int group = (int) lng(a, 1);
-                    return m.find() && group <= m.groupCount() ? m.group(group) : null;
+                    long group = lng(a, 1);
+                    return m.find() && group >= 0 && group <= m.groupCount() ? m.group((int) group) : null;
                 } catch (PatternSyntaxException e) {
                     throw KqlException.semantic("Invalid regular expression: " + e.getDescription());
                 }

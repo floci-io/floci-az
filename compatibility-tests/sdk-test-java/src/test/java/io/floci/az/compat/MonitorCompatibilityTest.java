@@ -2,6 +2,7 @@ package io.floci.az.compat;
 
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenCredential;
+import com.azure.core.exception.HttpResponseException;
 import com.azure.monitor.ingestion.LogsIngestionClient;
 import com.azure.monitor.ingestion.LogsIngestionClientBuilder;
 import com.azure.monitor.query.logs.LogsQueryClient;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -193,6 +195,37 @@ class MonitorCompatibilityTest {
 
     @Test
     @Order(7)
+    void queryWorkspaceSummarizesWithTypedColumns() {
+        LogsQueryResult result = queryClient.queryWorkspace(customerId, TABLE
+                + " | where Level in ('ERROR', 'INFO') | extend Old = TimeGenerated < ago(1d)"
+                + " | summarize count(), countif(Old), Last = max(TimeGenerated) by Level | order by count_ desc",
+                LogsQueryTimeInterval.ALL);
+
+        List<LogsTableRow> rows = result.getTable().getRows();
+        assertEquals(2, rows.size());
+        LogsTableRow errors = rows.getFirst();
+        assertEquals(List.of("Level", "count_", "countif_Old", "Last"),
+                errors.getRow().stream().map(LogsTableCell::getColumnName).toList());
+        assertEquals("ERROR", errors.getColumnValue("Level").orElseThrow().getValueAsString());
+        LogsTableCell count = errors.getColumnValue("count_").orElseThrow();
+        assertEquals(LogsColumnType.LONG, count.getColumnType());
+        assertEquals(2L, count.getValueAsLong());
+        assertEquals(1L, errors.getColumnValue("countif_Old").orElseThrow().getValueAsLong());
+        assertEquals(LogsColumnType.DATETIME, errors.getColumnValue("Last").orElseThrow().getColumnType());
+    }
+
+    @Test
+    @Order(8)
+    void aQueryWithASyntaxErrorAnswersTheErrorOfTheService() {
+        HttpResponseException error = assertThrows(HttpResponseException.class, () -> queryClient.queryWorkspace(
+                customerId, TABLE + " | summarise count()", LogsQueryTimeInterval.ALL));
+
+        assertEquals(400, error.getResponse().getStatusCode());
+        assertTrue(error.getMessage().contains("SyntaxError"), error.getMessage());
+    }
+
+    @Test
+    @Order(9)
     void deleteTheMonitorResources() throws Exception {
         assertEquals(200, delete(armUrl("Microsoft.Insights/dataCollectionRules/" + DCR, DCR_API)));
         assertEquals(200, delete(armUrl("Microsoft.Insights/dataCollectionEndpoints/" + DCE, DCR_API)));

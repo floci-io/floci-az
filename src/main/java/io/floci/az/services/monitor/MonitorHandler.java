@@ -14,6 +14,9 @@ import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudDefaults;
+import io.floci.az.core.kql.KqlException;
+import io.floci.az.core.kql.KqlTable;
+import io.floci.az.core.kql.TypedKql;
 import io.floci.az.services.monitor.MonitorModels.BillingFeatures;
 import io.floci.az.services.monitor.MonitorModels.DeletedWorkspace;
 import io.floci.az.services.monitor.MonitorModels.MonitorResource;
@@ -42,10 +45,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1088,65 +1093,71 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         }
         String workspaceId = customerId.get();
 
-        Map<String, Object> queryBody = parseBody(req);
-        String queryStr = (String) queryBody.get("query");
-        String timespan = (String) queryBody.get("timespan");
-
-        if (queryStr == null || queryStr.isBlank()) {
-            return Response.status(400).entity("Missing query in request body").build();
+        Map<String, Object> body = parseBody(req);
+        Map<String, String> params = req.queryParams() == null ? Map.of() : req.queryParams();
+        String query = body.get("query") instanceof String text ? text : params.get("query");
+        if (query == null || query.isBlank()) {
+            return badQuery(null, null, "The request names no query");
         }
-
-        String[] qParts = queryStr.split("\\|");
-        String tableName = qParts[0].trim();
-
-        // Retrieve logs matching workspaceId/tableName
-        final String finalWorkspaceId = workspaceId;
-        final String cleanTable = tableName.startsWith("Custom-") ? tableName.substring(7) : tableName;
-
-        List<StoredObject> matchedLogs = store.scan(k -> {
-            String[] kp = k.split("/");
-            if (kp.length < 4) return false;
-            String kWorkspaceId = kp[0];
-            String kStream = kp[1];
-            if (!kWorkspaceId.equalsIgnoreCase(finalWorkspaceId)) return false;
-            
-            String cleanStream = kStream.startsWith("Custom-") ? kStream.substring(7) : kStream;
-            return cleanStream.equalsIgnoreCase(cleanTable) || kStream.equalsIgnoreCase(tableName);
-        });
-
-        List<Map<String, Object>> records = new ArrayList<>();
-        for (StoredObject obj : matchedLogs) {
-            records.add(parseStoredData(obj));
+        Object more = body.get("workspaces");
+        if (params.containsKey("workspaces") || (more != null && !List.of().equals(more))) {
+            return badQuery(null, null, "A query over additional workspaces is not supported");
         }
-
-        records = KqlEngine.filterByTimespan(records, timespan);
-
-        KqlEngine.KqlResult kqlResult;
+        if (body.get("timespan") != null && !(body.get("timespan") instanceof String)) {
+            return badQuery(null, null, "The timespan is not valid: it must be a string");
+        }
+        Instant now = Instant.now();
+        QueryTimespan timespan;
         try {
-            kqlResult = KqlEngine.execute(queryStr, records);
-        } catch (Exception e) {
-            return Response.status(400).entity("Failed to execute KQL query: " + e.getMessage()).build();
+            timespan = QueryTimespan.parse(params.get("timespan"), now)
+                .and(QueryTimespan.parse((String) body.get("timespan"), now));
+        } catch (DateTimeException | ArithmeticException e) {
+            return badQuery(null, null, "The timespan is not valid: " + e.getMessage());
+        }
+        List<MonitorResource> senders = indexed(workspaceIndex(), workspaceId).map(this::rulesSendingTo)
+            .orElse(List.of());
+
+        TypedKql.Result result;
+        try {
+            result = TypedKql.run(query, new LogTables(store, senders, workspaceId, timespan), now);
+        } catch (KqlException e) {
+            return e.isSemantic() ? badQuery("SemanticError", "A semantic error occurred.", e.getMessage())
+                : badQuery("SyntaxError", "Syntax Error", e.getMessage());
         }
 
-        Map<String, Object> tableMap = new LinkedHashMap<>();
-        tableMap.put("name", "PrimaryResult");
-
-        List<Map<String, String>> columnsList = new ArrayList<>();
-        for (String col : kqlResult.columns) {
-            Map<String, String> colMap = new LinkedHashMap<>();
-            colMap.put("name", col);
-            String known = ActivityLogExport.TABLE.equalsIgnoreCase(cleanTable) ? ActivityLogExport.columnType(col) : null;
-            colMap.put("type", known != null ? known
-                : determineColType(col, kqlResult.rows, kqlResult.columns.indexOf(col)));
-            columnsList.add(colMap);
+        List<Map<String, String>> columns = new ArrayList<>();
+        for (KqlTable.Column column : result.columns()) {
+            Map<String, String> described = new LinkedHashMap<>();
+            described.put("name", column.name());
+            described.put("type", column.type().label());
+            columns.add(described);
         }
-        tableMap.put("columns", columnsList);
-        tableMap.put("rows", kqlResult.rows);
+        Map<String, Object> table = new LinkedHashMap<>();
+        table.put("name", "PrimaryResult");
+        table.put("columns", columns);
+        table.put("rows", result.rows());
+        return Response.ok(Map.of("tables", List.of(table))).type(MediaType.APPLICATION_JSON).build();
+    }
 
-        Map<String, Object> responseMap = new LinkedHashMap<>();
-        responseMap.put("tables", List.of(tableMap));
-
-        return Response.ok(responseMap).type(MediaType.APPLICATION_JSON).build();
+    /**
+     * The query API's {@code 400 BadArgumentError}. A bad query has {@code code} and {@code message} for its kind, and
+     * {@code detail} one level deeper, where Azure says what is wrong in the query.
+     */
+    private static Response badQuery(String code, String message, String detail) {
+        Map<String, Object> inner = new LinkedHashMap<>();
+        inner.put("code", code == null ? "BadArgumentError" : code);
+        inner.put("message", message == null ? detail : message);
+        if (code != null) {
+            Map<String, Object> cause = new LinkedHashMap<>();
+            cause.put("code", code);
+            cause.put("message", detail);
+            inner.put("innererror", cause);
+        }
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("message", "The request had some invalid properties");
+        error.put("code", "BadArgumentError");
+        error.put("innererror", inner);
+        return Response.status(400).entity(Map.of("error", error)).type(MediaType.APPLICATION_JSON).build();
     }
 
     /**
@@ -1181,27 +1192,6 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         return Response.status(404).entity(Map.of("error", error)).type(MediaType.APPLICATION_JSON).build();
     }
 
-    private String determineColType(String colName, List<List<Object>> rows, int colIdx) {
-        if ("TimeGenerated".equalsIgnoreCase(colName)) {
-            return "datetime";
-        }
-        for (List<Object> row : rows) {
-            if (row.size() > colIdx) {
-                Object val = row.get(colIdx);
-                if (val != null) {
-                    if (val instanceof Boolean) {
-                        return "bool";
-                    } else if (val instanceof Integer || val instanceof Long) {
-                        return "long";
-                    } else if (val instanceof Number) {
-                        return "real";
-                    }
-                }
-            }
-        }
-        return "string";
-    }
-
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
@@ -1211,15 +1201,6 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             return MAPPER.writeValueAsBytes(val);
         } catch (JacksonException e) {
             return new byte[0];
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> parseStoredData(StoredObject obj) {
-        try {
-            return MAPPER.readValue(obj.data(), Map.class);
-        } catch (JacksonException e) {
-            return new HashMap<>();
         }
     }
 
@@ -1268,6 +1249,17 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             rulesByImmutableId = index(rules, "immutableId");
         }
         return rulesByImmutableId;
+    }
+
+    private synchronized List<ArmResourceId> ruleIds() {
+        return List.copyOf(ruleIndex().values());
+    }
+
+    /** In the order of their ids, because the first rule that declares a column gives its type. */
+    private List<MonitorResource> rulesSendingTo(ArmResourceId workspace) {
+        return ruleIds().stream().sorted(Comparator.comparing(ArmResourceId::canonicalKey))
+            .flatMap(id -> rules.get(id).stream()).map(ArmResourceStore.Stored::value)
+            .filter(rule -> LogTables.sendsTo(rule, workspace)).toList();
     }
 
     private synchronized Map<String, ArmResourceId> workspaceIndex() {

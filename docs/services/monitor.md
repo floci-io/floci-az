@@ -82,8 +82,8 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
 - **Logs Ingestion API**: `POST /dataCollectionRules/{immutableId}/streams/{stream}` accepts a JSON
   array of log records (plain or `Content-Encoding: gzip`, which the ingestion SDKs always send), resolves the DCR's Log Analytics destination, and stores each record against
   the destination workspace (`TimeGenerated` is honoured or defaulted to now)
-- **Log query API**: `POST /v1/workspaces/{workspaceId}/query` runs a KQL subset over the stored
-  records and returns the standard `{tables:[{name,columns,rows}]}` shape with inferred column types
+- **Log query API**: `POST` and `GET /v1/workspaces/{workspaceId}/query` run a [KQL query](#supported-kql) over the
+  stored records and return the standard `{tables:[{name,columns,rows}]}` shape with typed columns
 
 ---
 
@@ -207,7 +207,7 @@ from azure.monitor.query import LogsQueryClient
 client = LogsQueryClient(DefaultAzureCredential(), endpoint="http://localhost:4577")
 response = client.query_workspace(
     workspace_id="<customerId>",
-    query="MyTable_CL | where Level == 'ERROR' | project TimeGenerated, Message | take 10",
+    query="MyTable_CL | where Level == 'ERROR' | summarize count() by bin(TimeGenerated, 1h)",
     timespan=None,
 )
 for table in response.tables:
@@ -366,20 +366,54 @@ neither the operation nor the other destinations.
   table's columns imply; no exported failure record was found to confirm it. The Event Hubs destination is not
   served yet.
 
-## Supported KQL subset
+## Supported KQL
 
-The query engine implements a pragmatic subset of KQL: enough for the assertions test suites and
-local dashboards typically make:
+Queries follow the [Kusto docs](https://learn.microsoft.com/en-us/kusto/query/) for result types, column names,
+promotion of numbers and null values. What is not listed here answers `400`, never wrong rows.
 
 | Operator | Notes |
 |---|---|
-| `where <expr>` | comparisons `==`, `!=`, `>`, `<`, `>=`, `<=` against string/number/datetime columns |
-| `project <cols>` | comma-separated column projection |
-| `take N` / `limit N` | row cap |
-| `timespan` | request-level `timespan` (ISO-8601 duration such as `PT1H`, or a start/end range) filters by `TimeGenerated` before the query runs |
+| `where` / `filter` | a predicate that is null drops the row |
+| `extend`, `project`, `project-away` | expressions without a name are named as Kusto does (`strlen_Message`, `Column1`) |
+| `summarize ... by` | `count`, `countif`, `dcount` (exact), `sum`, `avg`, `min`, `max`, `make_list`, `make_set`, `arg_max`, `arg_min`, `take_any`, `any`, also inside expressions; groups by columns and expressions such as `bin(TimeGenerated, 1h)` |
+| `order by` / `sort by`, `top N by` | descending unless `asc`; nulls last when descending and first when ascending, or as `nulls first` / `nulls last` says |
+| `take` / `limit`, `count`, `distinct` | without an order, rows come newest first |
+| `join kind=...` | `innerunique` (the default), `inner`, `leftouter`, `rightouter`, `fullouter`, and the semi and anti kinds of both sides; keys as `on Name` or `on $left.A == $right.B` |
+| `union` | as an operator or at the start; `kind=inner` and `kind=outer`; a column of two types becomes `name_type` columns |
 
-Column types in the response are inferred from the data (`datetime` for `TimeGenerated`, `bool`,
-`long`, `real`, otherwise `string`).
+- **Operators in expressions**: arithmetic on numbers, datetimes and timespans; `==`, `!=`, `<`, `<=`, `>`, `>=`, `=~`,
+  `!~`; `in`, `in~`, `between` and their negations; `has`, `hasprefix`, `hassuffix`, `contains`, `startswith`,
+  `endswith` with their `_cs` and negated forms, `matches regex`;
+  `and`, `or`, `not()`; `a.b` and `a["b"]` on dynamic values.
+- **Functions**: `tostring`, `toint`, `tolong`, `todouble`, `toreal`, `tobool`, `todatetime`, `totimespan`,
+  `parse_json`, `todynamic`, `iff`, `case`, `coalesce`, `isnull`, `isnotnull`, `isempty`, `isnotempty`, `min_of`,
+  `max_of`, `strcat`, `strcat_delim`, `strlen`, `substring`, `split`, `tolower`, `toupper`, `trim`, `trim_start`,
+  `trim_end`, `replace_string`, `replace_regex`, `indexof`, `extract`, `strcmp`, `now`, `ago`, `bin`, `floor`,
+  `startofday` / `week` / `month` / `year`, `endofday` / `week` / `month` / `year`, `hourofday`, `dayofweek`,
+  `dayofmonth`, `dayofyear`, `monthofyear`, `getmonth`, `getyear`, `datetime_add`, `datetime_diff`,
+  `format_datetime`, `abs`, `round`, `ceiling`, `array_length`, `pack_array`, `bag_pack`, `bag_keys`.
+- **Not supported**: `let` and other statements, `print`, `search`, `find`, `parse`, `mv-expand`, `make-series`,
+  `evaluate`, `render`, `lookup`, `project-rename`, `project-keep`, `project-reorder`, wildcards in table and column
+  names, `union withsource=` and `isfuzzy=`, `has_any` / `has_all`, subqueries in `in`, `percentile`, `stdev`,
+  `sumif` and the other `...if` aggregates, `guid` and `decimal` literals, and arithmetic, grouping or sorting on a
+  dynamic value without a cast.
+
+**Columns.** A table has the columns the `streamDeclarations` of the data collection rules that send to the workspace
+give it (of a rule with several workspaces, only the first receives the records), plus [`TenantId`, `Type` and the other standard columns](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-standard-columns);
+`_ResourceId` and the others with an underscore show only when the query names them. `AzureActivity` has its fixed
+columns. A name that is not among them answers `400`. Without a declaration, or when the rule transforms the stream
+or sends it to a table of another name, the columns are read from the records, and a name no record has is an empty
+column: the emulator cannot know whether the real table has it. Column names are case-sensitive, as in Azure.
+
+**Tables without records.** A table with no records answers no rows. So does a table that does not exist, where Azure
+answers `400`: the emulator has no `workspaces/tables` resource to tell the two apart.
+
+**Time range.** `timespan` takes an ISO 8601 duration (`PT12H`), or a start and an end separated by `/`, either of
+which may be a duration. It filters every table of the query by `TimeGenerated`. Given in the URL and in the body,
+the intersection applies.
+
+**Errors.** A query that cannot run answers `400` with `error.code` `BadArgumentError` and an `innererror` of code
+`SyntaxError` or `SemanticError`, whose own `innererror` says what is wrong.
 
 ---
 
@@ -416,9 +450,9 @@ restarts in `persistent`/`hybrid`/`wal` modes.
   it with the same `customerId`, so its shared keys and its ingested records come back. `force=true` removes the
   workspace and frees its name, which is what `azd down --purge` sends. A workspace of the same name in another
   location of the group is not refused while the deleted one is kept.
-- **KQL is a subset.** `summarize`, `extend`, `join`, `order by`, `parse`, scalar functions, and
-  aggregations are not implemented: only `where` / `project` / `take` / `limit` plus `timespan`
-  filtering.
+- **KQL is a subset**, listed under [Supported KQL](#supported-kql). A query reads one workspace: one with the
+  `workspaces` parameter or `workspace()` answers `400`. Streams are stored as they arrive, under the stream's name:
+  neither `transformKql` nor `outputStream` of a rule is applied.
 - **The Activity Log is in memory** (`activity-log.capacity` entries, default 10000, `0` keeps none) and covers the
   management plane only: no `ServiceHealth`, `Alert`, `Autoscale`, `Security` or `Recommendation`
   categories, and `authorization.role` is not reported. The tenant and management-group lists accept the whole

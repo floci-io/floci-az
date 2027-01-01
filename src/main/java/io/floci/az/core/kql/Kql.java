@@ -7,11 +7,13 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
- * The Kusto Query Language subset Azure Resource Graph clients send, as a parser and a syntax tree.
+ * The Kusto Query Language subset Azure Resource Graph and Log Analytics clients send, as a parser and a syntax tree.
  *
  * <p>Statements: a table or a parenthesised query, then pipe operators {@code where}, {@code extend},
  * {@code project}, {@code project-away}, {@code summarize ... by}, {@code order by} / {@code sort by},
@@ -21,10 +23,17 @@ import java.util.regex.Pattern;
  * operators including the case-insensitive {@code =~} / {@code !~} / {@code in~} / {@code !in~} family,
  * the string operators {@code has}, {@code contains}, {@code startswith}, {@code endswith} and their
  * negations, arithmetic, {@code and} / {@code or} / {@code not}.
+ *
+ * <p>Resource Graph supports only part of the language, so what Log Analytics takes beyond it is parsed in
+ * {@link Dialect#LOG_ANALYTICS} alone: {@code top}, a leading {@code union}, a join on a bare table, typed literals
+ * such as {@code long(null)}, and the longer timespan units.
  */
 public final class Kql {
 
     private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+
+    /** Whose queries are parsed. */
+    public enum Dialect { RESOURCE_GRAPH, LOG_ANALYTICS }
 
     private Kql() {
     }
@@ -92,7 +101,7 @@ public final class Kql {
     public record JoinKey(List<String> left, List<String> right) {
     }
 
-    public sealed interface Expr permits Lit, Col, Call, Bin, Not, In, Member, Index, Neg {
+    public sealed interface Expr permits Lit, Col, Call, Bin, Not, In, Member, Index, Neg, Compiled {
     }
 
     public record Lit(Object value) implements Expr {
@@ -126,6 +135,15 @@ public final class Kql {
     public record Neg(Expr expr) implements Expr {
     }
 
+    /**
+     * An expression {@link TypedKql} has already typed: its value for a row, under the null and type rules of
+     * Log Analytics rather than the engine's own.
+     *
+     * @param inferred whether {@code type} was read from the data, see {@link KqlTable.Column}
+     */
+    record Compiled(KqlType type, boolean inferred, Function<Map<String, Object>, Object> value) implements Expr {
+    }
+
     // ── Lexer ───────────────────────────────────────────────────────────────────
 
     enum Kind { IDENT, NUMBER, STRING, RAW, PIPE, LPAREN, RPAREN, COMMA, DOT, LBRACKET, RBRACKET, OP, EOF }
@@ -139,7 +157,13 @@ public final class Kql {
 
     private static final Set<String> RAW_FUNCTIONS = Set.of("dynamic", "datetime", "timespan", "time", "guid", "real");
 
-    static List<Token> tokenize(String source) {
+    /** {@code long(5)}, {@code bool(true)} and the like are literals, not calls. */
+    private static final Set<String> TYPED_LITERALS = Set.of("bool", "boolean", "date", "datetime", "decimal", "double",
+        "dynamic", "guid", "int", "long", "real", "time", "timespan");
+
+    private static List<Token> tokenize(String source, Dialect dialect) {
+        boolean logAnalytics = dialect == Dialect.LOG_ANALYTICS;
+        Set<String> rawFunctions = logAnalytics ? TYPED_LITERALS : RAW_FUNCTIONS;
         List<Token> out = new ArrayList<>();
         int i = 0;
         int n = source.length();
@@ -222,7 +246,7 @@ public final class Kql {
                     i++;
                 }
                 String word = source.substring(start, i);
-                if (RAW_FUNCTIONS.contains(word.toLowerCase(Locale.ROOT)) && i < n && source.charAt(i) == '(') {
+                if (rawFunctions.contains(word.toLowerCase(Locale.ROOT)) && i < n && source.charAt(i) == '(') {
                     int depth = 0;
                     int j = i;
                     for (; j < n; j++) {
@@ -251,7 +275,7 @@ public final class Kql {
                 if (Set.of("==", "!=", "=~", "!~", "<=", ">=", "<>", "..").contains(two)) {
                     out.add(new Token(Kind.OP, two, i));
                     i += 2;
-                } else if ("=<>+-*/%!~".indexOf(c) >= 0) {
+                } else if ("=<>+-*/%!~".indexOf(c) >= 0 || (logAnalytics && c == ';')) {
                     out.add(new Token(Kind.OP, String.valueOf(c), i++));
                 } else {
                     throw KqlException.parse("Unexpected character '" + c + "' at position " + i);
@@ -323,44 +347,197 @@ public final class Kql {
 
     // ── Parser ──────────────────────────────────────────────────────────────────
 
+    /** Parses a Resource Graph query. */
     public static Query parse(String source) {
+        return parse(source, Dialect.RESOURCE_GRAPH);
+    }
+
+    public static Query parse(String source, Dialect dialect) {
         if (source == null || source.isBlank()) {
             throw KqlException.parse("The query is empty");
         }
-        Parser parser = new Parser(tokenize(source));
+        List<Token> tokens = tokenize(source, dialect);
+        refuseDeepNesting(tokens);
+        Parser parser = new Parser(tokens, dialect == Dialect.LOG_ANALYTICS);
         Query query = parser.query();
-        parser.expect(Kind.EOF);
+        parser.end();
         return query;
     }
+
+    private static final int MAX_NESTING = 200;
+
+    /** The parser calls itself for each bracket left open and each sign in a row, which a long run would exhaust. */
+    private static void refuseDeepNesting(List<Token> tokens) {
+        int open = 0;
+        int signs = 0;
+        for (Token token : tokens) {
+            switch (token.kind()) {
+                case LPAREN, LBRACKET -> open++;
+                case RPAREN, RBRACKET -> open--;
+                default -> { }
+            }
+            boolean sign = token.kind() == Kind.OP && (token.text().equals("-") || token.text().equals("!"));
+            signs = sign ? signs + 1 : 0;
+            if (open > MAX_NESTING || signs > MAX_NESTING) {
+                throw KqlException.parse("The query nests more than " + MAX_NESTING + " levels");
+            }
+        }
+    }
+
+    /** The end of a {@code between} range in Log Analytics, where a timespan counts from the start of the range. */
+    static final String RANGE_END = "..";
 
     private static final Set<String> COMPARISONS = Set.of("==", "!=", "=~", "!~", "<", "<=", ">", ">=", "<>");
     private static final Set<String> STRING_OPERATORS = Set.of("has", "contains", "startswith", "endswith",
         "has_cs", "contains_cs", "startswith_cs", "endswith_cs", "hasprefix", "hassuffix", "matches");
+    private static final Set<String> LOG_ANALYTICS_STRING_OPERATORS = Set.of("hasprefix_cs", "hassuffix_cs");
 
     private static final class Parser {
         private final List<Token> tokens;
+        private final boolean logAnalytics;
         private int pos;
 
-        Parser(List<Token> tokens) {
+        Parser(List<Token> tokens, boolean logAnalytics) {
             this.tokens = tokens;
+            this.logAnalytics = logAnalytics;
+        }
+
+        void end() {
+            if (logAnalytics && isOp(";")) {
+                next();
+                if (peek().kind() != Kind.EOF) {
+                    throw KqlException.parse("A query of several statements is not supported");
+                }
+            }
+            expect(Kind.EOF);
         }
 
         Query query() {
+            List<Op> ops = new ArrayList<>();
             Source source;
-            if (peek().kind() == Kind.LPAREN) {
+            if (logAnalytics && isWord("union") && peekAt(1).kind() != Kind.PIPE) {
+                next();
+                Union union = union();
+                source = new SubquerySource(union.queries().getFirst());
+                ops.add(new Union(union.queries().subList(1, union.queries().size()), union.inner()));
+            } else if (peek().kind() == Kind.LPAREN) {
                 next();
                 source = new SubquerySource(query());
                 expect(Kind.RPAREN);
             } else {
-                Token table = expect(Kind.IDENT);
-                source = new TableSource(table.text());
+                source = new TableSource(tableName());
+                if (logAnalytics && !endsSource(peek())) {
+                    throw KqlException.parse("'" + ((TableSource) source).name() + "' must name a table, found "
+                        + peek() + " after it; statements such as let, print and search are not supported");
+                }
             }
-            List<Op> ops = new ArrayList<>();
             while (peek().kind() == Kind.PIPE) {
                 next();
-                ops.add(op());
+                if (logAnalytics && isWord("top")) {
+                    next();
+                    top(ops);
+                } else {
+                    ops.add(op());
+                }
             }
             return new Query(source, List.copyOf(ops));
+        }
+
+        private boolean endsSource(Token token) {
+            return token.kind() == Kind.PIPE || token.kind() == Kind.RPAREN || token.kind() == Kind.EOF
+                || (token.kind() == Kind.OP && token.text().equals(";"));
+        }
+
+        /** A table, whose name the ingestion API writes as {@code Custom-MyTable_CL}: that form is one name here. */
+        private String tableName() {
+            Token table = expect(Kind.IDENT);
+            StringBuilder name = new StringBuilder(table.text());
+            while (logAnalytics && isOp("-") && peekAt(1).kind() == Kind.IDENT
+                    && peek().position() == table.position() + name.length()
+                    && peekAt(1).position() == peek().position() + 1) {
+                next();
+                name.append('-').append(next().text());
+            }
+            return name.toString();
+        }
+
+        /** {@code top n by key}: the same as ordering by the key and taking {@code n}. */
+        private void top(List<Op> ops) {
+            long count = count();
+            ops.add(new OrderBy(sortKeys("top")));
+            ops.add(new Take(count));
+        }
+
+        private long count() {
+            Token count = expect(Kind.NUMBER);
+            try {
+                return Long.parseLong(count.text());
+            } catch (NumberFormatException e) {
+                if (logAnalytics) {
+                    throw KqlException.parse("Expected a whole number of rows but found " + count);
+                }
+                throw e;
+            }
+        }
+
+        /** The keys after {@code by}; Kusto sorts descending unless {@code asc} is given. */
+        private List<SortKey> sortKeys(String operator) {
+            if (!isWord("by")) {
+                throw KqlException.parse("Expected 'by' after '" + operator + "'");
+            }
+            next();
+            List<SortKey> keys = new ArrayList<>();
+            do {
+                Expr expr = expr();
+                boolean descending = true;
+                Boolean nullsFirst = null;
+                if (isWord("asc")) {
+                    next();
+                    descending = false;
+                } else if (isWord("desc")) {
+                    next();
+                }
+                if (isWord("nulls")) {
+                    next();
+                    Token which = expect(Kind.IDENT);
+                    nullsFirst = which.text().equalsIgnoreCase("first");
+                    if (logAnalytics && !nullsFirst && !which.text().equalsIgnoreCase("last")) {
+                        throw KqlException.parse("Expected 'first' or 'last' after 'nulls' but found " + which);
+                    }
+                }
+                keys.add(new SortKey(expr, descending, nullsFirst));
+            } while (comma());
+            return List.copyOf(keys);
+        }
+
+        private Union union() {
+            boolean inner = false;
+            while (isWord("kind") || (logAnalytics && peekAt(1).kind() == Kind.OP && peekAt(1).text().equals("="))) {
+                Token option = next();
+                expectOp("=");
+                if (!option.text().equalsIgnoreCase("kind")) {
+                    throw KqlException.parse("The union option '" + option.text() + "' is not supported");
+                }
+                String kind = expect(Kind.IDENT).text().toLowerCase(Locale.ROOT);
+                if (!kind.equals("inner") && !kind.equals("outer")) {
+                    throw KqlException.parse("Unknown union kind '" + kind + "'");
+                }
+                inner = kind.equals("inner");
+                if (!logAnalytics) {
+                    break;
+                }
+            }
+            List<Query> queries = new ArrayList<>();
+            do {
+                if (peek().kind() == Kind.LPAREN) {
+                    next();
+                    queries.add(query());
+                    expect(Kind.RPAREN);
+                } else {
+                    queries.add(new Query(new TableSource(tableName()), List.of()));
+                }
+            } while (comma());
+            return new Union(List.copyOf(queries), inner);
         }
 
         private Op op() {
@@ -392,29 +569,7 @@ public final class Kql {
                     return new Summarize(List.copyOf(aggregates), List.copyOf(by));
                 }
                 case "order", "sort" -> {
-                    if (!isWord("by")) {
-                        throw KqlException.parse("Expected 'by' after '" + word + "'");
-                    }
-                    next();
-                    List<SortKey> keys = new ArrayList<>();
-                    do {
-                        Expr expr = expr();
-                        boolean descending = true; // Kusto sorts descending unless asc is given
-                        Boolean nullsFirst = null;
-                        if (isWord("asc")) {
-                            next();
-                            descending = false;
-                        } else if (isWord("desc")) {
-                            next();
-                        }
-                        if (isWord("nulls")) {
-                            next();
-                            Token which = expect(Kind.IDENT);
-                            nullsFirst = which.text().equalsIgnoreCase("first");
-                        }
-                        keys.add(new SortKey(expr, descending, nullsFirst));
-                    } while (comma());
-                    return new OrderBy(List.copyOf(keys));
+                    return new OrderBy(sortKeys(word));
                 }
                 case "distinct" -> {
                     if (peek().kind() == Kind.OP && peek().text().equals("*")) {
@@ -424,32 +579,10 @@ public final class Kql {
                     return new Distinct(identList());
                 }
                 case "take", "limit" -> {
-                    Token count = expect(Kind.NUMBER);
-                    return new Take(Long.parseLong(count.text()));
+                    return new Take(count());
                 }
                 case "union" -> {
-                    boolean inner = false;
-                    if (isWord("kind")) {
-                        next();
-                        expectOp("=");
-                        String kind = expect(Kind.IDENT).text().toLowerCase(Locale.ROOT);
-                        if (!kind.equals("inner") && !kind.equals("outer")) {
-                            throw KqlException.parse("Unknown union kind '" + kind + "'");
-                        }
-                        inner = kind.equals("inner");
-                    }
-                    List<Query> queries = new ArrayList<>();
-                    do {
-                        if (peek().kind() == Kind.LPAREN) {
-                            next();
-                            queries.add(query());
-                            expect(Kind.RPAREN);
-                        } else {
-                            Token table = expect(Kind.IDENT);
-                            queries.add(new Query(new TableSource(table.text()), List.of()));
-                        }
-                    } while (comma());
-                    return new Union(List.copyOf(queries), inner);
+                    return union();
                 }
                 case "join" -> {
                     String kind = "innerunique";
@@ -465,9 +598,14 @@ public final class Kql {
                             kind = value;
                         }
                     }
-                    expect(Kind.LPAREN);
-                    Query right = query();
-                    expect(Kind.RPAREN);
+                    Query right;
+                    if (logAnalytics && peek().kind() == Kind.IDENT) {
+                        right = new Query(new TableSource(tableName()), List.of());
+                    } else {
+                        expect(Kind.LPAREN);
+                        right = query();
+                        expect(Kind.RPAREN);
+                    }
                     if (!isWord("on")) {
                         throw KqlException.parse("Expected 'on' after the join source");
                     }
@@ -475,7 +613,7 @@ public final class Kql {
                     List<JoinKey> keys = new ArrayList<>();
                     do {
                         keys.add(joinKey());
-                    } while (comma());
+                    } while (comma() || (logAnalytics && and()));
                     return new Join(kind, right, List.copyOf(keys));
                 }
                 case "count" -> {
@@ -546,6 +684,14 @@ public final class Kql {
             return List.copyOf(out);
         }
 
+        private boolean and() {
+            if (isWord("and")) {
+                next();
+                return true;
+            }
+            return false;
+        }
+
         private boolean comma() {
             if (peek().kind() == Kind.COMMA) {
                 next();
@@ -589,7 +735,13 @@ public final class Kql {
                 if (name.equals("in")) {
                     return inList(left, true);
                 }
-                if (STRING_OPERATORS.contains(name)) {
+                if (logAnalytics && name.equals("between")) {
+                    return new Not(between(left));
+                }
+                if (logAnalytics && name.equals("matches")) {
+                    throw KqlException.parse("Use not(... matches regex ...)");
+                }
+                if (stringOperator(name)) {
                     return new Not(new Bin(name, left, additive()));
                 }
                 throw KqlException.parse("Unknown operator '!" + word.text() + "'");
@@ -602,17 +754,9 @@ public final class Kql {
                 }
                 if (name.equals("between")) {
                     next();
-                    expect(Kind.LPAREN);
-                    Expr low = additive();
-                    if (!(peek().kind() == Kind.OP && peek().text().equals(".."))) {
-                        throw KqlException.parse("Expected '..' in between (low .. high)");
-                    }
-                    next();
-                    Expr high = additive();
-                    expect(Kind.RPAREN);
-                    return new Bin("and", new Bin(">=", left, low), new Bin("<=", left, high));
+                    return between(left);
                 }
-                if (STRING_OPERATORS.contains(name)) {
+                if (stringOperator(name)) {
                     next();
                     if (name.equals("matches")) {
                         if (!isWord("regex")) {
@@ -625,6 +769,23 @@ public final class Kql {
                 }
             }
             return left;
+        }
+
+        private boolean stringOperator(String name) {
+            return STRING_OPERATORS.contains(name) || (logAnalytics && LOG_ANALYTICS_STRING_OPERATORS.contains(name));
+        }
+
+        private Expr between(Expr left) {
+            expect(Kind.LPAREN);
+            Expr low = additive();
+            if (!isOp("..")) {
+                throw KqlException.parse("Expected '..' in between (low .. high)");
+            }
+            next();
+            Expr high = additive();
+            expect(Kind.RPAREN);
+            Expr end = logAnalytics ? new Bin(RANGE_END, low, high) : high;
+            return new Bin("and", new Bin(">=", left, low), new Bin("<=", left, end));
         }
 
         private Expr inList(Expr left, boolean negated) {
@@ -704,13 +865,13 @@ public final class Kql {
             Token token = next();
             switch (token.kind()) {
                 case NUMBER -> {
-                    return new Lit(number(token.text()));
+                    return new Lit(logAnalytics ? typedNumber(token.text()) : number(token.text()));
                 }
                 case STRING -> {
                     return new Lit(token.text());
                 }
                 case RAW -> {
-                    return new Lit(raw(token.text()));
+                    return logAnalytics ? typedLiteral(token.text()) : new Lit(raw(token.text()));
                 }
                 case LPAREN -> {
                     Expr inner = expr();
@@ -741,7 +902,12 @@ public final class Kql {
                     return switch (lower) {
                         case "true" -> new Lit(Boolean.TRUE);
                         case "false" -> new Lit(Boolean.FALSE);
-                        case "null" -> new Lit(null);
+                        case "null" -> {
+                            if (logAnalytics) {
+                                throw KqlException.parse("A null literal needs a type, such as long(null)");
+                            }
+                            yield new Lit(null);
+                        }
                         default -> new Col(List.of(token.text()));
                     };
                 }
@@ -764,6 +930,37 @@ public final class Kql {
             } catch (NumberFormatException e) {
                 throw KqlException.parse("'" + text + "' is not a number");
             }
+        }
+
+        private static Object typedNumber(String text) {
+            Object timespan = KqlText.parseTimespan(text);
+            return timespan != null ? timespan : number(text);
+        }
+
+        /** {@code long(5)}, {@code datetime(2024-01-01)}, {@code bool(null)}: the value, or a conversion to it. */
+        private static Expr typedLiteral(String token) {
+            int colon = token.indexOf(':');
+            String kind = token.substring(0, colon);
+            String body = token.substring(colon + 1).trim();
+            if (kind.equals("dynamic")) {
+                return TypedExpressions.dynamic(KqlText.parseDynamic(body));
+            }
+            if (kind.equals("guid") || kind.equals("decimal")) {
+                throw KqlException.parse("The literal " + kind + "(...) is not supported");
+            }
+            if (body.length() > 1 && (body.startsWith("\"") || body.startsWith("'"))
+                    && body.charAt(body.length() - 1) == body.charAt(0)) {
+                body = body.substring(1, body.length() - 1);
+            }
+            KqlType type = KqlType.named(kind);
+            if (type == KqlType.DATETIME && body.isEmpty()) {
+                return new Call("now", List.of());
+            }
+            boolean isNull = body.equals("null");
+            if (!isNull && KqlText.convert(body, type) == null) {
+                throw KqlException.parse("'" + body + "' is not a valid " + type.label());
+            }
+            return new Call("to" + type.label(), List.of(new Lit(isNull ? "" : body)));
         }
 
         private static Object raw(String token) {
@@ -811,6 +1008,10 @@ public final class Kql {
                 pos++;
             }
             return token;
+        }
+
+        private boolean isOp(String op) {
+            return peek().kind() == Kind.OP && peek().text().equals(op);
         }
 
         private boolean isWord(String word) {
