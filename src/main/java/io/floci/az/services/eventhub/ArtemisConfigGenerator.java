@@ -2,10 +2,10 @@ package io.floci.az.services.eventhub;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AmqpManagementReply;
-import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.docker.ContainerStorageHelper;
 import io.floci.az.services.eventhub.HubTopology.Divert;
 import io.floci.az.services.eventhub.HubTopology.Queue;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

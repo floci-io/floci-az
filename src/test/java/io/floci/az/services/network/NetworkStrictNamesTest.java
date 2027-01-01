@@ -54,4 +54,12 @@ class NetworkStrictNamesTest {
             assertAccepted(type + "/n");
         }
     }
+
+    /** Azure documents a rule for prefixes and none for NAT gateways, and accepts one that ends in a hyphen. */
+    @Test
+    void aPrefixNameOutsideTheRuleIsRefusedAndANatGatewayHasNoRule() {
+        assertRefused("publicIPPrefixes/px-");
+        given().contentType("application/json").body("{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"}}")
+            .when().put(BASE + "natGateways/gw-" + API).then().statusCode(201);
+    }
 }

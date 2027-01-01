@@ -82,6 +82,48 @@ class CosmosJoinTest {
     }
 
     @Test
+    void subqueriesKeepTheirDocumentAcrossPages() {
+        create("d", "[\"blue\"]");
+        List<String> ids = new ArrayList<>();
+        List<Object> counts = new ArrayList<>();
+        String continuation = null;
+        do {
+            Response page = query("SELECT c.id, (SELECT VALUE COUNT(1) FROM t IN c.tags) AS n FROM c "
+                    + "WHERE EXISTS(SELECT 1 FROM t IN c.tags WHERE t = @tag) ORDER BY c.id", continuation);
+            page.then().statusCode(200);
+            ids.addAll(page.<List<String>>path("Documents.id"));
+            counts.addAll(page.<List<Object>>path("Documents.n"));
+            continuation = page.header("x-ms-continuation");
+        } while (continuation != null);
+
+        assertEquals(List.of("a", "c", "d"), ids);
+        assertEquals(List.of(3, 2, 1), counts);
+    }
+
+    @Test
+    void refusedSubqueriesAnswerBadRequest() {
+        query("SELECT VALUE (SELECT VALUE t FROM t IN c.tags) FROM c", null).then().statusCode(400)
+                .body("code", is("BadRequest"))
+                .body("message", containsString("cardinality of a scalar subquery"));
+        query("SELECT VALUE c.id FROM c WHERE c.id = 'none' AND EXISTS(SELECT VALUE t FROM t IN x.tags)", null)
+                .then().statusCode(400)
+                .body("message", containsString("Identifier 'x' could not be resolved."));
+    }
+
+    @Test
+    void patchConditionCanUseASubquery() {
+        Map<String, Object> patch = Map.of(
+                "condition", "FROM c WHERE (SELECT VALUE COUNT(1) FROM t IN c.tags) > 1",
+                "operations", List.of(Map.of("op", "set", "path", "/seen", "value", true)));
+        for (Map.Entry<String, Integer> expected : Map.of("a", 200, "b", 412).entrySet()) {
+            given().contentType("application/json_patch+json")
+                    .header("x-ms-documentdb-partitionkey", "[\"p\"]")
+                    .body(patch)
+                    .patch(DOCS + "/" + expected.getKey()).then().statusCode(expected.getValue());
+        }
+    }
+
+    @Test
     void queryPlanReadsTheOuterSelect() {
         assertTrue(plansBareValues("SELECT DISTINCT VALUE t FROM c JOIN t IN c.tags"));
         assertEquals(false, plansBareValues("SELECT c.id, t FROM c JOIN (SELECT VALUE t FROM t IN c.tags) AS t"));

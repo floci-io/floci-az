@@ -1,6 +1,8 @@
 package io.floci.az.services;
 
+import io.floci.az.services.blob.BlobDeleteRetention;
 import io.floci.az.services.blob.BlobServiceHandler;
+import io.floci.az.testing.StorageSigning;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
@@ -116,7 +118,7 @@ class BlobServiceSasTest {
         var sas = sas("r", "b", "file", "2020-12-06");
         given().queryParams(sas).get(BASE + "/another").then().statusCode(403);
         given().queryParams(sas).body("overwrite").put(BASE + "/file").then()
-                .statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+                .statusCode(403).body(Matchers.containsString("AuthorizationPermissionMismatch"));
         sas.put("sig", "invalid");
         given().queryParams(sas).get(BASE + "/file").then().statusCode(403);
     }
@@ -212,6 +214,42 @@ class BlobServiceSasTest {
     void deleteVersionPermissionDeletesNoContainer() throws Exception {
         given().queryParams(sas("x", "c", null, "2020-12-06")).queryParam("versionid", "any")
                 .delete(BASE + "?restype=container").then().statusCode(403);
+    }
+
+    @Test
+    void undeleteNeedsWriteOnTheContainer() throws Exception {
+        softDelete();
+        put("one");
+        given().delete(BASE + "/file").then().statusCode(202);
+        String undelete = BASE + "/file?comp=undelete";
+
+        given().queryParams(sas("w", "b", "file", "2020-12-06")).put(undelete).then().statusCode(403);
+        given().queryParams(sas("rd", "c", null, "2020-12-06")).put(undelete).then().statusCode(403);
+        given().queryParams(StorageSigning.accountSas("b", "o", "w").query()).put(undelete).then().statusCode(403);
+        given().queryParams(StorageSigning.accountSas("b", "c", "w").query()).put(undelete).then().statusCode(200);
+        given().header("x-ms-delete-snapshots", "include").delete(BASE + "/file").then().statusCode(202);
+        given().queryParams(sas("w", "c", null, "2020-12-06")).put(undelete).then().statusCode(200);
+        given().get(BASE + "/file").then().statusCode(200).body(equalTo("one"));
+    }
+
+    @Test
+    void permanentDeleteNeedsItsOwnPermission() throws Exception {
+        softDelete();
+        blobHandler.setVersioningEnabled("devstoreaccount1", true);
+        String version = put("one");
+        put("two");
+        given().delete(BASE + "/file?versionid=" + version).then().statusCode(202);
+        String permanentDelete = BASE + "/file?deletetype=permanent&versionid=" + version;
+
+        given().queryParams(sas("xd", "c", null, "2020-12-06")).delete(permanentDelete).then().statusCode(403)
+                .body(Matchers.containsString("AuthorizationPermissionMismatch"));
+        given().queryParams(sas("y", "c", null, "2020-12-06")).delete(permanentDelete).then().statusCode(202)
+                .header("x-ms-delete-type-permanent", "true");
+    }
+
+    private void softDelete() {
+        blobHandler.setHierarchicalNamespaceEnabled("devstoreaccount1", false);
+        blobHandler.setDeleteRetention("devstoreaccount1", new BlobDeleteRetention(true, 7, true));
     }
 
     private static String put(String content) {

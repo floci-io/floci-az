@@ -1,7 +1,7 @@
 package io.floci.az.services.blob;
 
-import io.floci.az.core.XmlBuilder;
-import io.floci.az.core.XmlParser;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import javax.xml.stream.XMLStreamConstants;
@@ -162,7 +162,7 @@ final class BlobCorsRules {
     }
 
     /** Moves to the next child of the open element; false once that element ends. */
-    private static boolean nextChild(XMLStreamReader r) throws XMLStreamException {
+    static boolean nextChild(XMLStreamReader r) throws XMLStreamException {
         while (r.hasNext()) {
             int event = r.next();
             if (event == XMLStreamConstants.START_ELEMENT) {
@@ -200,7 +200,7 @@ final class BlobCorsRules {
         }
     }
 
-    private static XMLStreamException notAllowedHere(String name) {
+    static XMLStreamException notAllowedHere(String name) {
         return new XMLStreamException(name + " is not allowed here");
     }
 }

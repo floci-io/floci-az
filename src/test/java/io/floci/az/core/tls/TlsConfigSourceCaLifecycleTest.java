@@ -10,6 +10,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.StringWriter;
@@ -38,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TlsConfigSourceCaLifecycleTest {
 
+    private static final String POSTGRES_SERVER = "pg.postgres.database.azure.com";
+
     @TempDir
     Path tempDir;
 
@@ -62,6 +66,7 @@ class TlsConfigSourceCaLifecycleTest {
         System.clearProperty("floci-az.storage.persistent-path");
         System.clearProperty("floci-az.hostname");
         System.clearProperty("floci-az.docker.docker-host");
+        System.clearProperty("floci-az.services.postgres.tls-enabled");
     }
 
     @Test
@@ -151,6 +156,44 @@ class TlsConfigSourceCaLifecycleTest {
         new TlsConfigSource();
         assertNotEquals(caBefore, Files.readString(caFile), "a CA without its key cannot issue the new certificate");
         assertTrue(Files.exists(caKeyFile));
+        leaf().verify(ca().getPublicKey());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "on", "1"})
+    void theCaCoversPostgresqlOnlyWhilePostgresqlTlsIsOn(String on) throws Exception {
+        new TlsConfigSource();
+        String without = Files.readString(caFile);
+        assertFalse(CertificateGenerator.permits(ca(), POSTGRES_SERVER));
+
+        System.setProperty("floci-az.services.postgres.tls-enabled", on);
+        new TlsConfigSource();
+        String with = Files.readString(caFile);
+        assertNotEquals(without, with);
+        assertTrue(CertificateGenerator.permits(ca(), POSTGRES_SERVER));
+        assertTrue(CertificateGenerator.permits(ca(), "pg.postgres.database.usgovcloudapi.net"));
+        leaf().verify(ca().getPublicKey());
+
+        new TlsConfigSource();
+        assertEquals(with, Files.readString(caFile), "the next start keeps it");
+
+        System.setProperty("floci-az.services.postgres.tls-enabled", "false");
+        new TlsConfigSource();
+        assertFalse(CertificateGenerator.permits(ca(), POSTGRES_SERVER));
+    }
+
+    @Test
+    void aCaFromAnOlderFlociAzWithoutItsKeyIsReplacedWhenPostgresqlTlsIsOn() throws Exception {
+        new TlsConfigSource();
+        Files.delete(caKeyFile);
+        String caBefore = Files.readString(caFile);
+
+        System.setProperty("floci-az.services.postgres.tls-enabled", "true");
+        new TlsConfigSource();
+
+        assertNotEquals(caBefore, Files.readString(caFile), "a CA without its key cannot name a PostgreSQL server");
+        assertTrue(Files.exists(caKeyFile));
+        assertTrue(CertificateGenerator.permits(ca(), POSTGRES_SERVER));
         leaf().verify(ca().getPublicKey());
     }
 

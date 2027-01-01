@@ -270,6 +270,26 @@ public class AcrHandler implements AzureServiceHandler, Resettable, StoreIndexSo
         return registryName.toLowerCase(Locale.ROOT) + REGISTRY_HOST_SUFFIX;
     }
 
+    /**
+     * Where the Docker daemon pulls {@code image} from. The daemon does not resolve
+     * {@code {name}.azurecr.io} to floci-az, so an image of a registry created here is pulled from the
+     * shared container's published port, which starts if it has to. Any other reference, one to a real
+     * Azure registry included, is returned as it is.
+     */
+    public String pullReference(String image) {
+        EmulatorConfig.AcrConfig acr = config.services().acr();
+        int slash = image.indexOf('/');
+        if (slash < 0 || !acr.enabled() || acr.mocked()) {
+            return image;
+        }
+        String registryName = registryFromHost(image.substring(0, slash));
+        if (registryName == null || !registryExists(registryName)) {
+            return image;
+        }
+        registryManager.ensureStarted();
+        return "localhost:" + registryManager.publishedPort() + "/" + registryName + image.substring(slash);
+    }
+
     private Response handleDataPlane(AzureRequest req, String registryName) {
         String path = stripTrailingSlash(req.resourcePath());
         String loginServer = loginServer(registryName);

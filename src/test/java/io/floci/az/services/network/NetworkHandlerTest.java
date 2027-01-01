@@ -54,7 +54,8 @@ class NetworkHandlerTest {
         // Dropping the label drops the name: no stale fqdn survives the update.
         given().contentType("application/json")
                 .body("""
-                        {"location": "eastus", "properties": {"publicIPAllocationMethod": "Static",
+                        {"location": "eastus", "sku": {"name": "Standard"}, "properties": {
+                          "publicIPAllocationMethod": "Static",
                           "dnsSettings": {"fqdn": "mylabel123.eastus.cloudapp.azure.com"}}}
                         """)
                 .when().put(BASE + "/publicIPAddresses/pip1" + API)

@@ -1,6 +1,6 @@
 package io.floci.az.services.iothub.mqtt;
 
-import io.floci.az.core.XmlBuilder;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 
 /**

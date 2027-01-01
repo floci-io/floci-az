@@ -215,8 +215,7 @@ class CosmosQueryEngineJoinTest {
             "SELECT VALUE s FROM p JOIN s IN p[\"a\"\"b\"] | SC1001",
             "SELECT VALUE s FROM p JOIN s IN p[\"\\q\"] | SC1001",
             "SELECT VALUE s FROM p JOIN s IN p.sizes AS t | Syntax error, incorrect syntax near 'AS t'.",
-            "SELECT VALUE s.n * 2 FROM p JOIN s IN p.sizes | not supported by floci-az: s.n * 2",
-            "SELECT p.name, (SELECT VALUE COUNT(1) FROM c IN p.colors) AS n FROM p | not supported by floci-az: (SELECT"})
+            "SELECT VALUE s.n * 2 FROM p JOIN s IN p.sizes | not supported by floci-az: s.n * 2"})
     void queriesThatCannotBeServedAreRefused(String sql, String message) {
         IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> query(sql));
 

@@ -1,6 +1,7 @@
 package io.floci.az.services.servicebus;
 
-import io.floci.az.core.XmlParser;
+import io.floci.core.xml.XmlParser;
+
 
 import java.time.Duration;
 import java.time.format.DateTimeParseException;

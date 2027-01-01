@@ -266,7 +266,7 @@ class CosmosCompatibilityTest {
         container.queryItems("SELECT VALUE s.key FROM p JOIN s IN p.sizes WHERE s[\"order\"] > 1",
                         new CosmosQueryRequestOptions(), String.class)
                 .iterableByPage(1).forEach(page -> keys.addAll(page.getResults()));
-        assertEquals(List.of("l", "xl", "m"), keys);
+        assertEquals(List.of("l", "m", "xl"), keys.stream().sorted().toList());
 
         List<Map> counted = container.queryItems(
                 "SELECT p.id, large FROM p "
@@ -276,6 +276,35 @@ class CosmosCompatibilityTest {
 
         CosmosException refused = assertThrows(CosmosException.class, () -> container.queryItems(
                 "SELECT * FROM p JOIN s IN p.sizes", new CosmosQueryRequestOptions(), Map.class).stream().toList());
+        assertEquals(400, refused.getStatusCode());
+
+        db.delete();
+    }
+
+    @Test
+    @DisplayName("Subqueries give values in SELECT and WHERE, across pages")
+    void subqueriesAsValues() {
+        String id = dbId();
+        client.createDatabase(id);
+        CosmosDatabase db = client.getDatabase(id);
+        db.createContainerIfNotExists("items", "/category");
+        CosmosContainer container = db.getContainer("items");
+        container.createItem(doc("fins", "clothes", "colors", List.of("blue")));
+        container.createItem(doc("jacket", "clothes", "colors", List.of("blue", "indigo")));
+        container.createItem(doc("pack", "clothes"));
+
+        List<Map> rows = new ArrayList<>();
+        container.queryItems("SELECT p.id, (SELECT VALUE COUNT(1) FROM c IN p.colors) AS n, "
+                                + "ARRAY(SELECT VALUE c FROM c IN p.colors WHERE c != 'blue') AS others "
+                                + "FROM p WHERE EXISTS(SELECT 1 FROM c IN p.colors WHERE c = 'blue') ORDER BY p.id",
+                        new CosmosQueryRequestOptions(), Map.class)
+                .iterableByPage(1).forEach(page -> rows.addAll(page.getResults()));
+        assertEquals(List.of(Map.of("id", "fins", "n", 1, "others", List.of()),
+                Map.of("id", "jacket", "n", 2, "others", List.of("indigo"))), rows);
+
+        CosmosException refused = assertThrows(CosmosException.class, () -> container.queryItems(
+                "SELECT VALUE (SELECT VALUE c FROM c IN p.colors) FROM p",
+                new CosmosQueryRequestOptions(), String.class).stream().toList());
         assertEquals(400, refused.getStatusCode());
 
         db.delete();

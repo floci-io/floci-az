@@ -2,11 +2,11 @@ package io.floci.az.services;
 
 import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerSpec;
-import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.services.postgres.PostgresServerManager;
 import io.floci.az.services.postgres.PostgresState;
 import io.floci.az.services.sql.SqlServerManager;
 import io.floci.az.services.sql.SqlState;
+import io.floci.core.docker.PortAllocator;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
  * <p>This is the failure mode that makes {@code default-port} break silently rather than loudly.
  * The port is claimed before the container is built, so a start that throws anywhere before
  * ownership moves to {@code claimedPorts} leaves it reserved for the life of the process. Nothing
- * surfaces: the next create simply gets {@code claimOrZero() == 0} and falls back to an
+ * surfaces: the next create simply gets no port from {@code allocateIfFree} and falls back to an
  * OS-assigned port, so the configured port quietly stops being honoured.
  *
  * <p>The managers are driven directly with a mocked {@link ContainerLifecycleManager}, so the real
@@ -51,7 +51,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("Server managers — a failed start releases the claimed host port")
 class PortClaimReleaseTest {
 
-    // Ephemeral, not hardcoded: a port another process already owns would make claimOrZero return
+    // Ephemeral, not hardcoded: a port another process already owns would make allocateIfFree answer
     // 0, and these tests would fail for reasons that have nothing to do with claim cleanup.
     //
     // The value goes through a system property because Quarkus loads the profile and the test in
@@ -117,7 +117,7 @@ class PortClaimReleaseTest {
 
         ContainerSpec spec = assertClaimWasMade(pgPort(), 5432);
         assertEquals(identityLabels("postgres", "leak-test-pg"), resourceIdentityLabels(spec));
-        assertEquals(pgPort(), portAllocator.claimOrZero(pgPort()),
+        assertEquals(pgPort(), portAllocator.allocateIfFree(pgPort()).orElse(0),
             "the configured port must be claimable again, or default-port silently stops working");
         portAllocator.release(pgPort());
     }
@@ -132,7 +132,7 @@ class PortClaimReleaseTest {
 
         ContainerSpec spec = assertClaimWasMade(sqlPort(), 1433);
         assertEquals(identityLabels("sql", "leak-test-sql"), resourceIdentityLabels(spec));
-        assertEquals(sqlPort(), portAllocator.claimOrZero(sqlPort()),
+        assertEquals(sqlPort(), portAllocator.allocateIfFree(sqlPort()).orElse(0),
             "the configured port must be claimable again, or default-port silently stops working");
         portAllocator.release(sqlPort());
     }
@@ -148,7 +148,7 @@ class PortClaimReleaseTest {
         assertThrows(RuntimeException.class, () -> postgresManager.startServer(postgresEntry()));
 
         assertClaimWasMade(pgPort(), 5432);
-        assertEquals(pgPort(), portAllocator.claimOrZero(pgPort()),
+        assertEquals(pgPort(), portAllocator.allocateIfFree(pgPort()).orElse(0),
             "a failed port readback must not strand the claim");
         portAllocator.release(pgPort());
     }
@@ -175,7 +175,7 @@ class PortClaimReleaseTest {
                 engine[0].close();
             }
         }
-        assertEquals(0, portAllocator.claimOrZero(pgPort()), "the running server should still hold its port");
+        assertEquals(0, portAllocator.allocateIfFree(pgPort()).orElse(0), "the running server should still hold its port");
 
         // A daemon hiccup on teardown. Every caller of stopServer swallows this, and the delete
         // path has already dropped the server from state, so nothing would ever retry the release.
@@ -184,7 +184,7 @@ class PortClaimReleaseTest {
 
         assertThrows(RuntimeException.class, () -> postgresManager.stopServer(started));
 
-        assertEquals(pgPort(), portAllocator.claimOrZero(pgPort()),
+        assertEquals(pgPort(), portAllocator.allocateIfFree(pgPort()).orElse(0),
             "a failed teardown must not strand the claim: the port is unreachable for every later create");
         portAllocator.release(pgPort());
     }

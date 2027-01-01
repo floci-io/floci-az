@@ -39,6 +39,9 @@ public class NetworkArmSurface implements ArmSurfaceProvider {
     /** {@code networkSecurityGroups}: 1 to 80 characters. */
     static final NameRule NETWORK_SECURITY_GROUP = networkName("network security group", 1, 80);
 
+    /** {@code publicIPPrefixes}: 1 to 80 characters. */
+    static final NameRule PUBLIC_IP_PREFIX = networkName("public IP prefix", 1, 80);
+
     private static NameRule networkName(String kind, int min, int max) {
         return new NameRule(min, max, NETWORK_NAME, "InvalidResourceName",
             "The resource name '%s' is invalid: a " + kind + " name is " + min + " to " + max + " letters, digits, "
@@ -51,6 +54,7 @@ public class NetworkArmSurface implements ArmSurfaceProvider {
             ArmResourceType.resourceGroup(NAMESPACE, "applicationGateways", LocationPolicy.REQUIRED),
             ArmResourceType.resourceGroup(NAMESPACE, "loadBalancers", LocationPolicy.REQUIRED),
             ArmResourceType.child(NAMESPACE, "loadBalancers/backendAddressPools"),
+            ArmResourceType.resourceGroup(NAMESPACE, "natGateways", LocationPolicy.REQUIRED),
             ArmResourceType.resourceGroup(NAMESPACE, "networkInterfaces", LocationPolicy.REQUIRED)
                 .withName(NETWORK_INTERFACE),
             ArmResourceType.resourceGroup(NAMESPACE, "networkSecurityGroups", LocationPolicy.REQUIRED)
@@ -62,6 +66,8 @@ public class NetworkArmSurface implements ArmSurfaceProvider {
             ArmResourceType.resourceGroup(NAMESPACE, "privateLinkServices", LocationPolicy.REQUIRED),
             ArmResourceType.resourceGroup(NAMESPACE, "publicIPAddresses", LocationPolicy.REQUIRED)
                 .withName(PUBLIC_IP_ADDRESS),
+            ArmResourceType.resourceGroup(NAMESPACE, "publicIPPrefixes", LocationPolicy.REQUIRED)
+                .withName(PUBLIC_IP_PREFIX),
             ArmResourceType.resourceGroup(NAMESPACE, "virtualNetworks", LocationPolicy.REQUIRED)
                 .withName(VIRTUAL_NETWORK),
             ArmResourceType.child(NAMESPACE, "virtualNetworks/subnets")

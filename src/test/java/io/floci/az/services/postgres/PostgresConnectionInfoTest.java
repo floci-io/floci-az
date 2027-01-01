@@ -16,17 +16,17 @@ class PostgresConnectionInfoTest {
     @Test
     @DisplayName("JDBC URL contains host, port, database and sslmode=disable")
     void jdbcUrl() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb", false);
         String jdbc = info.jdbcUrl();
         assertTrue(jdbc.startsWith("jdbc:postgresql://localhost:5432/mydb"), "jdbc prefix + db");
         assertTrue(jdbc.contains("user=psqladmin"), "login");
-        assertTrue(jdbc.contains("sslmode=disable"), "stock postgres serves no TLS locally");
+        assertTrue(jdbc.contains("sslmode=disable"), "TLS is opt-in");
     }
 
     @Test
     @DisplayName("libpq URI contains credentials, host, port and database")
     void uri() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 15432, "psqladmin", "Pass123!", "orders");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 15432, "psqladmin", "Pass123!", "orders", false);
         String uri = info.uri();
         assertTrue(uri.startsWith("postgresql://psqladmin:Pass123!@localhost:15432/orders"), "uri shape");
         assertTrue(uri.contains("sslmode=disable"), "sslmode");
@@ -35,7 +35,7 @@ class PostgresConnectionInfoTest {
     @Test
     @DisplayName("psql command-line string contains all key parts")
     void psql() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb", false);
         String psql = info.psql();
         assertTrue(psql.contains("host=localhost"), "host");
         assertTrue(psql.contains("port=5432"), "port");
@@ -46,7 +46,7 @@ class PostgresConnectionInfoTest {
     @Test
     @DisplayName(".NET (Npgsql) string is usable with NpgsqlConnection")
     void dotNet() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb", false);
         String net = info.dotNet();
         assertTrue(net.contains("Host=localhost"), "host");
         assertTrue(net.contains("Port=5432"), "port");
@@ -56,9 +56,20 @@ class PostgresConnectionInfoTest {
     }
 
     @Test
+    @DisplayName("every connection string requires TLS when the server serves it")
+    void everyStringRequiresTls() {
+        PostgresConnectionInfo info =
+            PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "mydb", true);
+        assertTrue(info.jdbcUrl().endsWith("&sslmode=require"), info.jdbcUrl());
+        assertTrue(info.uri().endsWith("?sslmode=require"), info.uri());
+        assertTrue(info.psql().endsWith(" sslmode=require\""), info.psql());
+        assertTrue(info.dotNet().endsWith(";SSL Mode=Require;Trust Server Certificate=true;"), info.dotNet());
+    }
+
+    @Test
     @DisplayName("null database defaults to postgres")
     void nullDatabaseDefaultsToPostgres() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", null);
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", null, false);
         assertTrue(info.jdbcUrl().contains("/postgres"));
         assertTrue(info.uri().contains("/postgres"));
     }
@@ -66,14 +77,14 @@ class PostgresConnectionInfoTest {
     @Test
     @DisplayName("blank database defaults to postgres")
     void blankDatabaseDefaultsToPostgres() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 5432, "psqladmin", "Pass123!", "", false);
         assertTrue(info.jdbcUrl().contains("/postgres"));
     }
 
     @Test
     @DisplayName("host and port are stored correctly")
     void hostAndPort() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("myhost", 15999, "admin", "secret", "db");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("myhost", 15999, "admin", "secret", "db", false);
         assertEquals("myhost", info.host());
         assertEquals(15999, info.port());
     }
@@ -81,7 +92,7 @@ class PostgresConnectionInfoTest {
     @Test
     @DisplayName("non-default port appears in all formats")
     void nonDefaultPort() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 15567, "psqladmin", "P@ssw0rd!", "app");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("localhost", 15567, "psqladmin", "P@ssw0rd!", "app", false);
         assertTrue(info.jdbcUrl().contains("15567"), "jdbc port");
         assertTrue(info.uri().contains("15567"),     "uri port");
         assertTrue(info.psql().contains("15567"),    "psql port");
@@ -91,7 +102,7 @@ class PostgresConnectionInfoTest {
     @Test
     @DisplayName("an IPv6 host is bracketed in URLs and bare in keyword forms")
     void ipv6Host() {
-        PostgresConnectionInfo info = PostgresConnectionInfo.of("::1", 5432, "psqladmin", "Pass123!", "mydb");
+        PostgresConnectionInfo info = PostgresConnectionInfo.of("::1", 5432, "psqladmin", "Pass123!", "mydb", false);
         assertTrue(info.jdbcUrl().startsWith("jdbc:postgresql://[::1]:5432/mydb"), info.jdbcUrl());
         assertTrue(info.uri().startsWith("postgresql://psqladmin:Pass123!@[::1]:5432/mydb"), info.uri());
         assertTrue(info.psql().contains("host=::1 "), info.psql());

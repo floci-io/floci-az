@@ -8,10 +8,10 @@ import io.floci.az.core.docker.ContainerLifecycleManager;
 import io.floci.az.core.docker.ContainerLifecycleManager.ExecResult;
 import io.floci.az.core.docker.ContainerSpec;
 import io.floci.az.core.docker.ContainerStorageHelper;
-import io.floci.az.core.docker.PortAllocator;
 import io.floci.az.core.tls.SidecarCertificates;
 import io.floci.az.services.redis.RedisModels.RedisCache;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.PortAllocator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -25,7 +25,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -89,7 +88,8 @@ public class RedisCacheManager {
         boolean tlsEnabled = redisConfig.tlsEnabled();
         String image = redisConfig.defaultImage();
         String containerName = containerName(cache);
-        Optional<String> azureHostName = azureHostName(cache, cloud, ContainerStorageHelper.namespaceDnsLabel(config));
+        Optional<String> azureHostName = ContainerStorageHelper.azureHostName(config, cache.getName(), cloud,
+                CloudSuffix.REDIS);
 
         LOG.infov("Starting Redis container for cache: {0} using image {1}", cache.getName(), image);
 
@@ -337,19 +337,6 @@ public class RedisCacheManager {
         if (ports != null) {
             ports.forEach(portAllocator::release);
         }
-    }
-
-    /**
-     * The host name Azure gives the cache in its cloud, {@code <name>.redis.cache.windows.net} in the public cloud.
-     * Cache names are unique per cloud, so the suffix keeps two clouds' caches of one name apart on a shared Docker
-     * network. A resource namespace goes between the name and the suffix ({@code <name>.<namespace>.redis.cache
-     * .windows.net}), so two emulator instances sharing that network never alias one name either; the CA's
-     * constraints cover it as a subdomain. Empty for a cloud whose Redis suffix the catalog does not settle.
-     */
-    static Optional<String> azureHostName(RedisCache cache, CloudProfile cloud, String namespaceLabel) {
-        String namespace = namespaceLabel.isEmpty() ? "" : namespaceLabel + ".";
-        return cloud.suffix(CloudSuffix.REDIS)
-                .map(suffix -> cache.getName().toLowerCase(Locale.ROOT) + "." + namespace + suffix);
     }
 
     String containerName(RedisCache cache) {

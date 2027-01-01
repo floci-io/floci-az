@@ -1273,6 +1273,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean mocked();
 
+        /**
+         * When {@code true}, each server accepts TLS connections on its port, next to plain ones, and
+         * {@code /connect} returns connection strings with {@code sslmode=require}.
+         */
+        @WithDefault("false")
+        boolean tlsEnabled();
+
         /** Docker image for the PostgreSQL container. 17 is the current stable major. */
         @WithDefault("postgres:17-alpine")
         String image();
