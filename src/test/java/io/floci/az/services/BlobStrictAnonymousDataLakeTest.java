@@ -27,6 +27,7 @@ class BlobStrictAnonymousDataLakeTest {
     private static final String CONTAINER_LEVEL = "anon-dfs-c";
     private static final String BLOB_LEVEL = "anon-dfs-b";
     private static final String DFS_HOST = ACCOUNT + ".dfs.core.windows.net";
+    private static final String BLOB_HOST = ACCOUNT + ".blob.core.windows.net";
 
     @BeforeEach
     void reset() {
@@ -62,7 +63,21 @@ class BlobStrictAnonymousDataLakeTest {
 
     @Test
     void checkAccessOnTheBlobHostIsStillAPlainPropertiesRead() {
-        given().head("/" + ACCOUNT + "/" + BLOB_LEVEL + "/a.txt?action=checkAccess").then().statusCode(200);
+        given().header("Host", BLOB_HOST).head("/" + BLOB_LEVEL + "/a.txt?action=checkAccess").then().statusCode(200);
+    }
+
+    @Test
+    void thePathStyleAddressAnswersAnAnonymousCallerAsTheDataLakeHost() {
+        String account = "/" + ACCOUNT + "/";
+        given().head(account + CONTAINER_LEVEL + "/a.txt?action=checkAccess&fsAction=r--")
+                .then().statusCode(401).header("x-ms-error-code", "NoAuthenticationInformation");
+        given().head(account + BLOB_LEVEL + "/?action=getStatus").then().statusCode(200);
+        given().get(account + CONTAINER_LEVEL + "?resource=filesystem&recursive=false")
+                .then().statusCode(200).body(containsString("a.txt"));
+        given().get(account + BLOB_LEVEL + "?resource=filesystem&recursive=false").then().statusCode(401);
+        given().put(account + CONTAINER_LEVEL + "/new.txt?resource=file").then().statusCode(401);
+        given().header("x-ms-rename-source", "/" + CONTAINER_LEVEL + "/a.txt").put(account + CONTAINER_LEVEL + "/b.txt")
+                .then().statusCode(401);
     }
 
     @Test
@@ -83,7 +98,7 @@ class BlobStrictAnonymousDataLakeTest {
 
     @Test
     void theRootStatusReadIsScopedToTheDataLakeHost() {
-        given().head("/" + ACCOUNT + "/" + BLOB_LEVEL + "/?action=getStatus").then().statusCode(401);
+        given().header("Host", BLOB_HOST).head("/" + BLOB_LEVEL + "/?action=getStatus").then().statusCode(401);
     }
 
     @Test

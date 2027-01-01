@@ -88,9 +88,9 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   Get Blob properties. When no tier was set, listings and Get Blob properties report the effective
   account tier as inferred. The default is `Hot`; an ARM storage account's `properties.accessTier`
   overrides it
-- **Data Lake Storage Gen2 endpoint alias**: the `{account}.dfs.core.windows.net` host maps to the
-  Blob backend so ADLS SDK path clients can create, read, write, and delete paths through the same
-  local data store
+- **Data Lake Storage Gen2 endpoint alias**: the `{account}.dfs.core.windows.net` host and the
+  path-style address ([details](#data-lake-storage-gen2-dfs)) map to the Blob backend so ADLS SDK
+  path clients can create, read, write, and delete paths through the same local data store
 - **User delegation key vending**: `POST ?restype=service&comp=userdelegationkey` returns
   Azure-shaped XML for SDK-generated user delegation SAS flows
 - **User delegation SAS enforcement**: validates SDK-generated user delegation SAS signatures,
@@ -249,6 +249,7 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 ```
 http://127.0.0.1:4577/{account}/{container}                  # container operations
 http://127.0.0.1:4577/{account}/{container}/{blob}           # blob operations
+http://127.0.0.1:4577/{account}/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths
 http://127.0.0.1:4577/{filesystem}?resource=filesystem&recursive=true  # ADLS listPaths, Host: {account}.dfs.core.windows.net
 ```
 
@@ -269,8 +270,7 @@ last, so a delete that fails partway can be retried. Writes to a deleted account
 
 ### Data Lake Storage Gen2 (DFS)
 
-ADLS Gen2 operations need a Data Lake (DFS) host. On it the account comes from the host, so the path
-starts at the filesystem; a path-style `/{account}/{filesystem}` request is a Blob request.
+ADLS Gen2 operations answer on a Data Lake (DFS) host and on the path-style address of the Blob API.
 
 The Data Lake Gen2 (DFS) and Blob APIs share URL shapes, so floci-az tells them apart by the host, as
 Azure does: a host whose second label is `dfs` selects the DFS API. Any `{account}.dfs.{host}` works, so
@@ -282,7 +282,30 @@ http://{account}.dfs.localhost.floci.io:4577/{filesystem}                    # A
 http://{account}.dfs.localhost.floci.io:4577/{filesystem}/{path}             # ADLS path
 ```
 
-A request without a DFS host is handled by the Blob API, which does not know the ADLS operations.
+On the path-style address one host serves both APIs, so the request decides:
+
+```
+http://127.0.0.1:4577/{account}/{filesystem}                 # ADLS filesystem
+http://127.0.0.1:4577/{account}/{filesystem}/{path}          # ADLS path
+```
+
+A request gets the DFS API when it has a shape only that API has:
+
+- `resource=filesystem`, and `resource=file` or `resource=directory` on a create
+- one of the ADLS values of `action`, such as `append`, `flush` or `getAccessControl`
+- `x-ms-rename-source` on a `PUT`
+- `recursive` on a `DELETE`
+- `x-ms-lease-action` on a `POST`
+
+Any other request gets the Blob API, and so does one that also carries something only the Blob API has: `comp`,
+`restype`, `snapshot`, `versionid`, `x-ms-blob-type` or `x-ms-delete-snapshots`. A plain `GET`, `HEAD` or `DELETE` of
+a path therefore works, with the Blob API's headers and errors: a missing path is `404 BlobNotFound`, not
+`PathNotFound`. The Data Lake SDKs send most reads through their Blob client anyway. `x-ms-rename-source` starts at the
+filesystem (`/{filesystem}/{path}`), without the account, as the SDKs send it.
+
+A path whose first segment is `messages` is the exception: a plain request to
+`/{account}/{filesystem}/messages` is a Queue request, and a plain `DELETE` of it clears the queue named like the
+filesystem. Use a DFS host for such paths.
 
 ARM storage account responses include both `blob` and `dfs` primary endpoints so Data Lake SDK
 clients can discover the Gen2 endpoint shape.

@@ -104,6 +104,10 @@ public class DataLakePathOperations {
     }
 
 
+    /**
+     * What a delete of {@code path} removes. A file has no descendants: a blob named like the file plus a slash and
+     * more is a separate object.
+     */
     public DeletePlan planDelete(String account, String filesystem, String path) {
         String normalizedPath = normalizeDirectory(path);
         if (normalizedPath == null || normalizedPath.isEmpty()) {
@@ -122,7 +126,7 @@ public class DataLakePathOperations {
                 .map(object -> "directory".equals(object.metadata().get(RESOURCE_TYPE)))
                 .orElse(!descendants.isEmpty());
 
-        return new DeletePlan(exactKey, exact.orElse(null), descendants, directory);
+        return new DeletePlan(exactKey, exact.orElse(null), directory ? descendants : List.of(), directory);
     }
 
     public record DeletePlan(
@@ -173,7 +177,7 @@ public class DataLakePathOperations {
                 exact.orElse(null),
                 normalizedSource,
                 normalizedDestination,
-                descendants,
+                directory ? descendants : List.of(),
                 directory
         );
     }

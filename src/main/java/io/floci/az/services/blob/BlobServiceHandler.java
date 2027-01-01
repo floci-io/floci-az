@@ -6,6 +6,7 @@ import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureErrorResponse;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
+import io.floci.az.core.DataLakeRequestShape;
 import io.floci.az.core.RequestUrls;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
@@ -317,7 +318,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         response = listDataLakePaths(request, containerName);
                     } else if ("HEAD".equalsIgnoreCase(method)) {
                         response = getDataLakeFilesystemProperties(request, containerName);
-                    } else if ("PUT".equalsIgnoreCase(method)
+                    } else if ("PATCH".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)
                             && "PATCH".equalsIgnoreCase(request.headers().getHeaderString("X-Http-Method-Override"))) {
                         response = setDataLakeFilesystemProperties(request, containerName);
                     } else if ("PUT".equalsIgnoreCase(method)) {
@@ -339,7 +340,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                         && "setAccessControl".equals(action)) {
                     response = setDataLakeAccessControl(request, containerName, null);
-                } else if (dataLakeRequest && "PUT".equalsIgnoreCase(method)
+                } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                         && "setProperties".equals(action)) {
                     response = setDataLakePathProperties(request, containerName, null);
                 } else if ("GET".equalsIgnoreCase(method) && "list".equals(comp)) {
@@ -394,7 +395,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                         && "flush".equals(action)) {
                     response = flushDataLakePath(request, containerName, blobName);
-                } else if (dataLakeRequest && "PUT".equalsIgnoreCase(method) && "setProperties".equals(action)) {
+                } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
+                        && "setProperties".equals(action)) {
                     response = setDataLakePathProperties(request, containerName, blobName);
                 } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                         && "setAccessControl".equals(action)) {
@@ -3015,12 +3017,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 deletes.add(destination.exactKey());
             }
             deletes.addAll(destination.descendantKeys());
-            String destinationAppendBase = DATALAKE_APPEND_PREFIX + request.accountName() + "/"
-                    + destinationFilesystem + "/" + destinationPath;
-            store.keys().stream()
-                    .filter(key -> key.startsWith(destinationAppendBase + ":pos:")
-                            || key.startsWith(destinationAppendBase + "/"))
-                    .forEach(deletes::add);
+            deletes.addAll(dataLakeAppendKeys(request.accountName(), destinationFilesystem, destinationPath,
+                    destination.directory()));
         }
 
         // Preserve any staged ADLS append data if a file/directory is renamed while
@@ -3030,10 +3028,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 + source.filesystem() + "/" + source.path();
         String destinationAppendBase = DATALAKE_APPEND_PREFIX + request.accountName() + "/"
                 + destinationFilesystem + "/" + destinationPath;
-        for (String appendKey : store.keys().stream()
-                .filter(key -> key.startsWith(sourceAppendBase + ":pos:") || key.startsWith(sourceAppendBase + "/"))
-                .sorted()
-                .toList()) {
+        for (String appendKey : dataLakeAppendKeys(request.accountName(), source.filesystem(), source.path(),
+                plan.directory())) {
             StoredObject chunk = store.get(appendKey).orElse(null);
             if (chunk == null) {
                 continue;
@@ -3564,12 +3560,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 .forEach(store::delete);
     }
 
-    private void clearDataLakeAppendChunksUnderPath(String account, String filesystem, String path) {
+    /** The staged appends of a path and, for a directory, of every path under it. */
+    private List<String> dataLakeAppendKeys(String account, String filesystem, String path, boolean directory) {
         String base = DATALAKE_APPEND_PREFIX + account + "/" + filesystem + "/" + path;
-        store.keys().stream()
-                .filter(candidate -> candidate.startsWith(base + ":pos:") || candidate.startsWith(base + "/"))
-                .toList()
-                .forEach(store::delete);
+        return store.keys().stream()
+                .filter(key -> key.startsWith(base + ":pos:") || directory && key.startsWith(base + "/"))
+                .sorted()
+                .toList();
     }
 
     private static boolean isDataLakeInternalStoredObject(StoredObject object) {
@@ -3799,7 +3796,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 store.delete(plan.exactKey());
                 leaseService.onBlobDeleted(plan.exactKey());
             }
-            clearDataLakeAppendChunksUnderPath(request.accountName(), filesystem, path);
+            dataLakeAppendKeys(request.accountName(), filesystem, path, plan.directory()).forEach(store::delete);
 
             return Response.status(Response.Status.ACCEPTED).build();
         });
@@ -5762,8 +5759,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && isDataLakeRequest(request);
     }
 
+    /** Any request to a Data Lake host, and on the path-style address the operations only the Data Lake API has. */
     static boolean isDataLakeRequest(AzureRequest request) {
-        String host = request.host();
+        return isDataLakeHost(request.host()) || !request.hostAddressed()
+                && DataLakeRequestShape.matches(request.method(), request.queryParams()::get, request.headers());
+    }
+
+    private static boolean isDataLakeHost(String host) {
         if (host == null || host.isBlank()) {
             return false;
         }

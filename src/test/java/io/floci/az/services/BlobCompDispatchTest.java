@@ -214,8 +214,9 @@ public class BlobCompDispatchTest {
     @Test
     void datalakeRenameIsNotMistakenForPutBlob() {
         given()
+                .header("Host", ACCOUNT + ".blob.core.windows.net")
                 .header("x-ms-rename-source", "/" + CONTAINER + "/" + BLOB)
-                .when().put("/{account}/{container}/{blob}", ACCOUNT, CONTAINER, "renamed.txt")
+                .when().put("/{container}/{blob}", CONTAINER, "renamed.txt")
                 .then().statusCode(501);
 
         assertBlobIntact();
