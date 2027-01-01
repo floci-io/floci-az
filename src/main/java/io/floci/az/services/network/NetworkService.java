@@ -283,7 +283,7 @@ public class NetworkService {
             properties.put("subnets", childSubnets(subnets, previous.map(NetworkService::parentSubnets).orElse(List.of())));
             return;
         }
-        stampChildArray(properties, "subnets", vnetId, entryProps -> entryProps.remove("natGateway", null));
+        stampChildArray(properties, "subnets", vnetId, NatGateways::normalizeSubnet);
         List<Object> entries = new ArrayList<>();
         Set<String> kept = new HashSet<>();
         for (Object item : (List<?>) properties.get("subnets")) {
@@ -664,7 +664,7 @@ public class NetworkService {
                 // Read-only: the gateway's publicIpAddresses holds the association (see NatGateways).
                 properties.remove("natGateway");
             }
-            case SUBNET_TYPE -> properties.remove("natGateway", null);
+            case SUBNET_TYPE -> NatGateways.normalizeSubnet(properties);
             default -> { }
         }
     }

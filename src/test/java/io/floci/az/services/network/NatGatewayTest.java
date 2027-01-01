@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -613,6 +614,93 @@ class NatGatewayTest {
                 .body("error.details[0].code", equalTo("InvalidJson"));
         }
         get("publicIPAddresses/ip1").body("properties.natGateway.id", equalTo(id("natGateways/g1")));
+    }
+
+    @Test
+    void aGatewayTakesSixteenAddressesOfEachVersion() {
+        publicIp("ip1", "Standard", "IPv4");
+        prefix("px28", "Standard", "\"prefixLength\":28").statusCode(201);
+        prefix("px31", "Standard", "\"prefixLength\":31").statusCode(201);
+        String limit = "NAT Gateway can support a maximum of 16 %1$s IP addresses.  NAT Gateway "
+            + id("natGateways/%2$s") + " references %3$s %1$s Public IP addresses and %4$s addresses from %1$s Public IP "
+            + "Prefixes (Total=%5$s).";
+        String code4 = "ReachedLimitforIPv4PublicIpAddressAndIPv4PublicIpPrefixForNatGateway";
+        refused(gateway("g1", "Standard", "\"publicIpPrefixes\":" + refs("publicIPPrefixes/px28")
+            + ",\"publicIpAddresses\":" + refs("publicIPAddresses/ip1")), 400, code4,
+            limit.formatted("IPv4", "g1", 1, 16, 17));
+        refused(gateway("g1", "Standard", "\"publicIpPrefixes\":" + refs("publicIPPrefixes/px28",
+            "publicIPPrefixes/px31")), 400, code4, limit.formatted("IPv4", "g1", 0, 18, 18));
+        get("natGateways/g1").statusCode(404);
+
+        String[] single = new String[17];
+        for (int i = 0; i < single.length; i++) {
+            publicIp("m" + i, "Standard", "IPv4");
+            single[i] = "publicIPAddresses/m" + i;
+        }
+        refused(gateway("g1", "Standard", "\"publicIpAddresses\":" + refs(single)), 400, code4,
+            limit.formatted("IPv4", "g1", 17, 0, 17));
+        gateway("g1", "Standard", "\"publicIpAddresses\":" + refs(Arrays.copyOf(single, 16))).statusCode(201);
+
+        publicIp("ip6v2", "StandardV2", "IPv6");
+        prefix("pxv2", "StandardV2", "\"prefixLength\":28").statusCode(201);
+        prefix("px6v2", "StandardV2", "\"prefixLength\":124,\"publicIPAddressVersion\":\"IPv6\"").statusCode(201);
+        String both = "\"publicIpPrefixes\":" + refs("publicIPPrefixes/pxv2") + ",\"publicIpPrefixesV6\":"
+            + refs("publicIPPrefixes/px6v2");
+        gateway("gv", "StandardV2", both).statusCode(201);
+        refused(gateway("gv", "StandardV2", both + ",\"publicIpAddressesV6\":" + refs("publicIPAddresses/ip6v2")),
+            400, "ReachedLimitforIPv6PublicIpAddressAndIPv6PublicIpPrefixForNatGateway",
+            limit.formatted("IPv6", "gv", 1, 16, 17));
+    }
+
+    @Test
+    void aStandardV2GatewayKeepsTheIpVersionsInTheirOwnLists() {
+        publicIp("ipv2", "StandardV2", "IPv4");
+        publicIp("ip6v2", "StandardV2", "IPv6");
+        refused(gateway("gv", "StandardV2", "\"publicIpAddressesV6\":" + refs("publicIPAddresses/ipv2")), 400,
+            "IncorrectConfigurationForIPv4AddressesOrPrefixes", "IPv4 addresses should be set in PublicIpAddresses and "
+                + "IPv4 prefixes in PublicIpPrefixes.");
+        refused(gateway("gv", "StandardV2", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip6v2")), 400,
+            "IncorrectConfigurationForIPv6AddressesOrPrefixes", "IPv6 addresses should be set in PublicIpAddressesV6 "
+                + "and IPv6 prefixes in PublicIpPrefixesV6 in standardV2 NAT Gateway.");
+    }
+
+    @Test
+    void aBasicPublicIpIsRefused() {
+        publicIp("basic", "basic", "IPv4");
+        put("publicIPAddresses/no-sku", "{\"location\":\"eastus2\",\"properties\":{}}").statusCode(200);
+        for (String sku : List.of("Standard", "StandardV2")) {
+            for (String name : List.of("basic", "no-sku")) {
+                gateway("g1", sku, "\"publicIpAddresses\":" + refs("publicIPAddresses/" + name)).statusCode(400)
+                    .body("error.code", equalTo("NatGatewayCannotUseBasicSkuPublicIPAddress"));
+            }
+        }
+        get("natGateways/g1").statusCode(404);
+    }
+
+    @Test
+    void aSlashAtTheEndOfAReferenceIsDroppedAndEqualReferencesAreOne() {
+        publicIp("ip1", "Standard", "IPv4");
+        gateway("g1", "Standard", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1/", "publicIPAddresses/IP1"))
+            .statusCode(201).body("properties.publicIpAddresses.id", contains(id("publicIPAddresses/ip1")));
+        get("publicIPAddresses/ip1").body("properties.natGateway.id", equalTo(id("natGateways/g1")));
+        delete("publicIPAddresses/ip1").statusCode(400)
+            .body("error.code", equalTo("PublicIPAddressCannotBeDeleted"));
+        gateway("g2", "Standard", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1")).statusCode(400)
+            .body("error.code", equalTo("PublicIPAddressInUse"));
+
+        vnet("v1");
+        subnet("v1", "a", id("natGateways/g1/")).statusCode(200)
+            .body("properties.natGateway.id", equalTo(id("natGateways/g1")));
+        get("natGateways/g1").body("properties.subnets.id", contains(id("virtualNetworks/v1/subnets/a")));
+        put("virtualNetworks/v2", "{\"location\":\"eastus2\",\"properties\":{\"addressSpace\":{\"addressPrefixes\":"
+            + "[\"10.2.0.0/16\"]},\"subnets\":[]}}").statusCode(200);
+        gateway("g2", "Standard", "").statusCode(201);
+        put("virtualNetworks/v2", "{\"location\":\"eastus2\",\"properties\":{\"addressSpace\":{\"addressPrefixes\":"
+            + "[\"10.2.0.0/16\"]},\"subnets\":[{\"name\":\"b\",\"properties\":{\"addressPrefix\":\"10.2.1.0/24\","
+            + "\"natGateway\":{\"id\":\"" + id("natGateways/g2/") + "\"}}}]}}").statusCode(200)
+            .body("properties.subnets[0].properties.natGateway.id", equalTo(id("natGateways/g2")));
+        delete("natGateways/g2").statusCode(400)
+            .body("error.code", equalTo("CannotDeleteNatGatewayAssociatedToSubnet"));
     }
 
     @Test
