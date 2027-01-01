@@ -506,6 +506,78 @@ class RecoveryServicesVaultTest {
         put("vault1", body).then().statusCode(400).body("error.code", equalTo("InvalidRequestContent"));
     }
 
+    /** Azure answers 500 to settings it cannot read, and names the security settings. Each was recorded. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "\"encryption\": \"bad\" |",
+        "\"encryption\": [1] |",
+        "\"encryption\": 1 |",
+        "\"encryption\": {\"keyVaultProperties\": \"bad\"} |",
+        "\"encryption\": {\"keyVaultProperties\": {\"keyUri\": {\"a\": 1}}} |",
+        "\"encryption\": {\"kekIdentity\": [1]} |",
+        "\"encryption\": {\"kekIdentity\": {\"useSystemAssignedIdentity\": \"bad\"}} |",
+        "\"encryption\": {\"infrastructureEncryption\": {\"a\": 1}} |",
+        "\"redundancySettings\": \"bad\" |",
+        "\"restoreSettings\": \"bad\" |",
+        "\"restoreSettings\": {\"crossSubscriptionRestoreSettings\": \"bad\"} |",
+        "\"monitoringSettings\": \"bad\" |",
+        "\"encryption\": {} | keyVaultUri",
+        "\"encryption\": {\"infrastructureEncryption\": \"bad\"} | infrastructionEncryption",
+        "\"securitySettings\": \"bad\" | securitySettings",
+        "\"securitySettings\": {\"sourceScanConfiguration\": [1]} | securitySettings",
+        "\"securitySettings\": {\"sourceScanConfiguration\": \"bad\"} | securitySettings",
+        "\"securitySettings\": {\"sourceScanConfiguration\": {\"state\": \"bad\"}} | securitySettings",
+        "\"securitySettings\": {\"sourceScanConfiguration\": {\"state\": {\"a\": 1}}} | securitySettings",
+        "\"securitySettings\": {\"sourceScanConfiguration\": {\"state\": \"Disabled\", "
+                + "\"sourceScanIdentity\": \"bad\"}} | securitySettings",
+        "\"securitySettings\": {\"softDeleteSettings\": \"bad\"} | securitySettings",
+        "\"securitySettings\": {\"immutabilitySettings\": \"bad\"} | securitySettings",
+        "\"securitySettings\": {\"immutabilitySettings\": [1]} | securitySettings",
+        "\"securitySettings\": {\"multiUserAuthorization\": {\"a\": 1}} | securitySettings",
+        // Not recorded: the other members with the same kind of mistake.
+        "\"encryption\": {\"kekIdentity\": {\"userAssignedIdentity\": 1}} |",
+        "\"securitySettings\": {\"sourceScanConfiguration\": {\"sourceScanIdentity\": "
+                + "{\"operationIdentityType\": 1}}} | securitySettings",
+        "\"securitySettings\": {\"sourceScanConfiguration\": {\"sourceScanIdentity\": "
+                + "{\"userAssignedIdentity\": 1}}} | securitySettings"
+    })
+    void settingsOfTheWrongShapeChangeNothing(String settings, String parameter) {
+        put("vault1", MINIMAL);
+        Map<String, Object> before = vault("vault1").path("$");
+        for (Response refused : List.of(patchProperties("vault1", settings),
+                put("vault1", body(PUBLIC + ", " + settings, "")))) {
+            if (parameter == null) {
+                refused.then().statusCode(500).body("error.code", equalTo("CloudInternalError"));
+            } else {
+                refusesParameter(refused, parameter);
+            }
+            // The whole vault: its properties and its etag.
+            assertEquals(before, vault("vault1").path("$"));
+        }
+        // A new vault is refused too, which is not recorded, and is not there afterwards.
+        put("vault2", body(PUBLIC + ", " + settings, "")).then().statusCode(parameter == null ? 500 : 400);
+        vault("vault2").then().statusCode(404);
+    }
+
+    @Test
+    void settingsOfTheRightShapeAreStored() {
+        put("vault1", MINIMAL);
+        Map<String, Object> security = vault("vault1").path("properties.securitySettings");
+        // Recorded: an empty source scan keeps its state, and a setting Azure does not know is dropped.
+        for (String accepted : List.of("\"sourceScanConfiguration\": {}",
+                "\"sourceScanConfiguration\": {\"state\": \"Disabled\"}", "\"nope\": 1")) {
+            patchProperties("vault1", "\"securitySettings\": {" + accepted + "}").then().statusCode(200);
+            assertEquals(security, vault("vault1").path("properties.securitySettings"));
+        }
+        // Not recorded: it needs a key. The body is the one the API describes.
+        String key = "https://kv.vault.azure.net/keys/key1";
+        patchProperties("vault1", "\"encryption\": {\"keyVaultProperties\": {\"keyUri\": \"" + key + "\"}, "
+                + "\"kekIdentity\": {\"useSystemAssignedIdentity\": true}, \"infrastructureEncryption\": "
+                + "\"Disabled\"}").then().statusCode(202);
+        vault("vault1").then().body("properties.encryption.keyVaultProperties.keyUri", equalTo(key))
+                .body("properties.encryption.kekIdentity.useSystemAssignedIdentity", equalTo(true));
+    }
+
     @Test
     void aDeleteTakesThePoliciesWithIt() {
         put("vault1", MINIMAL);

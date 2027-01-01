@@ -376,7 +376,7 @@ public class RecoveryServicesArmService {
     private Response operationStatus(ArmResourceId vaultId, String operation) {
         Optional<String[]> parts = operation(operation);
         if (parts.isEmpty()) {
-            return RecoveryServicesErrors.unknownOperation();
+            return RecoveryServicesErrors.internalError();
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", vaultId.id() + "/operationStatus/" + operation);
@@ -401,7 +401,7 @@ public class RecoveryServicesArmService {
     private Response operationResult(ArmResourceId vaultId, String operation) {
         Optional<String[]> parts = operation(operation);
         if (parts.isEmpty()) {
-            return RecoveryServicesErrors.unknownOperation();
+            return RecoveryServicesErrors.internalError();
         }
         if (FAILED.equals(parts.get()[0])) {
             return RecoveryServicesErrors.vaultError(400, RecoveryServicesErrors.STORAGE_MODEL_CODE,
@@ -519,8 +519,8 @@ public class RecoveryServicesArmService {
     }
 
     private Response putPolicy(AzureRequest req, Vault vault, ArmResourceId id, Optional<BackupPolicy> stored) {
-        Map<String, Object> sent = BackupPolicyRules.read(ArmJson.cast(ArmJson.parseBodyStrict(req).get("properties")),
-                stored, LocalDate.now(ZoneOffset.UTC));
+        Map<String, Object> body = ArmJson.cast(ArmJson.parseBodyStrict(req).get("properties"));
+        Map<String, Object> sent = BackupPolicyRules.read(body, stored, LocalDate.now(ZoneOffset.UTC));
         Object managementType = sent.get(BackupPolicyRules.MANAGEMENT_TYPE);
         if (!(managementType instanceof String type) || !BackupPolicyRules.MANAGEMENT_TYPES.contains(type)) {
             return RecoveryServicesErrors.invalidRequestParameter();
@@ -529,7 +529,8 @@ public class RecoveryServicesArmService {
             return ArmErrors.error(501, "NotImplemented", "floci-az serves backup policies for virtual machines only, "
                     + "not for " + type + ".");
         }
-        Optional<Response> refused = BackupPolicyRules.invalid(id.name(), sent)
+        Object instantDays = body.get(BackupPolicyRules.INSTANT_RP_DAYS);
+        Optional<Response> refused = BackupPolicyRules.invalid(id.name(), sent, instantDays)
                 .or(() -> stored.flatMap(policy -> BackupPolicyRules.invalidChange(policy.properties(), sent,
                         VaultProperties.immutable(vault.properties()))));
         if (refused.isPresent()) {

@@ -57,6 +57,10 @@ class BackupPolicyTest {
     private static final String BAD_PARAMETER = "UserErrorInvalidRequestParameter";
     private static final String INSTANT_TOO_LONG = "BMSUserErrorInstantRPRetentionExceedsVaultedRetention";
 
+    private static final String INSTANT = "properties.instantRpRetentionRangeInDays";
+    private static final String V2_SUNDAY = "\"scheduleRunFrequency\": \"Weekly\", \"weeklySchedule\": "
+            + "{\"scheduleRunDays\": [\"Sunday\"], \"scheduleRunTimes\": " + T + "}";
+
     @BeforeEach
     void createVault() {
         given().post("/_floci/state/reset").then().statusCode(200);
@@ -281,6 +285,35 @@ class BackupPolicyTest {
         "V2, 31, " + BAD_PARAMETER})
     void instantRestoreHasItsOwnRange(String type, int days, String code) {
         answers(put("instant", policy(type, "V1".equals(type) ? V1_DAILY : V2_DAILY, daily(10), instant(days))), code);
+    }
+
+    /** Recorded: Azure takes 5 days or more here, also where it answers 2 to a write without them. */
+    @ParameterizedTest
+    @CsvSource({"V1, 1, " + BAD_PARAMETER, "V1, 2, " + BAD_PARAMETER, "V1, 4, " + BAD_PARAMETER, "V1, 5,",
+        "V1, 6, " + BAD_PARAMETER, "V2, 1, " + BAD_PARAMETER, "V2, 4, " + BAD_PARAMETER, "V2, 5,", "V2, 30,",
+        "V2, 31, " + BAD_PARAMETER})
+    void instantRestoreOfAWeeklyPolicyIsAtLeastFiveDays(String type, int days, String code) {
+        answers(put("weekly", policy(type, "V1".equals(type) ? V1_SUNDAY : V2_SUNDAY, WEEKLY, instant(days))), code);
+    }
+
+    @Test
+    void aWeeklyPolicyKeepsTheDaysItCouldNotBeSent() {
+        put("weekly", v1(V1_SUNDAY, WEEKLY)).then().statusCode(200).body(INSTANT, equalTo(2));
+        put("weekly", v1(V1_SUNDAY, WEEKLY)).then().statusCode(200).body(INSTANT, equalTo(2));
+        refuses(put("weekly", policy("V1", V1_SUNDAY, WEEKLY, instant(2))), BAD_PARAMETER);
+
+        put("change", policy("V1", V1_DAILY, daily(30), instant(3))).then().statusCode(200);
+        put("change", v1(V1_SUNDAY, WEEKLY)).then().statusCode(200).body(INSTANT, equalTo(3));
+        put("change", policy("V1", V1_SUNDAY, WEEKLY, instant(5))).then().statusCode(200).body(INSTANT, equalTo(5));
+        put("change", v1(V1_DAILY, daily(30))).then().statusCode(200).body(INSTANT, equalTo(5));
+    }
+
+    /** Azure documents 17 days as the longest for every 4 hours of a day, but it took 30 for each of these. */
+    @ParameterizedTest
+    @CsvSource({"4, 24", "4, 12", "4, 4", "6, 24", "8, 24", "12, 24"})
+    void anHourlyPolicyTakesThirtyDaysOfInstantRestore(int interval, int duration) {
+        put("hourly", policy("V2", hourly(interval, duration), daily(40), instant(30))).then().statusCode(200)
+                .body(INSTANT, equalTo(30));
     }
 
     @Test

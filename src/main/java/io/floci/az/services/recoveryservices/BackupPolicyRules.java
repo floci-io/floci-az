@@ -35,7 +35,7 @@ final class BackupPolicyRules {
     private static final String V2 = "V2";
     private static final String SNAPSHOT_CONSISTENCY = "snapshotConsistencyType";
     private static final String INSTANT_RP_DETAILS = "instantRPDetails";
-    private static final String INSTANT_RP_DAYS = "instantRpRetentionRangeInDays";
+    static final String INSTANT_RP_DAYS = "instantRpRetentionRangeInDays";
     private static final String TIERING = "tieringPolicy";
     private static final String TIME_ZONE = "timeZone";
     private static final String SCHEDULE = "schedulePolicy";
@@ -125,19 +125,22 @@ final class BackupPolicyRules {
     // ── Refusals ─────────────────────────────────────────────────────────────
 
     /**
-     * Why Azure refuses to write {@code sent}, the properties of a VM policy, as the policy {@code name}. The checks
-     * are in the order Azure was seen to make them: a bad name is reported last.
+     * Why Azure refuses to write {@code sent}, the properties of a VM policy as {@link #read} gives them, as the
+     * policy {@code name}. The checks are in the order Azure was seen to make them: a bad name is reported last.
+     *
+     * @param instantDays the days of instant restore in the request, or null. Only these have to be in range: a weekly
+     *     policy can have 2 or 3, by default or from when it was a daily one, and yet Azure refuses a write of them.
      */
-    static Optional<Response> invalid(String name, Map<String, Object> sent) {
+    static Optional<Response> invalid(String name, Map<String, Object> sent, Object instantDays) {
         boolean v2 = V2.equals(policyType(sent));
         Map<String, Object> schedule = ArmJson.cast(sent.get(SCHEDULE));
+        int minInstantDays = "Weekly".equals(schedule.get(FREQUENCY)) ? 5 : 1;
         int maxInstantDays = v2 ? 30 : 5;
-        Object instantDays = sent.get(INSTANT_RP_DAYS);
         if (!Set.of(V1, V2).contains(policyType(sent))
                 || !WindowsTimeZones.contains(sent.get(TIME_ZONE))
                 || !(v2 ? SIMPLE_SCHEDULE_V2 : SIMPLE_SCHEDULE).equals(schedule.get(SCHEDULE_TYPE))
                 || !LONG_TERM.equals(ArmJson.cast(sent.get(RETENTION)).get(RETENTION_TYPE))
-                || instantDays != null && !between(instantDays, 1, maxInstantDays)
+                || instantDays != null && !between(instantDays, minInstantDays, maxInstantDays)
                 || !validTiering(sent.get(TIERING))) {
             return Optional.of(RecoveryServicesErrors.invalidRequestParameter());
         }

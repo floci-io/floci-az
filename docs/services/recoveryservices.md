@@ -101,6 +101,8 @@ policies):
   cannot change the SKU
 - Cross-region restore needs `GeoRedundant` storage and cannot be turned off again: the write is accepted, and its
   operation ends as `Failed` with `StorageModelModifyError`
+- Settings of the wrong shape, such as a string for `encryption`, change nothing. Azure answers them with
+  `500 CloudInternalError`, and those under `securitySettings` with `400 InvalidRestApiParameter`
 - Soft delete cannot be turned off, neither on the vault nor through `backupconfig`
 - Deleting a vault deletes its policies. It is not kept as a deleted vault
 - A policy is written at once: `200` for a new one too. A write that leaves out `tieringPolicy` keeps the stored one, and
@@ -117,12 +119,18 @@ The limits of a VM backup policy:
 | Daily retention | 7 to 9999 days, required for a daily or hourly schedule and refused for a weekly one |
 | Weekly retention | 1 to 5163 weeks. For a weekly schedule it is required, on the same days as the schedule |
 | Monthly and yearly retention | 1 to 1188 months, 1 to 99 years |
-| Instant restore | 1 to 5 days for `V1`, 1 to 30 for `V2`, and shorter than the daily or weekly retention. The default is 2 and 7 |
+| Instant restore | 1 to 5 days for `V1`, 1 to 30 for `V2`, and shorter than the daily or weekly retention. The default is 2 and 7. With a weekly schedule, only 5 for `V1` and 5 to 30 for `V2` |
 | Hourly schedule (`V2`) | every 4, 6, 8 or 12 hours, in a window of at least that and at most 24 hours |
 | Archive tier (`TierAfter`) | after at least 3 months, with at least 6 months of monthly or yearly retention left |
 | Times | on the hour or half past, the same for the schedule and every retention |
 | Time zone | a Windows name such as `Pacific Standard Time`, not `America/Los_Angeles` |
 | Name | 3 to 150 letters, digits and hyphens |
+
+Azure was recorded to answer these limits of instant restore, which its documentation gives differently:
+
+- A weekly `V1` policy gets 2 days when the write leaves them out, or keeps the days it had as a daily one, although a
+  write that sends any number but 5 is refused. The documentation says it is always 5
+- An hourly policy takes 30 days whatever its interval. The documentation says at most 17 for every 4 hours over 24
 
 The type of a policy cannot change. In an immutable vault, no retention of a policy can be shortened.
 
@@ -140,6 +148,7 @@ The type of a policy cannot change. In an immutable vault, no retention of a pol
 - In one recording Azure had `DefaultPolicy` again after its delete and several changes of the vault. Here it stays
   deleted
 - What Azure requires of a policy with `TierRecommended` is not checked
+- Whether the vault can reach the key of its `encryption` settings is not checked
 - The messages of `400 InvalidRequestContent` do not name Azure's internal .NET types
 - An unknown location is refused only under [`strict-locations`](arm.md), with the error every other service gives
 

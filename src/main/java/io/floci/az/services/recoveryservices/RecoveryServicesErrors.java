@@ -53,7 +53,8 @@ final class RecoveryServicesErrors {
                 "The request content was invalid and could not be deserialized: '" + reason + "'.");
     }
 
-    static Response unknownOperation() {
+    /** What Azure answers to an operation it does not know and to settings it cannot read. */
+    static Response internalError() {
         return vaultError(500, "CloudInternalError", "Microsoft Azure Backup encountered an internal error. Wait for a "
                 + "few minutes and then try the operation again. If the issue persists, please contact Microsoft "
                 + "support.");
