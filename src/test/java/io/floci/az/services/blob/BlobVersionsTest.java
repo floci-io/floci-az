@@ -5,6 +5,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +38,8 @@ class BlobVersionsTest {
     }
 
     private final InterleavedStorage store = new InterleavedStorage();
-    private final BlobVersions versions = new BlobVersions(store);
+    private final BlobVersions versions = new BlobVersions(store,
+            new BlobSoftDelete(store, account -> false, Clock.systemUTC()));
 
     private StoredObject write(String name, String content) {
         String key = CONTAINER + name;
