@@ -15,6 +15,7 @@ import jakarta.ws.rs.core.Response;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -50,6 +51,7 @@ final class NatGateways {
     private static final String STANDARD_V2 = "StandardV2";
     private static final int DEFAULT_IDLE_TIMEOUT = 4;
     private static final int MAX_IDLE_TIMEOUT = 120;
+    private static final int MAX_ADDRESSES = 16;
 
     /** A gateway property that lists public IPs or prefixes: its name, what it lists, and whether they are IPv6. */
     private record Addresses(String property, String type, boolean ipv6) {
@@ -149,8 +151,13 @@ final class NatGateways {
         properties.putIfAbsent("idleTimeoutInMinutes", DEFAULT_IDLE_TIMEOUT);
         properties.put("scope", "Public");
         for (Addresses addresses : ADDRESSES) {
-            if (references(properties, addresses.property()).isEmpty()) {
+            // Azure keeps one of two equal references, and drops a slash at the end of an id.
+            List<Map<String, String>> kept = distinct(properties, addresses).stream()
+                    .map(target -> Map.of("id", target.id())).toList();
+            if (kept.isEmpty()) {
                 properties.remove(addresses.property());
+            } else {
+                properties.put(addresses.property(), kept);
             }
         }
         if (STANDARD_V2.equals(sku)) {
@@ -383,7 +390,36 @@ final class NatGateways {
                 }
             }
         }
-        return Optional.empty();
+        return refuseCount(id, properties, false).or(() -> refuseCount(id, properties, true));
+    }
+
+    /** The refusal of more than 16 addresses of one IP version, those of the prefixes included. */
+    private Optional<Response> refuseCount(String id, Map<String, Object> properties, boolean ipv6) {
+        int single = 0;
+        int inPrefixes = 0;
+        for (Addresses addresses : ADDRESSES) {
+            if (addresses.ipv6() != ipv6) {
+                continue;
+            }
+            for (ArmResourceId target : distinct(properties, addresses)) {
+                if (addresses.prefixes()) {
+                    int length = prefixLength(properties(store.get(target).orElseThrow().value()));
+                    inPrefixes += 1 << ((ipv6 ? 128 : 32) - length);
+                } else {
+                    single++;
+                }
+            }
+        }
+        if (single + inPrefixes <= MAX_ADDRESSES) {
+            return Optional.empty();
+        }
+        // Recorded for IPv4. That IPv6 gets the same answer is inferred.
+        String version = ipv6 ? "IPv6" : "IPv4";
+        return Optional.of(refuse("ReachedLimitfor" + version + "PublicIpAddressAnd" + version
+                + "PublicIpPrefixForNatGateway", "NAT Gateway can support a maximum of " + MAX_ADDRESSES + " " + version
+                + " IP addresses.  NAT Gateway " + id + " references " + single + " " + version
+                + " Public IP addresses and " + inPrefixes + " addresses from " + version
+                + " Public IP Prefixes (Total=" + (single + inPrefixes) + ")."));
     }
 
     private Optional<Response> refuseAddress(String id, String sku, Addresses addresses, ArmResourceId target) {
@@ -414,6 +450,11 @@ final class NatGateways {
 
     /** The refusal when a gateway of {@code sku} cannot use {@code resource}, for its SKU or its IP version. */
     private static Optional<Response> refuseMismatch(String sku, Addresses addresses, Map<String, Object> resource) {
+        if (!addresses.prefixes() && BASIC.equalsIgnoreCase(publicIpSku(resource))) {
+            // Documented, but the code and the message are inferred: Azure no longer creates Basic public IPs.
+            return Optional.of(refuse("NatGatewayCannotUseBasicSkuPublicIPAddress", "Basic SKU public IP address "
+                    + idOf(resource) + " cannot be used by a NAT Gateway. Please use Standard SKU."));
+        }
         boolean v2Address = STANDARD_V2.equalsIgnoreCase(storedSku(resource));
         if (STANDARD_V2.equals(sku) && !v2Address) {
             return Optional.of(addresses.prefixes()
@@ -424,7 +465,15 @@ final class NatGateways {
                             + "IP addresses can\u2019t be attached to StandardV2 SKU NAT Gateway. Please use "
                             + "StandardV2 SKU for public IP addresses."));
         }
-        if (STANDARD.equals(sku) && (addresses.ipv6() || isIpv6(properties(resource)))) {
+        boolean ipv6 = isIpv6(properties(resource));
+        if (STANDARD_V2.equals(sku) && addresses.ipv6() != ipv6) {
+            return Optional.of(ipv6
+                    ? refuse("IncorrectConfigurationForIPv6AddressesOrPrefixes", "IPv6 addresses should be set in "
+                            + "PublicIpAddressesV6 and IPv6 prefixes in PublicIpPrefixesV6 in standardV2 NAT Gateway.")
+                    : refuse("IncorrectConfigurationForIPv4AddressesOrPrefixes", "IPv4 addresses should be set in "
+                            + "PublicIpAddresses and IPv4 prefixes in PublicIpPrefixes."));
+        }
+        if (STANDARD.equals(sku) && (addresses.ipv6() || ipv6)) {
             return Optional.of(refuse("StandardSkuNatGatewayCannotUseIPv6PublicIPAddressesOrPrefixes", "Standard SKU "
                     + "NAT Gateway does not support IPv6. Standard SKU NAT Gateway cannot use IPv6 Public IP address / "
                     + "Public IP Prefix."));
@@ -725,6 +774,23 @@ final class NatGateways {
 
     private static List<Object> references(Map<String, Object> properties, String property) {
         return properties.get(property) instanceof List<?> list ? new ArrayList<>(list) : List.of();
+    }
+
+    /** The resources a list names, each once. */
+    private static Collection<ArmResourceId> distinct(Map<String, Object> properties, Addresses addresses) {
+        Map<String, ArmResourceId> targets = new LinkedHashMap<>();
+        for (Object sent : references(properties, addresses.property())) {
+            reference(ArmJson.cast(sent).get("id"), addresses.type())
+                    .ifPresent(target -> targets.putIfAbsent(target.canonicalKey(), target));
+        }
+        return targets.values();
+    }
+
+    /** A subnet's {@code natGateway} as Azure stores it: no slash at the end of its id, and no null. */
+    static void normalizeSubnet(Map<String, Object> properties) {
+        properties.remove(NAT_GATEWAY, null);
+        reference(ArmJson.cast(properties.get(NAT_GATEWAY)).get("id"), NAT_GATEWAY_TYPE)
+                .ifPresent(gateway -> properties.put(NAT_GATEWAY, Map.of("id", gateway.id())));
     }
 
     private static boolean isIpv6(Map<String, Object> properties) {

@@ -45,7 +45,9 @@ These refusals, with Azure's status, code and message, always apply:
 - a `Standard` gateway with more than one zone, and a `StandardV2` gateway with exactly one (it may name none,
   or several)
 - a public IP or prefix that does not exist, that another gateway uses, or whose SKU is not the gateway's;
-  a `Standard` gateway also refuses IPv6
+  a `Standard` gateway also refuses IPv6, and a `StandardV2` gateway an address in the list of the other version
+- a `Basic` public IP (the code and message are inferred: Azure no longer creates these)
+- more than 16 addresses of one IP version on a gateway, those of its prefixes included
 - a `Standard` gateway that names a public IP or prefix of another subscription
 - a PUT that changes the SKU or IP version of a public IP, whether a gateway uses it or not, except from `Basic`
   to `Standard`. A PUT without a SKU means `Basic`. Azure also lets a public IP that was upgraded from `Basic` go
