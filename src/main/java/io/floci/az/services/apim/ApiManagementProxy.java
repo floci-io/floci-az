@@ -1,10 +1,15 @@
 package io.floci.az.services.apim;
 
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.ForwardedHeaders;
+import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.arm.ArmErrors;
+import io.floci.az.services.containerapps.ContainerAppsHandler;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -12,23 +17,23 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 
 @ApplicationScoped
 public class ApiManagementProxy {
 
     private final HttpClient httpClient;
+    private final ContainerAppsHandler containerApps;
 
-    private static final Set<String> NOT_FORWARDED = Set.of("connection", "content-length", "keep-alive",
-            "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade");
-
-    public ApiManagementProxy() {
+    @Inject
+    public ApiManagementProxy(ContainerAppsHandler containerApps) {
         this.httpClient = HttpClient.newHttpClient();
+        this.containerApps = containerApps;
     }
 
     public Response invoke(AzureRequest request, ProxyRequest proxyRequest) {
@@ -63,14 +68,15 @@ public class ApiManagementProxy {
                 builder.header("Content-Type", contentType);
             }
             proxyRequest.headers().forEach(builder::header);
-            HttpResponse<byte[]> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
-            Map<String, List<String>> headers = forwardedResponseHeaders(response.headers().map());
-            for (ResponseHeaderAction action : proxyRequest.responseHeaders()) {
-                action.applyTo(headers);
+            HttpRequest outgoing = builder.build();
+            Optional<Response> app = containerApps.sendToIngress(outgoing.uri().getHost(),
+                    ingressRequest(outgoing, body, proxyRequest.queryParams()));
+            if (app.isPresent()) {
+                return gatewayResponse(app.get().getStatus(), app.get().getStringHeaders(), app.get().getEntity(),
+                        proxyRequest);
             }
-            Response.ResponseBuilder out = Response.status(response.statusCode()).entity(response.body());
-            headers.forEach((name, values) -> values.forEach(value -> out.header(name, value)));
-            return out.build();
+            HttpResponse<byte[]> response = httpClient.send(outgoing, HttpResponse.BodyHandlers.ofByteArray());
+            return gatewayResponse(response.statusCode(), response.headers().map(), response.body(), proxyRequest);
         } catch (Exception e) {
             return Response.status(502).entity(Map.of("error", Map.of(
                     "code", "BackendUnavailable",
@@ -80,30 +86,29 @@ public class ApiManagementProxy {
     }
 
     /**
-     * The backend's response headers the gateway passes on to the caller, keyed case-insensitively. The hop-by-hop
-     * and framing headers are left for the gateway's own connection to set, and so is every header the backend's
-     * {@code Connection} header names (RFC 9110 section 7.6.1), since those belong to that connection alone.
+     * {@code outgoing} as the ingress of a Container App receives it. It has no remote address: the gateway is a
+     * caller from outside the app's environment, which internal ingress refuses.
      */
-    static Map<String, List<String>> forwardedResponseHeaders(Map<String, List<String>> backendHeaders) {
-        Set<String> dropped = new HashSet<>(NOT_FORWARDED);
-        backendHeaders.forEach((name, values) -> {
-            if ("connection".equalsIgnoreCase(name)) {
-                for (String value : values) {
-                    for (String token : value.split(",")) {
-                        if (!token.isBlank()) {
-                            dropped.add(token.trim().toLowerCase(Locale.ROOT));
-                        }
-                    }
-                }
-            }
-        });
-        Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        backendHeaders.forEach((name, values) -> {
-            if (!name.startsWith(":") && !dropped.contains(name.toLowerCase(Locale.ROOT))) {
-                headers.computeIfAbsent(name, k -> new ArrayList<>()).addAll(values);
-            }
-        });
-        return headers;
+    private static AzureRequest ingressRequest(HttpRequest outgoing, byte[] body, Map<String, String> queryParams) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        outgoing.headers().map().forEach((name, values) -> headers.put(name, values.getLast()));
+        Map<String, List<String>> query = new LinkedHashMap<>();
+        queryParams.forEach((name, value) -> query.put(name, Collections.singletonList(value)));
+        URI uri = outgoing.uri();
+        return new AzureRequest(outgoing.method(), uri.getHost(), "containerapps", uri.getPath(),
+                new SyntheticHttpHeaders(headers), new ByteArrayInputStream(body), queryParams, query, null,
+                "https".equalsIgnoreCase(uri.getScheme()), uri.getHost(), null, uri.getRawPath(), uri.getRawQuery());
+    }
+
+    private static Response gatewayResponse(int status, Map<String, List<String>> backendHeaders, Object body,
+                                            ProxyRequest proxyRequest) {
+        Map<String, List<String>> headers = ForwardedHeaders.ofResponse(backendHeaders);
+        for (ResponseHeaderAction action : proxyRequest.responseHeaders()) {
+            action.applyTo(headers);
+        }
+        Response.ResponseBuilder out = Response.status(status).entity(body);
+        headers.forEach((name, values) -> values.forEach(value -> out.header(name, value)));
+        return out.build();
     }
 
     private static String queryString(Map<String, String> params) {
