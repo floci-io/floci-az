@@ -15,6 +15,10 @@ Compatible with ARM-speaking clients, Terraform's AzureRM provider, and OpenTofu
   shows in its VNet's `properties.subnets`
 - **Network interfaces**: CreateOrUpdate, Get, Delete, and List by resource group
 - **Public IP addresses**: CreateOrUpdate, Get, Delete, and List by resource group
+- **Public IP prefixes**: CreateOrUpdate, Get, Delete, UpdateTags and List, with a `prefixLength` of 28 to 31
+  (124 to 127 for IPv6) that cannot change and a synthesized `ipPrefix`
+- **NAT gateways**: CreateOrUpdate, Get, Delete, UpdateTags and List for the `Standard` and `StandardV2`
+  SKUs; see [NAT gateways](#nat-gateways)
 - **Network security groups**: CreateOrUpdate, Get, Delete, and List by resource group; inline and standalone `securityRules` (child endpoint) with synthesized rule IDs, plus the six real-Azure `defaultSecurityRules`
 - **Load balancers**: CreateOrUpdate, Get, Delete, and List; top-level `sku` round-trips, frontend IP configurations get synthesized IDs and private IPs, and `backendAddressPools` are manageable through the dedicated child endpoint (`azurerm_lb_backend_address_pool`)
 - **Application gateways**: CreateOrUpdate, Get, Delete, and List; child sub-resources (listeners, ports, pools, routing rules, …) echo with well-formed ARM IDs (synthesized when absent) and the gateway reports `operationalState = "Running"`
@@ -22,10 +26,34 @@ Compatible with ARM-speaking clients, Terraform's AzureRM provider, and OpenTofu
 - **Private DNS virtual network links**: CreateOrUpdate, Get, Delete, and List under a private DNS zone; links report `virtualNetworkLinkState = "Completed"`
 - **Private endpoints**: CreateOrUpdate, Get, Delete, and List; `privateLinkServiceConnections` are auto-approved, a backing network interface with a synthesized private IP is created, and nested `privateDnsZoneGroups` are supported
 - **Private link services**: CreateOrUpdate, Get, Delete, and List, with a synthesized `alias`
-- **Terraform/OpenTofu compatibility**: supports the Network resources needed by `azurerm_linux_virtual_machine`, `azurerm_private_dns_zone`, `azurerm_private_dns_zone_virtual_network_link`, `azurerm_private_endpoint`, `azurerm_network_security_group` / `azurerm_network_security_rule`, `azurerm_lb` (+ backend pool, probe, rule), and `azurerm_application_gateway`
+- **Terraform/OpenTofu compatibility**: supports the Network resources needed by `azurerm_linux_virtual_machine`, `azurerm_private_dns_zone`, `azurerm_private_dns_zone_virtual_network_link`, `azurerm_private_endpoint`, `azurerm_network_security_group` / `azurerm_network_security_rule`, `azurerm_lb` (+ backend pool, probe, rule), `azurerm_nat_gateway` (+ public IP, prefix and subnet associations), `azurerm_public_ip_prefix`, and `azurerm_application_gateway`
 - **Resource group listing**: Network resources appear in ARM resource group resource listings
 
 Created resources return `properties.provisioningState = "Succeeded"`. NICs synthesize a dynamic private IP (`10.0.0.4`) when no private IP is supplied, and public IP resources synthesize a dynamic public IP (`20.0.0.4`) when no address is supplied. A public IP with `dnsSettings.domainNameLabel` returns `dnsSettings.fqdn` as `{label}.{location}.cloudapp.azure.com`, as Azure does (the public cloud's zone stands in for the national clouds). With `domainNameLabelScope` the name is `{label}.{hash}.{location}.sysgen.cloudapp.azure.com`: `TenantReuse`, `SubscriptionReuse` and `ResourceGroupReuse` share one 16-letter hash per label within the tenant, subscription or resource group, and `NoReuse` gives each public IP its own, kept across updates. Creating a private endpoint likewise synthesizes a backing network interface with a `10.0.0.4` private IP.
+
+### NAT gateways
+
+An association is written on one side and shows on both, as on Azure: a gateway's `publicIpAddresses` and
+`publicIpPrefixes` (and their `V6` lists) give each public IP and prefix a `natGateway`, and a subnet's
+`natGateway` gives the gateway its `subnets`. The read-only side is worked out on every read, so it follows a
+subnet or VNet that is rewritten or deleted.
+
+These refusals, with Azure's status, code and message, always apply:
+
+- a gateway without a location or a SKU, an idle timeout outside 4 to 120 minutes, and a change of SKU,
+  location or zones
+- a `Standard` gateway with more than one zone, and a `StandardV2` gateway with exactly one (it may name none,
+  or several)
+- a public IP or prefix that does not exist, that another gateway uses, or whose SKU is not the gateway's;
+  a `Standard` gateway also refuses IPv6
+- a subnet that names a missing gateway, is the `GatewaySubnet`, or is in another VNet than the gateway's other
+  subnets
+- deleting a gateway a subnet uses, or a public IP or prefix a gateway uses. Azure answers these with `400`, and
+  so does floci-az; with `resource-group-delete` they also keep a resource group whose gateway a subnet in
+  another group uses
+
+The gateway's and prefix's `etag` changes with their content, associations included, and a PUT honours
+`If-Match`.
 
 ---
 
@@ -51,6 +79,18 @@ DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/netw
 PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPAddresses/{name}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPAddresses/{name}
 DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPAddresses/{name}
+
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPPrefixes
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPPrefixes/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPPrefixes/{name}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPPrefixes/{name}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/publicIPPrefixes/{name}
+
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/natGateways
+PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/natGateways/{name}
+GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/natGateways/{name}
+PATCH  /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/natGateways/{name}
+DELETE /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/natGateways/{name}
 
 PUT    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/networkSecurityGroups/{name}
 GET    /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Network/networkSecurityGroups/{name}
@@ -124,7 +164,7 @@ floci-az:
 
 - No real L2/L3 networking, routing, peering, DNS, packet forwarding, or service endpoints
 - No NSG rule enforcement; NSG resources (including default rules) are stored as ARM state only
-- No route table or NAT gateway behavior; load balancers and application gateways are ARM-state synthesis only: no traffic is balanced or routed
+- No route tables, and a NAT gateway is ARM state only: no address is translated, and a public IP created from a prefix is not listed on it; load balancers and application gateways are ARM-state synthesis only: no traffic is balanced or routed
 - Private endpoints and private DNS zones are ARM-state only: a backing NIC with a synthesized `10.0.0.4` is created and connections are auto-approved, but there is no real private-link traffic, name registration, or DNS resolution against the private zone records
 - No real IP address management; default private and public IPs are synthesized for SDK and provider compatibility
 - Deletes are state-only; deleting a VNet also removes its child subnets from the store

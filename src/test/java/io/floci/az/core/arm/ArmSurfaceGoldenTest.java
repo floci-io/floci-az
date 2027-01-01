@@ -120,6 +120,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Network/dnsZones/TXT                                                 RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.Network/loadBalancers                                                RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/loadBalancers/backendAddressPools                            RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
+        Microsoft.Network/natGateways                                                  RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/networkInterfaces                                            RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/networkSecurityGroups                                        RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/networkSecurityGroups/defaultSecurityRules                   RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
@@ -138,6 +139,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Network/privateEndpoints/privateDnsZoneGroups                        RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.Network/privateLinkServices                                          RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/publicIPAddresses                                            RESOURCE_GROUP  REQUIRED  ARM_HANDLER
+        Microsoft.Network/publicIPPrefixes                                             RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/virtualNetworks                                              RESOURCE_GROUP  REQUIRED  ARM_HANDLER
         Microsoft.Network/virtualNetworks/subnets                                      RESOURCE_GROUP  OPTIONAL  ARM_HANDLER
         Microsoft.OperationalInsights/workspaces                                       RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
@@ -231,6 +233,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.Network/networkInterfaces        1-80    null    0    null
         Microsoft.Network/networkSecurityGroups    1-80    null    0    null
         Microsoft.Network/publicIPAddresses        1-80    null    0    null
+        Microsoft.Network/publicIPPrefixes         1-80    null    0    null
         Microsoft.Network/virtualNetworks          2-64    null    0    null
         Microsoft.Network/virtualNetworks/subnets  1-80    null    0    null
         Microsoft.OperationalInsights/workspaces    4-63    null    0    null

@@ -63,11 +63,13 @@ public class NetworkService {
     private static final String DNS_ZONE_TYPE = "Microsoft.Network/dnszones";
 
     private final ArmResourceStore<Map<String, Object>> store;
+    private final NatGateways natGateways;
 
     /**
-     * Held by every VNet and subnet PUT and by every DELETE: a VNet's inline {@code subnets} and its child subnet
-     * documents are written as several store calls, so a subnet written or deleted on its own must not interleave
-     * with a VNet PUT that rewrites the set.
+     * Held by every VNet and subnet PUT, by every DELETE and by every NAT gateway and public IP prefix request. A
+     * VNet's inline {@code subnets} and its child subnet documents are written as several store calls, so a subnet
+     * written or deleted on its own must not interleave with a VNet PUT that rewrites the set; and what a NAT gateway
+     * association is checked against must not change before it is written.
      */
     private final Object subnetLock = new Object();
 
@@ -75,6 +77,7 @@ public class NetworkService {
     public NetworkService(StorageFactory storageFactory) {
         this.store = ArmResourceStore.create(storageFactory, STORE, documentType(),
                 document -> String.valueOf(document.get("id")), key -> false);
+        this.natGateways = new NatGateways(store);
     }
 
     @SuppressWarnings("unchecked")
@@ -131,6 +134,12 @@ public class NetworkService {
         String id = resourceId(sub, rg, tail);
         ArmResourceId rid = parseId(id);
 
+        if (NatGateways.serves(rid.typePath())) {
+            synchronized (subnetLock) {
+                return natGateways.handle(request, method, rid);
+            }
+        }
+
         return switch (method) {
             case "PUT" -> {
                 if (isVnetPath(tail) || isSubnetPath(tail)) {
@@ -140,10 +149,14 @@ public class NetworkService {
                 }
                 yield createOrUpdateResource(request, rid, tail);
             }
-            case "GET" -> find(rid).map(NetworkService::ok).orElseGet(() -> notFound(tail));
+            case "GET" -> find(rid).map(this::view).orElseGet(() -> notFound(tail));
             case "PATCH" -> updateTags(request, tail, rid);
             case "DELETE" -> {
                 synchronized (subnetLock) {
+                    Optional<Response> refused = natGateways.refuseDelete(rid);
+                    if (refused.isPresent()) {
+                        yield refused.get();
+                    }
                     store.delete(rid);
                     deleteChildren(sub, rg, tail, id);
                     if (isSubnetPath(tail)) {
@@ -172,14 +185,11 @@ public class NetworkService {
                 }
             }
             return copy;
-        }).map(stored -> ok(stored.value())).orElseGet(() -> notFound(tail));
+        }).map(stored -> view(stored.value())).orElseGet(() -> notFound(tail));
     }
 
     public List<Map<String, Object>> listResources(String sub, String rg) {
-        return store.list(new ArmScope(sub, rg)).stream()
-                .map(Stored::value)
-                .map(NetworkService::stripInternal)
-                .toList();
+        return natGateways.views(store.list(new ArmScope(sub, rg)).stream().map(Stored::value).toList());
     }
 
     public List<Map<String, Object>> listResources(String sub) {
@@ -188,11 +198,10 @@ public class NetworkService {
 
     /** The resources of {@code type} in the resource group, or in the whole subscription when {@code rg} is null. */
     public List<Map<String, Object>> listResources(String sub, String rg, String type) {
-        return store.list(new ArmScope(sub, rg)).stream()
+        return natGateways.views(store.list(new ArmScope(sub, rg)).stream()
                 .map(Stored::value)
                 .filter(r -> type.equalsIgnoreCase(String.valueOf(r.get("type"))))
-                .map(NetworkService::stripInternal)
-                .toList();
+                .toList());
     }
 
     public void clear() {
@@ -201,6 +210,10 @@ public class NetworkService {
 
     private Response createOrUpdateResource(AzureRequest request, ArmResourceId rid, String tail) {
         Map<String, Object> body = parseBody(request);
+        Optional<Response> refused = refuseNatGateway(rid, tail, cast(body.get("properties")));
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         Written<Map<String, Object>> written = store.createOrUpdate(rid, existing -> {
             String id = firstCasing(existing, "id", rid.id());
             String name = firstCasing(existing, "name", resourceName(tail));
@@ -242,7 +255,14 @@ public class NetworkService {
         if (isSubnetPath(tail)) {
             refreshParentSubnets(vnetIdOf(rid));
         }
-        return ok(written.stored().value());
+        return view(written.stored().value());
+    }
+
+    private Optional<Response> refuseNatGateway(ArmResourceId rid, String tail, Map<String, Object> properties) {
+        if (isSubnetPath(tail)) {
+            return natGateways.refuseSubnet(rid, properties);
+        }
+        return isVnetPath(tail) ? natGateways.refuseInlineSubnets(rid, properties) : Optional.empty();
     }
 
     /**
@@ -258,7 +278,7 @@ public class NetworkService {
             properties.put("subnets", childSubnets(subnets, previous.map(NetworkService::parentSubnets).orElse(List.of())));
             return;
         }
-        stampChildArray(properties, "subnets", vnetId, entryProps -> { });
+        stampChildArray(properties, "subnets", vnetId, entryProps -> entryProps.remove("natGateway", null));
         List<Object> entries = new ArrayList<>();
         Set<String> kept = new HashSet<>();
         for (Object item : (List<?>) properties.get("subnets")) {
@@ -636,7 +656,10 @@ public class NetworkService {
             case "Microsoft.Network/publicIPAddresses" -> {
                 properties.putIfAbsent("ipAddress", "20.0.0.4");
                 properties.putIfAbsent("publicIPAllocationMethod", "Dynamic");
+                // Read-only: the gateway's publicIpAddresses holds the association (see NatGateways).
+                properties.remove("natGateway");
             }
+            case SUBNET_TYPE -> properties.remove("natGateway", null);
             default -> { }
         }
     }
@@ -788,6 +811,11 @@ public class NetworkService {
     private static String firstCasing(Optional<Map<String, Object>> existing, String field, String requested) {
         return existing.map(e -> e.get(field)).filter(String.class::isInstance).map(String.class::cast)
                 .orElse(requested);
+    }
+
+    /** {@link #ok} with the NAT gateway associations kept on other resources filled in. */
+    private Response view(Map<String, Object> resource) {
+        return Response.ok(natGateways.view(resource)).build();
     }
 
     private static Response ok(Map<String, Object> resource) {
