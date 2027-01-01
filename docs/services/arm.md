@@ -507,9 +507,8 @@ belongs to, as Azure stores it:
 - a type whose location defaults to its group's gets the group's location when a PUT names none
 
 The rewrite replaces only the body's JSON value. Anything sent after that value is kept after the
-rewritten one, so a handler answers such a body the same way whatever the location's spelling: a
-resource group, like Azure, reads the first value and accepts it, while a handler that reads bodies
-strictly, such as action groups', refuses it with `400 InvalidRequestContent` either way.
+rewritten one, and handlers ignore it: like Azure, they read the first value and accept the body,
+whatever the location's spelling.
 
 With `strict-locations` (on from `parity: strict`) a PUT of a regional resource naming a location its
 subscription's cloud does not offer is refused before its handler runs with Azure's

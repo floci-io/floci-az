@@ -102,14 +102,17 @@ class LocationNormalizeTest {
     }
 
     @Test
-    void aStrictHandlerRefusesTrailingContentWhateverTheLocationsSpelling() {
+    void aStrictHandlerAcceptsTrailingContentWhateverTheLocationsSpelling() {
         for (String location : new String[] {"Global", "global"}) {
+            // Azure compares names without case, so the location cannot tell the two groups apart.
+            String group = location.equals("Global") ? "ag-display" : "ag-canonical";
             given().contentType("application/json")
                 .body("{\"location\":\"" + location + "\",\"properties\":{\"groupShortName\":\"ag1\","
                     + "\"enabled\":true}} trailing")
-                .when().put(RG + "/providers/Microsoft.Insights/actionGroups/ag-" + location + "?api-version=2023-01-01")
-                .then().statusCode(400)
-                .body("error.code", equalTo("InvalidRequestContent"));
+                .when().put(RG + "/providers/Microsoft.Insights/actionGroups/" + group + "?api-version=2023-01-01")
+                .then().statusCode(201)
+                .body("location", equalTo("global"))
+                .body("properties.groupShortName", equalTo("ag1"));
         }
     }
 
