@@ -565,6 +565,7 @@ passes, as floci-az has always accepted them. The types that declare their rule 
 | `Microsoft.Network/networkInterfaces` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/networkSecurityGroups` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/publicIPAddresses` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
+| `Microsoft.Network/publicIPPrefixes` | the same |
 | `Microsoft.Network/virtualNetworks/subnets` | 1 to 80 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.Network/virtualNetworks` | 2 to 64 letters, digits, underscores, periods and hyphens, starting with a letter or digit and ending with a letter, digit or underscore |
 | `Microsoft.EventHub/namespaces` | 6 to 50 letters, digits and hyphens, starting with a letter, ending with a letter or digit |
