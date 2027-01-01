@@ -8,11 +8,11 @@ import io.floci.az.core.directory.ResourceGroup;
 import io.floci.az.core.directory.ResourceGroups;
 import io.floci.az.core.directory.Subscription;
 import io.floci.az.core.directory.Tenant;
+import io.floci.az.core.kql.KqlEngine;
 import io.floci.az.services.arm.ArmHandler;
 import io.floci.az.services.managementgroups.ManagementGroupStore;
 import io.floci.az.services.managementgroups.ManagementGroupStore.Group;
 import io.floci.az.services.policy.PolicyStore;
-import io.floci.az.services.resourcegraph.kql.KqlEngine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

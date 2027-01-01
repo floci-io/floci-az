@@ -1,4 +1,4 @@
-package io.floci.az.services.resourcegraph.kql;
+package io.floci.az.core.kql;
 
 import io.floci.core.json.CoreJackson;
 import tools.jackson.core.JacksonException;

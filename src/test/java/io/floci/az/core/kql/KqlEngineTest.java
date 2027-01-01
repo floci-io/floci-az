@@ -1,4 +1,4 @@
-package io.floci.az.services.resourcegraph.kql;
+package io.floci.az.core.kql;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

@@ -1,4 +1,4 @@
-package io.floci.az.services.resourcegraph.kql;
+package io.floci.az.core.kql;
 
 /** A query the engine cannot parse or run; {@link #code()} is the Resource Graph error detail code. */
 public final class KqlException extends RuntimeException {

@@ -1,6 +1,6 @@
-package io.floci.az.services.resourcegraph.kql;
+package io.floci.az.core.kql;
 
-import io.floci.az.services.resourcegraph.kql.Kql.Expr;
+import io.floci.az.core.kql.Kql.Expr;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
