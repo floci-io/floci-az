@@ -46,6 +46,8 @@ These refusals, with Azure's status, code and message, always apply:
   or several)
 - a public IP or prefix that does not exist, that another gateway uses, or whose SKU is not the gateway's;
   a `Standard` gateway also refuses IPv6
+- a PUT of a public IP that would give it a SKU or IP version its gateway cannot use, and a change of a
+  prefix's SKU (the codes and messages of these two are inferred)
 - a subnet that names a missing gateway, is the `GatewaySubnet`, or is in another VNet than the gateway's other
   subnets
 - deleting a gateway a subnet uses, or a public IP or prefix a gateway uses. Azure answers these with `400`, and

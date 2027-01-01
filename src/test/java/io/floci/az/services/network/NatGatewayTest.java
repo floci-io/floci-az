@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -500,33 +501,117 @@ class NatGatewayTest {
                 + shouted("virtualNetworks", "V1") + ".");
     }
 
-    /** Holds the first PUT between its checks and its write, and sends a second one for the same public IP. */
+    @Test
+    void anAssociationAcrossSubscriptionsIsSeenOnBothSides() {
+        String other = "/subscriptions/sub-nat-2/resourceGroups/rg-nat/providers/Microsoft.Network/";
+        publicIp("ip1", "Standard", "IPv4");
+        given().contentType("application/json").body("{\"location\":\"eastus2\",\"sku\":{\"name\":\"Standard\"},"
+                + "\"properties\":{\"publicIpAddresses\":" + refs("publicIPAddresses/ip1") + "}}")
+            .when().put(other + "natGateways/far" + API).then().statusCode(201);
+        get("publicIPAddresses/ip1").body("properties.natGateway.id", equalTo(other + "natGateways/far"));
+        delete("publicIPAddresses/ip1").statusCode(400)
+            .body("error.code", equalTo("PublicIPAddressCannotBeDeleted"));
+
+        vnet("v1");
+        subnet("v1", "a", other + "natGateways/far").statusCode(200);
+        given().when().get(other + "natGateways/far" + API).then()
+            .body("properties.subnets.id", contains(id("virtualNetworks/v1/subnets/a")));
+        given().when().delete(other + "natGateways/far" + API).then().statusCode(400)
+            .body("error.code", equalTo("CannotDeleteNatGatewayAssociatedToSubnet"));
+    }
+
+    @Test
+    void aPublicIpInUseKeepsASkuAndVersionItsGatewayCanUse() {
+        publicIp("ip1", "Standard", "IPv4");
+        publicIp("ipv2", "StandardV2", "IPv4");
+        gateway("g1", "Standard", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1")).statusCode(201);
+        gateway("gv", "StandardV2", "\"publicIpAddresses\":" + refs("publicIPAddresses/ipv2")).statusCode(201);
+        String body = "{\"location\":\"eastus2\",\"sku\":{\"name\":\"%s\"},\"properties\":"
+            + "{\"publicIPAllocationMethod\":\"Static\",\"publicIPAddressVersion\":\"%s\"}}";
+
+        put("publicIPAddresses/IP1", body.formatted("StandardV2", "IPv4")).statusCode(400).body("error.code",
+            equalTo("StandardV2SkuPublicIPsCanOnlyBeAttachedToStandardV2SkuNatGateway"));
+        put("publicIPAddresses/ip1", body.formatted("Standard", "IPv6")).statusCode(400).body("error.code",
+            equalTo("StandardSkuNatGatewayCannotUseIPv6PublicIPAddressesOrPrefixes"));
+        put("publicIPAddresses/ipv2", body.formatted("Standard", "IPv4")).statusCode(400).body("error.code",
+            equalTo("StandardV2SkuNatGatewayRequiresPublicIPAddressWithStandardV2Sku"));
+        get("publicIPAddresses/ip1").body("sku.name", equalTo("Standard"))
+            .body("properties.publicIPAddressVersion", equalTo("IPv4"));
+        get("publicIPAddresses/ipv2").body("sku.name", equalTo("StandardV2"));
+
+        gateway("g1", "Standard", "").statusCode(200);
+        put("publicIPAddresses/ip1", body.formatted("StandardV2", "IPv4")).statusCode(200);
+    }
+
+    @Test
+    void aPrefixKeepsItsSku() {
+        prefix("px1", "Standard", "\"prefixLength\":31").statusCode(201);
+        prefix("pxv2", "StandardV2", "\"prefixLength\":31").statusCode(201);
+        String withoutSku = "{\"location\":\"eastus2\",\"properties\":{\"prefixLength\":31}}";
+        put("publicIPPrefixes/px1", withoutSku).statusCode(200).body("sku.name", equalTo("Standard"));
+        String kept = "Cannot modify existing PublicIpPrefix " + id("publicIPPrefixes/%s") + ".";
+        refused(put("publicIPPrefixes/pxv2", withoutSku), 400, "ExistingPublicIpPrefixCannotBeModified",
+            kept.formatted("pxv2"));
+        refused(prefix("px1", "StandardV2", "\"prefixLength\":31"), 400, "ExistingPublicIpPrefixCannotBeModified",
+            kept.formatted("px1"));
+        get("publicIPPrefixes/pxv2").body("sku.name", equalTo("StandardV2"));
+    }
+
+    @Test
+    void anAddressListOfAnotherTypeIsRefused() {
+        for (String list : List.of("publicIpAddresses", "publicIpPrefixes", "publicIpAddressesV6",
+            "publicIpPrefixesV6")) {
+            for (String bad : List.of("{\"id\":\"" + id("publicIPAddresses/ip1") + "\"}", "\"x\"")) {
+                gateway("g1", "Standard", "\"" + list + "\":" + bad).statusCode(400)
+                    .body("error.code", equalTo("InvalidRequestFormat"))
+                    .body("error.details[0].code", equalTo("InvalidJson"))
+                    .body("error.details[0].message", containsString("Path 'properties." + list + "'."));
+            }
+        }
+        get("natGateways/g1").statusCode(404);
+        gateway("g1", "Standard", "\"publicIpAddresses\":null").statusCode(201);
+    }
+
     @Test
     void twoGatewaysCannotTakeOnePublicIpAtTheSameTime() throws Exception {
         publicIp("ip1", "Standard", "IPv4");
+        assertEquals(400, whileAGatewayTakesIp1(() -> putGateway("second", mock(HttpHeaders.class))));
+        get("natGateways").body("value.name", contains("first"));
+    }
+
+    @Test
+    void aPublicIpCannotChangeWhileAGatewayTakesIt() throws Exception {
+        publicIp("ip1", "Standard", "IPv4");
+        assertEquals(400, whileAGatewayTakesIp1(() -> send("publicIPAddresses/ip1", mock(HttpHeaders.class),
+            "{\"location\":\"eastus2\",\"sku\":{\"name\":\"StandardV2\"},\"properties\":{}}")));
+        get("publicIPAddresses/ip1").body("sku.name", equalTo("Standard"));
+    }
+
+    /** Holds the PUT of a gateway between its checks and its write, and runs {@code other}, whose status it returns. */
+    private int whileAGatewayTakesIp1(Supplier<Integer> other) throws Exception {
         CountDownLatch checked = new CountDownLatch(1);
-        CountDownLatch secondDone = new CountDownLatch(1);
+        CountDownLatch otherDone = new CountDownLatch(1);
         HttpHeaders held = mock(HttpHeaders.class);
         when(held.getHeaderString("If-Match")).thenAnswer(call -> {
             checked.countDown();
-            secondDone.await(1, TimeUnit.SECONDS);
+            otherDone.await(1, TimeUnit.SECONDS);
             return null;
         });
         CompletableFuture<Integer> first = CompletableFuture.supplyAsync(() -> putGateway("first", held));
         assertTrue(checked.await(20, TimeUnit.SECONDS));
-        CompletableFuture<Integer> second = CompletableFuture
-            .supplyAsync(() -> putGateway("second", mock(HttpHeaders.class)))
-            .whenComplete((status, error) -> secondDone.countDown());
-
+        CompletableFuture<Integer> second = CompletableFuture.supplyAsync(other)
+            .whenComplete((status, error) -> otherDone.countDown());
         assertEquals(201, first.get(20, TimeUnit.SECONDS));
-        assertEquals(400, second.get(20, TimeUnit.SECONDS));
-        get("natGateways").body("value.name", contains("first"));
+        return second.get(20, TimeUnit.SECONDS);
     }
 
     private int putGateway(String name, HttpHeaders headers) {
-        String path = BASE.substring(1) + "natGateways/" + name;
-        String body = "{\"location\":\"eastus2\",\"sku\":{\"name\":\"Standard\"},\"properties\":{"
-            + "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1") + "}}";
+        return send("natGateways/" + name, headers, "{\"location\":\"eastus2\",\"sku\":{\"name\":\"Standard\"},"
+            + "\"properties\":{\"publicIpAddresses\":" + refs("publicIPAddresses/ip1") + "}}");
+    }
+
+    private int send(String resource, HttpHeaders headers, String body) {
+        String path = BASE.substring(1) + resource;
         AzureRequest request = new AzureRequest("PUT", "arm", "arm", path, headers,
             new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), Map.of(), null, false);
         try (Response response = service.handleArm(request, path, "PUT", "sub-nat")) {

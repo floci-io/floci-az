@@ -7,7 +7,6 @@ import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmResourceStore;
 import io.floci.az.core.arm.ArmResourceStore.Stored;
 import io.floci.az.core.arm.ArmResources;
-import io.floci.az.core.arm.ArmScope;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.core.json.CoreJackson;
@@ -212,12 +211,15 @@ final class NatGateways {
 
     /** Azure's refusal to delete a gateway a subnet uses, or a public IP or prefix a gateway uses. */
     Optional<Response> refuseDelete(ArmResourceId rid) {
+        if (!serves(rid.typePath()) && !PUBLIC_IP_TYPE.equalsIgnoreCase(rid.typePath())) {
+            return Optional.empty();
+        }
         Map<String, Object> resource = store.get(rid).map(Stored::value).orElse(null);
         if (resource == null) {
             return Optional.empty();
         }
         String id = idOf(resource);
-        Links links = links(rid.subscriptionId());
+        Links links = links();
         if (NAT_GATEWAY_TYPE.equalsIgnoreCase(rid.typePath())) {
             int subnets = links.subnets(id).size();
             return subnets == 0 ? Optional.empty() : Optional.of(refuse("CannotDeleteNatGatewayAssociatedToSubnet",
@@ -290,7 +292,7 @@ final class NatGateways {
                     + "subnet which is not a gateway subnet."));
         }
         ArmResourceId vnet = subnetId.parent();
-        for (String used : links(gatewayId.subscriptionId()).subnets(id)) {
+        for (String used : links().subnets(id)) {
             ArmResourceId other = ArmResourceId.parse(used).orElseThrow().parent();
             if (!other.canonicalKey().equals(vnet.canonicalKey())) {
                 // Azure names the VNet of the request as the one in use, and the one in use as the one being added.
@@ -353,6 +355,12 @@ final class NatGateways {
 
     private Optional<Response> refuseAddresses(String id, String sku, Map<String, Object> properties) {
         for (Addresses addresses : ADDRESSES) {
+            Object list = properties.get(addresses.property());
+            if (list != null && !(list instanceof List<?>)) {
+                // That Azure refuses this as it does other JSON of the wrong type is inferred.
+                return Optional.of(unreadable("InvalidJson", "Cannot deserialize the value into a list. Path "
+                        + "'properties." + addresses.property() + "'."));
+            }
             List<Object> references = references(properties, addresses.property());
             for (int i = 0; i < references.size(); i++) {
                 Object sent = ArmJson.cast(references.get(i)).get("id");
@@ -377,6 +385,23 @@ final class NatGateways {
             return Optional.of(error(404, "NotFound", "Resource "
                     + shouted(target, lastSegment(addresses.type())) + " not found.", List.of()));
         }
+        Optional<Response> mismatch = refuseMismatch(sku, addresses, resource);
+        if (mismatch.isPresent()) {
+            return mismatch;
+        }
+        String user = links().gateway(idOf(resource));
+        if (user != null && !user.equalsIgnoreCase(id)) {
+            return Optional.of(addresses.prefixes()
+                    ? refuse("PublicIPPrefixInUse", "Resource " + id + " is referencing public IP prefix "
+                            + idOf(resource) + " that is already allocated to resource " + user + ".")
+                    : refuse("PublicIPAddressInUse", "Resource " + id + " is referencing public IP address "
+                            + idOf(resource) + " that is already allocated to resource " + user + "."));
+        }
+        return Optional.empty();
+    }
+
+    /** The refusal when a gateway of {@code sku} cannot use {@code resource}, for its SKU or its IP version. */
+    private static Optional<Response> refuseMismatch(String sku, Addresses addresses, Map<String, Object> resource) {
         boolean v2Address = STANDARD_V2.equalsIgnoreCase(storedSku(resource));
         if (STANDARD_V2.equals(sku) && !v2Address) {
             return Optional.of(addresses.prefixes()
@@ -396,15 +421,22 @@ final class NatGateways {
             return Optional.of(refuse("StandardV2SkuPublicIPsCanOnlyBeAttachedToStandardV2SkuNatGateway",
                     "StandardV2 SKU Public IPs can only be attached to StandardV2 SKU NAT Gateway."));
         }
-        String user = links(target.subscriptionId()).gateway(idOf(resource));
-        if (user != null && !user.equalsIgnoreCase(id)) {
-            return Optional.of(addresses.prefixes()
-                    ? refuse("PublicIPPrefixInUse", "Resource " + id + " is referencing public IP prefix "
-                            + idOf(resource) + " that is already allocated to resource " + user + ".")
-                    : refuse("PublicIPAddressInUse", "Resource " + id + " is referencing public IP address "
-                            + idOf(resource) + " that is already allocated to resource " + user + "."));
-        }
         return Optional.empty();
+    }
+
+    /**
+     * The refusal of a public IP PUT that would leave the gateway using the address with one it cannot use. That
+     * Azure answers as it does when the gateway is written is inferred.
+     */
+    Optional<Response> refusePublicIp(ArmResourceId rid, Map<String, Object> body) {
+        String id = store.get(rid).map(stored -> idOf(stored.value())).orElse(rid.id());
+        String user = links().gateway(id);
+        if (user == null) {
+            return Optional.empty();
+        }
+        String sku = ArmResourceId.parse(user).flatMap(store::get)
+                .map(stored -> storedSku(stored.value())).orElse(null);
+        return refuseMismatch(sku, ADDRESSES.getFirst(), body);
     }
 
     private static Optional<Response> refusePrefix(String id, String sku, Map<String, Object> properties,
@@ -427,8 +459,10 @@ final class NatGateways {
                     + " for PublicIpPrefix " + id + " is outside limits. Minimum PrefixLength " + shortest
                     + " Maximum PrefixLength " + longest + "."));
         }
-        // The lengths of the two IP versions do not overlap, so this also keeps the version.
-        if (existing.isPresent() && prefixLength(properties(existing.get())) != length) {
+        // The lengths of the two IP versions do not overlap, so this also keeps the version. That a change
+        // of SKU gets the same answer is inferred.
+        if (existing.isPresent() && (prefixLength(properties(existing.get())) != length
+                || !(sku == null ? STANDARD : sku).equals(storedSku(existing.get())))) {
             return Optional.of(refuse("ExistingPublicIpPrefixCannotBeModified",
                     "Cannot modify existing PublicIpPrefix " + id + "."));
         }
@@ -492,7 +526,7 @@ final class NatGateways {
 
     /** {@link #view} of each resource, reading the associations once. */
     List<Map<String, Object>> views(List<Map<String, Object>> resources) {
-        Map<String, Links> bySubscription = new LinkedHashMap<>();
+        Links links = null;
         List<Map<String, Object>> views = new ArrayList<>(resources.size());
         for (Map<String, Object> resource : resources) {
             String type = String.valueOf(resource.get("type"));
@@ -500,9 +534,10 @@ final class NatGateways {
                 views.add(ArmResources.stripInternal(resource));
                 continue;
             }
-            String id = idOf(resource);
-            String subscription = ArmResourceId.parse(id).orElseThrow().subscriptionId().toLowerCase(Locale.ROOT);
-            views.add(view(resource, type, id, bySubscription.computeIfAbsent(subscription, this::links)));
+            if (links == null) {
+                links = links();
+            }
+            views.add(view(resource, type, idOf(resource), links));
         }
         return views;
     }
@@ -528,7 +563,7 @@ final class NatGateways {
     }
 
     /**
-     * The associations of a subscription, keyed by canonical id.
+     * The associations in the store, keyed by id in lower case.
      *
      * @param subnetsOf a gateway's subnets, in id order so that its etag does not depend on the store's
      * @param gatewayOf the gateway that uses a public IP or a prefix
@@ -544,10 +579,11 @@ final class NatGateways {
         }
     }
 
-    private Links links(String subscription) {
+    /** Reads every subscription, since a reference may name a resource in another one. */
+    private Links links() {
         Map<String, Set<String>> subnetsOf = new LinkedHashMap<>();
         Map<String, String> gatewayOf = new LinkedHashMap<>();
-        for (Stored<Map<String, Object>> stored : store.list(new ArmScope(subscription, null))) {
+        for (Stored<Map<String, Object>> stored : store.all()) {
             Map<String, Object> resource = stored.value();
             String type = String.valueOf(resource.get("type"));
             Map<String, Object> properties = properties(resource);

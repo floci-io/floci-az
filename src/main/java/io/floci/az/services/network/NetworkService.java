@@ -142,7 +142,8 @@ public class NetworkService {
 
         return switch (method) {
             case "PUT" -> {
-                if (isVnetPath(tail) || isSubnetPath(tail)) {
+                if (isVnetPath(tail) || isSubnetPath(tail)
+                        || NatGateways.PUBLIC_IP_TYPE.equalsIgnoreCase(rid.typePath())) {
                     synchronized (subnetLock) {
                         yield createOrUpdateResource(request, rid, tail);
                     }
@@ -210,7 +211,7 @@ public class NetworkService {
 
     private Response createOrUpdateResource(AzureRequest request, ArmResourceId rid, String tail) {
         Map<String, Object> body = parseBody(request);
-        Optional<Response> refused = refuseNatGateway(rid, tail, cast(body.get("properties")));
+        Optional<Response> refused = refuseNatGateway(rid, tail, body);
         if (refused.isPresent()) {
             return refused.get();
         }
@@ -258,7 +259,11 @@ public class NetworkService {
         return view(written.stored().value());
     }
 
-    private Optional<Response> refuseNatGateway(ArmResourceId rid, String tail, Map<String, Object> properties) {
+    private Optional<Response> refuseNatGateway(ArmResourceId rid, String tail, Map<String, Object> body) {
+        if (NatGateways.PUBLIC_IP_TYPE.equalsIgnoreCase(rid.typePath())) {
+            return natGateways.refusePublicIp(rid, body);
+        }
+        Map<String, Object> properties = cast(body.get("properties"));
         if (isSubnetPath(tail)) {
             return natGateways.refuseSubnet(rid, properties);
         }
