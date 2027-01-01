@@ -45,6 +45,7 @@ final class NatGateways {
     private static final String SUBNET_TYPE = "Microsoft.Network/virtualNetworks/subnets";
     private static final String NAT_GATEWAY = "natGateway";
     private static final String SUBNETS = "subnets";
+    private static final String BASIC = "Basic";
     private static final String STANDARD = "Standard";
     private static final String STANDARD_V2 = "StandardV2";
     private static final int DEFAULT_IDLE_TIMEOUT = 4;
@@ -137,7 +138,7 @@ final class NatGateways {
         }
         resource.put("properties", properties);
         Map<String, Object> storedSku = new LinkedHashMap<>();
-        storedSku.put("name", sku == null ? STANDARD : sku);
+        storedSku.put("name", sku);
         storedSku.put("tier", ArmJson.string(ArmJson.cast(body.get("sku")), "tier", "Regional"));
         resource.put("sku", storedSku);
         return respond(existing.isPresent() ? 200 : 201, view(store.put(resource).value()));
@@ -355,15 +356,21 @@ final class NatGateways {
 
     private Optional<Response> refuseAddresses(String id, String sku, Map<String, Object> properties) {
         for (Addresses addresses : ADDRESSES) {
+            // Azure reads a text here as no list at all, and refuses an object. That it refuses a number or a
+            // boolean too is inferred.
             Object list = properties.get(addresses.property());
-            if (list != null && !(list instanceof List<?>)) {
-                // That Azure refuses this as it does other JSON of the wrong type is inferred.
-                return Optional.of(unreadable("InvalidJson", "Cannot deserialize the value into a list. Path "
-                        + "'properties." + addresses.property() + "'."));
+            if (list != null && !(list instanceof List<?>) && !(list instanceof String)) {
+                return Optional.of(unreadable("InvalidJson", "Cannot deserialize the current JSON "
+                        + (list instanceof Map<?, ?> ? "object" : "value") + " because the type requires a JSON array. "
+                        + "Path 'properties." + addresses.property() + "'."));
             }
             List<Object> references = references(properties, addresses.property());
             for (int i = 0; i < references.size(); i++) {
                 Object sent = ArmJson.cast(references.get(i)).get("id");
+                if (sent == null) {
+                    return Optional.of(unreadable("MissingJsonReferenceId", "Value for reference id is missing. Path "
+                            + "properties." + addresses.property() + "[" + i + "]."));
+                }
                 ArmResourceId target = reference(sent, addresses.type()).orElse(null);
                 if (target == null) {
                     return Optional.of(unreadable("SubscriptionsPrefixMissingInJsonReferenceId", "Value of id property "
@@ -380,6 +387,11 @@ final class NatGateways {
     }
 
     private Optional<Response> refuseAddress(String id, String sku, Addresses addresses, ArmResourceId target) {
+        if (STANDARD.equals(sku) && !id.toLowerCase(Locale.ROOT).startsWith(
+                "/subscriptions/" + target.subscriptionId().toLowerCase(Locale.ROOT) + "/")) {
+            return Optional.of(refuse("NonStandardV2NatGatewayNotSupported", "Feature is not supported for a non "
+                    + "StandardV2 NAT Gateway. " + id));
+        }
         Map<String, Object> resource = store.get(target).map(Stored::value).orElse(null);
         if (resource == null) {
             return Optional.of(error(404, "NotFound", "Resource "
@@ -424,24 +436,49 @@ final class NatGateways {
         return Optional.empty();
     }
 
-    /**
-     * The refusal of a public IP PUT that would leave the gateway using the address with one it cannot use. That
-     * Azure answers as it does when the gateway is written is inferred.
-     */
+    /** Azure's refusal of a PUT of a public IP with an unknown SKU, or one that changes its SKU or IP version. */
     Optional<Response> refusePublicIp(ArmResourceId rid, Map<String, Object> body) {
-        String id = store.get(rid).map(stored -> idOf(stored.value())).orElse(rid.id());
-        String user = links().gateway(id);
-        if (user == null) {
+        // That a public IP with an unknown SKU gets a gateway's answer is inferred.
+        Optional<Response> invalid = invalidSku(body);
+        if (invalid.isPresent()) {
+            return invalid;
+        }
+        Map<String, Object> existing = store.get(rid).map(Stored::value).orElse(null);
+        if (existing == null) {
             return Optional.empty();
         }
-        String sku = ArmResourceId.parse(user).flatMap(store::get)
-                .map(stored -> storedSku(stored.value())).orElse(null);
-        return refuseMismatch(sku, ADDRESSES.getFirst(), body);
+        String id = idOf(existing);
+        String current = publicIpSku(existing);
+        String sku = publicIpSku(body);
+        if (!sku.equalsIgnoreCase(current)) {
+            if (STANDARD_V2.equalsIgnoreCase(sku)) {
+                return Optional.of(refuse("PublicIPSkuCannotUpgradeFromStandardToStandardV2", "PublicIp " + id
+                        + " cannot upgrade from standard SKU to standardV2 SKU in this region. Please use standard SKU "
+                        + "publicIp."));
+            }
+            if (!BASIC.equalsIgnoreCase(current)) {
+                return Optional.of(refuse("PublicIPSKUCannotDowngradeUnlessUpgraded", "PublicIP " + id + " SKU cannot "
+                        + "downgrade unless SKU has upgraded from Basic to Standard before."));
+            }
+        }
+        boolean wasIpv6 = isIpv6(properties(existing));
+        if (wasIpv6 != isIpv6(ArmJson.cast(body.get("properties")))) {
+            return Optional.of(refuse("CannotChangePublicIpAddressVersionForExistingPublicIp", "Cannot change "
+                    + "publicIpAddressVersion from '" + (wasIpv6 ? "IPv6" : "IPv4") + "' to '"
+                    + (wasIpv6 ? "IPv4" : "IPv6") + "' for the existing PublicIp '" + id + "'."));
+        }
+        return Optional.empty();
+    }
+
+    /** A public IP without a SKU is {@code Basic} on Azure. */
+    private static String publicIpSku(Map<String, Object> publicIp) {
+        String sku = storedSku(publicIp);
+        return sku == null ? BASIC : sku;
     }
 
     private static Optional<Response> refusePrefix(String id, String sku, Map<String, Object> properties,
                                                    Optional<Map<String, Object>> existing) {
-        if ("Basic".equals(sku)) {
+        if (sku == null || BASIC.equals(sku)) {
             return Optional.of(refuse("PublicIpPrefixFeatureBasicSkuNotAllowed",
                     "Basic sku is not supported for Public IP Prefix " + id + "."));
         }
@@ -459,10 +496,15 @@ final class NatGateways {
                     + " for PublicIpPrefix " + id + " is outside limits. Minimum PrefixLength " + shortest
                     + " Maximum PrefixLength " + longest + "."));
         }
+        boolean skuChanges = existing.isPresent() && !sku.equals(storedSku(existing.get()));
+        if (skuChanges && STANDARD_V2.equals(sku)) {
+            return Optional.of(refuse("PublicIPPrefixSkuCannotUpgradeFromStandardToStandardV2", "PublicIpPrefix " + id
+                    + " cannot upgrade from standard SKU to standardV2 SKU in this region. Please use standard SKU "
+                    + "publicIpPrefix."));
+        }
         // The lengths of the two IP versions do not overlap, so this also keeps the version. That a change
-        // of SKU gets the same answer is inferred.
-        if (existing.isPresent() && (prefixLength(properties(existing.get())) != length
-                || !(sku == null ? STANDARD : sku).equals(storedSku(existing.get())))) {
+        // from StandardV2 to Standard gets the same answer is inferred.
+        if (skuChanges || existing.isPresent() && prefixLength(properties(existing.get())) != length) {
             return Optional.of(refuse("ExistingPublicIpPrefixCannotBeModified",
                     "Cannot modify existing PublicIpPrefix " + id + "."));
         }
@@ -663,7 +705,7 @@ final class NatGateways {
     /** The sku name the body sends in Azure's casing, or null when it sends none or one Azure does not know. */
     private static String skuName(Map<String, Object> body) {
         Object sent = ArmJson.cast(body.get("sku")).get("name");
-        for (String known : List.of(STANDARD, STANDARD_V2, "Basic")) {
+        for (String known : List.of(STANDARD, STANDARD_V2, BASIC)) {
             if (sent instanceof String name && known.equalsIgnoreCase(name)) {
                 return known;
             }

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -27,6 +28,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
@@ -504,9 +506,13 @@ class NatGatewayTest {
     @Test
     void anAssociationAcrossSubscriptionsIsSeenOnBothSides() {
         String other = "/subscriptions/sub-nat-2/resourceGroups/rg-nat/providers/Microsoft.Network/";
-        publicIp("ip1", "Standard", "IPv4");
-        given().contentType("application/json").body("{\"location\":\"eastus2\",\"sku\":{\"name\":\"Standard\"},"
-                + "\"properties\":{\"publicIpAddresses\":" + refs("publicIPAddresses/ip1") + "}}")
+        publicIp("ip1", "StandardV2", "IPv4");
+        String far = "{\"location\":\"eastus2\",\"sku\":{\"name\":\"%s\"},\"properties\":{\"publicIpAddresses\":"
+            + refs("publicIPAddresses/ip1") + "}}";
+        refused(given().contentType("application/json").body(far.formatted("Standard"))
+                .when().put(other + "natGateways/far" + API).then(), 400, "NonStandardV2NatGatewayNotSupported",
+            "Feature is not supported for a non StandardV2 NAT Gateway. " + other + "natGateways/far");
+        given().contentType("application/json").body(far.formatted("StandardV2"))
             .when().put(other + "natGateways/far" + API).then().statusCode(201);
         get("publicIPAddresses/ip1").body("properties.natGateway.id", equalTo(other + "natGateways/far"));
         delete("publicIPAddresses/ip1").statusCode(400)
@@ -521,55 +527,92 @@ class NatGatewayTest {
     }
 
     @Test
-    void aPublicIpInUseKeepsASkuAndVersionItsGatewayCanUse() {
+    void aPublicIpKeepsItsSkuAndVersion() {
         publicIp("ip1", "Standard", "IPv4");
+        publicIp("free", "Standard", "IPv4");
         publicIp("ipv2", "StandardV2", "IPv4");
+        publicIp("ip6", "Standard", "IPv6");
         gateway("g1", "Standard", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1")).statusCode(201);
-        gateway("gv", "StandardV2", "\"publicIpAddresses\":" + refs("publicIPAddresses/ipv2")).statusCode(201);
         String body = "{\"location\":\"eastus2\",\"sku\":{\"name\":\"%s\"},\"properties\":"
             + "{\"publicIPAllocationMethod\":\"Static\",\"publicIPAddressVersion\":\"%s\"}}";
+        String withoutSku = "{\"location\":\"eastus2\",\"properties\":{}}";
 
-        put("publicIPAddresses/IP1", body.formatted("StandardV2", "IPv4")).statusCode(400).body("error.code",
-            equalTo("StandardV2SkuPublicIPsCanOnlyBeAttachedToStandardV2SkuNatGateway"));
-        put("publicIPAddresses/ip1", body.formatted("Standard", "IPv6")).statusCode(400).body("error.code",
-            equalTo("StandardSkuNatGatewayCannotUseIPv6PublicIPAddressesOrPrefixes"));
-        put("publicIPAddresses/ipv2", body.formatted("Standard", "IPv4")).statusCode(400).body("error.code",
-            equalTo("StandardV2SkuNatGatewayRequiresPublicIPAddressWithStandardV2Sku"));
-        get("publicIPAddresses/ip1").body("sku.name", equalTo("Standard"))
-            .body("properties.publicIPAddressVersion", equalTo("IPv4"));
+        for (String name : List.of("ip1", "free")) {
+            String id = id("publicIPAddresses/" + name);
+            refused(put("publicIPAddresses/" + name.toUpperCase(Locale.ROOT), body.formatted("StandardV2", "IPv4")),
+                400, "PublicIPSkuCannotUpgradeFromStandardToStandardV2", "PublicIp " + id + " cannot upgrade from "
+                    + "standard SKU to standardV2 SKU in this region. Please use standard SKU publicIp.");
+            refused(put("publicIPAddresses/" + name, withoutSku), 400, "PublicIPSKUCannotDowngradeUnlessUpgraded",
+                "PublicIP " + id + " SKU cannot downgrade unless SKU has upgraded from Basic to Standard before.");
+            refused(put("publicIPAddresses/" + name, body.formatted("Standard", "IPv6")), 400,
+                "CannotChangePublicIpAddressVersionForExistingPublicIp", "Cannot change publicIpAddressVersion from "
+                    + "'IPv4' to 'IPv6' for the existing PublicIp '" + id + "'.");
+            put("publicIPAddresses/" + name, body.formatted("standard", "IPv4")).statusCode(200);
+        }
+        put("publicIPAddresses/ipv2", body.formatted("Standard", "IPv4")).statusCode(400)
+            .body("error.code", equalTo("PublicIPSKUCannotDowngradeUnlessUpgraded"));
+        put("publicIPAddresses/ip6", body.formatted("Standard", "IPv4")).statusCode(400)
+            .body("error.message", containsString("from 'IPv6' to 'IPv4'"));
         get("publicIPAddresses/ipv2").body("sku.name", equalTo("StandardV2"));
 
-        gateway("g1", "Standard", "").statusCode(200);
-        put("publicIPAddresses/ip1", body.formatted("StandardV2", "IPv4")).statusCode(200);
+        put("publicIPAddresses/basic", withoutSku).statusCode(200);
+        put("publicIPAddresses/basic", body.formatted("Basic", "IPv4")).statusCode(200);
+        for (String name : List.of("basic", "typo")) {
+            put("publicIPAddresses/" + name, body.formatted("Standrad", "IPv4")).statusCode(400)
+                .body("error.code", equalTo("InvalidRequestFormat"))
+                .body("error.details[0].code", equalTo("InvalidJson"));
+        }
+        get("publicIPAddresses/typo").statusCode(404);
+        put("publicIPAddresses/basic", body.formatted("Standard", "IPv4")).statusCode(200)
+            .body("sku.name", equalTo("Standard"));
     }
 
     @Test
     void aPrefixKeepsItsSku() {
         prefix("px1", "Standard", "\"prefixLength\":31").statusCode(201);
         prefix("pxv2", "StandardV2", "\"prefixLength\":31").statusCode(201);
-        String withoutSku = "{\"location\":\"eastus2\",\"properties\":{\"prefixLength\":31}}";
-        put("publicIPPrefixes/px1", withoutSku).statusCode(200).body("sku.name", equalTo("Standard"));
-        String kept = "Cannot modify existing PublicIpPrefix " + id("publicIPPrefixes/%s") + ".";
-        refused(put("publicIPPrefixes/pxv2", withoutSku), 400, "ExistingPublicIpPrefixCannotBeModified",
-            kept.formatted("pxv2"));
-        refused(prefix("px1", "StandardV2", "\"prefixLength\":31"), 400, "ExistingPublicIpPrefixCannotBeModified",
-            kept.formatted("px1"));
+        for (String name : List.of("px1", "pxv2", "new")) {
+            refused(put("publicIPPrefixes/" + name,
+                    "{\"location\":\"eastus2\",\"properties\":{\"prefixLength\":31}}"),
+                400, "PublicIpPrefixFeatureBasicSkuNotAllowed", "Basic sku is not supported for Public IP Prefix "
+                    + id("publicIPPrefixes/" + name) + ".");
+        }
+        refused(prefix("px1", "StandardV2", "\"prefixLength\":31"), 400,
+            "PublicIPPrefixSkuCannotUpgradeFromStandardToStandardV2", "PublicIpPrefix " + id("publicIPPrefixes/px1")
+                + " cannot upgrade from standard SKU to standardV2 SKU in this region. Please use standard SKU "
+                + "publicIpPrefix.");
+        refused(prefix("pxv2", "Standard", "\"prefixLength\":31"), 400, "ExistingPublicIpPrefixCannotBeModified",
+            "Cannot modify existing PublicIpPrefix " + id("publicIPPrefixes/pxv2") + ".");
         get("publicIPPrefixes/pxv2").body("sku.name", equalTo("StandardV2"));
+        prefix("pxv2", "StandardV2", "\"prefixLength\":31").statusCode(200);
     }
 
     @Test
-    void anAddressListOfAnotherTypeIsRefused() {
+    void anObjectIsNoAddressListAndATextIsIgnored() {
         for (String list : List.of("publicIpAddresses", "publicIpPrefixes", "publicIpAddressesV6",
             "publicIpPrefixesV6")) {
-            for (String bad : List.of("{\"id\":\"" + id("publicIPAddresses/ip1") + "\"}", "\"x\"")) {
-                gateway("g1", "Standard", "\"" + list + "\":" + bad).statusCode(400)
-                    .body("error.code", equalTo("InvalidRequestFormat"))
-                    .body("error.details[0].code", equalTo("InvalidJson"))
-                    .body("error.details[0].message", containsString("Path 'properties." + list + "'."));
-            }
+            gateway("g1", "Standard", "\"" + list + "\":{\"id\":\"" + id("publicIPAddresses/ip1") + "\"}")
+                .statusCode(400).body("error.code", equalTo("InvalidRequestFormat"))
+                .body("error.details[0].code", equalTo("InvalidJson"))
+                .body("error.details[0].message", containsString("Path 'properties." + list + "'."));
+            gateway("g1", "Standard", "\"" + list + "\":[\"x\"]").statusCode(400)
+                .body("error.code", equalTo("InvalidRequestFormat"))
+                .body("error.details[0].code", equalTo("MissingJsonReferenceId"))
+                .body("error.details[0].message", equalTo("Value for reference id is missing. Path properties."
+                    + list + "[0]."));
         }
         get("natGateways/g1").statusCode(404);
-        gateway("g1", "Standard", "\"publicIpAddresses\":null").statusCode(201);
+        gateway("g1", "Standard", "\"publicIpAddresses\":\"x\"").statusCode(201)
+            .body("properties", not(hasKey("publicIpAddresses")));
+        gateway("g1", "Standard", "\"publicIpAddresses\":null").statusCode(200);
+
+        publicIp("ip1", "Standard", "IPv4");
+        gateway("g1", "Standard", "\"publicIpAddresses\":" + refs("publicIPAddresses/ip1")).statusCode(200);
+        for (String bad : List.of("5", "true")) {
+            gateway("g1", "Standard", "\"publicIpAddresses\":" + bad).statusCode(400)
+                .body("error.details[0].code", equalTo("InvalidJson"));
+        }
+        get("publicIPAddresses/ip1").body("properties.natGateway.id", equalTo(id("natGateways/g1")));
     }
 
     @Test
@@ -580,11 +623,11 @@ class NatGatewayTest {
     }
 
     @Test
-    void aPublicIpCannotChangeWhileAGatewayTakesIt() throws Exception {
+    void aPublicIpCannotBeDeletedWhileAGatewayTakesIt() throws Exception {
         publicIp("ip1", "Standard", "IPv4");
-        assertEquals(400, whileAGatewayTakesIp1(() -> send("publicIPAddresses/ip1", mock(HttpHeaders.class),
-            "{\"location\":\"eastus2\",\"sku\":{\"name\":\"StandardV2\"},\"properties\":{}}")));
-        get("publicIPAddresses/ip1").body("sku.name", equalTo("Standard"));
+        assertEquals(400, whileAGatewayTakesIp1(() -> send("DELETE", "publicIPAddresses/ip1",
+            mock(HttpHeaders.class), "")));
+        get("publicIPAddresses/ip1").statusCode(200);
     }
 
     /** Holds the PUT of a gateway between its checks and its write, and runs {@code other}, whose status it returns. */
@@ -606,15 +649,15 @@ class NatGatewayTest {
     }
 
     private int putGateway(String name, HttpHeaders headers) {
-        return send("natGateways/" + name, headers, "{\"location\":\"eastus2\",\"sku\":{\"name\":\"Standard\"},"
+        return send("PUT", "natGateways/" + name, headers, "{\"location\":\"eastus2\",\"sku\":{\"name\":\"Standard\"},"
             + "\"properties\":{\"publicIpAddresses\":" + refs("publicIPAddresses/ip1") + "}}");
     }
 
-    private int send(String resource, HttpHeaders headers, String body) {
+    private int send(String method, String resource, HttpHeaders headers, String body) {
         String path = BASE.substring(1) + resource;
-        AzureRequest request = new AzureRequest("PUT", "arm", "arm", path, headers,
+        AzureRequest request = new AzureRequest(method, "arm", "arm", path, headers,
             new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), Map.of(), null, false);
-        try (Response response = service.handleArm(request, path, "PUT", "sub-nat")) {
+        try (Response response = service.handleArm(request, path, method, "sub-nat")) {
             return response.getStatus();
         }
     }
