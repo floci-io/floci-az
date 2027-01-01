@@ -567,34 +567,43 @@ public class ContainerAppsHandler implements AzureServiceHandler, Resettable, Re
     }
 
     private Response handleIngress(AzureRequest request) {
-        Optional<ContainerAppState> appResult = apps().stream()
-                .filter(app -> appFqdn(app).equalsIgnoreCase(
-                        request.accountName() + "." + config.services().containerApps().dnsSuffix()))
-                .findFirst();
-        if (appResult.isEmpty()) {
-            return ArmErrors.notFound("Container App ingress host was not found.");
-        }
+        return appByFqdn(request.accountName() + "." + config.services().containerApps().dnsSuffix())
+                .map(app -> handleIngress(app, request))
+                .orElseGet(() -> ArmErrors.notFound("Container App ingress host was not found."));
+    }
 
-        ContainerAppState app = appResult.get();
+    /**
+     * Sends a request of floci-az's own to the app whose ingress FQDN is {@code host}, a name only floci-az knows and
+     * no DNS resolves. Empty when no app has that FQDN. The app answers as it does on port 4577, so the request's
+     * {@code remoteAddress} decides whether internal ingress accepts it.
+     */
+    public Optional<Response> sendToIngress(String host, AzureRequest request) {
+        if (!config.services().containerApps().enabled()) {
+            return Optional.empty();
+        }
+        return appByFqdn(host).map(app -> handleIngress(app, request));
+    }
+
+    private Optional<ContainerAppState> appByFqdn(String fqdn) {
+        return apps().stream().filter(app -> appFqdn(app).equalsIgnoreCase(fqdn)).findFirst();
+    }
+
+    private Response handleIngress(ContainerAppState app, AzureRequest request) {
         JsonNode properties = app.getDocument().path("properties");
         JsonNode ingress = properties.path("configuration").path("ingress");
         if (ingress.isMissingNode() || ingress.isNull()) {
             return ArmErrors.notFound("Container App has no ingress configured.");
+        }
+        if (!isIngressCallerAllowed(app, ingress, request)) {
+            return ArmErrors.notFound("Container App ingress host was not found.");
         }
         RevisionState revision = routeRevision(app, ingress).orElse(null);
         if (revision == null) {
             return ArmErrors.error(503, "ContainerAppUnavailable", "No active revision is available.");
         }
         if (config.services().containerApps().mocked()) {
-            if (!ingress.path("external").asBoolean(false)
-                    && !runtimeManager.isInternalCaller(request.remoteAddress(), environmentId(app))) {
-                return ArmErrors.notFound("Container App ingress host was not found.");
-            }
             return ArmErrors.error(503, "ContainerAppMocked",
                     "Container App is configured in mocked mode; ingress data plane is unavailable.");
-        }
-        if (!isIngressCallerAllowed(app, ingress, request)) {
-            return ArmErrors.notFound("Container App ingress host was not found.");
         }
 
         Optional<ContainerLifecycleManager.EndpointInfo> endpoint =

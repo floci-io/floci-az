@@ -277,6 +277,27 @@ public class ContainerAppsHandlerTest {
     }
 
     @Test
+    void theApiManagementGatewayReportsMockedModeToo() {
+        createEnvironment();
+        createApp("gateway-app", "Single", "v1", 1);
+        String service = "/subscriptions/" + SUB + "/resourceGroups/" + RG
+                + "/providers/Microsoft.ApiManagement/service/mocked-app-apim";
+        given().contentType("application/json")
+                .body("""
+                        {"location": "eastus", "properties": {"publisherEmail": "a@b.c", "publisherName": "unit"}}""")
+                .put(service + "?api-version=2024-05-01").then().statusCode(200);
+        given().contentType("application/json")
+                .body("""
+                        {"properties": {"displayName": "web", "path": "web", "serviceUrl": "https://gateway-app.%s"}}"""
+                        .formatted(environmentDomain()))
+                .put(service + "/apis/web?api-version=2024-05-01").then().statusCode(200);
+
+        given().get("/devstoreaccount1-apim/mocked-app-apim/web/hello")
+                .then().statusCode(503)
+                .body("error.code", equalTo("ContainerAppMocked"));
+    }
+
+    @Test
     void internalIngressRejectsPublicHostCaller() {
         createEnvironment();
         given().contentType("application/json")

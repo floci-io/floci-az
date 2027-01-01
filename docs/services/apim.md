@@ -43,6 +43,26 @@ This status and body are an emulator choice: the response real API Management re
 covered by the references floci-az is checked against. To mock an API without a backend, configure a
 `<return-response>` policy, which is the Azure way to answer from the gateway itself.
 
+### A Container App as the backend
+
+A backend URL whose host is the ingress FQDN of a [Container App](container-apps.md) in floci-az
+(`properties.configuration.ingress.fqdn`) reaches the app's running replica directly. It needs no DNS or hosts entry,
+and it works in an API's `serviceUrl`, in a backend resource and in `<set-backend-service>`:
+
+```json
+{"properties": {"path": "orders", "serviceUrl": "https://web.env.0123456789abcdef.azurecontainerapps.io"}}
+```
+
+The app answers as it does for a call to its FQDN on port 4577: traffic weights apply, an app scaled to zero starts,
+and in mocked mode (the default of Container Apps) the answer is `503` with code `ContainerAppMocked`.
+
+- The gateway is outside the app's environment, so an app with internal ingress answers `404`, as
+  [on Azure](https://learn.microsoft.com/en-us/azure/container-apps/connect-apps#external-and-internal-fqdns).
+- `http` and `https` URLs and any port behave the same. Azure redirects `http` to `https` unless the app sets
+  `allowInsecure`.
+- Only the app's own FQDN is matched. The FQDNs of a revision or a label, custom domains, and every other host are
+  resolved through DNS.
+
 ### Supported policy subset
 
 The policy engine intentionally supports a focused subset:

@@ -92,6 +92,8 @@ FQDN=$(curl -s 'http://localhost:4577/subscriptions/dev/resourceGroups/apps/prov
 curl -H "Host: $FQDN" http://localhost:4577/
 ```
 
+The [API Management gateway](apim.md#a-container-app-as-the-backend) reaches the app by this FQDN without a hosts entry.
+
 ## Images from an emulated registry
 
 In real mode, an image on the `loginServer` of a registry created in floci-az, such as

@@ -52,6 +52,7 @@ class ContainerAppsHandlerUnitTest {
     private static final String ENVIRONMENT_ID = "/subscriptions/sub/resourceGroups/rg/providers/"
             + "Microsoft.App/managedEnvironments/env";
 
+    private EmulatorConfig config;
     private ContainerAppRuntimeManager runtimeManager;
     private ContainerAppIngressProxy ingressProxy;
     private ContainerAppsHandler handler;
@@ -59,9 +60,10 @@ class ContainerAppsHandlerUnitTest {
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().containerApps().dnsSuffix()).thenReturn("azurecontainerapps.io");
         when(config.services().containerApps().mocked()).thenReturn(false);
+        when(config.services().containerApps().enabled()).thenReturn(true);
 
         runtimeManager = mock(ContainerAppRuntimeManager.class);
         ingressProxy = mock(ContainerAppIngressProxy.class);
@@ -227,6 +229,27 @@ class ContainerAppsHandlerUnitTest {
 
         assertEquals(404, response.getStatus());
         verify(runtimeManager, never()).startRevision(any(), any(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void onlyTheFqdnOfAnAppIsSentToItsIngress() {
+        when(runtimeManager.endpoint(any(), any()))
+                .thenReturn(Optional.of(new ContainerLifecycleManager.EndpointInfo("localhost", 8080)));
+        when(ingressProxy.proxy(any(), any(), anyBoolean())).thenReturn(Response.noContent().build());
+        ObjectNode environment = (ObjectNode) createEnvironment("sub", "rg", "env").getEntity();
+        handler.handle(request("PUT", PROVIDER + "containerApps/app", appBody("v1")));
+        String domain = environment.path("properties").path("defaultDomain").asString();
+        AzureRequest get = request("GET", "hello", null);
+
+        assertEquals(204, handler.sendToIngress("APP." + domain, get).orElseThrow().getStatus());
+        for (String other : List.of(domain, "other." + domain, "x.app." + domain, "app." + domain + ".example.com",
+                "app.azurecontainerapps.io", "example.com")) {
+            assertTrue(handler.sendToIngress(other, get).isEmpty(), other);
+        }
+        assertTrue(handler.sendToIngress(null, get).isEmpty());
+
+        when(config.services().containerApps().enabled()).thenReturn(false);
+        assertTrue(handler.sendToIngress("app." + domain, get).isEmpty(), "the service is off");
     }
 
     @Test
