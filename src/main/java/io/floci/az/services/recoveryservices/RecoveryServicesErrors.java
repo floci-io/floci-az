@@ -95,6 +95,124 @@ final class RecoveryServicesErrors {
                         + "retention or retention increase for an immutable vault.");
     }
 
+    /** The {@code NO_PARAM} in these messages is Azure's. */
+    static Response invalidWorkloadType() {
+        return ArmErrors.error(400, "UserErrorWorkloadTypeIsInvalid", "WorkloadType is either invalid or missing in "
+                + "request object. Please add correct workloadType and retry to execute operation again.");
+    }
+
+    static Response unsupportedBackupType() {
+        return ArmErrors.error(400, "UserErrorUnSupportedBackupTypeFoundInPolicy", "Backuptype NO_PARAM not supported "
+                + "in policy for datasourcetype NO_PARAM. Please select backuptype in policy that is supported in "
+                + "dstype.");
+    }
+
+    static Response partRetentionUnsupported() {
+        return ArmErrors.error(400, "BMSUserErrorPolicyRetentionInvalid", "The retention duration provided in the "
+                + "backup policy is not supported. Verify the supported retention durations for different backup types "
+                + "at https://aka.ms/policysupport ");
+    }
+
+    static Response logRetentionOutOfRange() {
+        return ArmErrors.error(400, "UserErrorLogRetentionNotInValidRangeInPolicy", "Policy input parameter error. Log "
+                + "retention not present in allowed range (minRange NO_PARAM and maxRange NO_PARAM). Please add log "
+                + "retention days in between  minRange NO_PARAM and maxRange NO_PARAM and retry to create new policy.");
+    }
+
+    static Response logLongerThanFull() {
+        return ArmErrors.error(400, "UserErrorLogRetentionMoreThanFullRetentionInPolicy", "Policy input parameter "
+                + "error. Retention duration of Log backup is more than Full backup. Please add log retention duration "
+                + "less than full retention duration value and try creating new policy.");
+    }
+
+    static Response logLongerThanDifferential() {
+        return ArmErrors.error(400, "UserErrorLogRetentionMoreThanDiffRetentionInPolicy", "Policy input parameter "
+                + "error. Retention duration of Log backup is more than Differential backup. Please add log retention "
+                + "duration less than differential retention duration value and retry to create new policy.");
+    }
+
+    static Response policyOfAnotherWorkload() {
+        return ArmErrors.error(409, "BMSUserErrorPolicyWithSameNameAlreadyExist", "Policy with the same name already "
+                + "exist. Please choose a different name for the policy.");
+    }
+
+    static Response policyInUse() {
+        return ArmErrors.error(400, "BMSUserErrorPolicyObjectInUse", "Unable to delete the policy because atleast one "
+                + "backup item or auto protection intent has been configured with this backup policy. Ensure that none "
+                + "of the backup items or auto protection intents are configured using this backup policy and then "
+                + "delete the policy. Refer to https://aka.ms/policyinuse for further troubleshooting.");
+    }
+
+    /** What Azure answers for a job it does not know, although the text is about a machine. */
+    static Response jobNotFound() {
+        return ArmErrors.error(404, "ResourceNotFound", "Could not perform the operation as VM no longer exists. Stop "
+                + "protecting virtual machine without deleting backup data. More details at "
+                + "http://go.microsoft.com/fwlink/?LinkId=808124 ");
+    }
+
+    static Response invalidInput() {
+        return ArmErrors.error(400, "BMSUserErrorInvalidInput",
+                "Input provided for the call is invalid. Please check the required inputs");
+    }
+
+    static Response invalidProtectionRequest() {
+        return ArmErrors.error(400, "BMSUserErrorInvalidConfigureProtectionRequest", "Input for configure protection "
+                + "is not in proper format. Please ensure that container exists and other parameters are in valid "
+                + "format");
+    }
+
+    static Response itemNotFound() {
+        return ArmErrors.error(404, "BMSUserErrorDataSourceObjectNotFound", "Item not found. Selected item might have "
+                + "been deleted. Please check if item is registered to the vault.");
+    }
+
+    static Response itemNameIncorrect() {
+        return ArmErrors.error(400, "BMSUserErrorProtectedItemNameIncorrectFormat",
+                "Protected Item name is not in the correct format.");
+    }
+
+    static Response sourceNotAnId(String sent) {
+        return ArmErrors.error(400, "LinkedInvalidPropertyId", "Property id '" + sent + "' at path "
+                + "'properties.sourceResourceId' is invalid. Expect fully qualified resource Id that start with "
+                + "'/subscriptions/{subscriptionId}' or '/providers/{resourceProviderNamespace}/'.");
+    }
+
+    static Response policyForAnotherProvider() {
+        return ArmErrors.error(400, "BMSUserErrorInvalidPolicyForGivenProvider", "Policy is not valid for given "
+                + "provider type. Please choose valid policy for given provider.");
+    }
+
+    /** The backslash is Azure's. */
+    static Response registeredWithAnotherVault() {
+        return ArmErrors.error(409, "BMSUserErrorContainerIsAlreadyRegisteredWithAnotherVault", "Virtual machine is "
+                + "already registered\\registering with another recovery services vault. Please select a different "
+                + "virtual machine for registration.");
+    }
+
+    static Response itemDeleted() {
+        return ArmErrors.error(400, "BMSUserErrorDataSourceInDeferredDeleteState", "This operation on a soft deleted "
+                + "backup item is not allowed. Undelete the soft deleted backup item and try again.");
+    }
+
+    static Response itemNotDeleted() {
+        return ArmErrors.error(400, "BMSUserErrorDeferredDeletedDataSourceObjectNotFound", "Soft deleted backup item "
+                + "not found. Either the soft deleted item is permanently deleted or undeleted and recovered back as "
+                + "active backup item. Please check in the list of backup items.");
+    }
+
+    /** The spelling is Azure's. */
+    static Response deniedOnImmutableItem() {
+        return ArmErrors.error(400, "UserErrorOperationDeniedOnImmutableItem", "The Vault and Bakcup Item is in "
+                + "Immutable state where destructive operations are not supported. The Vault and Backup Item is "
+                + "immutable, hence operation is denied. Refer to the documentation to learn more: "
+                + "https://aka.ms/AB-ImmutableVaults-States ");
+    }
+
+    static Response notSupportedByProvider() {
+        return ArmErrors.error(400, "UserErrorOperationNotSupportedByProvider", "Operation not supported by provider. "
+                + "This operation is not supported by the provider, please recheck the operation and try again.");
+    }
+
     static Response policyToDeleteNotFound() {
         return ArmErrors.error(400, "BMSUserErrorPolicyObjectNotFound",
                 "Policy not found. Make sure the policy exists.");

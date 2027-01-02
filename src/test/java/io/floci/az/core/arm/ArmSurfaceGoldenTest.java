@@ -147,6 +147,9 @@ class ArmSurfaceGoldenTest {
         Microsoft.PolicyInsights/policyMetadata                                        TENANT          NONE      FILTER
         Microsoft.RecoveryServices/vaults                                              RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.RecoveryServices/vaults/backupconfig                                 RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers           RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems  RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.RecoveryServices/vaults/backupJobs                                   RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.RecoveryServices/vaults/backupPolicies                               RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.RecoveryServices/vaults/backupstorageconfig                          RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.RecoveryServices/vaults/replicationVaultSettings                     RESOURCE_GROUP  OPTIONAL  FILTER

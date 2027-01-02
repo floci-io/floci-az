@@ -22,6 +22,9 @@ public class RecoveryServicesArmSurface implements ArmSurfaceProvider {
         new ArmSurface(NAMESPACE, ArmLane.FILTER, List.of(
             ArmResourceType.resourceGroup(NAMESPACE, "vaults", LocationPolicy.REQUIRED),
             ArmResourceType.child(NAMESPACE, "vaults/backupPolicies"),
+            ArmResourceType.child(NAMESPACE, "vaults/backupFabrics/protectionContainers"),
+            ArmResourceType.child(NAMESPACE, "vaults/backupFabrics/protectionContainers/protectedItems"),
+            ArmResourceType.child(NAMESPACE, "vaults/backupJobs"),
             ArmResourceType.child(NAMESPACE, "vaults/backupconfig"),
             ArmResourceType.child(NAMESPACE, "vaults/backupstorageconfig"),
             ArmResourceType.child(NAMESPACE, "vaults/replicationVaultSettings"))));

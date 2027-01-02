@@ -1166,6 +1166,46 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: a protected VM keeps its policy and its disks" {
+    rsv="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.RecoveryServices/vaults/${RSV_NAME}-vms"
+    run arm_get "${rsv}/backupProtectedItems?api-version=2024-10-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.value | length')" "1"
+    assert_equal "$(echo "$output" | jq -r '.value[0].properties.friendlyName')" "floci-test-vm"
+    assert_equal "$(echo "$output" | jq -r '.value[0].properties.policyName')" "floci-test-vms"
+    assert_equal "$(echo "$output" | jq -c '.value[0].properties.extendedProperties.diskExclusionProperties.diskLunList')" "[0]"
+
+    run arm_get "${rsv}/backupPolicies/floci-test-vms?api-version=2024-10-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.properties.protectedItemsCount')" "1"
+
+    run arm_get "${rsv}/backupPolicies/floci-test-sql?api-version=2024-10-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '[.properties.subProtectionPolicy[].policyType] | join(",")')" "Full,Differential,Log"
+}
+
+# An earlier test resized the disk of the machine, so only the backup resources are looked at.
+@test "OpenTofu: a plan after apply leaves the protected VM and the workload policy unchanged" {
+    cd "$TF_DIR"
+    run tofu plan -input=false -no-color -target=azurerm_backup_protected_vm.vm -target=azurerm_backup_policy_vm_workload.sql
+    assert_success
+    refute_output --regexp '# azurerm_backup_[^ ]+ (will|must) be'
+}
+
+@test "OpenTofu: an imported protected VM and workload policy plan no changes" {
+    cd "$TF_DIR"
+    vm_id="$(tofu output -raw backup_protected_vm_id)"
+    run tofu state rm azurerm_backup_protected_vm.vm azurerm_backup_policy_vm_workload.sql
+    assert_success
+    run tofu import -input=false -no-color azurerm_backup_protected_vm.vm "$vm_id"
+    assert_success
+    run tofu import -input=false -no-color azurerm_backup_policy_vm_workload.sql "${vm_id%%/backupFabrics/*}/backupPolicies/floci-test-sql"
+    assert_success
+    run tofu plan -input=false -no-color -target=azurerm_backup_protected_vm.vm -target=azurerm_backup_policy_vm_workload.sql
+    assert_success
+    refute_output --regexp '# azurerm_backup_[^ ]+ (will|must) be'
+}
+
 # Runs last: the destroy in teardown_file ignores failures, and leaves nothing to do when this passes.
 @test "OpenTofu: destroying everything removes the resource group and purges the key vault and the API Management service" {
     cd "$TOFU_DIR"

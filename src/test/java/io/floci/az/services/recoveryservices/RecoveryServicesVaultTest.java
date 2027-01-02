@@ -627,7 +627,7 @@ class RecoveryServicesVaultTest {
                 .then().statusCode(200).body("value", empty());
         vault("vault1").then().statusCode(200).body("name", equalTo("Vault1"));
         get("vault1/backupProtectedItems?api-version=2023-02-01").then().statusCode(200).body("value", empty());
-        get("vault1/backupJobs" + API).then().statusCode(404)
+        get("vault1/backupEngines" + API).then().statusCode(404)
                 .body("error.message", startsWith("Unknown Microsoft.RecoveryServices path"));
         given().when().post(GROUP + "/vault1" + API).then().statusCode(405);
     }

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Characterization test for {@link AzureRoutingFilter}: pins the path/host → serviceType routing
@@ -410,5 +411,14 @@ class AzureRoutingFilterTest {
                         + "11111111-1111-1111-1111-111111111111?api-version=2022-04-01")
                 .then().statusCode(404)
                 .body(Matchers.not(containsString("Policy")));
+    }
+
+    @Test
+    void aPathKeepsWhatFollowsASemicolon() {
+        // JAX-RS would take it for matrix parameters.
+        assertEquals("/a;b;c/d;e", AzureRoutingFilter.wholePath("/a;b%3Bc/d;e", "/a;c/d"));
+        assertEquals("/a+b;c d", AzureRoutingFilter.wholePath("/a+b;c%20d", "/a+b"));
+        assertEquals("/a b", AzureRoutingFilter.wholePath("/a%20b", "/a b"));
+        assertEquals("/a", AzureRoutingFilter.wholePath("/a;%zz", "/a"));
     }
 }

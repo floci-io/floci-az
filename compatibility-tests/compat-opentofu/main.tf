@@ -1426,3 +1426,99 @@ resource "azurerm_backup_policy_vm" "enhanced" {
 output "recovery_services_vault_id" {
   value = azurerm_recovery_services_vault.rsv.id
 }
+
+# A vault that protects the virtual machine with one of its data disks, and a policy for the SQL Server databases in a
+# machine. It is another vault than the one above, whose immutability does not let go of a protected machine.
+resource "azurerm_recovery_services_vault" "vms" {
+  name                = "floci-test-rsv-vms"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  sku                 = "Standard"
+}
+
+resource "azurerm_backup_policy_vm" "vms" {
+  name                = "floci-test-vms"
+  resource_group_name = azurerm_resource_group.rg.name
+  recovery_vault_name = azurerm_recovery_services_vault.vms.name
+
+  backup {
+    frequency = "Daily"
+    time      = "23:00"
+  }
+
+  retention_daily {
+    count = 10
+  }
+}
+
+resource "azurerm_backup_protected_vm" "vm" {
+  resource_group_name = azurerm_resource_group.rg.name
+  recovery_vault_name = azurerm_recovery_services_vault.vms.name
+  source_vm_id        = azurerm_linux_virtual_machine.vm.id
+  backup_policy_id    = azurerm_backup_policy_vm.vms.id
+  include_disk_luns   = [azurerm_virtual_machine_data_disk_attachment.data.lun]
+}
+
+resource "azurerm_backup_policy_vm_workload" "sql" {
+  name                = "floci-test-sql"
+  resource_group_name = azurerm_resource_group.rg.name
+  recovery_vault_name = azurerm_recovery_services_vault.vms.name
+  workload_type       = "SQLDataBase"
+
+  settings {
+    time_zone           = "UTC"
+    compression_enabled = true
+  }
+
+  protection_policy {
+    policy_type = "Full"
+
+    backup {
+      frequency = "Weekly"
+      time      = "15:00"
+      weekdays  = ["Sunday"]
+    }
+
+    retention_weekly {
+      count    = 8
+      weekdays = ["Sunday"]
+    }
+
+    retention_monthly {
+      format_type = "Weekly"
+      count       = 10
+      weekdays    = ["Sunday"]
+      weeks       = ["First"]
+    }
+  }
+
+  protection_policy {
+    policy_type = "Differential"
+
+    backup {
+      frequency = "Weekly"
+      time      = "15:00"
+      weekdays  = ["Wednesday"]
+    }
+
+    simple_retention {
+      count = 20
+    }
+  }
+
+  protection_policy {
+    policy_type = "Log"
+
+    backup {
+      frequency_in_minutes = 15
+    }
+
+    simple_retention {
+      count = 8
+    }
+  }
+}
+
+output "backup_protected_vm_id" {
+  value = azurerm_backup_protected_vm.vm.id
+}

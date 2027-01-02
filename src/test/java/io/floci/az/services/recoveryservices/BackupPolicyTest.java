@@ -448,7 +448,8 @@ class BackupPolicyTest {
         put("other", v1(V1_DAILY, daily(10))).then().statusCode(200);
         refuses(put("other", v2(V2_DAILY, daily(10))), "UserErrorBMSUpdatePolicyNotSupported");
         // Inferred: the policy for SQL Server cannot become one for machines.
-        refuses(put("HourlyLogBackup", v1(V1_DAILY, daily(10))), "UserErrorBMSUpdatePolicyNotSupported");
+        put("HourlyLogBackup", v1(V1_DAILY, daily(10))).then().statusCode(409)
+                .body("error.code", equalTo("BMSUserErrorPolicyWithSameNameAlreadyExist"));
     }
 
     @Test
