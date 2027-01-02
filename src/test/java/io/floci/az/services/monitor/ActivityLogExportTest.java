@@ -1,5 +1,6 @@
 package io.floci.az.services.monitor;
 
+import io.floci.az.core.kql.KqlTable.Column;
 import io.floci.az.services.entra.EntraStore;
 import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
 import io.quarkus.test.junit.QuarkusMock;
@@ -17,6 +18,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.isOneOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -102,7 +104,9 @@ class ActivityLogExportTest {
         assertEquals("MICROSOFT.STORAGE", success.get("ResourceProviderValue"));
         assertEquals("RG-EXPORT", success.get("ResourceGroup"));
         assertEquals(SUB_ID, success.get("SubscriptionId"));
-        assertEquals(SA.toLowerCase(), success.get("_ResourceId"));
+        assertFalse(success.containsKey("_ResourceId"), "shown only when the query names it");
+        assertEquals(List.of(Map.of("_ResourceId", SA.toLowerCase())),
+                rows("CorrelationId == 'corr-export' | take 1 | project _ResourceId"));
         assertEquals(TENANT + "/" + SUB_ID, success.get("Hierarchy"));
         assertEquals(customerId, success.get("TenantId"));
         assertEquals("Azure", success.get("SourceSystem"));
@@ -171,6 +175,9 @@ class ActivityLogExportTest {
         Map<String, String> types = new LinkedHashMap<>();
         List<Map<String, String>> columns = result.getList("tables[0].columns");
         columns.forEach(column -> types.put(column.get("name"), column.get("type")));
+        assertEquals(ActivityLogExport.columns().stream().map(Column::name).filter(name -> !name.startsWith("_")).sorted()
+                        .toList(),
+                columns.stream().map(column -> column.get("name")).sorted().toList(), "the columns a table without rows has too");
         assertEquals("dynamic", types.get("Authorization_d"));
         assertEquals("dynamic", types.get("Claims_d"));
         assertEquals("dynamic", types.get("Properties_d"));

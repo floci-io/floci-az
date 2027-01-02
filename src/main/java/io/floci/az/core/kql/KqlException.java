@@ -1,6 +1,6 @@
-package io.floci.az.services.resourcegraph.kql;
+package io.floci.az.core.kql;
 
-/** A query the engine cannot parse or run; {@link #code()} is the Resource Graph error detail code. */
+/** A query the engine cannot parse or run; {@link #code()} tells the two apart, as Resource Graph's detail code. */
 public final class KqlException extends RuntimeException {
 
     private final String code;
@@ -20,5 +20,10 @@ public final class KqlException extends RuntimeException {
 
     public String code() {
         return code;
+    }
+
+    /** Whether the query parses but means nothing: an unknown name or values of types that do not fit. */
+    public boolean isSemantic() {
+        return "SemanticError".equals(code);
     }
 }

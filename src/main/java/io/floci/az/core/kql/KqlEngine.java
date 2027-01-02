@@ -1,34 +1,35 @@
-package io.floci.az.services.resourcegraph.kql;
+package io.floci.az.core.kql;
 
-import io.floci.az.services.resourcegraph.kql.Kql.Bin;
-import io.floci.az.services.resourcegraph.kql.Kql.Call;
-import io.floci.az.services.resourcegraph.kql.Kql.Col;
-import io.floci.az.services.resourcegraph.kql.Kql.Count;
-import io.floci.az.services.resourcegraph.kql.Kql.Distinct;
-import io.floci.az.services.resourcegraph.kql.Kql.Expr;
-import io.floci.az.services.resourcegraph.kql.Kql.Extend;
-import io.floci.az.services.resourcegraph.kql.Kql.In;
-import io.floci.az.services.resourcegraph.kql.Kql.Index;
-import io.floci.az.services.resourcegraph.kql.Kql.Join;
-import io.floci.az.services.resourcegraph.kql.Kql.JoinKey;
-import io.floci.az.services.resourcegraph.kql.Kql.Lit;
-import io.floci.az.services.resourcegraph.kql.Kql.Member;
-import io.floci.az.services.resourcegraph.kql.Kql.Named;
-import io.floci.az.services.resourcegraph.kql.Kql.Neg;
-import io.floci.az.services.resourcegraph.kql.Kql.Not;
-import io.floci.az.services.resourcegraph.kql.Kql.Op;
-import io.floci.az.services.resourcegraph.kql.Kql.OrderBy;
-import io.floci.az.services.resourcegraph.kql.Kql.Project;
-import io.floci.az.services.resourcegraph.kql.Kql.ProjectAway;
-import io.floci.az.services.resourcegraph.kql.Kql.Query;
-import io.floci.az.services.resourcegraph.kql.Kql.SortKey;
-import io.floci.az.services.resourcegraph.kql.Kql.Source;
-import io.floci.az.services.resourcegraph.kql.Kql.SubquerySource;
-import io.floci.az.services.resourcegraph.kql.Kql.Summarize;
-import io.floci.az.services.resourcegraph.kql.Kql.TableSource;
-import io.floci.az.services.resourcegraph.kql.Kql.Take;
-import io.floci.az.services.resourcegraph.kql.Kql.Union;
-import io.floci.az.services.resourcegraph.kql.Kql.Where;
+import io.floci.az.core.kql.Kql.Bin;
+import io.floci.az.core.kql.Kql.Call;
+import io.floci.az.core.kql.Kql.Col;
+import io.floci.az.core.kql.Kql.Compiled;
+import io.floci.az.core.kql.Kql.Count;
+import io.floci.az.core.kql.Kql.Distinct;
+import io.floci.az.core.kql.Kql.Expr;
+import io.floci.az.core.kql.Kql.Extend;
+import io.floci.az.core.kql.Kql.In;
+import io.floci.az.core.kql.Kql.Index;
+import io.floci.az.core.kql.Kql.Join;
+import io.floci.az.core.kql.Kql.JoinKey;
+import io.floci.az.core.kql.Kql.Lit;
+import io.floci.az.core.kql.Kql.Member;
+import io.floci.az.core.kql.Kql.Named;
+import io.floci.az.core.kql.Kql.Neg;
+import io.floci.az.core.kql.Kql.Not;
+import io.floci.az.core.kql.Kql.Op;
+import io.floci.az.core.kql.Kql.OrderBy;
+import io.floci.az.core.kql.Kql.Project;
+import io.floci.az.core.kql.Kql.ProjectAway;
+import io.floci.az.core.kql.Kql.Query;
+import io.floci.az.core.kql.Kql.SortKey;
+import io.floci.az.core.kql.Kql.Source;
+import io.floci.az.core.kql.Kql.SubquerySource;
+import io.floci.az.core.kql.Kql.Summarize;
+import io.floci.az.core.kql.Kql.TableSource;
+import io.floci.az.core.kql.Kql.Take;
+import io.floci.az.core.kql.Kql.Union;
+import io.floci.az.core.kql.Kql.Where;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -224,6 +225,8 @@ public final class KqlEngine {
             }
             case Lit lit -> {
                 // nothing to check
+            }
+            case Compiled ignored -> {
             }
         }
     }
@@ -650,17 +653,17 @@ public final class KqlEngine {
     private static List<Map<String, Object>> join(Join join, List<Map<String, Object>> left, List<Map<String, Object>> right,
                                                   Supplier<List<String>> leftSchema, Supplier<List<String>> rightSchema) {
         String kind = join.kind();
-        Map<String, List<Map<String, Object>>> rightByKey = new LinkedHashMap<>();
+        Map<List<String>, List<Map<String, Object>>> rightByKey = new LinkedHashMap<>();
         for (Map<String, Object> row : right) {
             rightByKey.computeIfAbsent(joinKey(row, join.keys(), false), k -> new ArrayList<>()).add(row);
         }
         List<Map<String, Object>> out = new ArrayList<>();
-        Set<String> matchedRightKeys = new HashSet<>();
-        Set<String> seenLeftKeys = new HashSet<>();
+        Set<List<String>> matchedRightKeys = new HashSet<>();
+        Set<List<String>> seenLeftKeys = new HashSet<>();
         List<String> leftColumns = sideColumns(left, leftSchema);
         List<String> rightColumns = sideColumns(right, rightSchema);
         for (Map<String, Object> leftRow : left) {
-            String key = joinKey(leftRow, join.keys(), true);
+            List<String> key = joinKey(leftRow, join.keys(), true);
             List<Map<String, Object>> matches = key == null ? List.of() : rightByKey.getOrDefault(key, List.of());
             if (!matches.isEmpty()) {
                 matchedRightKeys.add(key);
@@ -707,7 +710,7 @@ public final class KqlEngine {
             }
         }
         if (kind.equals("fullouter")) {
-            for (Map.Entry<String, List<Map<String, Object>>> entry : rightByKey.entrySet()) {
+            for (Map.Entry<List<String>, List<Map<String, Object>>> entry : rightByKey.entrySet()) {
                 if (!matchedRightKeys.contains(entry.getKey())) {
                     for (Map<String, Object> rightRow : entry.getValue()) {
                         out.add(merge(Map.of(), rightRow, leftColumns, rightColumns));
@@ -822,16 +825,16 @@ public final class KqlEngine {
         }
     }
 
-    private static String joinKey(Map<String, Object> row, List<JoinKey> keys, boolean leftSide) {
-        StringBuilder sb = new StringBuilder();
+    private static List<String> joinKey(Map<String, Object> row, List<JoinKey> keys, boolean leftSide) {
+        List<String> values = new ArrayList<>(keys.size());
         for (JoinKey key : keys) {
             Object value = eval(new Col(leftSide ? key.left() : key.right()), row);
             if (value == null) {
                 return null;
             }
-            sb.append(KqlValues.toString(value)).append('\u0000');
+            values.add(KqlValues.toString(value));
         }
-        return sb.toString();
+        return values;
     }
 
     /**
@@ -872,6 +875,7 @@ public final class KqlEngine {
     static Object eval(Expr expr, Map<String, Object> row) {
         return switch (expr) {
             case Lit lit -> KqlValues.normalize(lit.value());
+            case Compiled compiled -> compiled.value().apply(row);
             case Col col -> {
                 Object value = column(row, col.path().getFirst());
                 for (int i = 1; i < col.path().size(); i++) {

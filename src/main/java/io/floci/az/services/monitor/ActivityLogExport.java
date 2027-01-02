@@ -2,6 +2,8 @@ package io.floci.az.services.monitor;
 
 import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.core.kql.KqlTable.Column;
+import io.floci.az.core.kql.KqlType;
 import io.floci.az.services.managementgroups.ManagementGroupStore;
 import io.floci.az.services.monitor.MonitorModels.MonitorResource;
 import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
@@ -20,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * The Activity Log as a subscription diagnostic setting exports it: which entries a setting takes, the exported record
@@ -34,12 +37,22 @@ public class ActivityLogExport implements Resettable {
     /** Operations begun and not yet ended, whose start the end's {@code durationMs} counts from. */
     static final int MAX_OPEN_OPERATIONS = 10_000;
     /** The {@code AzureActivity} columns the table reference types other than {@code string}. */
-    private static final Map<String, String> COLUMN_TYPES = Map.of(
-        "TimeGenerated", "datetime",
-        "EventSubmissionTimestamp", "datetime",
-        "Authorization_d", "dynamic",
-        "Claims_d", "dynamic",
-        "Properties_d", "dynamic");
+    private static final Map<String, KqlType> COLUMN_TYPES = Map.of(
+        "TimeGenerated", KqlType.DATETIME,
+        "EventSubmissionTimestamp", KqlType.DATETIME,
+        "Authorization_d", KqlType.DYNAMIC,
+        "Claims_d", KqlType.DYNAMIC,
+        "Properties_d", KqlType.DYNAMIC);
+    /** Every column {@link #azureActivityRow} writes, in its order, so a table without rows has them too. */
+    private static final List<Column> COLUMNS = Stream.of(
+            "TenantId", "SourceSystem", "CallerIpAddress", "CategoryValue", "CorrelationId", "Authorization",
+            "Authorization_d", "Claims", "Claims_d", "Level", "OperationNameValue", "Properties", "Properties_d",
+            "Caller", "EventDataId", "EventSubmissionTimestamp", "HTTPRequest", "OperationId", "ResourceGroup",
+            "ResourceProviderValue", "ActivityStatusValue", "ActivitySubstatusValue", "Hierarchy", "TimeGenerated",
+            "SubscriptionId", "OperationName", "ActivityStatus", "ActivitySubstatus", "Category", "ResourceId",
+            "ResourceProvider", "Resource", "Type", "_ResourceId", "_SubscriptionId")
+        .map(name -> new Column(name, COLUMN_TYPES.getOrDefault(name, KqlType.STRING)))
+        .toList();
 
     private final ManagementGroupStore managementGroups;
     private final AzureDirectory directory;
@@ -86,12 +99,9 @@ public class ActivityLogExport implements Resettable {
         return new Exported(event, record(event, durationMs, hierarchy), hierarchy);
     }
 
-    /**
-     * The type the query API gives an {@code AzureActivity} column, as the table reference lists it, or null for a
-     * column the table does not type other than {@code string}.
-     */
-    static String columnType(String column) {
-        return COLUMN_TYPES.get(column);
+    /** The columns of {@code AzureActivity}, typed as the table reference lists them. */
+    static List<Column> columns() {
+        return COLUMNS;
     }
 
     /**

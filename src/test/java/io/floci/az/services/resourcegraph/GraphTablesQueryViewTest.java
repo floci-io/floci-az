@@ -1,7 +1,7 @@
 package io.floci.az.services.resourcegraph;
 
 import io.floci.az.services.managementgroups.ManagementGroupStore;
-import io.floci.az.services.resourcegraph.kql.KqlEngine;
+import io.floci.az.core.kql.KqlEngine;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.DisplayName;
