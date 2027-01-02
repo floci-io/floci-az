@@ -17,6 +17,7 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
+import java.security.interfaces.ECKey;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAKey;
@@ -37,6 +38,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Pure-JDK crypto engine for the Key Vault keys data plane: static helpers using only built-in
@@ -166,6 +168,13 @@ final class KeyVaultCrypto {
         };
     }
 
+    /** The name of the key's curve. Another curve of the same size, such as secp256k1, is refused. */
+    static String curveOf(ECKey key) {
+        return Stream.of("P-256", "P-384", "P-521")
+                .filter(crv -> ecParams(crv).getCurve().equals(key.getParams().getCurve())).findFirst()
+                .orElseThrow(() -> new CryptoException("EC keys need the curve P-256, P-384 or P-521"));
+    }
+
     // ── JWK generation / import / public strip ─────────────────────────────────
 
     static Map<String, Object> generateJwk(String kty, int keySize, String crv, List<String> keyOps) {
@@ -180,16 +189,7 @@ final class KeyVaultCrypto {
                     KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
                     gen.initialize(size, SECURE_RANDOM);
                     KeyPair pair = gen.generateKeyPair();
-                    RSAPublicKey pub = (RSAPublicKey) pair.getPublic();
-                    RSAPrivateCrtKey priv = (RSAPrivateCrtKey) pair.getPrivate();
-                    jwk.put("n", b64Url(toUnsignedBytes(pub.getModulus())));
-                    jwk.put("e", b64Url(toUnsignedBytes(pub.getPublicExponent())));
-                    jwk.put("d", b64Url(toUnsignedBytes(priv.getPrivateExponent())));
-                    jwk.put("p", b64Url(toUnsignedBytes(priv.getPrimeP())));
-                    jwk.put("q", b64Url(toUnsignedBytes(priv.getPrimeQ())));
-                    jwk.put("dp", b64Url(toUnsignedBytes(priv.getPrimeExponentP())));
-                    jwk.put("dq", b64Url(toUnsignedBytes(priv.getPrimeExponentQ())));
-                    jwk.put("qi", b64Url(toUnsignedBytes(priv.getCrtCoefficient())));
+                    putRsaFields(jwk, (RSAPublicKey) pair.getPublic(), (RSAPrivateCrtKey) pair.getPrivate());
                     jwk.put("keySize", size);
                 }
                 case "EC" -> {
@@ -197,13 +197,8 @@ final class KeyVaultCrypto {
                     KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
                     gen.initialize(new ECGenParameterSpec(curve), SECURE_RANDOM);
                     KeyPair pair = gen.generateKeyPair();
-                    ECPublicKey pub = (ECPublicKey) pair.getPublic();
-                    ECPrivateKey priv = (ECPrivateKey) pair.getPrivate();
-                    int fieldLen = (pub.getParams().getCurve().getField().getFieldSize() + 7) / 8;
                     jwk.put("crv", crv != null ? crv : "P-256");
-                    jwk.put("x", b64Url(fixedLengthUnsigned(pub.getW().getAffineX(), fieldLen)));
-                    jwk.put("y", b64Url(fixedLengthUnsigned(pub.getW().getAffineY(), fieldLen)));
-                    jwk.put("d", b64Url(fixedLengthUnsigned(priv.getS(), fieldLen)));
+                    putEcFields(jwk, (ECPublicKey) pair.getPublic(), (ECPrivateKey) pair.getPrivate());
                 }
                 case "oct" -> {
                     int bits = keySize > 0 ? keySize : 256;
@@ -223,6 +218,43 @@ final class KeyVaultCrypto {
             throw new CryptoException("Key generation failed for " + kty, e);
         }
         return jwk;
+    }
+
+    /** The stored form of a key pair that was not generated here, such as the one of an imported certificate. */
+    static Map<String, Object> jwkOf(PublicKey publicKey, PrivateKey privateKey, List<String> keyOps) {
+        Map<String, Object> jwk = new LinkedHashMap<>();
+        if (publicKey instanceof RSAPublicKey rsa && privateKey instanceof RSAPrivateCrtKey crt) {
+            jwk.put("kty", "RSA");
+            jwk.put("key_ops", keyOps);
+            putRsaFields(jwk, rsa, crt);
+            jwk.put("keySize", rsaModulusBits(rsa));
+        } else if (publicKey instanceof ECPublicKey ec && privateKey instanceof ECPrivateKey scalar) {
+            jwk.put("kty", "EC");
+            jwk.put("key_ops", keyOps);
+            jwk.put("crv", curveOf(ec));
+            putEcFields(jwk, ec, scalar);
+        } else {
+            throw new CryptoException("Unsupported key type: " + publicKey.getAlgorithm());
+        }
+        return jwk;
+    }
+
+    private static void putRsaFields(Map<String, Object> jwk, RSAPublicKey pub, RSAPrivateCrtKey priv) {
+        jwk.put("n", b64Url(toUnsignedBytes(pub.getModulus())));
+        jwk.put("e", b64Url(toUnsignedBytes(pub.getPublicExponent())));
+        jwk.put("d", b64Url(toUnsignedBytes(priv.getPrivateExponent())));
+        jwk.put("p", b64Url(toUnsignedBytes(priv.getPrimeP())));
+        jwk.put("q", b64Url(toUnsignedBytes(priv.getPrimeQ())));
+        jwk.put("dp", b64Url(toUnsignedBytes(priv.getPrimeExponentP())));
+        jwk.put("dq", b64Url(toUnsignedBytes(priv.getPrimeExponentQ())));
+        jwk.put("qi", b64Url(toUnsignedBytes(priv.getCrtCoefficient())));
+    }
+
+    private static void putEcFields(Map<String, Object> jwk, ECPublicKey pub, ECPrivateKey priv) {
+        int fieldLen = (pub.getParams().getCurve().getField().getFieldSize() + 7) / 8;
+        jwk.put("x", b64Url(fixedLengthUnsigned(pub.getW().getAffineX(), fieldLen)));
+        jwk.put("y", b64Url(fixedLengthUnsigned(pub.getW().getAffineY(), fieldLen)));
+        jwk.put("d", b64Url(fixedLengthUnsigned(priv.getS(), fieldLen)));
     }
 
     /**

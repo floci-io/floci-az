@@ -1,7 +1,7 @@
 # Key Vault
 
 Compatible with the `azure-keyvault-secrets` and `azure-keyvault-keys` SDKs (Python, Java, JavaScript, .NET).
-Self-signed certificate issuance also supports the Key Vault Certificates SDK.
+Self-signed, imported and merged certificates also support the Key Vault Certificates SDK.
 
 ## Features
 
@@ -34,14 +34,22 @@ Self-signed certificate issuance also supports the Key Vault Certificates SDK.
 
 ### Certificates
 
-- Self-signed RSA and EC X.509 certificates with configurable subject, validity, key usage, EKUs, DNS and email SANs.
+- Self-signed RSA and EC X.509 certificates with configurable subject, validity, key usage, EKUs, DNS, email, URI and IP address SANs,
+  and a CA flag (`x509_props.basic_constraints.ca`).
 - `POST /certificates/{name}/create` returns a completed issuance operation. The SDK can poll `/pending` and retrieve its target.
+- `POST /certificates/{name}/import` stores a PFX (with or without `pwd`) or a PEM with a PKCS#8 key, as text or
+  Base64. Set `policy.secret_props.contentType` to `application/x-pem-file` for PEM: without it the value is read as PFX.
+  The policy is read from the certificate, and only `exportable`, `contentType`, `issuer` and `lifetime_actions` come
+  from the request. Chains are kept, leaf first unless `preserveCertOrder` is `true`.
+- Creating with the issuer `Unknown`, or without one, leaves a pending certificate with a `csr`. Sign it with any CA and
+  send the result in `x5c` to `POST /certificates/{name}/pending/merge`. Until then a new create or import answers
+  `409 Conflict`; `DELETE /certificates/{name}/pending` drops the request.
 - Get the current certificate or an immutable version, list certificates and versions, and read the issuance policy.
 - Each certificate has matching `kid` and `sid` versions, accessible through the existing Keys and Secrets SDKs.
 - Exportable certificates include the private key in a passwordless PKCS12 secret or PEM secret. Non-exportable certificates expose only the public certificate in the secret.
 - Delete, recover, and purge preserve the certificate's versions and associated key/secret objects together.
 
-External issuers, import/merge, policy/property updates, scheduled renewal, UPN SANs, and certificate backup/restore are not implemented.
+External issuers, cancelling a pending operation with `PATCH`, policy/property updates, scheduled renewal, UPN SANs, and certificate backup/restore are not implemented.
 Associated deleted key/secret objects are retained with the deleted certificate, rather than exposed through independent deleted-key/deleted-secret APIs.
 Certificate private keys use the configured Key Vault storage backend and are not HSM-protected.
 Issuance and deletion reject names containing independently created key/secret versions with `409 Conflict`,
@@ -65,6 +73,13 @@ var secret = await secrets.GetSecretAsync("local-signing", issued.Properties.Ver
 using var signingCertificate = X509CertificateLoader.LoadPkcs12(
     Convert.FromBase64String(secret.Value.Value), "",
     X509KeyStorageFlags.EphemeralKeySet);
+```
+
+To import a PFX file with the same client:
+
+```csharp
+var options = new ImportCertificateOptions("web", File.ReadAllBytes("web.pfx")) { Password = "secret" };
+var imported = (await certificates.ImportCertificateAsync(options)).Value;
 ```
 
 ## Endpoint
