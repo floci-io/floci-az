@@ -49,6 +49,13 @@ enum BackupFailure {
         return error;
     }
 
+    /** The error of the operation's result, which has the recommendations in its message. */
+    Map<String, Object> resultError() {
+        Map<String, Object> error = error();
+        recommendations.forEach(text -> error.merge("message", text, (all, next) -> all + " " + next));
+        return error;
+    }
+
     /** The error of the job. */
     Map<String, Object> details() {
         Map<String, Object> details = new LinkedHashMap<>();

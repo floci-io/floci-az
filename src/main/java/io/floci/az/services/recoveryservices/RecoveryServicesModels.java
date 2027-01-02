@@ -109,7 +109,7 @@ public final class RecoveryServicesModels {
      * @param state              the {@code protectionState}
      * @param policyName         the name of the policy, or null once protection was stopped
      * @param policyType         the type of the policy, which stays after protection was stopped
-     * @param extendedProperties the disks to back up, as sent, or null for all of them
+     * @param extendedProperties the disks to back up, as sent, or null when none ever were
      * @param deletedAt          when the item was deleted, in ISO-8601, or null while it is not
      * @param retentionDays      for how many days a deleted item is kept
      */
@@ -138,12 +138,13 @@ public final class RecoveryServicesModels {
      * @param vmId        the machine
      * @param operation   the name of the job's operation, such as {@code ConfigureBackup}
      * @param time        when it ran, in ISO-8601
+     * @param policyName  the policy it applied, or null when it applied none
      * @param errorCode   the code it failed with, or null when it did not fail
      */
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record BackupJob(String id, String operationId, String itemId, String vmId, String operation, String time,
-                            String errorCode) {
+                            String policyName, String errorCode) {
     }
 
     static Map<String, Object> childBody(String id, String name, String type, Map<String, Object> properties) {

@@ -122,8 +122,8 @@ final class ProtectedItems {
         }
         if (tail.size() == 4 && "backupjobs".equals(child)) {
             return Optional.of(read(method, () -> jobs.get(ArmResourceId.parse(jobId(vault, tail.get(3))).orElseThrow())
-                    .map(job -> RecoveryServicesArmService.ok(body(job.value())))
-                    .orElseGet(RecoveryServicesErrors::invalidInput)));
+                    .map(job -> RecoveryServicesArmService.ok(extendedBody(job.value())))
+                    .orElseGet(RecoveryServicesErrors::jobNotFound)));
         }
         if (tail.size() != 3) {
             return Optional.empty();
@@ -132,6 +132,9 @@ final class ProtectedItems {
             case "backupprotecteditems" -> Optional.of(read(method, () -> listItems(req, vault)));
             case "backupprotectioncontainers" -> Optional.of(read(method, () -> listContainers(req, vault)));
             case "backupprotectableitems" -> Optional.of(read(method, () -> listProtectable(req, vault)));
+            // Nothing guards a vault here. The Azure CLI asks before it stops or deletes a protected item.
+            case "backupresourceguardproxies" -> Optional.of(read(method,
+                    () -> RecoveryServicesArmService.list(List.of())));
             case "backupjobs" -> Optional.of(read(method, () -> RecoveryServicesArmService.list(jobs(vault).stream()
                     .sorted(Comparator.comparing(BackupJob::time).reversed()).map(ProtectedItems::body).toList())));
             default -> Optional.empty();
@@ -211,8 +214,13 @@ final class ProtectedItems {
         Optional<ProtectedItem> stored = item(names.itemId(vault));
         boolean deleted = stored.isPresent() && stored.get().deletedAt() != null;
         if (Boolean.TRUE.equals(sent.get("isRehydrate"))) {
-            return deleted ? write(req, vault, stored.get().stopped(STOPPED), "Undelete")
-                    : RecoveryServicesErrors.itemNotDeleted();
+            if (!deleted) {
+                return RecoveryServicesErrors.itemNotDeleted();
+            }
+            // Inferred: another vault may have protected the machine since.
+            return registeredElsewhere(vault, stored.get().vmId())
+                    ? RecoveryServicesErrors.registeredWithAnotherVault()
+                    : write(req, vault, stored.get().stopped(STOPPED), "Undelete");
         }
         if (deleted) {
             return RecoveryServicesErrors.itemDeleted();
@@ -239,8 +247,13 @@ final class ProtectedItems {
         if (!BackupPolicyRules.VM.equals(policy.get().properties().get(BackupPolicyRules.MANAGEMENT_TYPE))) {
             return RecoveryServicesErrors.policyForAnotherProvider();
         }
-        if (registeredElsewhere(vault, vmId.get())) {
+        if (registeredElsewhere(vault, vmId.get().id())) {
             return RecoveryServicesErrors.registeredWithAnotherVault();
+        }
+        if (VaultProperties.immutable(vault.properties()) && stored.map(ProtectedItem::policyName).flatMap(policies)
+                .filter(old -> BackupPolicyRules.keepsLess(old.properties(), policy.get().properties())).isPresent()) {
+            // Documented; the message, recorded for a policy, names the protection too.
+            return RecoveryServicesErrors.retentionReduced();
         }
         return configure(req, vault, names, vmId.get(), sent, stored, policy.get());
     }
@@ -251,29 +264,31 @@ final class ProtectedItems {
         String itemId = names.itemId(vault);
         Optional<VirtualMachine> machine = machines.machine(vmId);
         if (machine.isEmpty()) {
-            return finish(req, vault, itemId, vmId.id(), CONFIGURE, BackupFailure.VM_NOT_FOUND);
+            return finish(req, vault, itemId, vmId.id(), CONFIGURE, policy.name(), BackupFailure.VM_NOT_FOUND);
         }
         VirtualMachine vm = machine.get();
         if (!RecoveryServicesArmService.sameLocation(req, vault.location(), vm.getLocation())) {
-            return finish(req, vault, itemId, vm.armId(), CONFIGURE, BackupFailure.OTHER_REGION);
+            return finish(req, vault, itemId, vm.armId(), CONFIGURE, policy.name(), BackupFailure.OTHER_REGION);
         }
         String type = String.valueOf(policy.properties().get("policyType"));
         boolean enhanced = stored.isPresent() && "V2".equals(stored.get().policyType());
         if (enhanced && !"V2".equals(type)) {
-            return finish(req, vault, itemId, vm.armId(), CONFIGURE, BackupFailure.TO_STANDARD_POLICY);
+            return finish(req, vault, itemId, vm.armId(), CONFIGURE, policy.name(), BackupFailure.TO_STANDARD_POLICY);
         }
-        Map<String, Object> extended = sent.get("extendedProperties") instanceof Map<?, ?> value && !value.isEmpty()
-                ? ArmJson.cast(value) : null;
+        // Settings a write leaves out stay; an empty object clears them.
+        Map<String, Object> extended = sent.get("extendedProperties") instanceof Map<?, ?> value
+                ? ArmJson.cast(value) : stored.map(ProtectedItem::extendedProperties).orElse(null);
         if (!attached(vm, VaultProperties.at(extended, "diskExclusionProperties"))) {
-            return finish(req, vault, itemId, vm.armId(), CONFIGURE, BackupFailure.DISKS);
+            return finish(req, vault, itemId, vm.armId(), CONFIGURE, policy.name(), BackupFailure.DISKS);
         }
         String dataId = stored.map(ProtectedItem::dataId)
                 .orElseGet(() -> String.valueOf(ThreadLocalRandom.current().nextLong(100_000_000_000_000L,
                         1_000_000_000_000_000L)));
         ProtectedItem item = new ProtectedItem(stored.map(ProtectedItem::id).orElse(itemId), vm.armId(), dataId,
                 PENDING, policy.name(), type, extended, null, 0);
-        return write(req, vault, item, stored.isPresent() && !enhanced && "V2".equals(type)
-                ? "MigrateToEnhancedPolicy" : CONFIGURE);
+        items.put(item);
+        return finish(req, vault, item.id(), item.vmId(), stored.isPresent() && !enhanced && "V2".equals(type)
+                ? "MigrateToEnhancedPolicy" : CONFIGURE, policy.name(), null);
     }
 
     /** Whether the machine has a data disk at every LUN the settings list. Settings without a list are refused. */
@@ -302,10 +317,16 @@ final class ProtectedItems {
         return write(req, vault, item.stopped(state), "DisableBackup");
     }
 
-    /** {@code ProtectedItems_Delete}: the item is kept as deleted for as long as the vault says. */
+    /**
+     * {@code ProtectedItems_Delete}: the item is kept as deleted for as long as the vault says, also when it has no
+     * recovery point. That an immutable vault refuses it is documented; its answer is inferred.
+     */
     private Response delete(AzureRequest req, Vault vault, ProtectedItem item) {
         if (item.deletedAt() != null) {
-            return finish(req, vault, item.id(), item.vmId(), "DeleteBackupData", null);
+            return finish(req, vault, item.id(), item.vmId(), "DeleteBackupData", null, null);
+        }
+        if (VaultProperties.immutable(vault.properties())) {
+            return RecoveryServicesErrors.deniedOnImmutableItem();
         }
         Object days = VaultProperties.backupConfig(vault.properties()).get("softDeleteRetentionPeriodInDays");
         return write(req, vault, item.deleted(Instant.now().toString(), ((Number) days).intValue()),
@@ -314,14 +335,15 @@ final class ProtectedItems {
 
     private Response write(AzureRequest req, Vault vault, ProtectedItem item, String operation) {
         items.put(item);
-        return finish(req, vault, item.id(), item.vmId(), operation, null);
+        return finish(req, vault, item.id(), item.vmId(), operation, null, null);
     }
 
     /** Stores the job of a write and answers {@code 202} with its operation. */
     private Response finish(AzureRequest req, Vault vault, String itemId, String vmId, String operation,
-                            BackupFailure failure) {
+                            String policyName, BackupFailure failure) {
         BackupJob job = jobs.put(new BackupJob(jobId(vault, UUID.randomUUID().toString()), UUID.randomUUID().toString(),
-                itemId, vmId, operation, Instant.now().toString(), failure == null ? null : failure.code())).value();
+                itemId, vmId, operation, Instant.now().toString(), policyName,
+                failure == null ? null : failure.code())).value();
         String version = RecoveryServicesArmService.apiVersion(req);
         String query = "?api-version=" + (version == null ? "2023-02-01" : version);
         String item = RequestUrls.resolveBaseUrl(req, config) + itemId;
@@ -341,11 +363,11 @@ final class ProtectedItems {
         return vault.id() + "/" + String.join("/", tail.subList(2, tail.size()));
     }
 
-    /** Azure answers the name of the operation as its id. An operation it does not know is inferred. */
+    /** Azure answers the name of the operation as its id. */
     private Response status(Vault vault, String operationId) {
         Optional<BackupJob> found = operation(vault, operationId);
         if (found.isEmpty()) {
-            return RecoveryServicesErrors.internalError();
+            return RecoveryServicesErrors.invalidInput();
         }
         BackupJob job = found.get();
         Map<String, Object> body = new LinkedHashMap<>();
@@ -365,15 +387,15 @@ final class ProtectedItems {
         return RecoveryServicesArmService.ok(body);
     }
 
-    /** {@code 204} is recorded for a delete. The item after another write, and the error, are inferred. */
+    /** The item, {@code 204} after a delete, or the error the operation failed with. */
     private Response result(Vault vault, String operationId) {
         Optional<BackupJob> found = operation(vault, operationId);
         if (found.isEmpty()) {
-            return RecoveryServicesErrors.internalError();
+            return RecoveryServicesErrors.invalidInput();
         }
         BackupJob job = found.get();
         if (job.errorCode() != null) {
-            return Response.status(400).entity(Map.of("error", BackupFailure.of(job.errorCode()).error()))
+            return Response.status(400).entity(Map.of("error", BackupFailure.of(job.errorCode()).resultError()))
                     .type("application/json").build();
         }
         return item(job.itemId()).filter(item -> item.deletedAt() == null)
@@ -405,6 +427,18 @@ final class ProtectedItems {
         properties.put("activityId", job.operationId());
         return RecoveryServicesModels.childBody(job.id(), lastSegment(job.id()), RecoveryServicesModels.BACKUP_JOBS,
                 properties);
+    }
+
+    /** One job has more than the list answers. What its bag holds for a job without a policy is inferred. */
+    private static Map<String, Object> extendedBody(BackupJob job) {
+        Map<String, Object> bag = new LinkedHashMap<>();
+        bag.put("VM Name", Names.of(job.vmId()).machine());
+        if (job.policyName() != null) {
+            bag.put("Policy Name", job.policyName());
+        }
+        Map<String, Object> body = body(job);
+        ArmJson.cast(body.get("properties")).put("extendedInfo", Map.of("tasksList", List.of(), "propertyBag", bag));
+        return body;
     }
 
     private static String jobId(Vault vault, String name) {
@@ -451,14 +485,14 @@ final class ProtectedItems {
         }));
     }
 
-    /** The machines near the vault that no vault protects. */
+    /** The machines near the vault that no vault protects. One whose item was deleted is among them again. */
     private Response listProtectable(AzureRequest req, Vault vault) {
         return listed(req, filter -> {
             ArmScope subscription = new ArmScope(ArmResourceId.parse(vault.id()).orElseThrow().subscriptionId(), null);
             return machines.machines(subscription).stream()
                     .filter(vm -> RecoveryServicesArmService.sameLocation(req, vault.location(), vm.getLocation()))
                     .filter(vm -> items.all().stream().map(ArmResourceStore.Stored::value)
-                            .noneMatch(item -> !expired(item) && item.vmId().equalsIgnoreCase(vm.armId())))
+                            .noneMatch(item -> item.deletedAt() == null && item.vmId().equalsIgnoreCase(vm.armId())))
                     .map(vm -> protectable(vault, vm)).toList();
         });
     }
@@ -473,8 +507,11 @@ final class ProtectedItems {
         properties.put("protectableItemType", VM_TYPE);
         properties.put(FRIENDLY_NAME, names.machine());
         properties.put("protectionState", "NotProtected");
-        return RecoveryServicesModels.childBody(names.containerId(vault) + "/protectableItems/vm;" + names.suffix(),
-                names.suffix(), RecoveryServicesModels.CONTAINERS + "/protectableItems", properties);
+        // Azure writes these names in lower case, and those of a protected machine as the machine has them.
+        Names lower = new Names(names.resourceGroup().toLowerCase(Locale.ROOT),
+                names.machine().toLowerCase(Locale.ROOT));
+        return RecoveryServicesModels.childBody(lower.containerId(vault) + "/protectableItems/vm;" + lower.suffix(),
+                lower.suffix(), RecoveryServicesModels.CONTAINERS + "/protectableItems", properties);
     }
 
     // ── Containers ───────────────────────────────────────────────────────────
@@ -603,11 +640,11 @@ final class ProtectedItems {
                 .toList();
     }
 
-    /** That a deleted item still keeps its machine from another vault is inferred. */
-    private boolean registeredElsewhere(Vault vault, ArmResourceId vmId) {
+    /** A deleted item does not keep its machine from another vault. */
+    private boolean registeredElsewhere(Vault vault, String vmId) {
         List<ProtectedItem> here = items(vault);
         return items.all().stream().map(ArmResourceStore.Stored::value)
-                .anyMatch(item -> !expired(item) && item.vmId().equalsIgnoreCase(vmId.id()) && !here.contains(item));
+                .anyMatch(item -> item.deletedAt() == null && item.vmId().equalsIgnoreCase(vmId) && !here.contains(item));
     }
 
     /** The names of the machines the vault protects, or keeps the backups of, without the deleted ones. */

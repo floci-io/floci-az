@@ -169,6 +169,11 @@ final class BackupPolicyRules {
                 ? Optional.of(RecoveryServicesErrors.retentionReduced()) : Optional.empty();
     }
 
+    /** Whether the policy {@code next} keeps a recovery point for less time than {@code old}. */
+    static boolean keepsLess(Map<String, Object> old, Map<String, Object> next) {
+        return shortens(ArmJson.cast(old.get(RETENTION)), ArmJson.cast(next.get(RETENTION)));
+    }
+
     /** Whether a schedule keeps less than before. One that is gone counts as shorter, which is inferred. */
     static boolean shortens(Map<String, Object> stored, Map<String, Object> sent) {
         for (String schedule : RETENTION_SCHEDULES) {

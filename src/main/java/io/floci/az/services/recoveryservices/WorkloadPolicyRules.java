@@ -172,7 +172,7 @@ final class WorkloadPolicyRules {
         return kept;
     }
 
-    /** The parts by type. Azure answers one of two equal parts; that the first of two different ones counts is inferred. */
+    /** The parts by type. Azure answers one of two equal parts; that the first of two that differ counts is inferred. */
     private static Map<String, Map<String, Object>> parts(Object sent) {
         Map<String, Map<String, Object>> parts = new LinkedHashMap<>();
         if (sent instanceof List<?> list) {

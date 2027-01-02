@@ -21,6 +21,8 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerRequestFilter;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -250,7 +252,7 @@ public class AzureRoutingFilter {
             return Uni.createFrom().nullItem();
         }
         // Capture context before switching threads
-        String path0 = requestContext.getUriInfo().getPath();
+        String path0 = wholePath(serverRequest.path(), requestContext.getUriInfo().getPath());
         String rawPath0 = serverRequest.path();
         // The query exactly as the client sent it. Proxying handlers forward it verbatim rather
         // than re-encoding the decoded parameters, which would not round-trip opaque values.
@@ -279,6 +281,21 @@ public class AzureRoutingFilter {
                     authority), false)
                  .toCompletionStage()
         ).invoke(response -> discardUnreadBody(serverRequest, response));
+    }
+
+    /**
+     * The decoded path, with what follows a semicolon. JAX-RS takes that for matrix parameters and leaves it out, but
+     * in Azure it is part of the name: a backup container is called {@code iaasvmcontainer;iaasvmcontainerv2;rg;vm}.
+     */
+    static String wholePath(String rawPath, String jaxRsPath) {
+        if (rawPath == null || rawPath.indexOf(';') < 0) {
+            return jaxRsPath;
+        }
+        try {
+            return URLDecoder.decode(rawPath.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return jaxRsPath;
+        }
     }
 
     /**

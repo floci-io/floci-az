@@ -136,9 +136,18 @@ final class RecoveryServicesErrors {
                 + "exist. Please choose a different name for the policy.");
     }
 
-    /** PROBE: not recorded. */
     static Response policyInUse() {
-        return ArmErrors.error(400, "BMSUserErrorPolicyInUse", "The policy is in use.");
+        return ArmErrors.error(400, "BMSUserErrorPolicyObjectInUse", "Unable to delete the policy because atleast one "
+                + "backup item or auto protection intent has been configured with this backup policy. Ensure that none "
+                + "of the backup items or auto protection intents are configured using this backup policy and then "
+                + "delete the policy. Refer to https://aka.ms/policyinuse for further troubleshooting.");
+    }
+
+    /** What Azure answers for a job it does not know, although the text is about a machine. */
+    static Response jobNotFound() {
+        return ArmErrors.error(404, "ResourceNotFound", "Could not perform the operation as VM no longer exists. Stop "
+                + "protecting virtual machine without deleting backup data. More details at "
+                + "http://go.microsoft.com/fwlink/?LinkId=808124 ");
     }
 
     static Response invalidInput() {

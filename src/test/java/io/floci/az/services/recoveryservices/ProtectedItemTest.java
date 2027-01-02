@@ -10,8 +10,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.endsWith;
@@ -172,11 +176,20 @@ class ProtectedItemTest {
                 .body("properties.status", equalTo("Completed"))
                 .body("properties.startTime", matchesPattern(TIME))
                 .body("properties", not(hasKey("errorDetails")));
-        // Inferred, as is what an unknown job or operation answers.
+        given().when().get(VAULT + "/backupJobs/" + job + LISTS).then()
+                .body("properties.extendedInfo.tasksList", empty())
+                .body("properties.extendedInfo.propertyBag", equalTo(Map.of("VM Name", "vm1", "Policy Name",
+                        "DefaultPolicy")));
+        list("backupJobs", "").body("value[0].properties", not(hasKey("extendedInfo")));
         given().when().get(accepted.getHeader("Location")).then().statusCode(200).body("id", equalTo(ANSWERED_ID));
-        given().when().get(VAULT + "/backupOperations/nope" + LISTS).then().statusCode(500);
-        given().when().get(ITEM + "/operationResults/nope" + API).then().statusCode(500);
-        given().when().get(VAULT + "/backupJobs/nope" + LISTS).then().statusCode(400);
+        String unknown = "/00000000-0000-4000-8000-000000000000";
+        for (String path : new String[] {VAULT + "/backupOperations", ITEM + "/operationsStatus",
+                ITEM + "/operationResults"}) {
+            refuses(given().when().get(path + unknown + LISTS), "BMSUserErrorInvalidInput");
+        }
+        given().when().get(VAULT + "/backupJobs" + unknown + LISTS).then().statusCode(404)
+                .body("error.code", equalTo("ResourceNotFound"))
+                .body("error.message", containsString("VM no longer exists"));
     }
 
     @ParameterizedTest
@@ -223,7 +236,12 @@ class ProtectedItemTest {
                 .body("value[1].properties.entityFriendlyName", equalTo("vm2"));
         Response failed = put(ITEM, BY_DEFAULT + disks("[7]", false));
         given().when().get(failed.getHeader("Location")).then().statusCode(400)
-                .body("error.code", equalTo("UserErrorInvalidDiskExSettings"));
+                .body("error.code", equalTo("UserErrorInvalidDiskExSettings"))
+                .body("error.message", endsWith("no list is provided. Please make sure there are disks attached to "
+                        + "all the LUN numbers added to the list. For more information, refer "
+                        + "https://aka.ms/ExcludeDiskFeature "));
+        fails(put(ITEM, BY_DEFAULT + ", \"extendedProperties\": {\"diskExclusionProperties\": "
+                + "{\"isInclusionList\": true}}"), "UserErrorInvalidDiskExSettings");
     }
 
     private static String disks(String luns, boolean included) {
@@ -237,7 +255,27 @@ class ProtectedItemTest {
         get(ITEM).body("properties.extendedProperties.diskExclusionProperties.diskLunList", contains(0))
                 .body("properties.extendedProperties.diskExclusionProperties.isInclusionList", equalTo(true));
         protect();
-        get(ITEM).body("properties", not(hasKey("extendedProperties")));
+        get(ITEM).body("properties.extendedProperties.diskExclusionProperties.diskLunList", contains(0));
+        for (boolean included : new boolean[] {true, false}) {
+            succeeds(put(ITEM, BY_DEFAULT + disks("[]", included)));
+            get(ITEM).body("properties.extendedProperties.diskExclusionProperties", equalTo(Map.of("diskLunList",
+                    List.of(), "isInclusionList", included)));
+        }
+        succeeds(put(ITEM, "\"protectionState\": \"ProtectionStopped\", " + SOURCE));
+        get(ITEM).body("properties.extendedProperties.diskExclusionProperties.isInclusionList", equalTo(false));
+        succeeds(put(ITEM, BY_DEFAULT + ", \"extendedProperties\": {}"));
+        get(ITEM).body("properties.extendedProperties", equalTo(Map.of()));
+    }
+
+    /** Terraform sends the semicolons as they are, the Azure CLI percent-encoded. */
+    @Test
+    void theSemicolonsOfAPathMayBeEncodedOrNot() {
+        for (String path : new String[] {ITEM, ITEM.replace(";", "%3B")}) {
+            succeeds(given().urlEncodingEnabled(false).contentType("application/json")
+                    .body("{\"properties\": {" + TYPE + ", " + BY_DEFAULT + "}}").when().put(path + API));
+            given().urlEncodingEnabled(false).when().get(path + API).then().statusCode(200)
+                    .body("id", equalTo(ANSWERED_ID));
+        }
     }
 
     @Test
@@ -255,11 +293,13 @@ class ProtectedItemTest {
         put(OTHER + ITEM_PATH, BY_DEFAULT).then().statusCode(409)
                 .body("error.code", equalTo("BMSUserErrorContainerIsAlreadyRegisteredWithAnotherVault"))
                 .body("error.message", containsString("registered\\registering"));
-        // Inferred: a deleted item keeps its machine, until its vault goes.
         succeeds(delete(ITEM));
-        put(OTHER + ITEM_PATH, BY_DEFAULT).then().statusCode(409);
-        given().when().delete(VAULT + "?api-version=2025-08-01").then().statusCode(202);
         succeeds(put(OTHER + ITEM_PATH, BY_DEFAULT));
+        get(ITEM).statusCode(200).body("properties.isScheduledForDeferredDelete", equalTo(true));
+        // Inferred.
+        put(ITEM, "\"isRehydrate\": true, " + SOURCE).then().statusCode(409);
+        succeeds(delete(OTHER + ITEM_PATH));
+        succeeds(put(ITEM, "\"isRehydrate\": true, " + SOURCE));
     }
 
     @Test
@@ -287,7 +327,6 @@ class ProtectedItemTest {
                 .body("properties.policyName", equalTo(""));
         policyCounts(0);
         list("backupJobs", "").body("value[0].properties.operation", equalTo("DisableBackup"));
-        // Inferred.
         protect();
         get(ITEM).body(STATE, equalTo("IRPending")).body("properties.policyName", equalTo("DefaultPolicy"));
     }
@@ -299,15 +338,25 @@ class ProtectedItemTest {
                 .body("value.find { it.name == 'DefaultPolicy' }.properties.protectedItemsCount", equalTo(items));
     }
 
-    /** That an immutable vault accepts it is documented, not recorded. */
+    /** What an immutable vault accepts and refuses is documented, not recorded. */
     @Test
-    void backupsAreSuspendedInAnImmutableVaultOnly() {
+    void anImmutableVaultKeepsItsBackups() {
         protect();
         String suspend = "\"protectionState\": \"BackupsSuspended\", " + SOURCE;
         refuses(put(ITEM, suspend), "UserErrorOperationDeniedOnImmutableItem");
         putVault(VAULT, "eastus2", "Unlocked", 14);
         succeeds(put(ITEM, suspend));
         get(ITEM).body(STATE, equalTo("BackupsSuspended"));
+        refuses(delete(ITEM), "UserErrorOperationDeniedOnImmutableItem");
+        succeeds(put(ITEM, policy("EnhancedPolicy") + ", " + SOURCE));
+        given().contentType("application/json").body(given().when().get(VAULT + "/backupPolicies/EnhancedPolicy"
+                + LISTS).asString().replace("\"count\":30", "\"count\":29"))
+                .when().put(VAULT + "/backupPolicies/shorter" + LISTS).then().statusCode(200);
+        refuses(put(ITEM, policy("shorter") + ", " + SOURCE),
+                "UserErrorModifyPolicyOrProtectionWithReducedRetentionNotSupported");
+        putVault(VAULT, "eastus2", "Disabled", 14);
+        succeeds(put(ITEM, policy("shorter") + ", " + SOURCE));
+        succeeds(delete(ITEM));
     }
 
     @Test
@@ -332,6 +381,7 @@ class ProtectedItemTest {
         succeeds(put(ITEM, "\"isRehydrate\": true, " + SOURCE));
         get(ITEM).body(STATE, equalTo("ProtectionStopped")).body("properties.softDeleteRetentionPeriod", equalTo(0))
                 .body("properties", not(hasKey("isScheduledForDeferredDelete")));
+        list("backupJobs", "").body("value[0].properties.operation", equalTo("Undelete"));
         refuses(put(ITEM, "\"isRehydrate\": true"), "BMSUserErrorDeferredDeletedDataSourceObjectNotFound");
     }
 
@@ -370,7 +420,8 @@ class ProtectedItemTest {
                 .body("value[0].properties.resourceGroup", equalTo("rg"))
                 .body("value[0].properties.registrationStatus", equalTo("Registered"))
                 .body("value[0].properties.containerType", equalTo("Microsoft.Compute/virtualMachines"));
-        // The Azure CLI filters on these; what Azure answers is inferred.
+        // The Azure CLI filters on these, and asks for the resource guards. The status is inferred.
+        list("backupResourceGuardProxies", "").statusCode(200).body("value", empty());
         list("backupProtectionContainers", VMS_ONLY + " and status eq 'Registered' and friendlyName eq 'vm1'")
                 .body("value", hasSize(1));
         list("backupProtectionContainers", VMS_ONLY + " and friendlyName eq 'vm2'").body("value", empty());
@@ -394,9 +445,25 @@ class ProtectedItemTest {
                 .body("value[0].properties.friendlyName", equalTo("vm1"))
                 .body("value[0].properties.protectableItemType", equalTo("Microsoft.Compute/virtualMachines"))
                 .body("value[0].properties.protectionState", equalTo("NotProtected"));
-        // Inferred.
         protect();
         list("backupProtectableItems", VMS_ONLY).statusCode(200).body("value", empty());
+        succeeds(delete(ITEM));
+        list("backupProtectableItems", VMS_ONLY).body("value", hasSize(1));
+        list("backupProtectableItems", "").statusCode(400)
+                .body("error.code", equalTo("BMSUserErrorInvalidInput"));
+    }
+
+    @Test
+    void namesKeepTheirCaseButForAMachineToProtect() {
+        putMachine("Vm-Two", "eastus2");
+        list("backupProtectableItems", VMS_ONLY + " ").body("value.name",
+                containsInAnyOrder("iaasvmcontainerv2;rg;vm1", "iaasvmcontainerv2;rg;vm-two"))
+                .body("value.properties.friendlyName", containsInAnyOrder("vm1", "Vm-Two"));
+        String source = policy("DefaultPolicy") + ", " + SOURCE.replace("vm1", "Vm-Two");
+        succeeds(put(ITEM.replace("vm1", "Vm-Two"), source));
+        get(ITEM.replace("vm1", "vm-two")).statusCode(200)
+                .body("name", equalTo("VM;iaasvmcontainerv2;rg;Vm-Two"))
+                .body("properties.containerName", equalTo("iaasvmcontainerv2;rg;Vm-Two"));
     }
 
     @Test
@@ -421,7 +488,7 @@ class ProtectedItemTest {
     void aPolicyInUseIsNotDeleted() {
         protect();
         String policy = VAULT + "/backupPolicies/DefaultPolicy" + LISTS;
-        given().when().delete(policy).then().statusCode(400);
+        refuses(given().when().delete(policy), "BMSUserErrorPolicyObjectInUse");
         succeeds(put(ITEM, "\"protectionState\": \"ProtectionStopped\", " + SOURCE));
         given().when().delete(policy).then().statusCode(200);
     }

@@ -40,7 +40,8 @@ import java.util.regex.Pattern;
 
 /**
  * The {@code Microsoft.RecoveryServices} management plane: vaults (api-version 2025-08-01) and their backup
- * policies (2024-10-01). {@link ProtectedItems} has the machines they protect. Answers follow what Azure was recorded to answer; a comment marks what no recording covers.
+ * policies (2024-10-01). {@link ProtectedItems} has the machines they protect. Answers follow what Azure was
+ * recorded to answer; a comment marks what no recording covers.
  *
  * <p>Nothing runs behind it: no machine is backed up, so a protected one has no recovery point. A write is complete
  * before it is answered. Where Azure answers {@code 202}, so does this, with an operation that has already ended.
