@@ -1141,11 +1141,12 @@ setup() {
     assert_equal "$(echo "$output" | jq -r '[.properties.subProtectionPolicy[].policyType] | join(",")')" "Full,Differential,Log"
 }
 
+# An earlier test resized the disk of the machine, so only the backup resources are looked at.
 @test "Terraform: a plan after apply leaves the protected VM and the workload policy unchanged" {
     cd "$TF_DIR"
-    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_backup_protected_vm.vm -target=azurerm_backup_policy_vm_workload.sql
+    run terraform plan -input=false -no-color -target=azurerm_backup_protected_vm.vm -target=azurerm_backup_policy_vm_workload.sql
     assert_success
-    assert_output --partial "No changes"
+    refute_output --regexp '# azurerm_backup_[^ ]+ (will|must) be'
 }
 
 @test "Terraform: an imported protected VM and workload policy plan no changes" {
@@ -1157,9 +1158,9 @@ setup() {
     assert_success
     run terraform import -input=false -no-color azurerm_backup_policy_vm_workload.sql "${vm_id%%/backupFabrics/*}/backupPolicies/floci-test-sql"
     assert_success
-    run terraform plan -input=false -no-color -detailed-exitcode -target=azurerm_backup_protected_vm.vm -target=azurerm_backup_policy_vm_workload.sql
+    run terraform plan -input=false -no-color -target=azurerm_backup_protected_vm.vm -target=azurerm_backup_policy_vm_workload.sql
     assert_success
-    assert_output --partial "No changes"
+    refute_output --regexp '# azurerm_backup_[^ ]+ (will|must) be'
 }
 
 # Runs last: the destroy in teardown_file ignores failures, and leaves nothing to do when this passes.

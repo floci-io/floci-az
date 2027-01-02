@@ -636,15 +636,16 @@ final class ProtectedItems {
     }
 
     private List<ProtectedItem> under(ArmResourceId vaultId) {
-        return items.under(vaultId).stream().map(ArmResourceStore.Stored::value).filter(item -> !expired(item, Instant.now()))
-                .toList();
+        return items.under(vaultId).stream().map(ArmResourceStore.Stored::value)
+                .filter(item -> !expired(item, Instant.now())).toList();
     }
 
     /** A deleted item does not keep its machine from another vault. */
     private boolean registeredElsewhere(Vault vault, String vmId) {
         List<ProtectedItem> here = items(vault);
         return items.all().stream().map(ArmResourceStore.Stored::value)
-                .anyMatch(item -> item.deletedAt() == null && item.vmId().equalsIgnoreCase(vmId) && !here.contains(item));
+                .anyMatch(item -> item.deletedAt() == null && item.vmId().equalsIgnoreCase(vmId)
+                        && !here.contains(item));
     }
 
     /** The names of the machines the vault protects, or keeps the backups of, without the deleted ones. */
