@@ -265,6 +265,18 @@ class WorkloadPolicyTest {
         refuses(put(SQL, weeklyFull(), between("Differential", "Monday", 19), log(60, 15)), code);
         refuses(put(SQL, weeklyFull(), between("Differential", "Monday", 20)), code);
         refuses(put(SQL, full(9999)), code);
+        refuses(put(SQL, weeklyFull().replace("\"count\": 8", "\"count\": 7"), between("Differential", "Monday", 20),
+                log(60, 15)), code);
         put(SQL, weeklyFull(), between("Differential", "Monday", 21), log(60, 16)).then().statusCode(200);
+    }
+
+    /** Azure was recorded for two equal parts. That the first of two different ones counts is inferred. */
+    @Test
+    void oneOfTwoPartsOfATypeCountsAndNullsAreLeftOut() {
+        put(SQL, full(30).replace("\"dailySchedule\"", "\"monthlySchedule\": null, \"dailySchedule\""), full(31))
+                .then().statusCode(200).body(PARTS, contains("Full"))
+                .body("properties.subProtectionPolicy[0].retentionPolicy", not(hasKey("monthlySchedule")))
+                .body("properties.subProtectionPolicy[0].retentionPolicy.dailySchedule.retentionDuration.count",
+                        equalTo(30));
     }
 }

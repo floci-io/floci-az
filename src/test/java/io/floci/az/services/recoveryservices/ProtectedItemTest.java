@@ -1,5 +1,6 @@
 package io.floci.az.services.recoveryservices;
 
+import io.floci.az.services.recoveryservices.RecoveryServicesModels.ProtectedItem;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
@@ -10,6 +11,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -24,6 +27,8 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The virtual machines a vault protects. The expected bodies, codes and messages are the ones Azure was recorded to
@@ -279,6 +284,52 @@ class ProtectedItemTest {
     }
 
     @Test
+    void theNamesAndTheMachineHaveToBeTheSame() {
+        for (String path : new String[] {ITEM.replace("containerv2;rg;vm1/", "containerv2;rg2;vm1/"),
+                ITEM.replace("containerv2;rg;vm1/", "containerv2;rg;vm2/")}) {
+            refuses(put(path, BY_DEFAULT), "BMSUserErrorProtectedItemNameIncorrectFormat");
+        }
+        for (String source : new String[] {SOURCE.replace("resourceGroups/rg/", "resourceGroups/rg2/"),
+                SOURCE.replace("vm1", "vm2")}) {
+            refuses(put(ITEM, policy("DefaultPolicy") + ", " + source), "BMSUserErrorInvalidInput");
+        }
+    }
+
+    /** The filters of the Azure CLI. What Azure answers for an unknown type is recorded, a match is not. */
+    @Test
+    void theItemsAreFiltered() {
+        protect();
+        for (String one : new String[] {"", VMS_ONLY, "policyName eq 'defaultpolicy'", "friendlyName eq 'VM1'"}) {
+            list("backupProtectedItems", one).statusCode(200).body("value", hasSize(1));
+        }
+        for (String none : new String[] {"policyName eq 'EnhancedPolicy'", "friendlyName eq 'vm2'",
+                "backupManagementType eq 'AzureWorkload'"}) {
+            list("backupProtectedItems", none).statusCode(200).body("value", empty());
+        }
+        list("backupProtectedItems", "backupManagementType eq 'Nope'").statusCode(400)
+                .body("error.code", equalTo("BMSUserErrorInvalidInput"));
+    }
+
+    @Test
+    void aSecondDeleteDoesNotKeepAnItemLonger() {
+        protect();
+        succeeds(delete(ITEM));
+        String deletedAt = get(ITEM).extract().path("properties.deferredDeleteTimeInUTC");
+        succeeds(delete(ITEM));
+        get(ITEM).body("properties.deferredDeleteTimeInUTC", equalTo(deletedAt));
+    }
+
+    @Test
+    void aDeletedItemIsGoneAfterItsDays() {
+        Instant deletedAt = Instant.parse("2027-01-02T06:57:59Z");
+        ProtectedItem item = new ProtectedItem(ANSWERED_ID, VM, "1", "IRPending", "DefaultPolicy", "V1", null, null, 0);
+        assertFalse(ProtectedItems.expired(item, Instant.MAX));
+        ProtectedItem deleted = item.deleted(deletedAt.toString(), 14);
+        assertFalse(ProtectedItems.expired(deleted, deletedAt.plus(Duration.ofDays(14)).minusSeconds(1)));
+        assertTrue(ProtectedItems.expired(deleted, deletedAt.plus(Duration.ofDays(14))));
+    }
+
+    @Test
     void azureLooksForThePolicyByNameAlone() {
         putVault(OTHER, "eastus2", "Disabled", 14);
         succeeds(put(ITEM.replace("/Azure/", "/Nope/"), BY_DEFAULT.replace("vault1/backup", "vault2/backup")));
@@ -311,6 +362,9 @@ class ProtectedItemTest {
                 .body("properties.protectedItemDataId", equalTo(dataId));
         list("backupJobs", "").body("value.properties.operation",
                 contains("MigrateToEnhancedPolicy", "ConfigureBackup"));
+        // Only the first move is a migration.
+        succeeds(put(ITEM, policy("EnhancedPolicy") + ", " + SOURCE));
+        list("backupJobs", "").body("value[0].properties.operation", equalTo("ConfigureBackup"));
         fails(put(ITEM, BY_DEFAULT), "UserErrorMigrationToStandardPolicyNotAllowed");
         succeeds(put(ITEM, "\"protectionState\": \"ProtectionStopped\", " + SOURCE));
         fails(put(ITEM, BY_DEFAULT), "UserErrorMigrationToStandardPolicyNotAllowed");
@@ -425,6 +479,9 @@ class ProtectedItemTest {
         list("backupProtectionContainers", VMS_ONLY + " and status eq 'Registered' and friendlyName eq 'vm1'")
                 .body("value", hasSize(1));
         list("backupProtectionContainers", VMS_ONLY + " and friendlyName eq 'vm2'").body("value", empty());
+        list("backupProtectionContainers", VMS_ONLY + " and status eq 'SoftDeleted'").body("value", empty());
+        list("backupProtectionContainers", "backupManagementType eq 'AzureWorkload'").statusCode(200)
+                .body("value", empty());
         given().when().get(container).then().statusCode(400)
                 .body("error.code", equalTo("UserErrorOperationNotSupportedByProvider"));
         given().when().get(ITEM + "/recoveryPoints" + API).then().statusCode(200).body("value", empty());

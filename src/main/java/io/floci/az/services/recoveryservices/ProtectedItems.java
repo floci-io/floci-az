@@ -628,7 +628,7 @@ final class ProtectedItems {
 
     private Optional<ProtectedItem> item(String id) {
         return items.get(ArmResourceId.parse(id).orElseThrow()).map(ArmResourceStore.Stored::value)
-                .filter(item -> !expired(item));
+                .filter(item -> !expired(item, Instant.now()));
     }
 
     private List<ProtectedItem> items(Vault vault) {
@@ -636,7 +636,7 @@ final class ProtectedItems {
     }
 
     private List<ProtectedItem> under(ArmResourceId vaultId) {
-        return items.under(vaultId).stream().map(ArmResourceStore.Stored::value).filter(item -> !expired(item))
+        return items.under(vaultId).stream().map(ArmResourceStore.Stored::value).filter(item -> !expired(item, Instant.now()))
                 .toList();
     }
 
@@ -673,8 +673,9 @@ final class ProtectedItems {
         return Instant.parse(item.deletedAt()).plus(Duration.ofDays(item.retentionDays()));
     }
 
-    private static boolean expired(ProtectedItem item) {
-        return item.deletedAt() != null && !Instant.now().isBefore(purgeTime(item));
+    /** Whether the days a deleted item is kept for are over, so that it is gone. */
+    static boolean expired(ProtectedItem item, Instant now) {
+        return item.deletedAt() != null && !now.isBefore(purgeTime(item));
     }
 
     private static String time(String iso) {
