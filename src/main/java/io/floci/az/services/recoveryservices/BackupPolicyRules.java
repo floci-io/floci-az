@@ -30,27 +30,27 @@ final class BackupPolicyRules {
     static final Set<String> MANAGEMENT_TYPES = Set.of(VM, WORKLOAD, "MAB", "DPM", "AzureBackupServer", "AzureSql",
             "AzureStorage", "DefaultBackup");
 
-    private static final String POLICY_TYPE = "policyType";
+    static final String POLICY_TYPE = "policyType";
     private static final String V1 = "V1";
     private static final String V2 = "V2";
     private static final String SNAPSHOT_CONSISTENCY = "snapshotConsistencyType";
     private static final String INSTANT_RP_DETAILS = "instantRPDetails";
     static final String INSTANT_RP_DAYS = "instantRpRetentionRangeInDays";
     private static final String TIERING = "tieringPolicy";
-    private static final String TIME_ZONE = "timeZone";
-    private static final String SCHEDULE = "schedulePolicy";
+    static final String TIME_ZONE = "timeZone";
+    static final String SCHEDULE = "schedulePolicy";
     private static final String SCHEDULE_TYPE = "schedulePolicyType";
     private static final String SIMPLE_SCHEDULE = "SimpleSchedulePolicy";
     private static final String SIMPLE_SCHEDULE_V2 = "SimpleSchedulePolicyV2";
-    private static final String FREQUENCY = "scheduleRunFrequency";
-    private static final String RUN_DAYS = "scheduleRunDays";
-    private static final String RUN_TIMES = "scheduleRunTimes";
-    private static final String RETENTION = "retentionPolicy";
+    static final String FREQUENCY = "scheduleRunFrequency";
+    static final String RUN_DAYS = "scheduleRunDays";
+    static final String RUN_TIMES = "scheduleRunTimes";
+    static final String RETENTION = "retentionPolicy";
     private static final String RETENTION_TYPE = "retentionPolicyType";
     private static final String LONG_TERM = "LongTermRetentionPolicy";
     private static final String RETENTION_TIMES = "retentionTimes";
-    private static final String RETENTION_DURATION = "retentionDuration";
-    private static final String COUNT = "count";
+    static final String RETENTION_DURATION = "retentionDuration";
+    static final String COUNT = "count";
     private static final String DURATION_TYPE = "durationType";
     private static final String DAYS_OF_WEEK = "daysOfTheWeek";
     private static final String DAILY = "dailySchedule";
@@ -71,7 +71,7 @@ final class BackupPolicyRules {
 
     private static final Set<Integer> HOURLY_INTERVALS = Set.of(4, 6, 8, 12);
     private static final int MAX_WINDOW_HOURS = 24;
-    private static final Set<String> DAYS =
+    static final Set<String> DAYS =
             Set.of("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday");
     private static final Set<String> WEEKS = Set.of("First", "Second", "Third", "Fourth", "Last");
     private static final Set<String> MONTHS = Set.of("January", "February", "March", "April", "May", "June", "July",
@@ -152,16 +152,17 @@ final class BackupPolicyRules {
         if (instantDays(sent) >= vaultedDays(retention)) {
             return Optional.of(RecoveryServicesErrors.instantRestoreTooLong());
         }
+        return invalidName(name);
+    }
+
+    static Optional<Response> invalidName(String name) {
         return NAME.matcher(name).matches() ? Optional.empty()
                 : Optional.of(RecoveryServicesErrors.invalidPolicyName());
     }
 
-    /**
-     * Why Azure refuses to replace {@code stored} with the valid {@code sent}. That a policy of another workload is
-     * refused like one of the other type is inferred.
-     */
+    /** Why Azure refuses to replace {@code stored} with the valid {@code sent}. */
     static Optional<Response> invalidChange(Map<String, Object> stored, Map<String, Object> sent, boolean immutable) {
-        if (!VM.equals(stored.get(MANAGEMENT_TYPE)) || !policyType(sent).equals(policyType(stored))) {
+        if (!policyType(sent).equals(policyType(stored))) {
             return Optional.of(RecoveryServicesErrors.policyTypeChanged());
         }
         return immutable && shortens(ArmJson.cast(stored.get(RETENTION)), ArmJson.cast(sent.get(RETENTION)))
@@ -169,7 +170,7 @@ final class BackupPolicyRules {
     }
 
     /** Whether a schedule keeps less than before. One that is gone counts as shorter, which is inferred. */
-    private static boolean shortens(Map<String, Object> stored, Map<String, Object> sent) {
+    static boolean shortens(Map<String, Object> stored, Map<String, Object> sent) {
         for (String schedule : RETENTION_SCHEDULES) {
             if (stored.get(schedule) != null && count(sent, schedule) < count(stored, schedule)) {
                 return true;
@@ -178,7 +179,7 @@ final class BackupPolicyRules {
         return false;
     }
 
-    private static boolean validSchedule(Map<String, Object> schedule, Map<String, Object> retention, boolean v2) {
+    static boolean validSchedule(Map<String, Object> schedule, Map<String, Object> retention, boolean v2) {
         Object frequency = schedule.get(FREQUENCY);
         String nested = "Hourly".equals(frequency) ? HOURLY : "Weekly".equals(frequency) ? WEEKLY : DAILY;
         Map<String, Object> run = v2 ? ArmJson.cast(schedule.get(nested)) : schedule;
@@ -195,8 +196,7 @@ final class BackupPolicyRules {
             return false;
         }
         Set<LocalTime> times = times(runTimes);
-        if (times.isEmpty() || times.stream().anyMatch(time -> !time.equals(LocalTime.of(time.getHour(),
-                time.getMinute() < 30 ? 0 : 30)))) {
+        if (!onTheHalfHour(times)) {
             return false;
         }
         if ("Weekly".equals(frequency)) {
@@ -210,6 +210,12 @@ final class BackupPolicyRules {
         }
         return RETENTION_SCHEDULES.stream().allMatch(name -> retention.get(name) == null
                 || validRetention(name, ArmJson.cast(retention.get(name)), times));
+    }
+
+    /** Whether there are times, and all of them are on the hour or half past. */
+    static boolean onTheHalfHour(Set<LocalTime> times) {
+        return !times.isEmpty() && times.stream().allMatch(time -> time.equals(LocalTime.of(time.getHour(),
+                time.getMinute() < 30 ? 0 : 30)));
     }
 
     /** Whether the retention schedule {@code name} is complete and keeps the backups taken at {@code times}. */
@@ -396,7 +402,7 @@ final class BackupPolicyRules {
     }
 
     /** How many days the daily schedule, or without one the weekly, keeps a backup in the vault. */
-    private static int vaultedDays(Map<String, Object> retention) {
+    static int vaultedDays(Map<String, Object> retention) {
         return retention.get(DAILY) != null ? count(retention, DAILY) : count(retention, WEEKLY) * 7;
     }
 
@@ -406,12 +412,12 @@ final class BackupPolicyRules {
     }
 
     /** Whether {@code value} is a whole number in the range. That Azure refuses a fraction like this is inferred. */
-    private static boolean between(Object value, int min, int max) {
+    static boolean between(Object value, int min, int max) {
         return value instanceof Integer number && number >= min && number <= max;
     }
 
     /** The times of day in {@code sent}; empty when one of them is not a time. */
-    private static Set<LocalTime> times(Object sent) {
+    static Set<LocalTime> times(Object sent) {
         Set<LocalTime> times = new HashSet<>();
         if (sent instanceof List<?> list) {
             for (Object value : list) {
@@ -426,7 +432,7 @@ final class BackupPolicyRules {
     }
 
     /** The names in {@code sent}; empty when one of them is not in {@code allowed}. */
-    private static Set<String> names(Object sent, Set<String> allowed) {
+    static Set<String> names(Object sent, Set<String> allowed) {
         Set<String> names = new HashSet<>();
         if (sent instanceof List<?> list) {
             for (Object value : list) {

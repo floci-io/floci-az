@@ -57,6 +57,9 @@ public class RecoveryServicesArmService {
     private static final Pattern MANAGEMENT_TYPE_FILTER =
             Pattern.compile("backupManagementType\\s+eq\\s+'([^']*)'", Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern WORKLOAD_TYPE_FILTER =
+            Pattern.compile("workloadType\\s+eq\\s+'([^']*)'", Pattern.CASE_INSENSITIVE);
+
     /** Azure says 60. The operation has ended, so a client need not wait. */
     private static final String RETRY_AFTER_SECONDS = "1";
     private static final String SUCCEEDED = "Succeeded";
@@ -525,23 +528,31 @@ public class RecoveryServicesArmService {
         if (!(managementType instanceof String type) || !BackupPolicyRules.MANAGEMENT_TYPES.contains(type)) {
             return RecoveryServicesErrors.invalidRequestParameter();
         }
-        if (!BackupPolicyRules.VM.equals(type)) {
-            return ArmErrors.error(501, "NotImplemented", "floci-az serves backup policies for virtual machines only, "
-                    + "not for " + type + ".");
+        boolean workload = BackupPolicyRules.WORKLOAD.equals(type);
+        if (!workload && !BackupPolicyRules.VM.equals(type)) {
+            return ArmErrors.error(501, "NotImplemented", "floci-az serves backup policies for virtual machines and "
+                    + "the databases in them, not for " + type + ".");
         }
-        Object instantDays = body.get(BackupPolicyRules.INSTANT_RP_DAYS);
-        Optional<Response> refused = BackupPolicyRules.invalid(id.name(), sent, instantDays)
-                .or(() -> stored.flatMap(policy -> BackupPolicyRules.invalidChange(policy.properties(), sent,
-                        VaultProperties.immutable(vault.properties()))));
+        boolean immutable = VaultProperties.immutable(vault.properties());
+        Optional<Map<String, Object>> before = stored.map(BackupPolicy::properties);
+        Optional<Response> refused = (workload
+                ? WorkloadPolicyRules.invalid(sent).or(() -> BackupPolicyRules.invalidName(id.name()))
+                : BackupPolicyRules.invalid(id.name(), sent, body.get(BackupPolicyRules.INSTANT_RP_DAYS)))
+                .or(() -> before.filter(old -> !type.equals(old.get(BackupPolicyRules.MANAGEMENT_TYPE)))
+                        .map(old -> RecoveryServicesErrors.policyOfAnotherWorkload()))
+                .or(() -> before.flatMap(old -> workload
+                        ? WorkloadPolicyRules.invalidChange(old, sent, immutable)
+                        : BackupPolicyRules.invalidChange(old, sent, immutable)));
         if (refused.isPresent()) {
             return refused.get();
         }
         BackupPolicy written = policies.put(new BackupPolicy(stored.map(BackupPolicy::id).orElse(id.id()),
-                stored.map(BackupPolicy::name).orElse(id.name()), BackupPolicyRules.toStore(sent, stored))).value();
+                stored.map(BackupPolicy::name).orElse(id.name()), workload
+                        ? WorkloadPolicyRules.toStore(sent, before) : BackupPolicyRules.toStore(sent, stored))).value();
         return ok(written.toArm());
     }
 
-    /** The policies of the vault, or those of the management type a {@code $filter} names. */
+    /** The policies of the vault, or those of the management and workload type a {@code $filter} names. */
     private Response listPolicies(AzureRequest req, Vault vault) {
         String filter = req.queryParams() == null ? null : req.queryParams().get("$filter");
         String type = null;
@@ -553,10 +564,14 @@ public class RecoveryServicesArmService {
             type = matcher.group(1);
         }
         String wanted = type;
+        Matcher workload = WORKLOAD_TYPE_FILTER.matcher(filter == null ? "" : filter);
+        String wantedWorkload = workload.find() ? workload.group(1) : null;
         return list(policies.under(ArmResourceId.parse(vault.id()).orElseThrow()).stream()
                 .map(ArmResourceStore.Stored::value)
                 .filter(policy -> wanted == null
                         || wanted.equals(policy.properties().get(BackupPolicyRules.MANAGEMENT_TYPE)))
+                .filter(policy -> wantedWorkload == null || !BackupPolicyRules.WORKLOAD.equals(wanted)
+                        || wantedWorkload.equals(policy.properties().get(WorkloadPolicyRules.WORKLOAD_TYPE)))
                 .map(BackupPolicy::toArm).toList());
     }
 

@@ -95,6 +95,47 @@ final class RecoveryServicesErrors {
                         + "retention or retention increase for an immutable vault.");
     }
 
+    /** The {@code NO_PARAM} in these messages is Azure's. */
+    static Response invalidWorkloadType() {
+        return ArmErrors.error(400, "UserErrorWorkloadTypeIsInvalid", "WorkloadType is either invalid or missing in "
+                + "request object. Please add correct workloadType and retry to execute operation again.");
+    }
+
+    static Response unsupportedBackupType() {
+        return ArmErrors.error(400, "UserErrorUnSupportedBackupTypeFoundInPolicy", "Backuptype NO_PARAM not supported "
+                + "in policy for datasourcetype NO_PARAM. Please select backuptype in policy that is supported in "
+                + "dstype.");
+    }
+
+    static Response partRetentionUnsupported() {
+        return ArmErrors.error(400, "BMSUserErrorPolicyRetentionInvalid", "The retention duration provided in the "
+                + "backup policy is not supported. Verify the supported retention durations for different backup types "
+                + "at https://aka.ms/policysupport ");
+    }
+
+    static Response logRetentionOutOfRange() {
+        return ArmErrors.error(400, "UserErrorLogRetentionNotInValidRangeInPolicy", "Policy input parameter error. Log "
+                + "retention not present in allowed range (minRange NO_PARAM and maxRange NO_PARAM). Please add log "
+                + "retention days in between  minRange NO_PARAM and maxRange NO_PARAM and retry to create new policy.");
+    }
+
+    static Response logLongerThanFull() {
+        return ArmErrors.error(400, "UserErrorLogRetentionMoreThanFullRetentionInPolicy", "Policy input parameter "
+                + "error. Retention duration of Log backup is more than Full backup. Please add log retention duration "
+                + "less than full retention duration value and try creating new policy.");
+    }
+
+    static Response logLongerThanDifferential() {
+        return ArmErrors.error(400, "UserErrorLogRetentionMoreThanDiffRetentionInPolicy", "Policy input parameter "
+                + "error. Retention duration of Log backup is more than Differential backup. Please add log retention "
+                + "duration less than differential retention duration value and retry to create new policy.");
+    }
+
+    static Response policyOfAnotherWorkload() {
+        return ArmErrors.error(409, "BMSUserErrorPolicyWithSameNameAlreadyExist", "Policy with the same name already "
+                + "exist. Please choose a different name for the policy.");
+    }
+
     static Response policyToDeleteNotFound() {
         return ArmErrors.error(400, "BMSUserErrorPolicyObjectNotFound",
                 "Policy not found. Make sure the policy exists.");
