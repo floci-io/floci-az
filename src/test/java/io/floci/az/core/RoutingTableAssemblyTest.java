@@ -119,6 +119,7 @@ class RoutingTableAssemblyTest {
         Map.entry("/providers/Microsoft.Search/", "search"),
         Map.entry("/providers/Microsoft.Devices/", "iothub"),
         Map.entry("/providers/Microsoft.DataFactory/", "datafactory"),
+        Map.entry("/providers/Microsoft.RecoveryServices/", "recoveryservices"),
         Map.entry("/providers/Microsoft.DocumentDB/", "cosmos"),
         Map.entry("/providers/Microsoft.ServiceBus/", "servicebus"),
         Map.entry("/providers/Microsoft.EventHub/", "eventhub"),

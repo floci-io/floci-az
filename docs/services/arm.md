@@ -584,6 +584,9 @@ Data factories and their integration runtimes (3 to 63 letters, digits and hyphe
 or digit, no consecutive hyphens) are checked with or without `strict-names` and answered `400 InvalidName`, as Azure
 does.
 
+Recovery Services vaults (2 to 50 letters, digits and hyphens, starting with a letter and not ending with a hyphen) are
+checked with or without `strict-names` too, and answered `400 InvalidRestApiParameter`, as Azure does.
+
 The other types declare theirs as they move to the shared resource store. The code is an emulator choice: no local
 source records Azure's answer for a name outside the rule.
 

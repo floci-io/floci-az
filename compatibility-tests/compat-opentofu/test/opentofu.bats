@@ -1122,6 +1122,50 @@ setup() {
     assert_output --partial "No changes"
 }
 
+@test "OpenTofu: Recovery Services vault keeps its settings" {
+    rsv="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.RecoveryServices/vaults/${RSV_NAME}"
+    run arm_get "${rsv}?api-version=2025-08-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '.type')" "Microsoft.RecoveryServices/vaults"
+    assert_equal "$(echo "$output" | jq -r '.identity.type')" "SystemAssigned"
+    assert_equal "$(echo "$output" | jq -r '.properties.redundancySettings.crossRegionRestore')" "Enabled"
+    assert_equal "$(echo "$output" | jq -r '.properties.securitySettings.immutabilitySettings.state')" "Unlocked"
+    assert_equal "$(echo "$output" | jq -r '.properties.monitoringSettings.azureMonitorAlertSettings.alertsForAllJobFailures')" "Disabled"
+}
+
+@test "OpenTofu: VM backup policies are listed with the vault's own" {
+    rsv="subscriptions/${SUB_ID}/resourceGroups/${RG_NAME}/providers/Microsoft.RecoveryServices/vaults/${RSV_NAME}"
+    run arm_get "${rsv}/backupPolicies?api-version=2024-10-01"
+    assert_success
+    assert_equal "$(echo "$output" | jq -r '[.value[].name] | sort | join(",")')" \
+        "DefaultPolicy,EnhancedPolicy,HourlyLogBackup,floci-test-enhanced,floci-test-standard"
+    assert_equal "$(echo "$output" | jq -r '.value[] | select(.name == "floci-test-standard") | .properties.retentionPolicy.yearlySchedule.retentionDuration.count')" "7"
+    assert_equal "$(echo "$output" | jq -r '.value[] | select(.name == "floci-test-enhanced") | .properties.schedulePolicy.hourlySchedule.interval')" "4"
+}
+
+@test "OpenTofu: a plan after apply leaves the Recovery Services vault and its policies unchanged" {
+    cd "$TOFU_DIR"
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_backup_policy_vm.standard -target=azurerm_backup_policy_vm.enhanced
+    assert_success
+    assert_output --partial "No changes"
+}
+
+@test "OpenTofu: an imported Recovery Services vault and policy plan no changes" {
+    cd "$TOFU_DIR"
+    rsv_id="$(tofu output -raw recovery_services_vault_id)"
+    run tofu state rm azurerm_backup_policy_vm.standard azurerm_backup_policy_vm.enhanced azurerm_recovery_services_vault.rsv
+    assert_success
+    run tofu import -input=false -no-color azurerm_recovery_services_vault.rsv "$rsv_id"
+    assert_success
+    run tofu import -input=false -no-color azurerm_backup_policy_vm.standard "${rsv_id}/backupPolicies/floci-test-standard"
+    assert_success
+    run tofu import -input=false -no-color azurerm_backup_policy_vm.enhanced "${rsv_id}/backupPolicies/floci-test-enhanced"
+    assert_success
+    run tofu plan -input=false -no-color -detailed-exitcode -target=azurerm_backup_policy_vm.standard -target=azurerm_backup_policy_vm.enhanced
+    assert_success
+    assert_output --partial "No changes"
+}
+
 # Runs last: the destroy in teardown_file ignores failures, and leaves nothing to do when this passes.
 @test "OpenTofu: destroying everything removes the resource group and purges the key vault and the API Management service" {
     cd "$TOFU_DIR"

@@ -92,6 +92,12 @@ class SubscriptionWideListTest {
     }
 
     @Test
+    void recoveryServicesVaultsAreListedAcrossTheSubscription() {
+        assertListedAcrossGroups("Microsoft.RecoveryServices/vaults", "2025-08-01", "{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"},"
+                + "\"properties\":{\"publicNetworkAccess\":\"Enabled\"}}", "wide-rsv");
+    }
+
+    @Test
     void cosmosAccountsAreListedAcrossTheSubscription() {
         assertListedAcrossGroups("Microsoft.DocumentDB/databaseAccounts", "2024-05-15",
             "{\"location\":\"eastus\",\"properties\":{\"databaseAccountOfferType\":\"Standard\"}}", "wide-cosmos");

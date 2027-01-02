@@ -159,4 +159,24 @@ class AdminResetTest {
                         + api)
                 .then().statusCode(200);
     }
+
+    @Test
+    void resetClearsRecoveryServicesVaultsAndTheirPolicies() {
+        String vault = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-reset"
+                + "/providers/Microsoft.RecoveryServices/vaults/reset-rsv";
+        String api = "?api-version=2025-08-01";
+        String policyApi = "?api-version=2024-10-01";
+        String body = "{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"},"
+                + "\"properties\":{\"publicNetworkAccess\":\"Enabled\"}}";
+        given().contentType("application/json").body(body).when().put(vault + api).then().statusCode(201);
+        given().when().delete(vault + "/backupPolicies/EnhancedPolicy" + policyApi).then().statusCode(200);
+
+        given().when().post("/_floci/state/reset")
+                .then().statusCode(200);
+
+        given().when().get(vault + api).then().statusCode(404);
+        // The new vault has all its default policies again.
+        given().contentType("application/json").body(body).when().put(vault + api).then().statusCode(201);
+        given().when().get(vault + "/backupPolicies/EnhancedPolicy" + policyApi).then().statusCode(200);
+    }
 }
