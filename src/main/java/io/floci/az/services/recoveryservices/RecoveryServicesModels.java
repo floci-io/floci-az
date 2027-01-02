@@ -14,6 +14,10 @@ public final class RecoveryServicesModels {
     public static final String VAULTS = "Microsoft.RecoveryServices/vaults";
     public static final String BACKUP_POLICIES = VAULTS + "/backupPolicies";
 
+    static final String CONTAINERS = VAULTS + "/backupFabrics/protectionContainers";
+    public static final String PROTECTED_ITEMS = CONTAINERS + "/protectedItems";
+    public static final String BACKUP_JOBS = VAULTS + "/backupJobs";
+
     private RecoveryServicesModels() {
     }
 
@@ -89,11 +93,57 @@ public final class RecoveryServicesModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record BackupPolicy(String id, String name, Map<String, Object> properties) {
 
-        Map<String, Object> toArm() {
+        Map<String, Object> toArm(int protectedItems) {
             Map<String, Object> all = new LinkedHashMap<>(properties);
-            all.put("protectedItemsCount", 0);
+            all.put("protectedItemsCount", protectedItems);
             return childBody(id, name, BACKUP_POLICIES, all);
         }
+    }
+
+    /**
+     * A virtual machine a vault protects.
+     *
+     * @param id                 the resource id
+     * @param vmId               the id of the machine
+     * @param dataId             the number Azure answers as {@code protectedItemDataId}
+     * @param state              the {@code protectionState}
+     * @param policyName         the name of the policy, or null once protection was stopped
+     * @param policyType         the type of the policy, which stays after protection was stopped
+     * @param extendedProperties the disks to back up, as sent, or null for all of them
+     * @param deletedAt          when the item was deleted, in ISO-8601, or null while it is not
+     * @param retentionDays      for how many days a deleted item is kept
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ProtectedItem(String id, String vmId, String dataId, String state, String policyName,
+                                String policyType, Map<String, Object> extendedProperties, String deletedAt,
+                                int retentionDays) {
+
+        ProtectedItem stopped(String newState) {
+            return new ProtectedItem(id, vmId, dataId, newState, null, policyType, extendedProperties, null, 0);
+        }
+
+        ProtectedItem deleted(String at, int days) {
+            return new ProtectedItem(id, vmId, dataId, ProtectedItems.STOPPED, null, policyType, extendedProperties,
+                    at, days);
+        }
+    }
+
+    /**
+     * What one write of a protected item did. It is both the job and the operation that started it.
+     *
+     * @param id          the resource id
+     * @param operationId the name of the operation
+     * @param itemId      the protected item
+     * @param vmId        the machine
+     * @param operation   the name of the job's operation, such as {@code ConfigureBackup}
+     * @param time        when it ran, in ISO-8601
+     * @param errorCode   the code it failed with, or null when it did not fail
+     */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BackupJob(String id, String operationId, String itemId, String vmId, String operation, String time,
+                            String errorCode) {
     }
 
     static Map<String, Object> childBody(String id, String name, String type, Map<String, Object> properties) {

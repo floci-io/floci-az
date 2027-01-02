@@ -136,6 +136,74 @@ final class RecoveryServicesErrors {
                 + "exist. Please choose a different name for the policy.");
     }
 
+    /** PROBE: not recorded. */
+    static Response policyInUse() {
+        return ArmErrors.error(400, "BMSUserErrorPolicyInUse", "The policy is in use.");
+    }
+
+    static Response invalidInput() {
+        return ArmErrors.error(400, "BMSUserErrorInvalidInput",
+                "Input provided for the call is invalid. Please check the required inputs");
+    }
+
+    static Response invalidProtectionRequest() {
+        return ArmErrors.error(400, "BMSUserErrorInvalidConfigureProtectionRequest", "Input for configure protection "
+                + "is not in proper format. Please ensure that container exists and other parameters are in valid "
+                + "format");
+    }
+
+    static Response itemNotFound() {
+        return ArmErrors.error(404, "BMSUserErrorDataSourceObjectNotFound", "Item not found. Selected item might have "
+                + "been deleted. Please check if item is registered to the vault.");
+    }
+
+    static Response itemNameIncorrect() {
+        return ArmErrors.error(400, "BMSUserErrorProtectedItemNameIncorrectFormat",
+                "Protected Item name is not in the correct format.");
+    }
+
+    static Response sourceNotAnId(String sent) {
+        return ArmErrors.error(400, "LinkedInvalidPropertyId", "Property id '" + sent + "' at path "
+                + "'properties.sourceResourceId' is invalid. Expect fully qualified resource Id that start with "
+                + "'/subscriptions/{subscriptionId}' or '/providers/{resourceProviderNamespace}/'.");
+    }
+
+    static Response policyForAnotherProvider() {
+        return ArmErrors.error(400, "BMSUserErrorInvalidPolicyForGivenProvider", "Policy is not valid for given "
+                + "provider type. Please choose valid policy for given provider.");
+    }
+
+    /** The backslash is Azure's. */
+    static Response registeredWithAnotherVault() {
+        return ArmErrors.error(409, "BMSUserErrorContainerIsAlreadyRegisteredWithAnotherVault", "Virtual machine is "
+                + "already registered\\registering with another recovery services vault. Please select a different "
+                + "virtual machine for registration.");
+    }
+
+    static Response itemDeleted() {
+        return ArmErrors.error(400, "BMSUserErrorDataSourceInDeferredDeleteState", "This operation on a soft deleted "
+                + "backup item is not allowed. Undelete the soft deleted backup item and try again.");
+    }
+
+    static Response itemNotDeleted() {
+        return ArmErrors.error(400, "BMSUserErrorDeferredDeletedDataSourceObjectNotFound", "Soft deleted backup item "
+                + "not found. Either the soft deleted item is permanently deleted or undeleted and recovered back as "
+                + "active backup item. Please check in the list of backup items.");
+    }
+
+    /** The spelling is Azure's. */
+    static Response deniedOnImmutableItem() {
+        return ArmErrors.error(400, "UserErrorOperationDeniedOnImmutableItem", "The Vault and Bakcup Item is in "
+                + "Immutable state where destructive operations are not supported. The Vault and Backup Item is "
+                + "immutable, hence operation is denied. Refer to the documentation to learn more: "
+                + "https://aka.ms/AB-ImmutableVaults-States ");
+    }
+
+    static Response notSupportedByProvider() {
+        return ArmErrors.error(400, "UserErrorOperationNotSupportedByProvider", "Operation not supported by provider. "
+                + "This operation is not supported by the provider, please recheck the operation and try again.");
+    }
+
     static Response policyToDeleteNotFound() {
         return ArmErrors.error(400, "BMSUserErrorPolicyObjectNotFound",
                 "Policy not found. Make sure the policy exists.");

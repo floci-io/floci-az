@@ -990,6 +990,16 @@ public class VmHandler implements AzureServiceHandler, Resettable, StoreIndexSou
         return store.get(id).map(ArmResourceStore.Stored::value);
     }
 
+    /** The machine {@code id} names, for a service that works on machines. */
+    public Optional<VirtualMachine> machine(ArmResourceId id) {
+        return getVm(id);
+    }
+
+    /** The machines in {@code scope}, for a service that works on machines. */
+    public List<VirtualMachine> machines(ArmScope scope) {
+        return store.list(scope).stream().map(ArmResourceStore.Stored::value).toList();
+    }
+
     private List<VirtualMachine> scanAll() {
         return store.all().stream().map(ArmResourceStore.Stored::value).toList();
     }

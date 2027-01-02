@@ -15,6 +15,7 @@ import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.services.managedidentity.ArmIdentities;
 import io.floci.az.services.recoveryservices.RecoveryServicesModels.BackupPolicy;
 import io.floci.az.services.recoveryservices.RecoveryServicesModels.Vault;
+import io.floci.az.services.vm.VmHandler;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -38,10 +39,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The {@code Microsoft.RecoveryServices} management plane: vaults (api-version 2025-08-01) and their VM backup
- * policies (2024-10-01). Answers follow what Azure was recorded to answer; a comment marks what no recording covers.
+ * The {@code Microsoft.RecoveryServices} management plane: vaults (api-version 2025-08-01) and their backup
+ * policies (2024-10-01). {@link ProtectedItems} has the machines they protect. Answers follow what Azure was recorded to answer; a comment marks what no recording covers.
  *
- * <p>Nothing runs behind it: no machine is backed up, so a vault never holds a protected item. A write is complete
+ * <p>Nothing runs behind it: no machine is backed up, so a protected one has no recovery point. A write is complete
  * before it is answered. Where Azure answers {@code 202}, so does this, with an operation that has already ended.
  */
 @ApplicationScoped
@@ -61,9 +62,11 @@ public class RecoveryServicesArmService {
             Pattern.compile("workloadType\\s+eq\\s+'([^']*)'", Pattern.CASE_INSENSITIVE);
 
     /** Azure says 60. The operation has ended, so a client need not wait. */
-    private static final String RETRY_AFTER_SECONDS = "1";
+    static final String RETRY_AFTER_SECONDS = "1";
     private static final String SUCCEEDED = "Succeeded";
     private static final String FAILED = "Failed";
+    /** The outcome of deleting a vault that protects machines, before their names. */
+    private static final String IN_USE = "InUse:";
 
     /** Seven fraction digits, as .NET writes a time. */
     private static final DateTimeFormatter ETAG_TIME =
@@ -74,17 +77,20 @@ public class RecoveryServicesArmService {
 
     private final ArmResourceStore<Vault> vaults;
     private final ArmResourceStore<BackupPolicy> policies;
+    private final ProtectedItems items;
     private final ArmIdentities identities;
     private final EmulatorConfig config;
     /** Held by every request, so a policy is never written under a vault that is being deleted. */
     private final Object lock = new Object();
 
     @Inject
-    public RecoveryServicesArmService(StorageFactory storageFactory, ArmIdentities identities, EmulatorConfig config) {
+    public RecoveryServicesArmService(StorageFactory storageFactory, ArmIdentities identities, EmulatorConfig config,
+                                      VmHandler machines) {
         this.vaults = ArmResourceStore.create(storageFactory, STORE, RecoveryServicesModels.VAULTS,
                 Vault.class, Vault::id, key -> false);
         this.policies = ArmResourceStore.create(storageFactory, STORE, RecoveryServicesModels.BACKUP_POLICIES,
                 BackupPolicy.class, BackupPolicy::id, key -> false);
+        this.items = new ProtectedItems(storageFactory, STORE, machines, config);
         this.identities = identities;
         this.config = config;
     }
@@ -142,9 +148,9 @@ public class RecoveryServicesArmService {
             case "backupconfig" -> backupConfig(method, vault.get(), tail);
             case "backupstorageconfig" -> storageConfig(method, vault.get(), tail);
             case "replicationvaultsettings" -> replicationSetting(req, method, vault.get(), tail);
-            case "backupprotecteditems" -> tail.size() != 3 ? unknownPath(tail)
-                    : "GET".equals(method) ? list(List.of()) : methodNotAllowed();
-            default -> unknownPath(tail);
+            default -> items.route(req, method, vault.get(), tail, name -> policies.get(ArmResourceId
+                    .parse(policyWireId(vault.get(), name)).orElseThrow()).map(ArmResourceStore.Stored::value))
+                    .orElseGet(() -> unknownPath(tail));
         };
     }
 
@@ -280,13 +286,21 @@ public class RecoveryServicesArmService {
                 : ok(stored.toArm(apiVersion(req)));
     }
 
-    /** {@code Vaults_Delete}: {@code 202}, or {@code 204} when there is none. Its policies go with it. */
+    /**
+     * {@code Vaults_Delete}: {@code 202}, or {@code 204} when there is none. Its policies go with it, and the machines
+     * it no longer protects. The operation fails while it protects one.
+     */
     private Response deleteVault(AzureRequest req, ArmResourceId id) {
+        List<String> machines = items.protectedMachines(id);
+        if (!machines.isEmpty()) {
+            return accepted(Response.status(202), req, id.id(), IN_USE + String.join(", ", machines), true);
+        }
         Optional<ArmResourceStore.Stored<Vault>> removed = vaults.delete(id);
         if (removed.isEmpty()) {
             return Response.noContent().build();
         }
         policies.under(id).forEach(policy -> policies.delete(policy.id()));
+        items.deleteUnder(id);
         LOG.infov("ARM: deleted recovery services vault {0}", removed.get().value().id());
         return accepted(Response.status(202), req, removed.get().value().id(), SUCCEEDED, true);
     }
@@ -384,12 +398,13 @@ public class RecoveryServicesArmService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", vaultId.id() + "/operationStatus/" + operation);
         body.put("name", operation);
-        body.put("status", parts.get()[0]);
-        if (FAILED.equals(parts.get()[0])) {
+        String outcome = parts.get()[0];
+        body.put("status", SUCCEEDED.equals(outcome) ? SUCCEEDED : FAILED);
+        if (!SUCCEEDED.equals(outcome)) {
             String time = OPERATION_TIME.format(Instant.ofEpochSecond(Long.parseLong(parts.get()[1])));
             Map<String, Object> error = new LinkedHashMap<>();
-            error.put("code", RecoveryServicesErrors.STORAGE_MODEL_CODE);
-            error.put("message", RecoveryServicesErrors.STORAGE_MODEL_MESSAGE);
+            error.put("code", failureCode(outcome));
+            error.put("message", failureMessage(outcome));
             body.put("startTime", time);
             body.put("endTime", time);
             body.put("error", error);
@@ -406,19 +421,32 @@ public class RecoveryServicesArmService {
         if (parts.isEmpty()) {
             return RecoveryServicesErrors.internalError();
         }
-        if (FAILED.equals(parts.get()[0])) {
-            return RecoveryServicesErrors.vaultError(400, RecoveryServicesErrors.STORAGE_MODEL_CODE,
-                    RecoveryServicesErrors.STORAGE_MODEL_MESSAGE);
+        String outcome = parts.get()[0];
+        if (!SUCCEEDED.equals(outcome)) {
+            return RecoveryServicesErrors.vaultError(400, failureCode(outcome), failureMessage(outcome));
         }
         return vault(vaultId).map(vault -> ok(vault.toArm(VaultProperties.IN_RESULT)))
                 .orElseGet(() -> Response.noContent().build());
+    }
+
+    private static String failureCode(String outcome) {
+        return outcome.startsWith(IN_USE) ? "BMSUserErrorVaultDeletionNotAllowed"
+                : RecoveryServicesErrors.STORAGE_MODEL_CODE;
+    }
+
+    /** Recorded for one machine. How Azure writes the names of several is inferred. */
+    private static String failureMessage(String outcome) {
+        return outcome.startsWith(IN_USE) ? "Recovery Services Vault cannot be deleted as there are existing resources "
+                + "within the vault.  : " + outcome.substring(IN_USE.length())
+                : RecoveryServicesErrors.STORAGE_MODEL_MESSAGE;
     }
 
     /** The outcome, time and guid in an operation id this service issued. */
     private static Optional<String[]> operation(String id) {
         try {
             String[] parts = new String(Base64.getUrlDecoder().decode(id), StandardCharsets.UTF_8).split(";");
-            return parts.length == 3 && List.of(SUCCEEDED, FAILED).contains(parts[0])
+            return parts.length == 3
+                    && (List.of(SUCCEEDED, FAILED).contains(parts[0]) || parts[0].startsWith(IN_USE))
                     && parts[1].matches("\\d{1,11}") ? Optional.of(parts) : Optional.empty();
         } catch (IllegalArgumentException e) {
             return Optional.empty();
@@ -504,18 +532,21 @@ public class RecoveryServicesArmService {
         ArmResourceId id = ArmResourceId.parse(policyWireId(vault, tail.get(3))).orElseThrow();
         Optional<BackupPolicy> stored = policies.get(id).map(ArmResourceStore.Stored::value);
         return switch (method) {
-            case "GET" -> stored.map(policy -> ok(policy.toArm()))
+            case "GET" -> stored.map(policy -> ok(answered(vault, policy)))
                     .orElseGet(() -> Response.status(404).entity(Map.of()).type("application/json").build());
             case "PUT" -> putPolicy(req, vault, id, stored);
-            case "DELETE" -> deletePolicy(id, stored);
+            case "DELETE" -> deletePolicy(vault, id, stored);
             // Recorded for a POST: 404 without a body.
             default -> Response.status(404).build();
         };
     }
 
-    private Response deletePolicy(ArmResourceId id, Optional<BackupPolicy> stored) {
+    private Response deletePolicy(Vault vault, ArmResourceId id, Optional<BackupPolicy> stored) {
         if (stored.isEmpty()) {
             return RecoveryServicesErrors.policyToDeleteNotFound();
+        }
+        if (items.protectedBy(vault, stored.get().name()) > 0) {
+            return RecoveryServicesErrors.policyInUse();
         }
         policies.delete(id);
         return Response.ok().build();
@@ -549,7 +580,11 @@ public class RecoveryServicesArmService {
         BackupPolicy written = policies.put(new BackupPolicy(stored.map(BackupPolicy::id).orElse(id.id()),
                 stored.map(BackupPolicy::name).orElse(id.name()), workload
                         ? WorkloadPolicyRules.toStore(sent, before) : BackupPolicyRules.toStore(sent, stored))).value();
-        return ok(written.toArm());
+        return ok(answered(vault, written));
+    }
+
+    private Map<String, Object> answered(Vault vault, BackupPolicy policy) {
+        return policy.toArm(items.protectedBy(vault, policy.name()));
     }
 
     /** The policies of the vault, or those of the management and workload type a {@code $filter} names. */
@@ -572,7 +607,7 @@ public class RecoveryServicesArmService {
                         || wanted.equals(policy.properties().get(BackupPolicyRules.MANAGEMENT_TYPE)))
                 .filter(policy -> wantedWorkload == null || !BackupPolicyRules.WORKLOAD.equals(wanted)
                         || wantedWorkload.equals(policy.properties().get(WorkloadPolicyRules.WORKLOAD_TYPE)))
-                .map(BackupPolicy::toArm).toList());
+                .map(policy -> answered(vault, policy)).toList());
     }
 
     private static String policyWireId(Vault vault, String name) {
@@ -588,6 +623,7 @@ public class RecoveryServicesArmService {
 
     public void clear() {
         synchronized (lock) {
+            items.clear();
             policies.clear();
             vaults.clear();
         }
@@ -601,7 +637,7 @@ public class RecoveryServicesArmService {
         return "W/\"datetime'" + ETAG_TIME.format(Instant.now()) + "'\"";
     }
 
-    private static boolean sameLocation(AzureRequest req, String stored, String sent) {
+    static boolean sameLocation(AzureRequest req, String stored, String sent) {
         CloudProfile cloud = req.scope() == null ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD)
                 : req.scope().cloud();
         return CloudCatalog.normalizeLocation(cloud, stored)
@@ -625,7 +661,7 @@ public class RecoveryServicesArmService {
                         + scope.resourceGroup() + "/providers/" + RecoveryServicesModels.VAULTS + "/" + name));
     }
 
-    private static String apiVersion(AzureRequest req) {
+    static String apiVersion(AzureRequest req) {
         return req.queryParams() == null ? null : req.queryParams().get("api-version");
     }
 
@@ -646,11 +682,11 @@ public class RecoveryServicesArmService {
 
     // ── Responses ────────────────────────────────────────────────────────────
 
-    private static Response ok(Object body) {
+    static Response ok(Object body) {
         return Response.ok(body).type("application/json").build();
     }
 
-    private static Response list(List<Map<String, Object>> value) {
+    static Response list(List<Map<String, Object>> value) {
         return ok(Map.of("value", value));
     }
 
@@ -658,7 +694,7 @@ public class RecoveryServicesArmService {
         return ArmErrors.notFound("Unknown Microsoft.RecoveryServices path: " + String.join("/", tail));
     }
 
-    private static Response methodNotAllowed() {
+    static Response methodNotAllowed() {
         return Response.status(405).build();
     }
 }

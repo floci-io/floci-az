@@ -54,7 +54,7 @@ class RecoveryServicesPersistenceTest {
         Vault stored = read(reloaded, "/vaults/persisted-rsv", Vault.class);
         assertEquals(vault, stored.toArm("2025-08-01"));
         assertEquals("Vmware", stored.vmwareProvider());
-        assertEquals(policy, read(reloaded, "/backuppolicies/enhancedpolicy", BackupPolicy.class).toArm());
+        assertEquals(policy, read(reloaded, "/backuppolicies/enhancedpolicy", BackupPolicy.class).toArm(0));
     }
 
     private static void put(String id, String body, int status) {
